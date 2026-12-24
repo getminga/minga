@@ -721,6 +721,210 @@ struct FocusReplayWindowTests {
         }
     }
 
+    @Test("Onboarding reveals the Custom font field after the BEAM mounts it in response to keyboard selection")
+    func onboardingScrollsNewlyMountedCustomFontFieldIntoView() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_custom_font_mount_scroll")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 480, height: 360))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 480, height: 360))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "JetBrains Mono",
+            customFontSelected: false,
+            customFontFocused: false,
+            fontSize: 13
+        ))
+
+        func findBodyScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.height > scroll.contentView.bounds.height + 100 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findBodyScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func findView(identifier: String, in view: NSView) -> NSView? {
+            if view.accessibilityIdentifier() == identifier {
+                return view
+            }
+            for subview in view.subviews {
+                if let found = findView(identifier: identifier, in: subview) { return found }
+            }
+            return nil
+        }
+
+        func sendKey(keyCode: UInt16, chars: String, shift: Bool = false) {
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var bodyScroll: NSScrollView?
+        try await waitUntil("body scroll view mounted") {
+            bodyScroll = findBodyScrollView(in: host)
+            return bodyScroll != nil
+        }
+        let scroll = try #require(bodyScroll)
+
+        // Tab to fontPicker: theme(0,1,2) -> ligatures -> fontPicker.
+        for _ in 0..<5 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        // Up arrow wraps from JetBrains Mono (index 0) to Custom font… while customFontSelected is still false.
+        sendKey(keyCode: 126, chars: "\u{F700}")
+        try await waitUntil("custom font actions sent; actions=\(actions.snapshot())") {
+            let snap = actions.snapshot()
+            return snap.contains(.onboardingSetFontFamily(fontFamily: ""))
+                && snap.contains(.onboardingCustomFontFocus(focused: true))
+        }
+        #expect(findView(identifier: "onboarding.customFont", in: host) == nil)
+        // Wait for Tab 5's scroll-to-center of fontPicker to settle before capturing the baseline offset.
+        try await Task.sleep(for: .milliseconds(50))
+        host.layoutSubtreeIfNeeded()
+        let beforeReplyY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+
+        // Simulate delayed BEAM reply mounting the Custom font field.
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            customFontSelected: true,
+            customFontText: "",
+            customFontFocused: true,
+            fontSize: 13
+        ))
+
+        try await waitUntil("custom font field scrolled into view after mount; beforeReplyY=\(beforeReplyY), currentY=\(scroll.contentView.bounds.origin.y + scroll.contentInsets.top)") {
+            guard let field = findView(identifier: "onboarding.customFont", in: scroll) else {
+                return false
+            }
+            let currentY = scroll.contentView.bounds.origin.y + scroll.contentInsets.top
+            let rectInClip = field.convert(field.bounds, to: scroll.contentView)
+            let clipBounds = scroll.contentView.bounds
+            return currentY > beforeReplyY + 20
+                && clipBounds.intersects(rectInClip)
+                && rectInClip.midY >= clipBounds.minY
+                && rectInClip.midY <= clipBounds.maxY
+        }
+    }
+
+    @Test("Onboarding code sample scrolls horizontally at the 840 pt two-column breakpoint with 13 pt Menlo")
+    func onboardingCodeSampleScrollsHorizontallyAtTwoColumnBreakpoint() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_sample_horizontal_scroll")
+        defer { application.close() }
+        let context = try FocusReplayWindowContext()
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 840, height: 760))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 840, height: 760))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontFamily: "Menlo",
+            customFontSelected: false,
+            fontSize: 13
+        ))
+
+        func findHorizontalScrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               doc.bounds.width > scroll.contentView.bounds.width + 10,
+               doc.bounds.height <= scroll.contentView.bounds.height + 10 {
+                return scroll
+            }
+            for subview in view.subviews {
+                if let found = findHorizontalScrollView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var hScroll: NSScrollView?
+        try await waitUntil("horizontal code sample scroll view mounted at 840 pt") {
+            hScroll = findHorizontalScrollView(in: host)
+            return hScroll != nil
+        }
+        let scroll = try #require(hScroll)
+        let doc = try #require(scroll.documentView)
+        #expect(doc.bounds.width > scroll.contentView.bounds.width)
+
+        let maxX = max(0, doc.bounds.width - scroll.contentView.bounds.width)
+        doc.scroll(NSPoint(x: maxX, y: scroll.contentView.bounds.origin.y))
+        host.layoutSubtreeIfNeeded()
+        #expect(scroll.contentView.bounds.origin.x >= maxX - 1)
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }

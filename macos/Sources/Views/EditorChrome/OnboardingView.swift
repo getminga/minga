@@ -106,6 +106,12 @@ public struct OnboardingView: View {
                         )
 
                         ScrollViewReader { scrollProxy in
+                            let scrollCustomFontIntoView: () -> Void = {
+                                Task { @MainActor in
+                                    guard keyboard.focusedControl == .customFontField else { return }
+                                    scrollProxy.scrollTo(OnboardingKeyboardController.Control.customFontField, anchor: .center)
+                                }
+                            }
                             ScrollView(.vertical) {
                                 Group {
                                     if activeStepID == "appearance" {
@@ -116,7 +122,8 @@ public struct OnboardingView: View {
                                             isNarrow: isNarrow,
                                             hoveredThemeID: $hoveredThemeID,
                                             keyboard: keyboard,
-                                            sendAction: sendAction
+                                            sendAction: sendAction,
+                                            onCustomFontAppear: scrollCustomFontIntoView
                                         )
                                     } else {
                                         OnboardingKeysStepView(
@@ -139,6 +146,11 @@ public struct OnboardingView: View {
                             .onChange(of: keyboard.focusedControl) { _, target in
                                 if let target, target.isBodyControl {
                                     scrollProxy.scrollTo(target, anchor: .center)
+                                }
+                            }
+                            .onChange(of: state.appearance?.customFontSelected == true) { _, isSelected in
+                                if isSelected {
+                                    scrollCustomFontIntoView()
                                 }
                             }
                             .anatomyPart("onboarding.body")
@@ -1054,6 +1066,7 @@ private struct OnboardingAppearanceStepView: View {
     @Binding var hoveredThemeID: String?
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
+    var onCustomFontAppear: (() -> Void)? = nil
 
     @Environment(\.themeColors) private var theme
 
@@ -1061,7 +1074,7 @@ private struct OnboardingAppearanceStepView: View {
         if isNarrow {
             VStack(alignment: .leading, spacing: OnboardingMetrics.columnGap) {
                 formColumn
-                previewColumn
+                previewColumn(width: contentWidth)
             }
         } else {
             let usable = max(0, contentWidth - OnboardingMetrics.columnGap)
@@ -1072,7 +1085,7 @@ private struct OnboardingAppearanceStepView: View {
             HStack(alignment: .top, spacing: OnboardingMetrics.columnGap) {
                 formColumn
                     .frame(width: leftWidth, alignment: .topLeading)
-                previewColumn
+                previewColumn(width: rightWidth)
                     .frame(width: rightWidth, alignment: .topLeading)
             }
         }
@@ -1096,7 +1109,12 @@ private struct OnboardingAppearanceStepView: View {
                 }
             }
 
-            OnboardingFontCard(appearance: appearance, keyboard: keyboard, sendAction: sendAction)
+            OnboardingFontCard(
+                appearance: appearance,
+                keyboard: keyboard,
+                sendAction: sendAction,
+                onCustomFontAppear: onCustomFontAppear
+            )
         }
         .anatomyPart("onboarding.appearanceForm")
     }
@@ -1174,9 +1192,9 @@ private struct OnboardingAppearanceStepView: View {
         .anatomyPart("onboarding.themeCard", text: option.label, font: .emphasis)
     }
 
-    private var previewColumn: some View {
+    private func previewColumn(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
-            OnboardingCodeSampleCard(appearance: appearance)
+            OnboardingCodeSampleCard(appearance: appearance, viewportWidth: width)
 
             Text("Minga bundles \(OnboardingView.nerdFontFamily) for file and git icons, so any coding font works without patching. Terminal users can install a Nerd Font at nerdfonts.com.")
                 .font(Typography.font(.small))
@@ -1195,6 +1213,7 @@ struct OnboardingFontCard: View {
     let appearance: OnboardingAppearanceSection
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
+    var onCustomFontAppear: (() -> Void)? = nil
 
     @Environment(\.themeColors) private var theme
     @State private var customFontDraft: String = ""
@@ -1570,6 +1589,9 @@ struct OnboardingFontCard: View {
             )
             .id(OnboardingKeyboardController.Control.customFontField)
             .onboardingFocusRing(active: keyboard.focusedControl == .customFontField, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+            .onAppear {
+                onCustomFontAppear?()
+            }
 
             if !appearance.customFontStatusText.isEmpty {
                 Text(appearance.customFontStatusText)
@@ -1967,8 +1989,10 @@ final class OnboardingNSTextField: NSTextField {
 
 struct OnboardingCodeSampleCard: View {
     let appearance: OnboardingAppearanceSection
+    var viewportWidth: CGFloat = 0
 
     @Environment(\.themeColors) private var theme
+    @State private var codeViewportWidth: CGFloat = 0
 
     static func sampleMetrics(fontSize: Int) -> (glyphSize: CGFloat, lineHeight: CGFloat, usesBoundedScroller: Bool) {
         let glyphSize = CGFloat(min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, fontSize)))
@@ -2031,16 +2055,15 @@ struct OnboardingCodeSampleCard: View {
             }
             .anatomyPart("onboarding.sampleHeader", text: "retry.ex", font: .body)
 
-            if metrics.usesBoundedScroller {
-                ScrollView([.horizontal, .vertical]) {
-                    codeLinesStack
+            codeSampleBody
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { codeViewportWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { _, width in codeViewportWidth = width }
+                    }
                 }
-                .frame(maxHeight: OnboardingMetrics.codeSampleMaxHeight)
                 .background(theme.roleColor(.surface))
-            } else {
-                codeLinesStack
-                    .background(theme.roleColor(.surface))
-            }
 
             Rectangle()
                 .fill(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity))
@@ -2067,6 +2090,23 @@ struct OnboardingCodeSampleCard: View {
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.cardBorderOpacity), lineWidth: Spacing.pixel)
         )
         .anatomyPart("onboarding.sampleCard")
+    }
+
+    @ViewBuilder
+    private var codeSampleBody: some View {
+        let minWidth = viewportWidth > 0 ? viewportWidth : codeViewportWidth
+        if metrics.usesBoundedScroller {
+            ScrollView([.horizontal, .vertical]) {
+                codeLinesStack
+                    .frame(minWidth: minWidth, alignment: .leading)
+            }
+            .frame(maxHeight: OnboardingMetrics.codeSampleMaxHeight)
+        } else {
+            ScrollView(.horizontal) {
+                codeLinesStack
+                    .frame(minWidth: minWidth, alignment: .leading)
+            }
+        }
     }
 
     private var codeLinesStack: some View {
@@ -2103,10 +2143,10 @@ struct OnboardingCodeSampleCard: View {
                 ligatures: appearance.fontLigatures,
                 theme: theme
             )
-            .fixedSize(horizontal: sample.usesBoundedScroller, vertical: false)
-            .frame(maxWidth: sample.usesBoundedScroller ? nil : .infinity, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
     }
