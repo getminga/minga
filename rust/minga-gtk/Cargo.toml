@@ -94,5 +94,9 @@ harness = false
 name = "popover_card"
 harness = false
 
+[[test]]
+name = "onboarding"
+harness = false
+
 [lints]
 workspace = true

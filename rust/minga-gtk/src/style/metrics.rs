@@ -394,6 +394,74 @@ pub mod home {
     pub const SMALL_ICON_SIZE_PX: u32 = 12;
 }
 
+/// `Servus.` onboarding wizard metrics (`docs/design/anatomy.md`, `Onboarding (Servus.)`; planned `OnboardingMetrics` in `ChromeTokens.swift`).
+pub mod onboarding {
+    use super::{radius, spacing};
+
+    /// `OnboardingMetrics.maxWidth`: 1080 px centered max width inside the wizard pane.
+    pub const MAX_WIDTH_PX: u32 = 1080;
+    /// `OnboardingMetrics.columnRatio` left weight (`7fr`).
+    pub const COLUMN_LEFT_FR: i32 = 7;
+    /// `OnboardingMetrics.columnRatio` right weight (`5fr`).
+    pub const COLUMN_RIGHT_FR: i32 = 5;
+    /// `Spacing.xxl` (`OnboardingMetrics.columnGap`): 20 px gap between the two columns.
+    pub const COLUMN_GAP_PX: u32 = spacing::XXL;
+    /// `OnboardingMetrics.collapseWidth`: 840 px pane width breakpoint where 7:5 collapses to single column.
+    pub const COLLAPSE_WIDTH_PX: u32 = 840;
+    /// `Radius.xl` (`OnboardingMetrics.cardRadius`): 12 px card corner radius.
+    pub const CARD_RADIUS_PX: u32 = radius::XL;
+    /// `Radius.lg`: 8 px inner preview row and code block corner radius.
+    pub const INNER_CARD_RADIUS_PX: u32 = radius::LG;
+    /// `Radius.md`: 6 px button, input, and segmented control corner radius.
+    pub const BUTTON_RADIUS_PX: u32 = radius::MD;
+    /// `Radius.sm`: 4 px passive tag corner radius.
+    pub const TAG_RADIUS_PX: u32 = radius::SM;
+    /// `OnboardingMetrics.headerHeight`: 36 px `surface_bar` card header and code block header height.
+    pub const HEADER_HEIGHT_PX: u32 = 36;
+    /// `OnboardingMetrics.footerHeight`: 36 px pinned footer height.
+    pub const FOOTER_HEIGHT_PX: u32 = 36;
+    /// `OnboardingMetrics.stepOpacityCurrent`: 100% opacity on the active step card.
+    pub const STEP_OPACITY_CURRENT: f64 = 1.0;
+    /// `OnboardingMetrics.stepOpacityCompleted`: 76% opacity on completed step cards.
+    pub const STEP_OPACITY_COMPLETED: f64 = 0.76;
+    /// `OnboardingMetrics.stepOpacityFuture`: 36% opacity on upcoming step cards.
+    pub const STEP_OPACITY_FUTURE: f64 = 0.36;
+    /// `OnboardingMetrics.choiceOpacityUnselected`: 72% resting opacity on unselected Step 1 choice cards (100% on hover).
+    pub const CHOICE_OPACITY_UNSELECTED: f64 = 0.72;
+    /// `OnboardingMetrics.segmentedHeight`: 28 px standard flush segmented control height (`12 px` label).
+    pub const SEGMENTED_HEIGHT_PX: u32 = 28;
+    /// `OnboardingMetrics.segmentedCompactHeight`: 24 px compact flush segmented control height (`11 px` label).
+    pub const SEGMENTED_COMPACT_HEIGHT_PX: u32 = 24;
+    /// `OnboardingMetrics.buttonHeight` (primary): 32 px (`Finish ↩`, `Next`).
+    pub const BUTTON_PRIMARY_HEIGHT_PX: u32 = 32;
+    /// `OnboardingMetrics.buttonHeight` (secondary): 28 px (`Back`, `Skip with defaults`).
+    pub const BUTTON_SECONDARY_HEIGHT_PX: u32 = 28;
+    /// `OnboardingMetrics.buttonHeight` (compact): 24 px compact toggle buttons.
+    pub const BUTTON_COMPACT_HEIGHT_PX: u32 = 24;
+    /// `OnboardingMetrics.modifierGap`: 2 px gap between CUA modifier glyphs (`⌃`, `⇧`, `⌥`, `↩`).
+    pub const MODIFIER_GAP_PX: u32 = spacing::HAIRLINE;
+    /// `Chrome_Onboarding_Core.dc.html`: 40 px italic serif `minga` wordmark in header.
+    pub const WORDMARK_SIZE_PX: u32 = 40;
+    /// `Chrome_Onboarding_Core.dc.html`: 24 px italic serif `Servus.` greeting in header.
+    pub const GREETING_SIZE_PX: u32 = 24;
+    /// `Chrome_Onboarding_Core.dc.html`: 20x20 px step number or completion checkmark badge.
+    pub const STEP_BADGE_SIZE_PX: u32 = 20;
+    /// `Chrome_Onboarding_Core.dc.html`: 16x16 px radio outer ring on Step 1 choice cards.
+    pub const RADIO_SIZE_PX: u32 = 16;
+    /// `Chrome_Onboarding_Core.dc.html`: 8x8 px radio inner dot on selected Step 1 choice card.
+    pub const RADIO_DOT_SIZE_PX: u32 = 8;
+    /// Step 2 mini theme preview swatch height.
+    pub const SWATCH_HEIGHT_PX: u32 = 44;
+    /// Step 2 twist gutter width beside code sample rows.
+    pub const TWIST_GUTTER_WIDTH_PX: u32 = 10;
+    /// Minimum editable font size (pt).
+    pub const MIN_FONT_SIZE: u8 = 6;
+    /// Maximum editable font size (pt).
+    pub const MAX_FONT_SIZE: u8 = 72;
+    /// Character width hint for the inline editable font-size field.
+    pub const STEPPER_VALUE_WIDTH_CHARS: i32 = 3;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -876,5 +944,36 @@ mod tests {
         assert_eq!(home::DIALOG_RADIUS_PX, 12);
         assert_eq!(home::DIALOG_BUTTON_HEIGHT_PX, 28);
         assert_eq!(home::MODIFIER_GAP_PX, 2);
+    }
+
+    #[test]
+    fn onboarding_metrics_match_anatomy_md() {
+        assert_eq!(onboarding::MAX_WIDTH_PX, 1080);
+        assert_eq!(
+            (onboarding::COLUMN_LEFT_FR, onboarding::COLUMN_RIGHT_FR),
+            (7, 5)
+        );
+        assert_eq!(onboarding::COLUMN_GAP_PX, 20);
+        assert_eq!(onboarding::COLLAPSE_WIDTH_PX, 840);
+        assert_eq!(onboarding::CARD_RADIUS_PX, 12);
+        assert_eq!(onboarding::INNER_CARD_RADIUS_PX, 8);
+        assert_eq!(onboarding::BUTTON_RADIUS_PX, 6);
+        assert_eq!(onboarding::TAG_RADIUS_PX, 4);
+        assert_eq!(onboarding::HEADER_HEIGHT_PX, 36);
+        assert_eq!(onboarding::FOOTER_HEIGHT_PX, 36);
+        assert_eq!(onboarding::STEP_OPACITY_CURRENT, 1.0);
+        assert_eq!(onboarding::STEP_OPACITY_COMPLETED, 0.76);
+        assert_eq!(onboarding::STEP_OPACITY_FUTURE, 0.36);
+        assert_eq!(onboarding::CHOICE_OPACITY_UNSELECTED, 0.72);
+        assert_eq!(onboarding::SEGMENTED_HEIGHT_PX, 28);
+        assert_eq!(onboarding::SEGMENTED_COMPACT_HEIGHT_PX, 24);
+        assert_eq!(onboarding::BUTTON_PRIMARY_HEIGHT_PX, 32);
+        assert_eq!(onboarding::BUTTON_SECONDARY_HEIGHT_PX, 28);
+        assert_eq!(onboarding::BUTTON_COMPACT_HEIGHT_PX, 24);
+        assert_eq!(onboarding::MODIFIER_GAP_PX, 2);
+        assert_eq!(
+            (onboarding::MIN_FONT_SIZE, onboarding::MAX_FONT_SIZE),
+            (6, 72)
+        );
     }
 }

@@ -6,7 +6,7 @@
 
 use minga_model::design_tokens::ColorRole;
 
-use super::metrics::{self, TypeStep, conversation, home, radius, spacing};
+use super::metrics::{self, TypeStep, conversation, home, onboarding, radius, spacing};
 use super::roles::RoleColors;
 
 /// The name of a role's CSS named colour, without the `@`: `minga_surface`.
@@ -64,6 +64,7 @@ pub fn rules() -> String {
     css.push_str(&popover_card());
     css.push_str(&home());
     css.push_str(&new_project_modal());
+    css.push_str(&onboarding());
     css
 }
 
@@ -4223,6 +4224,632 @@ button.minga-new-project-primary:not(:disabled):backdrop {{
     )
 }
 
+/// `Servus.` three-zone Keys and Appearance onboarding wizard (`Chrome_Onboarding_Core.dc.html`, `docs/design/anatomy.md`).
+fn onboarding() -> String {
+    let card_r = onboarding::CARD_RADIUS_PX;
+    let inner_r = onboarding::INNER_CARD_RADIUS_PX;
+    let btn_r = onboarding::BUTTON_RADIUS_PX;
+    let tag_r = onboarding::TAG_RADIUS_PX;
+    let hdr_h = onboarding::HEADER_HEIGHT_PX;
+    let ftr_h = onboarding::FOOTER_HEIGHT_PX;
+    let seg_cmp_h = onboarding::SEGMENTED_COMPACT_HEIGHT_PX;
+    let btn_pri_h = onboarding::BUTTON_PRIMARY_HEIGHT_PX;
+    let btn_sec_h = onboarding::BUTTON_SECONDARY_HEIGHT_PX;
+    let btn_cmp_h = onboarding::BUTTON_COMPACT_HEIGHT_PX;
+    let step_badge = onboarding::STEP_BADGE_SIZE_PX;
+    let radio_size = onboarding::RADIO_SIZE_PX;
+    let radio_dot = onboarding::RADIO_DOT_SIZE_PX;
+    let step_done_op = onboarding::STEP_OPACITY_COMPLETED;
+    let step_future_op = onboarding::STEP_OPACITY_FUTURE;
+    let choice_unsel_op = onboarding::CHOICE_OPACITY_UNSELECTED;
+    let caption = TypeStep::Caption.px();
+    let small = TypeStep::Small.px();
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let title = TypeStep::Title.px();
+    let heading = TypeStep::Heading.px();
+    let xs = spacing::XS;
+    let sm = spacing::SM;
+    let md = spacing::MD;
+    let lg = spacing::LG;
+    let xl = spacing::XL;
+    let xxl = spacing::XXL;
+    let hairline = spacing::HAIRLINE;
+    format!(
+        "
+.minga-onboarding-root {{
+  background-color: @minga_surface;
+  color: @minga_text;
+  font-size: {body}px;
+}}
+.minga-onboarding-error-banner {{
+  padding: {md}px {lg}px;
+  border-radius: {inner_r}px;
+  background-color: alpha(@minga_failure, 0.12);
+  border: 1px solid alpha(@minga_failure, 0.55);
+  color: @minga_failure;
+  font-size: {body}px;
+}}
+.minga-onboarding-header {{
+  padding: {xl}px {xxl}px {lg}px {xxl}px;
+  background-color: @minga_surface;
+}}
+.minga-onboarding-wordmark {{
+  color: @minga_minga;
+  font-style: italic;
+}}
+.minga-onboarding-greeting {{
+  color: @minga_text;
+  font-style: italic;
+}}
+.minga-onboarding-subtitle {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-mono {{
+  font-family: monospace;
+}}
+button.minga-onboarding-skip-btn {{
+  min-height: {btn_sec_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+button.minga-onboarding-skip-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-onboarding-skip-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text_muted;
+}}
+button.minga-onboarding-step-card {{
+  padding: {md}px {lg}px;
+  border-radius: {card_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.30);
+  color: @minga_text;
+}}
+button.minga-onboarding-step-card:hover {{
+  background-color: alpha(@minga_text, 0.05);
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-current {{
+  border-color: alpha(@minga_focus, 0.78);
+  opacity: 1.0;
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-current:backdrop {{
+  border-color: alpha(@minga_border, 0.55);
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-completed {{
+  border-color: alpha(@minga_done, 0.48);
+  opacity: {step_done_op};
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-completed:hover {{
+  opacity: 1.0;
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-future {{
+  border-color: alpha(@minga_border, 0.30);
+  opacity: {step_future_op};
+}}
+button.minga-onboarding-step-card.minga-onboarding-step-future:hover {{
+  opacity: 0.72;
+}}
+.minga-onboarding-step-badge {{
+  min-width: {step_badge}px;
+  min-height: {step_badge}px;
+  border-radius: 999px;
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 600;
+}}
+.minga-onboarding-step-badge.minga-onboarding-step-badge-current {{
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+}}
+.minga-onboarding-step-badge.minga-onboarding-step-badge-current:backdrop {{
+  background-color: alpha(@minga_border, 0.48);
+  color: @minga_text_muted;
+}}
+.minga-onboarding-step-badge.minga-onboarding-step-badge-done {{
+  background-color: alpha(@minga_done, 0.22);
+  color: @minga_done;
+}}
+.minga-onboarding-step-label {{
+  font-size: {body}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-step-future .minga-onboarding-step-label {{
+  color: @minga_text_muted;
+}}
+.minga-onboarding-step-subtitle {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-body-pad {{
+  padding: {xs}px {xxl}px {xxl}px {xxl}px;
+}}
+.minga-onboarding-heading {{
+  font-size: {heading}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-lead {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+button.minga-onboarding-choice-card {{
+  padding: 14px;
+  border-radius: {card_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.36);
+  color: @minga_text;
+}}
+button.minga-onboarding-choice-card.minga-onboarding-choice-selected {{
+  background-color: alpha(@minga_focus, 0.11);
+  border-color: alpha(@minga_focus, 0.78);
+  opacity: 1.0;
+}}
+button.minga-onboarding-choice-card.minga-onboarding-choice-selected:backdrop {{
+  background-color: alpha(@minga_border, 0.10);
+  border-color: alpha(@minga_border, 0.55);
+}}
+button.minga-onboarding-choice-card.minga-onboarding-choice-unselected {{
+  opacity: {choice_unsel_op};
+}}
+button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {{
+  opacity: 1.0;
+  border-color: alpha(@minga_border, 0.65);
+  background-color: alpha(@minga_text, 0.04);
+}}
+.minga-onboarding-radio {{
+  min-width: {radio_size}px;
+  min-height: {radio_size}px;
+  border-radius: 999px;
+  border: 1px solid @minga_border;
+  background-color: transparent;
+}}
+.minga-onboarding-radio.minga-onboarding-radio-selected {{
+  border-color: @minga_focus;
+}}
+.minga-onboarding-radio-dot {{
+  min-width: {radio_dot}px;
+  min-height: {radio_dot}px;
+  border-radius: 999px;
+  background-color: @minga_focus;
+}}
+.minga-onboarding-choice-title {{
+  font-size: {title}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-choice-desc {{
+  font-size: {body}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-pill {{
+  min-height: 20px;
+  padding: 0 {md}px;
+  border-radius: 999px;
+  background-color: alpha(@minga_text, 0.06);
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+.minga-onboarding-pill.minga-onboarding-pill-accent {{
+  background-color: alpha(@minga_focus, 0.16);
+  color: @minga_focus;
+}}
+.minga-onboarding-pill.minga-onboarding-pill-done {{
+  background-color: alpha(@minga_done, 0.16);
+  color: @minga_done;
+}}
+.minga-onboarding-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-key-accent {{
+  color: @minga_focus;
+}}
+.minga-onboarding-mod-glyph {{
+  font-size: {small}px;
+  font-weight: 500;
+}}
+.minga-onboarding-hint-label {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-card {{
+  border-radius: {card_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.42);
+}}
+.minga-onboarding-card-header {{
+  min-height: {hdr_h}px;
+  padding: 0 {xl}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_border, 0.28);
+  border-radius: {card_r}px {card_r}px 0 0;
+}}
+.minga-onboarding-card-title {{
+  font-size: {body}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-card-meta {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-card-body {{
+  padding: 14px;
+}}
+.minga-onboarding-mode-badge {{
+  padding: {hairline}px {sm}px;
+  border-radius: {tag_r}px;
+  background-color: alpha(@minga_focus, 0.18);
+  color: @minga_focus;
+  font-size: {caption}px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}}
+.minga-onboarding-code-badge {{
+  padding: {hairline}px {sm}px;
+  border-radius: {tag_r}px;
+  background-color: alpha(@minga_minga, 0.16);
+  color: @minga_minga;
+  font-size: {caption}px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}}
+.minga-onboarding-preview-row {{
+  padding: {md}px {lg}px;
+  border-radius: {inner_r}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.25);
+  font-size: {body}px;
+  color: @minga_text;
+}}
+.minga-onboarding-palette-box {{
+  margin-top: {xs}px;
+  padding: {lg}px;
+  border-radius: {inner_r}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.28);
+}}
+.minga-onboarding-palette-title {{
+  font-size: {small}px;
+  font-weight: 700;
+  color: @minga_text_muted;
+  letter-spacing: 0.05em;
+}}
+.minga-onboarding-palette-crumb {{
+  font-size: {small}px;
+  color: @minga_group;
+}}
+.minga-onboarding-palette-item {{
+  padding: {sm}px 10px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.25);
+  font-size: {body}px;
+  color: @minga_text;
+}}
+.minga-onboarding-palette-item-muted {{
+  color: @minga_group;
+}}
+button.minga-onboarding-theme-card {{
+  padding: 10px;
+  border-radius: {card_r}px;
+  background-color: @minga_surface;
+  border: 1px solid alpha(@minga_border, 0.36);
+  color: @minga_text;
+}}
+button.minga-onboarding-theme-card:hover {{
+  border-color: alpha(@minga_border, 0.68);
+  background-color: alpha(@minga_text, 0.04);
+}}
+button.minga-onboarding-theme-card.minga-onboarding-theme-selected {{
+  border-color: alpha(@minga_focus, 0.78);
+  background-color: alpha(@minga_focus, 0.09);
+}}
+button.minga-onboarding-theme-card.minga-onboarding-theme-selected:backdrop {{
+  border-color: alpha(@minga_border, 0.55);
+  background-color: alpha(@minga_border, 0.08);
+}}
+.minga-onboarding-theme-title {{
+  font-size: {body}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-onboarding-theme-desc {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-swatch-frame {{
+  border-radius: {tag_r}px;
+  border: 1px solid alpha(@minga_border, 0.35);
+}}
+button.minga-onboarding-font-dropdown,
+dropdown.minga-onboarding-font-dropdown > button {{
+  min-height: {btn_sec_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface_raised;
+  border: 1px solid alpha(@minga_border, 0.45);
+  color: @minga_text;
+  font-size: {body}px;
+}}
+dropdown.minga-onboarding-font-dropdown > button:hover {{
+  border-color: alpha(@minga_focus, 0.65);
+}}
+entry.minga-onboarding-custom-entry {{
+  min-height: {btn_sec_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface_raised;
+  border: 1px solid alpha(@minga_border, 0.45);
+  color: @minga_text;
+  caret-color: @minga_focus;
+  font-family: monospace;
+  font-size: {body}px;
+}}
+entry.minga-onboarding-custom-entry:focus-within {{
+  border-color: @minga_focus;
+}}
+.minga-onboarding-custom-status {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-stepper {{
+  border-radius: {btn_r}px;
+  border: 1px solid alpha(@minga_border, 0.45);
+  background-color: @minga_surface_raised;
+}}
+button.minga-onboarding-stepper-btn {{
+  min-width: {btn_sec_h}px;
+  min-height: {btn_sec_h}px;
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text;
+  font-size: {emphasis}px;
+  font-weight: 500;
+}}
+button.minga-onboarding-stepper-btn:hover {{
+  background-color: alpha(@minga_text, 0.10);
+}}
+button.minga-onboarding-stepper-btn:disabled {{
+  color: alpha(@minga_text_muted, 0.45);
+  background-color: transparent;
+}}
+entry.minga-onboarding-stepper-entry {{
+  min-height: {btn_sec_h}px;
+  padding: 0 {xs}px;
+  border: none;
+  border-left: 1px solid alpha(@minga_border, 0.30);
+  border-right: 1px solid alpha(@minga_border, 0.30);
+  border-radius: 0;
+  background-color: @minga_surface;
+  color: @minga_text;
+  caret-color: @minga_focus;
+  font-family: monospace;
+  font-size: {body}px;
+}}
+entry.minga-onboarding-stepper-entry:focus-within {{
+  outline: none;
+  border-left-color: alpha(@minga_focus, 0.65);
+  border-right-color: alpha(@minga_focus, 0.65);
+}}
+.minga-onboarding-stepper-unit {{
+  padding: 0 {xs}px 0 0;
+  font-size: {small}px;
+  color: @minga_text_muted;
+  background-color: @minga_surface;
+}}
+button.minga-onboarding-compact-toggle {{
+  min-height: {seg_cmp_h}px;
+  padding: 0 10px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_text, 0.06);
+  border: 1px solid alpha(@minga_border, 0.35);
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+button.minga-onboarding-compact-toggle:hover {{
+  background-color: alpha(@minga_text, 0.11);
+  color: @minga_text;
+}}
+button.minga-onboarding-compact-toggle.minga-onboarding-toggle-active {{
+  background-color: alpha(@minga_focus, 0.16);
+  border-color: alpha(@minga_focus, 0.55);
+  color: @minga_focus;
+}}
+button.minga-onboarding-copy-btn {{
+  min-height: {btn_cmp_h}px;
+  padding: 0 {md}px;
+  border-radius: {btn_r}px;
+  background-color: transparent;
+  border: 1px solid alpha(@minga_border, 0.35);
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+button.minga-onboarding-copy-btn:hover {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-onboarding-code-body {{
+  padding: 10px 14px;
+  background-color: @minga_surface;
+}}
+.minga-onboarding-config-body {{
+  padding: 10px 14px;
+  background-color: @minga_surface_bar;
+  border-radius: 0 0 {card_r}px {card_r}px;
+}}
+.minga-onboarding-code-row-inactive {{
+  opacity: 0.58;
+}}
+.minga-onboarding-line-num {{
+  font-family: monospace;
+  font-size: {small}px;
+  color: @minga_text_muted;
+  min-width: 22px;
+}}
+.minga-onboarding-ligatures-on {{
+  font-feature-settings: \"liga\" 1, \"calt\" 1, \"dlig\" 1;
+}}
+.minga-onboarding-ligatures-off {{
+  font-feature-settings: \"liga\" 0, \"calt\" 0, \"dlig\" 0;
+}}
+.minga-onboarding-ligature-strip {{
+  padding: {md}px {xl}px;
+  background-color: @minga_surface_bar;
+  border-top: 1px solid alpha(@minga_border, 0.25);
+  border-bottom: 1px solid alpha(@minga_border, 0.25);
+}}
+.minga-onboarding-sample-footer {{
+  padding: {md}px {xl}px;
+  background-color: @minga_surface;
+  border-radius: 0 0 {card_r}px {card_r}px;
+}}
+.minga-onboarding-sample-action {{
+  min-height: {btn_cmp_h}px;
+  padding: 0 {md}px;
+  border-radius: {btn_r}px;
+  background-color: alpha(@minga_text, 0.06);
+  border: 1px solid alpha(@minga_border, 0.30);
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 500;
+}}
+.minga-onboarding-sample-action-keep {{
+  background-color: alpha(@minga_done, 0.14);
+  border-color: alpha(@minga_done, 0.36);
+  color: @minga_done;
+}}
+.minga-onboarding-sample-action-reject {{
+  background-color: alpha(@minga_failure, 0.12);
+  border-color: alpha(@minga_failure, 0.34);
+  color: @minga_failure;
+}}
+.minga-onboarding-nerd-note {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-nerd-glyph {{
+  font-family: \"Symbols Nerd Font Mono\", monospace;
+  font-size: {emphasis}px;
+  color: @minga_info;
+}}
+.minga-onboarding-twist-color {{
+  color: @minga_minga;
+}}
+.minga-onboarding-done-color {{
+  color: @minga_done;
+}}
+.minga-onboarding-tone-none {{ color: @minga_text; }}
+.minga-onboarding-tone-accent {{ color: @minga_focus; }}
+.minga-onboarding-tone-muted {{ color: @minga_text_muted; }}
+.minga-onboarding-tone-error {{ color: @minga_failure; }}
+.minga-onboarding-tone-warning {{ color: @minga_warning; }}
+.minga-onboarding-tone-info {{ color: @minga_info; }}
+.minga-onboarding-tone-hint {{ color: @minga_info; }}
+.minga-onboarding-tone-done {{ color: @minga_done; }}
+.minga-onboarding-tone-minga {{ color: @minga_minga; }}
+.minga-onboarding-tone-keyword {{ color: @minga_minga; }}
+.minga-onboarding-tone-function {{ color: @minga_focus; }}
+.minga-onboarding-tone-type {{ color: @minga_warning; }}
+.minga-onboarding-tone-string {{ color: @minga_done; }}
+.minga-onboarding-tone-number {{ color: @minga_needs_you; }}
+.minga-onboarding-tone-comment {{ color: @minga_text_muted; }}
+.minga-onboarding-tone-operator {{ color: @minga_info; }}
+.minga-onboarding-tone-constant {{ color: @minga_needs_you; }}
+.minga-onboarding-tone-variable {{ color: @minga_text; }}
+.minga-onboarding-tone-punctuation {{ color: @minga_text_muted; }}
+.minga-onboarding-tone-attribute {{ color: @minga_group; }}
+.minga-onboarding-tone-module {{ color: @minga_warning; }}
+.minga-onboarding-footer {{
+  min-height: {ftr_h}px;
+  padding: {lg}px {xxl}px;
+  background-color: @minga_surface;
+  border-top: 1px solid alpha(@minga_border, 0.28);
+}}
+.minga-onboarding-footer-hint {{
+  font-size: {small}px;
+  color: @minga_text_muted;
+}}
+.minga-onboarding-footer-key {{
+  font-family: monospace;
+  font-size: {small}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+button.minga-onboarding-btn-secondary {{
+  min-height: {btn_sec_h}px;
+  padding: 0 {lg}px;
+  border-radius: {btn_r}px;
+  background-color: @minga_surface_raised;
+  border: 1px solid alpha(@minga_border, 0.42);
+  color: @minga_text;
+  font-size: {body}px;
+  font-weight: 500;
+}}
+button.minga-onboarding-btn-secondary:hover {{
+  background-color: alpha(@minga_text, 0.10);
+}}
+button.minga-onboarding-btn-primary {{
+  min-height: {btn_pri_h}px;
+  padding: 0 14px;
+  border-radius: {btn_r}px;
+  background-color: @minga_focus;
+  color: @minga_surface_bar;
+  font-size: {body}px;
+  font-weight: 600;
+}}
+button.minga-onboarding-btn-primary:hover {{
+  background-color: mix(@minga_focus, @minga_text, 0.14);
+}}
+button.minga-onboarding-btn-primary:backdrop {{
+  background-color: alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+}}
+button.minga-onboarding-btn-primary .minga-onboarding-footer-key {{
+  color: alpha(@minga_surface_bar, 0.78);
+}}
+button.minga-onboarding-btn-primary:backdrop .minga-onboarding-footer-key {{
+  color: @minga_text_muted;
+}}
+.minga-onboarding-root.minga-light-theme .minga-onboarding-card {{
+  border-color: alpha(@minga_border, 0.55);
+}}
+.minga-onboarding-root.minga-light-theme .minga-onboarding-card-header {{
+  border-bottom-color: alpha(@minga_border, 0.40);
+}}
+.minga-onboarding-root.minga-light-theme button.minga-onboarding-choice-card.minga-onboarding-choice-selected {{
+  background-color: alpha(@minga_focus, 0.10);
+  border-color: @minga_focus;
+}}
+.minga-onboarding-root.minga-light-theme button.minga-onboarding-theme-card.minga-onboarding-theme-selected {{
+  background-color: alpha(@minga_focus, 0.10);
+  border-color: @minga_focus;
+}}
+.minga-onboarding-root.minga-light-theme .minga-onboarding-footer {{
+  border-top-color: alpha(@minga_border, 0.40);
+}}
+"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4692,6 +5319,90 @@ mod tests {
             .find("button.minga-home-row.minga-home-row-focused {")
             .expect("focused row rule");
         assert!(focus_pos > needs_pos);
+        // Zero literal colours across the entire stylesheet.
+        assert!(!rules.contains('#'));
+        assert!(!rules.contains("rgb("));
+        assert!(!rules.contains("rgba("));
+        assert!(!rules.contains("hsl("));
+    }
+
+    #[test]
+    fn onboarding_rules_follow_token_and_shape_guardrails() {
+        let rules = rules();
+        for selector in [
+            ".minga-onboarding-root {",
+            ".minga-onboarding-error-banner {",
+            ".minga-onboarding-header {",
+            ".minga-onboarding-wordmark {",
+            ".minga-onboarding-greeting {",
+            "button.minga-onboarding-skip-btn {",
+            "button.minga-onboarding-step-card {",
+            "button.minga-onboarding-step-card.minga-onboarding-step-current {",
+            "button.minga-onboarding-step-card.minga-onboarding-step-completed {",
+            "button.minga-onboarding-step-card.minga-onboarding-step-future {",
+            ".minga-onboarding-step-badge {",
+            "button.minga-onboarding-choice-card {",
+            "button.minga-onboarding-choice-card.minga-onboarding-choice-selected {",
+            "button.minga-onboarding-choice-card.minga-onboarding-choice-unselected {",
+            "button.minga-onboarding-choice-card.minga-onboarding-choice-unselected:hover {",
+            ".minga-onboarding-card {",
+            ".minga-onboarding-card-header {",
+            "button.minga-onboarding-theme-card {",
+            "button.minga-onboarding-theme-card.minga-onboarding-theme-selected {",
+            ".minga-onboarding-stepper {",
+            "button.minga-onboarding-stepper-btn {",
+            "entry.minga-onboarding-stepper-entry {",
+            "button.minga-onboarding-compact-toggle {",
+            ".minga-onboarding-ligatures-off {",
+            ".minga-onboarding-ligatures-on {",
+            ".minga-onboarding-footer {",
+            "button.minga-onboarding-btn-secondary {",
+            "button.minga-onboarding-btn-primary {",
+            "button.minga-onboarding-btn-primary:backdrop {",
+            ".minga-onboarding-root.minga-light-theme .minga-onboarding-card {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+        // Plain surface card body with border hairline.
+        let (_, card_after) = rules
+            .split_once(".minga-onboarding-card {")
+            .expect("onboarding card rule exists");
+        let card_body = card_after
+            .split_once('}')
+            .map(|(b, _)| b)
+            .expect("onboarding card rule closes");
+        assert!(
+            card_body.contains("background-color: @minga_surface;"),
+            "onboarding card body must be plain @minga_surface: {card_body}"
+        );
+        // Explicit ligatures-off font-feature-settings.
+        let (_, lig_after) = rules
+            .split_once(".minga-onboarding-ligatures-off {")
+            .expect("ligatures-off rule exists");
+        let lig_body = lig_after
+            .split_once('}')
+            .map(|(b, _)| b)
+            .expect("ligatures-off rule closes");
+        assert!(
+            lig_body.contains("font-feature-settings: \"liga\" 0, \"calt\" 0, \"dlig\" 0;"),
+            "ligatures-off must explicitly disable liga, calt, dlig: {lig_body}"
+        );
+        // Zero keycap box styling on onboarding shortcuts.
+        for key_sel in [
+            ".minga-onboarding-key {",
+            ".minga-onboarding-footer-key {",
+            ".minga-onboarding-skip-key {",
+        ] {
+            let (_, after) = rules.split_once(key_sel).expect("key rule exists");
+            let body = after
+                .split_once('}')
+                .map(|(b, _)| b)
+                .expect("key rule closes");
+            assert!(
+                !body.contains("background") && !body.contains("border"),
+                "shortcut rule `{key_sel}` must not draw a keycap box: {body}"
+            );
+        }
         // Zero literal colours across the entire stylesheet.
         assert!(!rules.contains('#'));
         assert!(!rules.contains("rgb("));

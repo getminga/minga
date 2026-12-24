@@ -20,6 +20,7 @@ pub mod modeline;
 pub mod new_project_modal;
 pub mod notification_layout;
 pub mod notifications;
+pub mod onboarding;
 pub mod pane_header;
 pub mod panels;
 pub mod picker;
