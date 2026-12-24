@@ -273,6 +273,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     match?({%TaskReview{task: ^task_id, pending: [_ | _]}, _, _, _, _}, mounted_review(workspace))
   end
 
+  @doc "Counts unique files with unreviewed entries in the mounted task review."
+  @spec pending_file_count(SessionState.t()) :: non_neg_integer()
+  def pending_file_count(workspace) do
+    case mounted_review(workspace) do
+      {%TaskReview{pending: pending}, _, _, _, _} ->
+        pending |> Enum.map(&elem(&1, 1)) |> MapSet.new() |> MapSet.size()
+
+      nil ->
+        0
+    end
+  end
+
   @doc "Reports admitted review work and any follow-up refresh waiting for admission."
   @spec pending?(State.t()) :: boolean()
   def pending?(state) do

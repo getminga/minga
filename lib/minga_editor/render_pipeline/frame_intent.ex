@@ -313,7 +313,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec home_thinking_label(EditorState.t()) :: String.t()
   defp home_thinking_label(%EditorState{} = state) do
-    case active_model_ui(state) do
+    case active_model_panel(state) do
       %{thinking_level: level} when is_binary(level) and level != "" ->
         MingaEditor.Agent.ModelChoices.level_label(level)
 
@@ -342,15 +342,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   @spec home_review_count(EditorState.t()) :: non_neg_integer()
-  defp home_review_count(%EditorState{workspace: %{task_review: %{pending: pending}}})
-       when is_list(pending) do
-    pending
-    |> Enum.map(&elem(&1, 1))
-    |> MapSet.new()
-    |> MapSet.size()
-  end
-
-  defp home_review_count(%EditorState{}), do: 0
+  defp home_review_count(%EditorState{workspace: workspace}),
+    do: MingaEditor.Shell.Traditional.TaskReviewWorkflow.pending_file_count(workspace)
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
   defp tasks_drawer(state, focused?),

@@ -6,6 +6,7 @@ use crate::codec::{Cursor, ErrorKind};
 
 /// One decoded `gui_empty_state` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum GuiEmptyState {
     /// Version 0: nothing follows.
     #[default]
@@ -549,9 +550,10 @@ fn decode_home_v3_header(
     ))
 }
 
-fn decode_home_v3_composer(
-    cursor: &mut Cursor<'_>,
-) -> Result<(u8, Vec<u8>, Vec<u8>, u8, Vec<u8>, Vec<u8>), ErrorKind> {
+type HomeV3Composer = (u8, Vec<u8>, Vec<u8>, u8, Vec<u8>, Vec<u8>);
+type HomeV3Provider = (Vec<u8>, Vec<u8>, u8, Vec<u8>);
+
+fn decode_home_v3_composer(cursor: &mut Cursor<'_>) -> Result<HomeV3Composer, ErrorKind> {
     let composer_focused = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
@@ -586,9 +588,7 @@ fn decode_home_v3_composer(
     ))
 }
 
-fn decode_home_v3_provider(
-    cursor: &mut Cursor<'_>,
-) -> Result<(Vec<u8>, Vec<u8>, u8, Vec<u8>), ErrorKind> {
+fn decode_home_v3_provider(cursor: &mut Cursor<'_>) -> Result<HomeV3Provider, ErrorKind> {
     let model_label = match cursor.read_string16() {
         Ok(v) => v,
         Err(e) => return Err(e),

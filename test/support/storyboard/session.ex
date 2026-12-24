@@ -1446,7 +1446,15 @@ defmodule Minga.Test.Storyboard.Session do
 
   @doc "Opens the project's file from the home with `1`, the way `edit.plain` is reached, and waits for its highlights."
   @spec open_file(t()) :: t()
-  def open_file(%__MODULE__{} = session), do: session |> press("1") |> settle()
+  def open_file(%__MODULE__{ctx: ctx} = session) do
+    session =
+      case EditorCase.editor_state(ctx).workspace.launchpad do
+        %{composer_focused?: true} -> press(session, "esc")
+        _other -> session
+      end
+
+    session |> press("1") |> settle()
+  end
 
   @spec seed_review(t(), [review_edit()], boolean() | nil) :: t()
   defp seed_review(session, [], _save?), do: session
