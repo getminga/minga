@@ -122,6 +122,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
       end
 
     state
+    |> MingaEditor.Agent.SessionFollowUp.run_pending_connect(session_pid, connection.target)
     |> AgentLifecycle.restyle_transcript()
     |> ConnectionSetup.retire_prompt()
     |> AgentRetainedOutputSource.dismiss_if_stale()

@@ -412,6 +412,72 @@ defmodule MingaEditor.ProjectHomeTest do
     assert [_editor] = file_tab_ids(editor)
   end
 
+  test "standalone AgentConnectionSource omits sign_out and forwards the chosen connect method",
+       ctx do
+    editor =
+      open_home(ctx,
+        agent_provider_module: nil,
+        agent_session_manager: self(),
+        home: [place: :outside, provider_status: :none]
+      )
+
+    picker_ctx = MingaEditor.UI.Picker.Context.from_editor_state(editor_state(editor))
+
+    {:ok, items, _meta} =
+      MingaEditor.UI.Picker.AgentConnectionSource.async_fetch(%{
+        picker_ctx
+        | picker_ui: %{picker_ctx.picker_ui | context: %{mode: :standalone, draft: "Keep me"}}
+      })
+
+    refute Enum.any?(items, &match?(%{meta: %{intent: {:sign_out, _}}}, &1))
+
+    item = Enum.find(items, &match?(%{meta: %{intent: {:connect, :oauth_browser}}}, &1))
+    assert item != nil
+
+    Call.replace_state(
+      editor.editor,
+      &MingaEditor.UI.Picker.AgentConnectionSource.on_select(item, &1)
+    )
+
+    assert_receive {:"$gen_call", from, {:start_session, opts}}
+    id = Keyword.fetch!(opts, :session_id)
+
+    test_pid = self()
+
+    session =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:"$gen_call", from, msg} ->
+               send(test_pid, {:session_call, msg})
+               GenServer.reply(from, {:error, :cancelled})
+           end
+         end},
+        id: :standalone_connect_test
+      )
+
+    GenServer.reply(from, {:ok, id, session})
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.SessionFollowUp.pending_connect(st, id) == {session, :oauth_browser}
+    end)
+
+    snapshot = %MingaAgent.Session.ConnectionSnapshot{
+      target: MingaAgent.Session.ConnectionTarget.new(session, id, nil, make_ref()),
+      credential_readiness: :unconfigured,
+      model_selection: nil,
+      provider_phase: :idle,
+      operation: :idle,
+      problem: nil
+    }
+
+    send(editor.editor, {:agent_event, session, {:connection_changed, snapshot}})
+
+    assert_receive {:session_call, {:begin_connection, _target, :oauth_browser, _owner, _sub}}
+    assert MingaEditor.State.Conversations.focused_id(editor_state(editor)) == id
+  end
+
   test "number jump opens a live task chat row on Home", ctx do
     {editor, session} = start_task_and_return_home(ctx)
     send(editor.editor, {:agent_event, session, {:title_changed, "Live task"}})

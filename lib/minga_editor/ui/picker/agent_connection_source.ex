@@ -67,8 +67,12 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
     connected = Credentials.snapshot()
 
     items =
-      Enum.map(oauth_actions(Snapshot.oauth_ref(connected)), &action_item(&1, "ChatGPT", origin)) ++
-        Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin))
+      (Enum.map(
+         oauth_actions(Snapshot.oauth_ref(connected)),
+         &action_item(&1, "ChatGPT", origin)
+       ) ++
+         Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)))
+      |> Enum.reject(&match?(%Item{meta: %{intent: {:sign_out, _}}}, &1))
 
     {:ok, items, %{}}
   end
@@ -115,21 +119,12 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
   def on_select(
-        %Item{meta: %{standalone: true, draft: draft, intent: {:connect, _method}}},
+        %Item{meta: %{standalone: true, draft: draft, intent: {:connect, method}}},
         state
       ) do
-    MingaEditor.Commands.AgentSession.start_conversation(state, draft: draft)
-  end
-
-  def on_select(
-        %Item{meta: %{standalone: true, intent: {:sign_out, provider}}},
-        state
-      ) do
-    _ = Credentials.revoke(provider)
-
-    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-      state,
-      "Removed #{provider} credentials."
+    MingaEditor.Commands.AgentSession.start_conversation(state,
+      draft: draft,
+      follow_up: {:connect, method}
     )
   end
 
