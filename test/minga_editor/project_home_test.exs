@@ -122,6 +122,19 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
     assert showing_home?(no_prov)
 
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+             editor_state(no_prov).shell_runtime.state.modal
+
+    send_keys_sync(no_prov, "<Esc>")
+    assert editor_state(no_prov).shell_runtime.state.modal == :none
+
+    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+             editor_state(no_prov).shell_runtime.state.modal
+
+    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
+
     connected = open_home(ctx)
 
     send(
@@ -397,6 +410,52 @@ defmodule MingaEditor.ProjectHomeTest do
              Path.join(ctx.root, "lib/a.ex")
 
     assert [_editor] = file_tab_ids(editor)
+  end
+
+  test "number jump opens a live task chat row on Home", ctx do
+    {editor, session} = start_task_and_return_home(ctx)
+    send(editor.editor, {:agent_event, session, {:title_changed, "Live task"}})
+    assert [%{jump_key: "2", label: "Live task"}] = home_task_rows(editor_state(editor))
+
+    send_keys_sync(editor, "2")
+
+    refute showing_home?(editor)
+    state = editor_state(editor)
+    assert Conversations.focused_id(state) == state.last_conversation
+    assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
+  end
+
+  test "activating action-git_status on Project Home invokes SidebarWorkflow.toggle_git_status",
+       ctx do
+    editor = open_home(ctx)
+    table = MingaEditor.Extension.Sidebar.table_for(editor_state(editor))
+    source = {:extension, table}
+    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+
+    on_exit(fn ->
+      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
+      Minga.Extension.CodeLease.complete_unload(token)
+    end)
+
+    assert :ok = MingaEditor.Extension.Sidebar.register_git_status(table, source)
+    git_id = MingaEditor.Extension.Sidebar.Entry.git_status_id()
+    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+    )
+
+    _ = editor_state(editor)
+    assert MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+    )
+
+    _ = editor_state(editor)
+    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
   end
 
   test "a task started from the home returns to the home and its row opens it again", ctx do

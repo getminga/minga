@@ -391,20 +391,13 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         _project_or_folder -> "No conversations in this folder yet."
       end
 
-    chat_items =
-      case Map.get(home.overrides, :recent_chats) do
-        chats when is_list(chats) ->
-          build_override_chat_items(chats, next_jump)
+    ordered_chats =
+      home
+      |> Launchpad.order_chats(tasks)
+      |> Enum.with_index(next_jump)
+      |> Enum.map(&build_ordered_chat_item/1)
 
-        _other ->
-          build_task_chat_items(tasks, home, next_jump)
-      end
-
-    {active_items, earlier_items} =
-      Enum.split_with(chat_items, &(&1.group == :active))
-
-    ordered_chats = active_items ++ earlier_items
-    active_count = length(active_items)
+    active_count = Enum.count(ordered_chats, &(&1.group == :active))
 
     items =
       case ordered_chats do
@@ -441,66 +434,55 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   defp count_project_task(acc, _root, _state), do: acc
 
-  @spec build_override_chat_items([Launchpad.chat_override()], pos_integer()) :: [Item.t()]
-  defp build_override_chat_items(chats, next_jump) do
-    chats
-    |> Enum.with_index(next_jump)
-    |> Enum.map(fn {chat, jump_idx} ->
-      live_state = Map.get(chat, :live_state, :none)
-      group = Map.get(chat, :group, group_for_state(live_state))
-      jump_key = if jump_idx <= 9, do: Integer.to_string(jump_idx), else: nil
+  @spec build_ordered_chat_item({Launchpad.ordered_chat(), pos_integer()}) :: Item.t()
+  defp build_ordered_chat_item({{:override, chat}, jump_idx}) do
+    live_state = Map.get(chat, :live_state, :none)
+    group = Map.get(chat, :group, Launchpad.chat_group(live_state))
+    jump_key = if jump_idx <= 9, do: Integer.to_string(jump_idx), else: nil
 
-      %Item{
-        id: Launchpad.task_id(chat.id),
-        kind: :recent_chat,
-        label: chat.label,
-        jump_key: jump_key,
-        icon_kind: :chat,
-        state: token_state(live_state),
-        live_state: live_state,
-        group: group,
-        is_scratch?: Map.get(chat, :is_scratch?, false),
-        target_label: Map.get(chat, :target_label, ""),
-        recency_label: Map.get(chat, :recency_label, ""),
-        snippet: Map.get(chat, :snippet, "")
-      }
-    end)
+    %Item{
+      id: Launchpad.task_id(chat.id),
+      kind: :recent_chat,
+      label: chat.label,
+      jump_key: jump_key,
+      icon_kind: :chat,
+      state: token_state(live_state),
+      live_state: live_state,
+      group: group,
+      is_scratch?: Map.get(chat, :is_scratch?, false),
+      target_label: Map.get(chat, :target_label, ""),
+      recency_label: Map.get(chat, :recency_label, ""),
+      snippet: Map.get(chat, :snippet, "")
+    }
   end
 
-  @spec build_task_chat_items([Launchpad.task()], Launchpad.t(), pos_integer()) :: [Item.t()]
-  defp build_task_chat_items(tasks, home, next_jump) do
+  defp build_ordered_chat_item({{:task, {id, %Entry{} = entry, root}}, jump_idx}) do
     now = System.os_time(:millisecond)
+    token_st = Entry.state(entry)
+    live_state = live_state(token_st)
+    group = Launchpad.chat_group(live_state)
+    is_scratch? = is_nil(root)
+    target_label = if is_scratch?, do: "Scratch", else: Path.basename(root)
+    words = Entry.words(entry, now)
+    jump_key = if jump_idx <= 9, do: Integer.to_string(jump_idx), else: nil
+    recency = visit_age(div(entry.changed_at, 1000))
 
-    tasks
-    |> Enum.with_index(next_jump)
-    |> Enum.map(fn {{id, %Entry{} = entry, root}, jump_idx} ->
-      token_st = Entry.state(entry)
-      live_state = live_state(token_st)
-      group = group_for_state(live_state)
-      is_scratch? = is_nil(root)
-      target_label = if is_scratch?, do: "Scratch", else: Path.basename(root)
-      words = Entry.words(entry, now)
-      jump_key = if jump_idx <= 9, do: Integer.to_string(jump_idx), else: nil
-      recency = visit_age(div(entry.changed_at, 1000))
-
-      %Item{
-        id: Launchpad.task_id(id),
-        kind: :recent_chat,
-        label: Entry.title(entry),
-        detail: words,
-        meta: recency,
-        jump_key: jump_key,
-        icon_kind: :chat,
-        state: token_st,
-        live_state: live_state,
-        group: group,
-        is_scratch?: is_scratch?,
-        target_label:
-          if(home.place == :outside or is_scratch?, do: target_label, else: target_label),
-        recency_label: recency,
-        snippet: words
-      }
-    end)
+    %Item{
+      id: Launchpad.task_id(id),
+      kind: :recent_chat,
+      label: Entry.title(entry),
+      detail: words,
+      meta: recency,
+      jump_key: jump_key,
+      icon_kind: :chat,
+      state: token_st,
+      live_state: live_state,
+      group: group,
+      is_scratch?: is_scratch?,
+      target_label: target_label,
+      recency_label: recency,
+      snippet: words
+    }
   end
 
   @spec next_section(
@@ -558,10 +540,6 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp token_state(:working), do: :working
   defp token_state(:done), do: :done
   defp token_state(:none), do: nil
-
-  @spec group_for_state(Item.live_state()) :: Item.group()
-  defp group_for_state(state) when state in [:needs_you, :working], do: :active
-  defp group_for_state(_state), do: :earlier
 
   @spec visit_age(non_neg_integer() | nil) :: String.t()
   defp visit_age(nil), do: ""

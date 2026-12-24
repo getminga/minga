@@ -289,34 +289,93 @@ defmodule MingaEditor.State.Launchpad do
           | {:conversation, String.t()}
           | {:command, atom()}
 
+  @type ordered_chat :: {:override, chat_override()} | {:task, task()}
+
+  @doc "Derives the Home composer's default provider status from installing count, provider module, and open conversations."
+  @spec provider_status(non_neg_integer(), module() | nil, non_neg_integer()) ::
+          :none | :connected | :installing
+  def provider_status(installing_count, _provider_module, _conversation_count)
+      when installing_count > 0,
+      do: :installing
+
+  def provider_status(_installing_count, nil, conversation_count) when conversation_count > 0,
+    do: :connected
+
+  def provider_status(_installing_count, nil, _conversation_count), do: :none
+
+  def provider_status(_installing_count, _provider_module, _conversation_count), do: :connected
+
+  @doc "Maps a live state atom to its `recent_chats` subgroup (`:active` for needs-you/working, `:earlier` otherwise)."
+  @spec chat_group(atom() | nil) :: :active | :earlier
+  def chat_group(state) when state in [:needs_you, :working], do: :active
+  def chat_group(_state), do: :earlier
+
+  @doc """
+  Orders Home's recent chats with `:active` rows ahead of `:earlier` rows, preserving order within each group.
+
+  Shared by `item_ids/2`, `numbered_activation/3`, and `EmptyStateBuilder` so jump keys, list focus order, and number activation always agree.
+  """
+  @spec order_chats(t(), [task()]) :: [ordered_chat()]
+  def order_chats(%__MODULE__{overrides: %{recent_chats: chats}}, _tasks)
+      when is_list(chats) do
+    {active, earlier} =
+      Enum.split_with(chats, fn chat ->
+        live_state = Map.get(chat, :live_state, :none)
+        Map.get(chat, :group, chat_group(live_state)) == :active
+      end)
+
+    Enum.map(active ++ earlier, &{:override, &1})
+  end
+
+  def order_chats(%__MODULE__{}, tasks) do
+    {active, earlier} =
+      Enum.split_with(tasks, fn {_id, entry, _root} ->
+        chat_group(MingaEditor.Agent.Tasks.Entry.state(entry)) == :active
+      end)
+
+    Enum.map(active ++ earlier, &{:task, &1})
+  end
+
+  @doc "The ordered item ids of the Home's recent chats (active before earlier)."
+  @spec ordered_chat_ids(t(), [task()]) :: [String.t()]
+  def ordered_chat_ids(%__MODULE__{} = home, tasks) do
+    Enum.map(order_chats(home, tasks), fn
+      {:override, chat} -> task_id(chat.id)
+      {:task, {id, _entry, _root}} -> task_id(id)
+    end)
+  end
+
   @doc "Resolves the number key's recent file, recent project, or chat row on this home."
   @spec numbered_activation(t(), pos_integer()) :: activation() | nil
-  def numbered_activation(%__MODULE__{place: :outside, projects: projects} = home, number) do
+  @spec numbered_activation(t(), pos_integer(), [task()]) :: activation() | nil
+  def numbered_activation(home, number, tasks \\ [])
+
+  def numbered_activation(%__MODULE__{place: :outside, projects: projects} = home, number, tasks) do
     if number <= length(projects) do
       row_activation(home, :project, number)
     else
-      chat_activation_at(home, number - length(projects))
+      chat_activation_at(home, tasks, number - length(projects))
     end
   end
 
-  def numbered_activation(%__MODULE__{recents: recents} = home, number) do
+  def numbered_activation(%__MODULE__{recents: recents} = home, number, tasks) do
     if number <= length(recents) do
       row_activation(home, :recent, number)
     else
-      chat_activation_at(home, number - length(recents))
+      chat_activation_at(home, tasks, number - length(recents))
     end
   end
 
-  @spec chat_activation_at(t(), pos_integer()) :: activation() | nil
-  defp chat_activation_at(%__MODULE__{overrides: %{recent_chats: chats}}, index)
-       when is_list(chats) and index > 0 do
-    case Enum.at(chats, index - 1) do
-      %{id: id} when is_binary(id) -> {:conversation, id}
+  @spec chat_activation_at(t(), [task()], pos_integer()) :: activation() | nil
+  defp chat_activation_at(%__MODULE__{} = home, tasks, index) when index > 0 do
+    case Enum.at(order_chats(home, tasks), index - 1) do
+      {:override, %{id: id}} when is_binary(id) -> {:conversation, id}
+      {:task, {id, _entry, _root}} when is_binary(id) -> {:conversation, id}
       _other -> nil
     end
   end
 
-  defp chat_activation_at(%__MODULE__{}, _index), do: nil
+  defp chat_activation_at(%__MODULE__{}, _tasks, _index), do: nil
 
   @doc "Resolves a home item ID in the current snapshot without performing its action."
   @spec activation(t(), String.t()) :: activation() | nil

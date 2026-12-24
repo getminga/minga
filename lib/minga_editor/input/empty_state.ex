@@ -156,8 +156,10 @@ defmodule MingaEditor.Input.EmptyState do
   end
 
   @spec task_ids(EditorState.t(), Launchpad.t()) :: [String.t()]
-  defp task_ids(state, home),
-    do: Launchpad.task_ids(state.agent_connection.tasks, state.conversations, home)
+  defp task_ids(state, home) do
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
+    Launchpad.ordered_chat_ids(home, tasks)
+  end
 
   @spec disarm(EditorState.t(), Launchpad.t()) :: EditorState.t()
   defp disarm(state, %Launchpad{pending_g?: true} = home),

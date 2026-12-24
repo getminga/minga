@@ -84,7 +84,8 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
-    run_activation(state, Launchpad.numbered_activation(lp, number))
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, lp)
+    run_activation(state, Launchpad.numbered_activation(lp, number, tasks))
   end
 
   def activate_number(state, _number), do: state
@@ -100,7 +101,8 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Blurs the `*home*` prompt composer back to list navigation."
   @spec blur_composer(state()) :: state()
   def blur_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    ids = Launchpad.task_ids(state.agent_connection.tasks, state.conversations, home)
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
+    ids = Launchpad.ordered_chat_ids(home, tasks)
     put_home(state, Launchpad.blur_composer(home, ids))
   end
 
@@ -109,7 +111,8 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Toggles focus between the `*home*` prompt composer and list navigation."
   @spec toggle_composer_focus(state()) :: state()
   def toggle_composer_focus(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    ids = Launchpad.task_ids(state.agent_connection.tasks, state.conversations, home)
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
+    ids = Launchpad.ordered_chat_ids(home, tasks)
     put_home(state, Launchpad.toggle_composer_focus(home, ids))
   end
 
@@ -146,7 +149,7 @@ defmodule MingaEditor.Commands.Launchpad do
         state
 
       provider_status(state, home) == :none ->
-        open_provider_setup(state)
+        open_provider_setup(state, home.composer_text)
 
       true ->
         draft = home.composer_text
@@ -163,9 +166,12 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec pick_model(state()) :: state()
   def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
     if provider_status(state, home) == :none do
-      open_provider_setup(state)
+      open_provider_setup(state, home.composer_text)
     else
-      Commands.execute(state, :agent_pick_model)
+      case MingaEditor.Agent.ConnectionAction.origin(state) do
+        {:ok, _id, _snapshot} -> Commands.execute(state, :agent_pick_model)
+        {:error, :connection_unavailable} -> open_provider_setup(state, home.composer_text)
+      end
     end
   end
 
@@ -255,20 +261,20 @@ defmodule MingaEditor.Commands.Launchpad do
         status
 
       _other ->
-        installing = MingaEditor.State.Feedback.installing_extensions(state.feedback)
+        installing_count =
+          state.feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
 
-        cond do
-          installing != [] -> :installing
-          state.agent_connection.agent_provider_module != nil -> :connected
-          map_size(state.conversations) > 0 -> :connected
-          true -> :none
-        end
+        Launchpad.provider_status(
+          installing_count,
+          state.agent_connection.agent_provider_module,
+          map_size(state.conversations)
+        )
     end
   end
 
-  @spec open_provider_setup(state()) :: state()
-  defp open_provider_setup(state) do
-    Commands.execute(state, :agent_pick_model)
+  @spec open_provider_setup(state(), String.t()) :: state()
+  defp open_provider_setup(state, draft) do
+    MingaEditor.UI.Picker.AgentConnectionSource.open_standalone(state, draft: draft)
   end
 
   @spec put_home(state(), Launchpad.t()) :: state()
@@ -382,6 +388,10 @@ defmodule MingaEditor.Commands.Launchpad do
 
   defp run_activation(state, {:command, :agent_pick_model}), do: pick_model(state)
   defp run_activation(state, {:command, :task_review}), do: review(state)
+
+  defp run_activation(state, {:command, :git_status}),
+    do: MingaEditor.Shell.Traditional.SidebarWorkflow.toggle_git_status(state)
+
   defp run_activation(state, {:command, command}), do: Commands.execute(state, command)
   defp run_activation(state, nil), do: state
 

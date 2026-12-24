@@ -475,8 +475,20 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec start_task(EditorState.t(), (-> term()), String.t()) :: EditorState.t()
   defp start_task(state, work, failure_message) do
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
-      {:ok, _worker} -> state
-      {:error, _reason} -> NoticeWorkflow.publish(state, failure_message)
+      {:ok, _worker} ->
+        state
+
+      {:error, _reason} ->
+        case new_project_modal(state) do
+          %NewProjectPayload{} = payload ->
+            ModalWorkflow.transition(
+              state,
+              {:new_project, NewProjectPayload.fail(payload, failure_message)}
+            )
+
+          nil ->
+            NoticeWorkflow.publish(state, failure_message)
+        end
     end
   end
 

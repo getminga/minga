@@ -244,6 +244,11 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     chats = section(EmptyStateBuilder.build(ctx(lp)), :recent_chats)
     assert chats.active_count == 1
     assert Enum.map(chats.items, & &1.label) == ["Needs approval", "Earlier chat", "All sessions"]
+
+    assert Enum.map(chats.items, & &1.jump_key) == ["1", "2", nil]
+    assert Launchpad.numbered_activation(lp, 1) == {:conversation, "c2"}
+    assert Launchpad.numbered_activation(lp, 2) == {:conversation, "c1"}
+    assert Launchpad.ordered_chat_ids(lp, []) == ["task-c2", "task-c1"]
     assert List.last(chats.items).icon_kind == :sessions
   end
 

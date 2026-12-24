@@ -293,12 +293,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
   defp home_provider_status(%EditorState{} = state) do
-    cond do
-      home_installing_count(state) > 0 -> :installing
-      state.agent_connection.agent_provider_module != nil -> :connected
-      map_size(state.conversations) > 0 -> :connected
-      true -> :none
-    end
+    MingaEditor.State.Launchpad.provider_status(
+      home_installing_count(state),
+      state.agent_connection.agent_provider_module,
+      map_size(state.conversations)
+    )
   end
 
   @spec home_model_label(EditorState.t()) :: String.t()
