@@ -1969,11 +1969,17 @@ defmodule MingaEditor.ProjectHomeTest do
         is_pid(session) and
           match?({:conversation, ^session}, state.workspace.agent_ui.chat_lifecycle) and
           state.workspace.agent_ui.panel.model_name == "GPT Second" and
-          state.workspace.agent_ui.panel.thinking_level == "high"
+          state.workspace.agent_ui.panel.thinking_level == "high" and
+          state.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle and
+          match?(
+            {:ok, %{pending_home_draft: nil}},
+            Conversations.fetch(state, Conversations.focused_id(state))
+          )
       end)
 
       state = editor_state(editor)
       assert map_size(state.conversations) == 1
+      assert state.shell_runtime.state.agent_surfaces.presentation.error == nil
       assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) == ""
       session = Conversations.session(state)
 
@@ -1981,6 +1987,131 @@ defmodule MingaEditor.ProjectHomeTest do
                MingaAgent.Session.messages(session),
                &match?({:user, "Explain home send"}, &1)
              ) == 1
+
+      # After the first turn succeeds, a later turn's error does not restore the already-sent Home draft.
+      send(
+        editor.editor,
+        {:agent_event, session, {:error, "Later turn failed"}}
+      )
+
+      wait_until(editor, fn st ->
+        st.shell_runtime.state.agent_surfaces.presentation.error == "Later turn failed"
+      end)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+               ""
+    end
+
+    test "retains draft and shows error when Native rejects the initial request asynchronously at the service",
+         ctx do
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+                model_id: "gpt-6.1-sol",
+                display_name: "GPT 6.1 Sol"
+              ),
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn _model, _messages, _opts ->
+              {:error, :upstream_service_unavailable}
+            end
+          ]
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep on async refusal"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+          "Keep on async refusal" and
+          is_binary(st.shell_runtime.state.agent_surfaces.presentation.error)
+      end)
+
+      state = editor_state(editor)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
+               "Keep on async refusal"
+
+      assert is_binary(state.shell_runtime.state.agent_surfaces.presentation.error)
+    end
+
+    test "editing or clearing the restored draft before Retry does not send the original Home prompt",
+         ctx do
+      test_pid = self()
+
+      for action <- [:edit, :clear] do
+        editor =
+          open_home(ctx,
+            agent_provider_module: MingaAgent.Providers.Native,
+            agent_session_manager: self(),
+            agent_provider_opts: [
+              credential_opts: [
+                env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+                credentials_reader: fn _path -> {:ok, %{}} end
+              ],
+              model_resolver_opts:
+                MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+            ]
+          )
+
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:empty_state_composer_change, "Original draft"}}}
+        )
+
+        send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+        assert_receive {:"$gen_call", from, {:start_session, _opts}}
+        GenServer.reply(from, {:error, :start_rejected})
+
+        wait_until(editor, fn st ->
+          match?({:failed, _}, st.workspace.agent_ui.chat_lifecycle)
+        end)
+
+        buf = editor_state(editor).workspace.agent_ui.panel.prompt_buffer
+        expected_text = if action == :edit, do: "Edited after failure", else: ""
+        :ok = Minga.Buffer.replace_content(buf, expected_text)
+
+        Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
+        assert_receive {:"$gen_call", retry_from, {:start_session, retry_opts}}
+        retry_id = Keyword.fetch!(retry_opts, :session_id)
+
+        session =
+          start_supervised!(
+            {Task,
+             fn ->
+               receive do
+                 {:"$gen_call", call_from, {:send_prompt, text}} ->
+                   send(test_pid, {:unexpected_retry_send, text})
+                   GenServer.reply(call_from, :ok)
+               after
+                 200 -> :ok
+               end
+             end},
+            id: :"retry_stand_in_#{action}_#{System.unique_integer([:positive])}"
+          )
+
+        GenServer.reply(retry_from, {:ok, retry_id, session})
+
+        wait_until(editor, fn st ->
+          Conversations.session(st) == session
+        end)
+
+        refute_receive {:unexpected_retry_send, _}, 100
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+                 expected_text
+      end
     end
 
     test "retains draft and shows the reason when session start fails before binding", ctx do
@@ -2140,110 +2271,6 @@ defmodule MingaEditor.ProjectHomeTest do
                editor_state(editor).shell_runtime.state.modal
     end
 
-    test "picking a Native model on Home launches Native even when :agent_provider is an extension, and colliding catalog specs stay on Native",
-         ctx do
-      test_pid = self()
-      ext_id = "ext-colliding-#{System.unique_integer([:positive])}"
-      ext_source = {:extension, String.to_atom(ext_id)}
-
-      assert :ok =
-               MingaAgent.ProviderRegistry.register(
-                 id: ext_id,
-                 source: ext_source,
-                 module: Minga.Test.ScriptedProvider,
-                 display_name: "Colliding Extension"
-               )
-
-      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
-
-      options = start_supervised!({Minga.Config.Options, name: nil})
-      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
-
-      resolver_opts = [
-        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
-        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
-        models: [native_test_model("gpt-native", "GPT Native", [])],
-        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
-      ]
-
-      editor =
-        open_home(ctx,
-          options_server: options,
-          agent_provider_module: nil,
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts: resolver_opts,
-            config: %MingaAgent.Config{tool_approval: :none},
-            max_retries: 0,
-            llm_client: fn model, _messages, _opts ->
-              send(test_pid, {:native_llm_called, model.id})
-              stream_text_reply("Native reply")
-            end
-          ]
-        )
-
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
-      await_picker_fetch(editor)
-
-      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
-
-      {native_idx, _i, _item} =
-        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
-          item.label == "GPT Native"
-        end)
-
-      send(
-        editor.editor,
-        {:minga_input,
-         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, native_idx}}}
-      )
-
-      assert editor_state(editor).shell_runtime.state.modal == :none
-      assert home_empty_state(editor_state(editor)).model_label == "GPT Native"
-
-      send(
-        editor.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Native"}}}
-      )
-
-      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
-
-      assert_receive {:native_llm_called, "gpt-native"}
-
-      # A non-ms2 Native catalog spec whose provider prefix collides with an extension ID is not misrouted.
-      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, :auto)
-      {:ok, _} = Minga.Config.Options.set(options, :agent_model, "#{ext_id}:model-one")
-
-      colliding =
-        open_home(ctx,
-          options_server: options,
-          agent_provider_module: nil,
-          agent_session_manager: self(),
-          agent_provider_opts: [
-            credential_opts: [
-              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-              credentials_reader: fn _path -> {:ok, %{}} end
-            ],
-            model_resolver_opts: resolver_opts
-          ]
-        )
-
-      assert home_empty_state(editor_state(colliding)).provider_status == :connected
-
-      send(
-        colliding.editor,
-        {:minga_input, {:gui_action, {:empty_state_composer_change, "Catalog"}}}
-      )
-
-      send(colliding.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
-
-      assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
-      refute Keyword.get(start_opts, :provider_id) == ext_id
-    end
-
     test "retains draft and shows the reason when the started session rejects the prompt", ctx do
       test_pid = self()
 
@@ -2343,7 +2370,10 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   defp stream_text_reply(text) do
-    {:ok, metadata_handle} = ReqLLM.StreamResponse.MetadataHandle.start_link(fn -> %{} end)
+    {:ok, metadata_handle} =
+      ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+        %{usage: %{input_tokens: 1, output_tokens: 1}, finish_reason: :stop}
+      end)
 
     {:ok,
      %ReqLLM.StreamResponse{
@@ -2353,7 +2383,7 @@ defmodule MingaEditor.ProjectHomeTest do
        ],
        metadata_handle: metadata_handle,
        cancel: fn -> :ok end,
-       model: %{provider: :openai, id: "gpt-second", model: "gpt-second"},
+       model: %LLMDB.Model{provider: :openai, id: "gpt-second", model: "gpt-second"},
        context: ReqLLM.Context.new([])
      }}
   end

@@ -89,6 +89,17 @@ defmodule MingaEditor.Agent.StartFailure do
       remedy: :set_up_provider
     }
 
+  @doc "Retires any automatic Home prompt follow-up once failure hands the draft back to the composer."
+  @spec retire_home_prompt(t()) :: t()
+  def retire_home_prompt(
+        %__MODULE__{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, _draft}} = request}} =
+          failure
+      ) do
+    %{failure | remedy: {:retry, StartRequest.new(request.hooks?, request.recover?, nil)}}
+  end
+
+  def retire_home_prompt(%__MODULE__{} = failure), do: failure
+
   @doc "Keeps the displayed remedy, without the private input needed to execute it."
   @spec render_snapshot(t()) :: t()
   def render_snapshot(%__MODULE__{remedy: {:retry, %StartRequest{} = request}} = failure),

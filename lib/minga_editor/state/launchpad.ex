@@ -448,6 +448,107 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
+  @doc """
+  Returns true when any provider on Home is available for picking or switching, even if the
+  currently selected `model_choice` went offline.
+  """
+  @spec any_provider_ready?(map()) :: boolean()
+  def any_provider_ready?(%{
+        workspace: %{launchpad: %__MODULE__{overrides: %{provider_status: status}}}
+      })
+      when status in [:none, :installing],
+      do: false
+
+  def any_provider_ready?(%{
+        workspace: %{launchpad: %__MODULE__{overrides: %{provider_status: :connected}}}
+      }),
+      do: true
+
+  def any_provider_ready?(state) do
+    provider_module = state.agent_connection.agent_provider_module
+    provider_opts = state.agent_connection.agent_provider_opts
+    test_provider = Application.get_env(:minga, :test_provider_module)
+
+    (not is_nil(provider_module) and provider_module != Native) or
+      (is_nil(provider_module) and not is_nil(test_provider) and test_provider != Native) or
+      native_ready?(state, state.workspace.launchpad, provider_opts) or
+      any_extension_provider_ready?()
+  end
+
+  @doc """
+  Explains in plain words why the selected or configured Home provider cannot currently send.
+  """
+  @spec unavailable_reason(map()) :: String.t()
+  def unavailable_reason(state) do
+    case home_model_choice(state.workspace.launchpad) do
+      %ModelSelection{} ->
+        "No LLM credentials are configured for the selected Native model."
+
+      {:provider, provider_id, label} ->
+        extension_unavailable_reason(provider_id, label)
+
+      {:provider_model, provider_id, _model_id, label} ->
+        extension_unavailable_reason(provider_id, label)
+
+      nil ->
+        default_unavailable_reason(state.interaction.options_server)
+    end
+  end
+
+  @spec any_extension_provider_ready?() :: boolean()
+  defp any_extension_provider_ready? do
+    if GenServer.whereis(ProviderRegistry) do
+      ProviderRegistry.all()
+      |> Enum.any?(fn entry ->
+        entry.enabled? and entry.spec.id != "native" and
+          not match?(%{availability: {:unavailable, _, _}}, entry.status)
+      end)
+    else
+      false
+    end
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec extension_unavailable_reason(String.t(), String.t()) :: String.t()
+  defp extension_unavailable_reason(provider_id, label) do
+    case safe_registry_lookup(provider_id) do
+      {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
+        "#{label} cannot send: #{remedy}"
+
+      {:error, :disabled} ->
+        "#{label} is disabled."
+
+      {:error, :not_found} ->
+        "#{label} is no longer available."
+
+      _other ->
+        "#{label} is unavailable."
+    end
+  end
+
+  @spec default_unavailable_reason(Minga.Config.Options.server()) :: String.t()
+  defp default_unavailable_reason(options_server) do
+    case configured_agent_provider(options_server) do
+      provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+        extension_unavailable_reason(provider_id, provider_id)
+
+      _native_or_auto ->
+        "No Agent provider is configured yet."
+    end
+  end
+
+  @spec safe_registry_lookup(String.t()) :: {:ok, ProviderRegistry.Entry.t()} | {:error, term()}
+  defp safe_registry_lookup(provider_id) do
+    if GenServer.whereis(ProviderRegistry) do
+      ProviderRegistry.lookup(provider_id)
+    else
+      {:error, :unavailable}
+    end
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
   @doc "Returns `{model_label, thinking_label}` for the Home composer."
   @spec model_summary(map()) :: {String.t(), String.t()}
   def model_summary(%{workspace: %{launchpad: %__MODULE__{} = home}} = state) do

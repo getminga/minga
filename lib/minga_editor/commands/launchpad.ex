@@ -173,7 +173,11 @@ defmodule MingaEditor.Commands.Launchpad do
         state
 
       provider_status(state, home) == :none ->
-        open_provider_setup(state, home.composer_text)
+        reason = Launchpad.unavailable_reason(state)
+
+        state
+        |> NoticeWorkflow.publish(reason)
+        |> open_unavailable_picker(home)
 
       true ->
         draft = home.composer_text
@@ -223,10 +227,10 @@ defmodule MingaEditor.Commands.Launchpad do
     state = Launchpad.refresh_readiness(state)
     home = state.workspace.launchpad
 
-    if provider_status(state, home) == :none do
-      open_provider_setup(state, home.composer_text)
-    else
+    if Launchpad.any_provider_ready?(state) or provider_status(state, home) != :none do
       MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+    else
+      open_provider_setup(state, home.composer_text)
     end
   end
 
@@ -311,6 +315,15 @@ defmodule MingaEditor.Commands.Launchpad do
 
   @spec provider_status(state(), Launchpad.t()) :: :none | :connected | :installing
   defp provider_status(state, %Launchpad{} = home), do: Launchpad.provider_status(state, home)
+
+  @spec open_unavailable_picker(state(), Launchpad.t()) :: state()
+  defp open_unavailable_picker(state, home) do
+    if Launchpad.any_provider_ready?(state) do
+      MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+    else
+      open_provider_setup(state, home.composer_text)
+    end
+  end
 
   @spec open_provider_setup(state(), String.t()) :: state()
   defp open_provider_setup(state, draft) do

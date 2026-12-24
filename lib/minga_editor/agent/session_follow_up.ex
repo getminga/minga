@@ -610,19 +610,11 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     do: AgentSessionSource.imported(state, error)
 
   defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, :ok) do
-    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
-      state,
-      follow_up.conversation,
-      draft
-    )
+    admit_home_prompt(state, follow_up, draft)
   end
 
   defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, {:queued, _kind}) do
-    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
-      state,
-      follow_up.conversation,
-      draft
-    )
+    admit_home_prompt(state, follow_up, draft)
   end
 
   defp answered(
@@ -632,15 +624,11 @@ defmodule MingaEditor.Agent.SessionFollowUp do
        ) do
     state
     |> MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(follow_up.session, target)
-    |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(follow_up.conversation, draft)
+    |> admit_home_prompt(follow_up, draft)
   end
 
   defp answered(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up, {:sent, _target}) do
-    MingaEditor.Commands.AgentSession.clear_matching_home_draft(
-      state,
-      follow_up.conversation,
-      draft
-    )
+    admit_home_prompt(state, follow_up, draft)
   end
 
   defp answered(
@@ -651,6 +639,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     message = "Could not send prompt: #{prompt_error(reason)}"
 
     state
+    |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(follow_up.session)
     |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
     |> NoticeWorkflow.publish(message)
   end
@@ -748,6 +737,17 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp answered(state, %__MODULE__{work: {:seed, _messages}} = follow_up, {:error, reason}),
     do: report_in_session(state, follow_up.session, InlineAsk.seed_failure_message(reason))
+
+  @spec admit_home_prompt(EditorState.t(), t(), String.t()) :: EditorState.t()
+  defp admit_home_prompt(state, follow_up, draft) do
+    state
+    |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(follow_up.conversation, draft)
+    |> MingaEditor.Commands.AgentSession.track_pending_home_draft(
+      follow_up.conversation,
+      follow_up.session,
+      draft
+    )
+  end
 
   @spec first_task_refused(EditorState.t(), t(), term()) :: EditorState.t()
   defp first_task_refused(state, follow_up, reason) do

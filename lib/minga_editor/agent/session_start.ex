@@ -317,13 +317,14 @@ defmodule MingaEditor.Agent.SessionStart do
         failure.headline
       )
 
-    state =
+    {state, failure} =
       case start.start_request.follow_up do
         {:home_prompt, draft} ->
-          MingaEditor.Commands.AgentSession.restore_home_draft(state, start.workspace, draft)
+          {MingaEditor.Commands.AgentSession.restore_home_draft(state, start.workspace, draft),
+           StartFailure.retire_home_prompt(failure)}
 
         _other ->
-          state
+          {state, failure}
       end
 
     state

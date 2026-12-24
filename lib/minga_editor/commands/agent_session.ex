@@ -153,6 +153,12 @@ defmodule MingaEditor.Commands.AgentSession do
   def retry_start(state) do
     case active_start_failure(state) do
       {workspace_id, %StartFailure{remedy: {:retry, %StartRequest{} = request}}} ->
+        request =
+          case request.follow_up do
+            {:home_prompt, _draft} -> StartRequest.new(request.hooks?, request.recover?, nil)
+            _other -> request
+          end
+
         begin_start(state, workspace_id, request)
 
       {_workspace_id, %StartFailure{remedy: {:retry, :provider}}} ->
@@ -288,9 +294,10 @@ defmodule MingaEditor.Commands.AgentSession do
   @doc "Shows a startup failure in the exact conversation and preserves its draft."
   @spec workspace_start_failed(state(), String.t(), StartFailure.t()) :: state()
   def workspace_start_failed(state, id, %StartFailure{} = failure) when is_binary(id) do
+    state = fail_drawer_task(state, failure)
+    {state, failure} = restore_failed_home_draft(state, id, failure)
+
     state
-    |> fail_drawer_task(failure)
-    |> restore_failed_home_draft(id, failure)
     |> update_workspace_ui(id, &UIState.fail_start(&1, failure))
     |> TaskWorkflow.retire_refused_start(id)
   end
@@ -322,6 +329,48 @@ defmodule MingaEditor.Commands.AgentSession do
 
   def restore_home_draft(state, _id, _draft), do: state
 
+  @doc "Records a Home draft awaiting the started session's initial provider outcome."
+  @spec track_pending_home_draft(state(), String.t(), pid(), String.t()) :: state()
+  def track_pending_home_draft(state, id, session, draft)
+      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
+    Conversations.update(state, id, fn
+      %Conversation{session: ^session} = conv -> Conversation.set_pending_home_draft(conv, draft)
+      other -> other
+    end)
+  end
+
+  def track_pending_home_draft(state, _id, _session, _draft), do: state
+
+  @doc "Restores and clears a pending Home draft if the initial provider request fails."
+  @spec restore_pending_home_draft(state(), pid() | nil) :: state()
+  def restore_pending_home_draft(state, session) when is_pid(session) do
+    with id when is_binary(id) <- Conversations.id_for_session(state, session),
+         {:ok, %Conversation{session: ^session, pending_home_draft: draft}}
+         when is_binary(draft) and draft != "" <- Conversations.fetch(state, id) do
+      state
+      |> Conversations.update(id, &Conversation.set_pending_home_draft(&1, nil))
+      |> restore_home_draft(id, draft)
+    else
+      _none -> state
+    end
+  end
+
+  def restore_pending_home_draft(state, _session), do: state
+
+  @doc "Clears a pending Home draft once the initial provider turn settles or emits work."
+  @spec clear_pending_home_draft(state(), pid() | nil) :: state()
+  def clear_pending_home_draft(state, session) when is_pid(session) do
+    with id when is_binary(id) <- Conversations.id_for_session(state, session),
+         {:ok, %Conversation{session: ^session, pending_home_draft: draft}}
+         when is_binary(draft) <- Conversations.fetch(state, id) do
+      Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
+    else
+      _none -> state
+    end
+  end
+
+  def clear_pending_home_draft(state, _session), do: state
+
   @doc "Clears a previously restored Home draft if the composer still matches `draft` verbatim."
   @spec clear_matching_home_draft(state(), String.t(), String.t()) :: state()
   def clear_matching_home_draft(state, id, draft)
@@ -337,15 +386,18 @@ defmodule MingaEditor.Commands.AgentSession do
 
   def clear_matching_home_draft(state, _id, _draft), do: state
 
-  @spec restore_failed_home_draft(state(), String.t(), StartFailure.t()) :: state()
+  @spec restore_failed_home_draft(state(), String.t(), StartFailure.t()) ::
+          {state(), StartFailure.t()}
   defp restore_failed_home_draft(
          state,
          id,
-         %StartFailure{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, draft}}}}
-       ),
-       do: restore_home_draft(state, id, draft)
+         %StartFailure{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, draft}}}} =
+           failure
+       ) do
+    {restore_home_draft(state, id, draft), StartFailure.retire_home_prompt(failure)}
+  end
 
-  defp restore_failed_home_draft(state, _id, _failure), do: state
+  defp restore_failed_home_draft(state, _id, failure), do: {state, failure}
 
   # The panel takes its model from configuration only (#3641). With no
   # configured model it reads "Resolving model…" until the session's

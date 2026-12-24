@@ -25,6 +25,13 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec status_changed(EditorState.t(), pid() | nil, AgentState.display_status()) ::
           EditorState.t()
   def status_changed(%EditorState{} = state, session_pid, status) do
+    state =
+      if status == :idle do
+        MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, session_pid)
+      else
+        state
+      end
+
     state
     |> transition_status(status)
     |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
@@ -36,6 +43,13 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec display_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::
           EditorState.t()
   def display_status_changed(%EditorState{} = state, session, status) when is_pid(session) do
+    state =
+      if status == :idle do
+        MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, session)
+      else
+        state
+      end
+
     state = sync_shell_agent_status(state, session, status)
     id = Conversations.id_for_session(state, session)
     state = Conversations.update(state, id, &Conversation.set_status(&1, status))

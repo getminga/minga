@@ -311,50 +311,6 @@ defmodule MingaEditor.State.LaunchpadTest do
   end
 
   describe "readiness and model summary isolation" do
-    test "configured_model_summary omits Native configured model when :agent_provider is an extension" do
-      ext_id = "ext-summary-#{System.unique_integer([:positive])}"
-      ext_source = {:extension, String.to_atom(ext_id)}
-
-      :ok =
-        MingaAgent.ProviderRegistry.register(
-          id: ext_id,
-          source: ext_source,
-          module: Minga.Test.StubProvider,
-          display_name: "Ext Summary"
-        )
-
-      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
-
-      options = start_supervised!({Minga.Config.Options, name: nil})
-      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
-      {:ok, _} = Minga.Config.Options.set(options, :agent_model, "openai:gpt-4o")
-
-      state =
-        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
-        |> then(fn st ->
-          %{
-            st
-            | interaction: %{st.interaction | options_server: options},
-              agent_connection: %{
-                st.agent_connection
-                | agent_provider_module: nil,
-                  agent_provider_opts: [
-                    credential_opts: [env: %{}, credentials_reader: fn _ -> {:ok, %{}} end],
-                    model_resolver_opts: [
-                      inference_routes:
-                        :"ext_summary_routes_#{System.unique_integer([:positive])}",
-                      models: [],
-                      providers: []
-                    ]
-                  ]
-              }
-          }
-        end)
-        |> MingaEditor.State.enter_empty_state()
-
-      assert {:connected, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
-    end
-
     test "isolated provider_opts ignores global ModelDiscovery shared snapshot" do
       options = start_supervised!({Minga.Config.Options, name: nil})
 

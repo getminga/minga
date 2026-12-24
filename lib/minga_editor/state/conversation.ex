@@ -16,6 +16,7 @@ defmodule MingaEditor.State.Conversation do
           remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           ui: UIState.t(),
           provider_id: String.t() | nil,
+          pending_home_draft: String.t() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
@@ -29,6 +30,7 @@ defmodule MingaEditor.State.Conversation do
     :remote_session,
     :remote_driver,
     :provider_id,
+    :pending_home_draft,
     :project_root,
     opened_order: 0,
     status: :idle,
@@ -62,6 +64,11 @@ defmodule MingaEditor.State.Conversation do
   @spec set_provider_id(t(), String.t() | nil) :: t()
   def set_provider_id(%__MODULE__{} = conversation, provider_id),
     do: %{conversation | provider_id: provider_id}
+
+  @doc "Tracks or clears an unsent Home draft waiting on the conversation's initial provider outcome."
+  @spec set_pending_home_draft(t(), String.t() | nil) :: t()
+  def set_pending_home_draft(%__MODULE__{} = conversation, draft),
+    do: %{conversation | pending_home_draft: draft}
 
   @spec attach(t(), pid()) :: t()
   def attach(%__MODULE__{} = conversation, session) when is_pid(session),

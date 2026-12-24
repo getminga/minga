@@ -179,8 +179,8 @@ defmodule MingaEditor.Agent.Arrival do
     )
   end
 
-  def dispatch_before_capture(state, _session, {:error, message}),
-    do: SessionEventWorkflow.error(state, message, :arrival)
+  def dispatch_before_capture(state, session, {:error, message}),
+    do: SessionEventWorkflow.error(state, session, message, :arrival)
 
   def dispatch_before_capture(state, session, event), do: Events.dispatch(state, session, event)
 

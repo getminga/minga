@@ -93,10 +93,32 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     |> MingaEditor.schedule_render(16)
   end
 
-  @doc "Restores queued prompts after an agent error and installs the visible error state."
-  @spec error(EditorState.t(), String.t(), :regular | :arrival) :: EditorState.t()
-  def error(%EditorState{} = state, message, mode \\ :regular) when is_binary(message) do
+  @doc "Restores queued prompts and any pending Home draft after an agent error and installs the visible error state."
+  @spec error(EditorState.t(), String.t()) :: EditorState.t()
+  def error(%EditorState{} = state, message) when is_binary(message) do
+    error(state, Conversations.session(state), message, :regular)
+  end
+
+  @doc "Restores queued prompts and any pending Home draft for `session_pid` or `mode` after an agent error."
+  @spec error(EditorState.t(), pid() | nil | String.t(), String.t() | :regular | :arrival) ::
+          EditorState.t()
+  def error(%EditorState{} = state, message, mode)
+      when is_binary(message) and mode in [:regular, :arrival] do
+    error(state, Conversations.session(state), message, mode)
+  end
+
+  def error(%EditorState{} = state, session_pid, message)
+      when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) do
+    error(state, session_pid, message, :regular)
+  end
+
+  @doc "Restores queued prompts and any pending Home draft for `session_pid` after an agent error."
+  @spec error(EditorState.t(), pid() | nil, String.t(), :regular | :arrival) :: EditorState.t()
+  def error(%EditorState{} = state, session_pid, message, mode)
+      when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) and
+             mode in [:regular, :arrival] do
     state
+    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft(session_pid)
     |> restore_queued_prompts_after_error(mode)
     |> TraditionalWorkflow.install_agent_error(message)
     |> MingaEditor.schedule_render(16)
@@ -143,6 +165,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
           EditorState.t()
   def session_unreachable(%EditorState{} = state, session, lifecycle) when is_pid(session) do
     id = Conversations.id_for_session(state, session)
+    state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, session)
 
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{ui: ui}} when state.last_conversation == id ->
