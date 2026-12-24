@@ -11,6 +11,13 @@ struct MingaMenuTests {
         let modifiers: NSEvent.ModifierFlags
     }
 
+    private struct ExpectedDesktopItem {
+        let title: String
+        let keyEquivalent: String
+        let modifiers: NSEvent.ModifierFlags
+        let sentAction: String
+    }
+
     private let expectedItems = [
         ExpectedItem(title: "Undo", keyEquivalent: "z", modifiers: .command),
         ExpectedItem(title: "Redo", keyEquivalent: "z", modifiers: [.command, .shift]),
@@ -18,6 +25,16 @@ struct MingaMenuTests {
         ExpectedItem(title: "Copy", keyEquivalent: "c", modifiers: .command),
         ExpectedItem(title: "Paste", keyEquivalent: "v", modifiers: .command),
         ExpectedItem(title: "Select All", keyEquivalent: "a", modifiers: .command)
+    ]
+
+    private let expectedDesktopItems = [
+        ExpectedDesktopItem(title: "Find a File…", keyEquivalent: "p", modifiers: .command, sentAction: "executeCommand:project_find_file"),
+        ExpectedDesktopItem(title: "Command Palette", keyEquivalent: "p", modifiers: [.command, .shift], sentAction: "executeCommand:command_palette"),
+        ExpectedDesktopItem(title: "New Buffer", keyEquivalent: "n", modifiers: .command, sentAction: "executeCommand:new_buffer"),
+        ExpectedDesktopItem(title: "New Project", keyEquivalent: "n", modifiers: [.command, .shift], sentAction: "executeCommand:project_new"),
+        ExpectedDesktopItem(title: "Open…", keyEquivalent: "o", modifiers: .command, sentAction: "executeCommand:open_file_dialog"),
+        ExpectedDesktopItem(title: "Toggle File Tree", keyEquivalent: "b", modifiers: .command, sentAction: "togglePanel:0"),
+        ExpectedDesktopItem(title: "Review Minga's Edits", keyEquivalent: "r", modifiers: [.command, .shift], sentAction: "executeCommand:task_review")
     ]
 
     @Test("the assembled production Edit menu has one active owner per standard shortcut")
@@ -39,6 +56,22 @@ struct MingaMenuTests {
             }
             #expect(shortcutOwners.map(\.title) == [expected.title])
         }
+
+        let items = allItems(in: menu)
+        for expected in expectedDesktopItems {
+            let matches = items.filter { !$0.isHidden && $0.title == expected.title }
+            #expect(matches.count == 1)
+            let item = try #require(matches.first)
+            #expect(item.keyEquivalent == expected.keyEquivalent)
+            #expect(item.keyEquivalentModifierMask == expected.modifiers.rawValue)
+            #expect(item.isEnabled)
+            #expect(item.sentAction == expected.sentAction)
+
+            let shortcutOwners = items.filter {
+                !$0.isHidden && $0.isEnabled && $0.keyEquivalent == expected.keyEquivalent && $0.keyEquivalentModifierMask == expected.modifiers.rawValue
+            }
+            #expect(shortcutOwners.map(\.title) == [expected.title])
+        }
     }
 
     @Test("the assembled production Edit menu disables editor actions without a connection")
@@ -48,6 +81,12 @@ struct MingaMenuTests {
 
         for expected in expectedItems {
             let item = try #require(editMenu.children.first { $0.title == expected.title })
+            #expect(!item.isEnabled)
+        }
+
+        let items = allItems(in: menu)
+        for expected in expectedDesktopItems {
+            let item = try #require(items.first { $0.title == expected.title })
             #expect(!item.isEnabled)
         }
     }

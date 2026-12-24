@@ -18,6 +18,22 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     ui = PromptBuffer.set_input_focused(state.workspace.agent_ui, true)
     state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
 
+    macos_state = %{
+      state
+      | frontend: %{
+          state.frontend
+          | capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gui)
+        }
+    }
+
+    gtk_state = %{
+      state
+      | frontend: %{
+          state.frontend
+          | capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk)
+        }
+    }
+
     owner = %Minga.RenderModel.UI.FocusOwner{
       surface: :agent,
       responder: :editor_view,
@@ -27,16 +43,24 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
     for mode <- [:insert, :normal] do
       workspace = MingaEditor.Session.State.transition_mode(state.workspace, mode)
 
-      assert MingaEditor.Input.Scoped.agent_stop_key_hint(%{state | workspace: workspace}, owner) ==
-               "⌘."
+      assert MingaEditor.Input.Scoped.agent_stop_key_hint(
+               %{macos_state | workspace: workspace},
+               owner
+             ) == "⌘."
+
+      assert MingaEditor.Input.Scoped.agent_stop_key_hint(
+               %{gtk_state | workspace: workspace},
+               owner
+             ) == nil
     end
 
     for key <- [?v, ?d] do
-      {:handled, pending} = walk_surface_handlers(state, key, 0)
+      {:handled, pending} = walk_surface_handlers(macos_state, key, 0)
       assert MingaEditor.Input.Scoped.agent_stop_key_hint(pending, owner) == nil
     end
 
-    assert MingaEditor.Input.Scoped.agent_stop_key_hint(state, %{owner | surface: :picker}) == nil
+    assert MingaEditor.Input.Scoped.agent_stop_key_hint(macos_state, %{owner | surface: :picker}) ==
+             nil
   end
 
   describe "agent scope — tool approval sub-state" do

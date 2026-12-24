@@ -21,7 +21,19 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 
 **Doom first.** Where Doom Emacs has a binding, Minga matches it. Neovim and LazyVim conventions come second. A deliberate divergence is written down with its reason. The key-grammar test (`test/minga/keymap/grammar_test.exs`, with a baseline of today's violations that only ever shrinks) enforces all of this.
 
-**The CUA profile.** With `:editing_model :cua`, an explicit list of desktop conventions (⌘C, ⌘V, ⌘X, ⌘Z, ⌃Z and the like) is exempt from rules 4 and 5; one meaning per key, the prompt rules and rule 6 still apply. See [ADR-0007](../adr/0007-cua-is-a-key-profile.md).
+**The CUA profile.** With `:editing_model :cua`, an explicit list of desktop conventions (⌘C, ⌘V, ⌘X, ⌘Z, ⌃Z, and the desktop workspace chords below) is exempt from rules 4 and 5; one meaning per key, the prompt rules and rule 6 still apply. See [ADR-0007](../adr/0007-cua-is-a-key-profile.md).
+
+| macOS menu | Linux CUA | Vim | Action |
+|---|---|---|---|
+| `⌘P` | `⌃P` | `SPC SPC` / `SPC f f` | Find a file (`:project_find_file`, falls back to `:find_file` outside a project) |
+| `⇧⌘P` | `⌃⇧P` | `SPC :` | Command palette |
+| `⌘N` | `⌃N` | `SPC b N` | New buffer |
+| `⇧⌘N` | `⌃⇧N` | `SPC p n` | New project |
+| `⌘O` | *(unbound)* | — | Open… (macOS native OS file dialog only) |
+| `⌘B` | `⌃B` | `SPC o p` | Toggle File Tree |
+| `⇧⌘R` | `⌃⇧R` | `SPC a r` | Review Minga's edits |
+
+On macOS, those seven menu items work in both Vim and CUA modes. On Linux, the shared `:cua_desktop_chords` group binds the `⌃` chords in all four desktop CUA scopes (`Editor`, `Agent`, `FileTree`, and `GitStatus`). `⌃O` stays unbound on Linux until the GTK4 frontend adds native OS file dialogs.
 
 **Overlays are their own context.** A surface that rebinds keys over its scope while it has focus, such as a focused Diff Review, is a separate grammar context. A key it rebinds is not a second meaning underneath it, and its own chords are allowed only inside it. See [Diff Review](#diff-review).
 
@@ -67,6 +79,7 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `SPC o t` | Toggle the terminal drawer (Doom) | new |
 | `SPC o T` | New terminal in the current window (Doom) | new |
 | `SPC p h` | Project home (`*home*`) from anywhere | shipped |
+| `SPC p n` | New project (dialog to create, initialize, register, and open a project) | shipped (#6101) |
 | `SPC q n` | Start fresh instead of the restored session: closes the restored files and opens the project home | shipped |
 | `SPC q u` | Unsaved text: list the text kept after a crash that no start recovered, to recover or discard it | shipped (#4257) |
 | `SPC f o` | Open a remote file | shipped; was `SPC a o` (161) |

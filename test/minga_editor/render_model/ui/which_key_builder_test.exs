@@ -232,6 +232,40 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     assert Enum.all?(tui.entries, &(&1.platform_key == ""))
   end
 
+  test "UI.Builder emits platform keys on :macos and omits them on :gtk4" do
+    state =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(
+        content: "hello",
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gui)
+      )
+
+    wk = %{shown([{?f, 0}]) | show: true}
+    shell_state = %{state.shell_runtime.state | whichkey: wk}
+    state = %{state | shell_runtime: %{state.shell_runtime | state: shell_state}}
+
+    macos_ui =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.Builder.build_ui()
+
+    assert %{platform_key: "⌘S"} = Enum.find(macos_ui.which_key.entries, &(&1.key == "s"))
+
+    gtk_state = %{
+      state
+      | frontend: %{
+          state.frontend
+          | capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk)
+        }
+    }
+
+    gtk_ui =
+      gtk_state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.Builder.build_ui()
+
+    assert Enum.all?(gtk_ui.which_key.entries, &(&1.platform_key == ""))
+  end
+
   test "groups read like leaves: Title Case label with a trailing chevron" do
     node =
       Bindings.new()

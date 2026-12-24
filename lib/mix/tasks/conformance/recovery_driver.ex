@@ -52,14 +52,17 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
     port = :sys.get_state(manager).port
     cols = Keyword.get(opts, :cols, 80)
     rows = Keyword.get(opts, :rows, 24)
-    capabilities = <<1, 2, 1, 0, 1, 0, 1>>
+    # Format-3 capabilities with explicit platform: :macos (1) so the generated corpus
+    # matches identically on macOS developer machines and Linux CI runners.
+    capabilities = <<1, 2, 1, 0, 1, 0, 1, 0, 0::32, 0::32, 0::32, 1, 2, 1>>
     version = Minga.Protocol.Opcodes.protocol_version()
 
     send(
       manager,
       {port,
        {:data,
-        <<3, cols::16, rows::16, 1, 7, capabilities::binary, version::16, 0::8, epoch::32>>}}
+        <<3, cols::16, rows::16, 3, byte_size(capabilities), capabilities::binary, version::16,
+          0::8, epoch::32>>}}
     )
 
     true = Manager.ready?(manager)
@@ -122,7 +125,8 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
     opts =
       Keyword.put_new(opts, :capabilities, %Capabilities{
         frontend_type: :native_gui,
-        semantic_ui: true
+        semantic_ui: true,
+        platform: :macos
       })
 
     driver = %{

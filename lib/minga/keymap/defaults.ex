@@ -135,6 +135,7 @@ defmodule Minga.Keymap.Defaults do
     {~k(p p), :project_switch, "Switch project"},
     {~k(p i), :project_invalidate, "Invalidate project cache"},
     {~k(p a), :project_add, "Add known project"},
+    {~k(p n), :project_new, "New project"},
     {~k(p d), :project_remove, "Remove known project"},
     {~k(p r), :project_recent_files, "Recent files in project"},
     {~k(p .), :project_browse, "Browse project"},

@@ -6,6 +6,7 @@ defmodule MingaEditor.Commands.Project do
 
   use MingaEditor.Commands.Provider
 
+  alias MingaEditor.FindFileWorkflow
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
@@ -31,16 +32,17 @@ defmodule MingaEditor.Commands.Project do
   @spec execute(state(), Mode.command()) :: state()
 
   def execute(state, :project_find_file) do
-    context =
-      case MingaEditor.State.Conversations.focused_id(state) do
-        id when is_binary(id) ->
-          FileSource.conversation_context(state, id)
+    case focused_conversation_context(state) do
+      nil ->
+        if active_project?(state.interaction.project_server) do
+          PickerUI.open(state, FileSource, nil)
+        else
+          FindFileWorkflow.open(state)
+        end
 
-        nil ->
-          nil
-      end
-
-    PickerUI.open(state, FileSource, context)
+      context ->
+        PickerUI.open(state, FileSource, context)
+    end
   end
 
   def execute(state, :project_recent_files) do
@@ -77,6 +79,21 @@ defmodule MingaEditor.Commands.Project do
 
   def execute(state, :project_remove) do
     PickerUI.open(state, MingaEditor.UI.Picker.ProjectRemoveSource)
+  end
+
+  @spec focused_conversation_context(state()) :: map() | nil
+  defp focused_conversation_context(state) do
+    case MingaEditor.State.Conversations.focused_id(state) do
+      id when is_binary(id) -> FileSource.conversation_context(state, id)
+      nil -> nil
+    end
+  end
+
+  @spec active_project?(GenServer.server()) :: boolean()
+  defp active_project?(project) do
+    Project.root(project) != nil
+  catch
+    :exit, _ -> false
   end
 
   @spec clear_file_tree_root(state()) :: state()

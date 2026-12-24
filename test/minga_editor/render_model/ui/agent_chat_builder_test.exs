@@ -1364,6 +1364,48 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
            ] = running_chat.resident_messages
   end
 
+  test "running tool stop_key and composer hints emit ⌘ only on :macos, never on :gtk4" do
+    session = fake_session_pid()
+
+    tool =
+      ToolCall.begin_execution(
+        ToolCall.waiting("tool-1", "shell", %{"command" => "mix test"}, nil),
+        -10,
+        100
+      )
+
+    panel = %{synced_panel([{:tool_call, tool}]) | input_focused: true}
+
+    agent =
+      %AgentState{}
+      |> AgentState.project_stop_target(session, {"session-A", "request-1"})
+
+    macos_chat =
+      context(session, panel,
+        agent: agent,
+        backend: :gui,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gui)
+      )
+      |> AgentChatBuilder.build()
+
+    assert [{_id, {:tool_call, %ToolCallView{stop_key: "⌘."}}}] = macos_chat.resident_messages
+    assert {"⌘.", "stop"} in macos_chat.composer_hints
+
+    gtk_chat =
+      context(session, panel,
+        agent: agent,
+        backend: :gtk,
+        capabilities: MingaEditor.Frontend.Capabilities.for_backend(:gtk)
+      )
+      |> AgentChatBuilder.build()
+
+    assert [{_id, {:tool_call, %ToolCallView{stop_key: nil}}}] = gtk_chat.resident_messages
+
+    assert Enum.all?(gtk_chat.composer_hints, fn {keys, _action} ->
+             not String.contains?(keys, "⌘")
+           end)
+  end
+
   test "build/1 does not reactivate historical tool cards when a request reuses a tool ID" do
     session = fake_session_pid()
     target = ApprovalTarget.new("session-A", "new-admitted-request", "reused-tool-id")

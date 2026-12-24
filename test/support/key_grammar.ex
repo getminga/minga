@@ -258,7 +258,12 @@ defmodule Minga.Test.KeyGrammar do
   @cua_undo [:undo]
   @cua_redo [:redo]
   @cua_select_all [:select_all]
+  @cua_find_file [:project_find_file]
   @cua_palette [:command_palette]
+  @cua_new_buffer [:new_buffer]
+  @cua_new_project [:project_new]
+  @cua_toggle_file_tree [:toggle_file_tree]
+  @cua_task_review [:task_review]
   @cua_newline [:agent_insert_newline]
   @cua_keep_change [:keep_minga_change]
   @cua_reject_change [:reject_minga_change]
@@ -276,9 +281,15 @@ defmodule Minga.Test.KeyGrammar do
     {{?z, @ctrl}, @cua_undo, "⌃Z undoes (Linux, terminal)"},
     {{?y, @ctrl}, @cua_redo, "⌃Y redoes (Linux, terminal)"},
     {{?a, @ctrl}, @cua_select_all, "⌃A selects all (Linux, terminal)"},
-    {{?p, @ctrl}, @cua_palette, "⌃P opens the command palette"},
-    {{?p, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette"},
-    {{?P, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette"},
+    {{?p, @ctrl}, @cua_find_file, "⌃P finds a file (Linux CUA)"},
+    {{?p, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette (Linux CUA)"},
+    {{?P, @ctrl ||| @shift}, @cua_palette, "⌃⇧P opens the command palette (Linux CUA)"},
+    {{?n, @ctrl}, @cua_new_buffer, "⌃N creates a new buffer (Linux CUA)"},
+    {{?n, @ctrl ||| @shift}, @cua_new_project, "⌃⇧N creates a new project (Linux CUA)"},
+    {{?N, @ctrl ||| @shift}, @cua_new_project, "⌃⇧N creates a new project (Linux CUA)"},
+    {{?b, @ctrl}, @cua_toggle_file_tree, "⌃B toggles the file tree (Linux CUA)"},
+    {{?r, @ctrl ||| @shift}, @cua_task_review, "⌃⇧R opens task review (Linux CUA)"},
+    {{?R, @ctrl ||| @shift}, @cua_task_review, "⌃⇧R opens task review (Linux CUA)"},
     {{?j, @ctrl}, @cua_newline, "⌃J adds a new line in the composer without sending"},
     {{@enter, @alt}, @cua_newline, "⌥↩ adds a new line in the composer without sending"},
     {{@enter, @cmd}, @cua_keep_change, "⌘↩ keeps a pending Minga change (macOS)"},

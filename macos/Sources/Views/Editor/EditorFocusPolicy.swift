@@ -364,7 +364,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if modifiers == .command {
             switch event.charactersIgnoringModifiers {
             // "[" and "]" are the Go menu's Back and Forward, the macOS aliases of ⌃O and ⌃I.
-            case "q", "h", "m", "n", "o", "s", "w", "z", "x", "c", "v", "a", "f", "b", ",", "=", "+", "-", "0", "[", "]":
+            case "q", "h", "m", "n", "o", "p", "s", "w", "z", "x", "c", "v", "a", "f", "b", ",", "=", "+", "-", "0", "[", "]":
                 return true
             default:
                 return false
@@ -373,7 +373,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
         if modifiers == [.command, .shift] {
             switch event.charactersIgnoringModifiers {
-            case "s", "S", "z", "Z", "=", "+":
+            case "n", "N", "p", "P", "r", "R", "s", "S", "z", "Z", "=", "+":
                 return true
             default:
                 return false

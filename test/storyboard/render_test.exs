@@ -317,7 +317,42 @@ defmodule Minga.Storyboard.RenderTest do
       :ok = Render.export_manifest!(dir)
       manifest = dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
       assert length(manifest["scenarios"]) == length(@designed)
+      assert "edit.whichkey.leader" in manifest["platform_dependent_scenarios"]
       assert_manifest_journeys(manifest, Registry.selection())
+    end
+  end
+
+  @tag scenario: "edit.whichkey.leader"
+  @tag skip: Registry.skip_unselected("edit.whichkey.leader")
+  test "edit.whichkey.leader emits ⌘1 on :macos and zero ⌘ glyphs on :gtk4" do
+    assert "edit.whichkey.leader" in Render.platform_dependent_scenarios()
+
+    macos_target = Enum.find(Render.targets("edit.whichkey.leader"), &(&1.frontend == :macos))
+    gtk4_target = Enum.find(Render.targets("edit.whichkey.leader"), &(&1.frontend == :gtk4))
+
+    macos_session = Render.drive("edit.whichkey.leader", macos_target)
+
+    try do
+      macos_model = Session.model(macos_session)
+      macos_packets = Session.packets(macos_session)
+      assert macos_model.ui.which_key.visible
+      assert %{platform_key: "⌘1"} = Enum.find(macos_model.ui.which_key.entries, &(&1.key == "1"))
+      assert Enum.any?(macos_packets, &(:binary.match(&1, "⌘1") != :nomatch))
+    after
+      Session.stop(macos_session)
+    end
+
+    gtk4_session = Render.drive("edit.whichkey.leader", gtk4_target)
+
+    try do
+      gtk4_model = Session.model(gtk4_session)
+      gtk4_packets = Session.packets(gtk4_session)
+      assert gtk4_model.ui.which_key.visible
+      assert %{platform_key: ""} = Enum.find(gtk4_model.ui.which_key.entries, &(&1.key == "1"))
+      assert Enum.all?(gtk4_model.ui.which_key.entries, &(&1.platform_key == ""))
+      assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
+    after
+      Session.stop(gtk4_session)
     end
   end
 

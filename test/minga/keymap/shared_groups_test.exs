@@ -75,6 +75,23 @@ defmodule Minga.Keymap.SharedGroupsTest do
     end
   end
 
+  describe "cua_desktop_chords" do
+    test "binds every desktop CUA chord and leaves Ctrl+O unbound" do
+      trie = Bindings.merge_bindings(Bindings.new(), SharedGroups.cua_desktop_chords())
+
+      assert {:command, :project_find_file} = Bindings.lookup(trie, {?p, 0x02})
+      assert {:command, :command_palette} = Bindings.lookup(trie, {?p, 0x03})
+      assert {:command, :command_palette} = Bindings.lookup(trie, {?P, 0x03})
+      assert {:command, :new_buffer} = Bindings.lookup(trie, {?n, 0x02})
+      assert {:command, :project_new} = Bindings.lookup(trie, {?n, 0x03})
+      assert {:command, :project_new} = Bindings.lookup(trie, {?N, 0x03})
+      assert {:command, :toggle_file_tree} = Bindings.lookup(trie, {?b, 0x02})
+      assert {:command, :task_review} = Bindings.lookup(trie, {?r, 0x03})
+      assert {:command, :task_review} = Bindings.lookup(trie, {?R, 0x03})
+      assert :not_found = Bindings.lookup(trie, {?o, 0x02})
+    end
+  end
+
   describe "merge_bindings/2" do
     test "merges binding list into a trie" do
       bindings = [

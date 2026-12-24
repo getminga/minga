@@ -42,18 +42,19 @@ defmodule MingaEditor.Input.PromptKeysWiringTest do
     ctx = start_editor("hello")
     send_keys_sync(ctx, "<Space><Space>")
     assert picker_open?(ctx)
+    initial = modal_picker!(ctx).picker_ui.picker.query
 
     send_keys_sync(ctx, "lib foo")
-    assert modal_picker!(ctx).picker_ui.picker.query == "lib foo"
+    assert modal_picker!(ctx).picker_ui.picker.query == initial <> "lib foo"
 
     send_keys_sync(ctx, "<C-w>")
-    assert modal_picker!(ctx).picker_ui.picker.query == "lib "
+    assert modal_picker!(ctx).picker_ui.picker.query == initial <> "lib "
 
     send_keys_sync(ctx, "<C-a>")
-    assert modal_picker!(ctx).picker_ui.picker.query == "lib "
+    assert modal_picker!(ctx).picker_ui.picker.query == initial <> "lib "
 
     send_keys_sync(ctx, "<C-u>")
-    assert modal_picker!(ctx).picker_ui.picker.query == ""
+    assert modal_picker!(ctx).picker_ui.picker.query == initial
 
     send_keys_sync(ctx, "<Esc>")
     refute picker_open?(ctx)

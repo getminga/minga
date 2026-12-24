@@ -21,7 +21,7 @@ defmodule Minga.Keymap.Scope.FileTree do
 
   # Groups included by this scope, per vim state.
   # CUA mode gets arrow-key navigation from the shared group.
-  @cua_groups [:cua_navigation]
+  @cua_groups [:cua_navigation, :cua_desktop_chords]
 
   @impl true
   @spec included_groups() :: [atom() | {atom(), keyword()}]

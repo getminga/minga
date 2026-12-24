@@ -126,9 +126,8 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
       assert :not_found = Scope.resolve_key(:editor, :cua, {?s, @ctrl})
     end
 
-    test "Ctrl+P opens command palette (TUI)" do
-      # Bug 8 regression: command palette accessible on TUI
-      assert {:command, :command_palette} = Scope.resolve_key(:editor, :cua, {?p, @ctrl})
+    test "Ctrl+P finds a file (Linux CUA)" do
+      assert {:command, :project_find_file} = Scope.resolve_key(:editor, :cua, {?p, @ctrl})
     end
 
     test "Ctrl+Shift+P opens command palette (TUI)" do
@@ -146,6 +145,35 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
     test "printable chars are not bound (handled by CUA.Dispatch)" do
       assert :not_found = Scope.resolve_key(:editor, :cua, {?a, 0})
       assert :not_found = Scope.resolve_key(:editor, :cua, {?x, 0})
+    end
+  end
+
+  # ── Desktop CUA chords across all four desktop scopes ──────────────────────
+
+  describe "cua_desktop_chords across editor, agent, file_tree, and git_status" do
+    @desktop_scopes [:editor, :agent, :file_tree, :git_status]
+
+    test "every desktop chord works in every desktop scope and Ctrl+O stays unbound" do
+      expected = [
+        {{?p, @ctrl}, :project_find_file},
+        {{?p, @ctrl + @shift}, :command_palette},
+        {{?P, @ctrl + @shift}, :command_palette},
+        {{?n, @ctrl}, :new_buffer},
+        {{?n, @ctrl + @shift}, :project_new},
+        {{?N, @ctrl + @shift}, :project_new},
+        {{?b, @ctrl}, :toggle_file_tree},
+        {{?r, @ctrl + @shift}, :task_review},
+        {{?R, @ctrl + @shift}, :task_review}
+      ]
+
+      for scope <- @desktop_scopes do
+        for {key, command} <- expected do
+          assert Scope.resolve_key(scope, :cua, key) == {:command, command},
+                 "expected #{inspect(key)} in #{scope} :cua to run #{inspect(command)}"
+        end
+
+        assert :not_found = Scope.resolve_key(scope, :cua, {?o, @ctrl})
+      end
     end
   end
 

@@ -514,11 +514,17 @@ struct MingaMenuCommands: Commands {
             Button("New Buffer") { encoder?.send(.executeCommand(name: "new_buffer")) }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!connected)
+            Button("New Project") { encoder?.send(.executeCommand(name: "project_new")) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(!connected)
         }
 
         CommandGroup(after: .newItem) {
             Button("Open…") { encoder?.send(.executeCommand(name: "open_file_dialog")) }
                 .keyboardShortcut("o", modifiers: .command)
+                .disabled(!connected)
+            Button("Find a File…") { encoder?.send(.executeCommand(name: "project_find_file")) }
+                .keyboardShortcut("p", modifiers: .command)
                 .disabled(!connected)
 
             Divider()
@@ -541,6 +547,13 @@ struct MingaMenuCommands: Commands {
         // View menu: these items join the system View menu (Enter Full Screen and the rest), before its toolbar
         // group, so the menu bar has one View menu. A CommandMenu("View") would add a second one beside it.
         CommandGroup(before: .toolbar) {
+            Button("Command Palette") { encoder?.send(.executeCommand(name: "command_palette")) }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!connected)
+            Button("Review Minga's Edits") { encoder?.send(.executeCommand(name: "task_review")) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(!connected)
+            Divider()
             Button("Toggle File Tree") { encoder?.send(.togglePanel(panel: 0)) }
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(!connected)
@@ -647,7 +660,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appState = AppState(applicationEnvironment: environment)
 #if DEBUG
         if environment[MenuSnapshotProbe.connectedEnvironmentKey] == "1" {
-            appState.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
+            appState.encoder = ClosureOutboundActionEncoder { action in
+                MenuSnapshotProbe.record(action)
+                return .rejected(.disconnected)
+            }
         }
 #endif
         self.appState = appState

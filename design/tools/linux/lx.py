@@ -148,11 +148,16 @@ vim = ktable("Default profile: the binding the ⌘ alias points at", [
     ("⌘↩", "↩", "Send (composer Normal mode, Submit on a question card)"),
     ("⌥↩", "⌥↩", "Queue the next message; SPC a q f from Normal"),
 ])
-cua = ktable("CUA profile and Diff Review: the ⌃ twins already in ADR-0007", [
+cua = ktable("CUA profile and Diff Review: the ⌃ twins in ADR-0007", [
     ("⌘C  ⌘X  ⌘V", "⌃C  ⌃X  ⌃V", "Copy, cut, paste"),
     ("⌘Z  ⇧⌘Z", "⌃Z  ⌃Y", "Undo, redo"),
     ("⌘A", "⌃A", "Select all"),
-    ("⌘K", "⌃P  ⌃⇧P", "Run a command by name"),
+    ("⌘P", "⌃P", "Find a file"),
+    ("⇧⌘P", "⌃⇧P", "Command palette"),
+    ("⌘N  ⇧⌘N", "⌃N  ⌃⇧N", "New buffer, new project"),
+    ("⌘B", "⌃B", "Toggle File Tree"),
+    ("⇧⌘R", "⌃⇧R", "Review Minga's edits"),
+    ("⌘O", "—", "Open… (macOS only)"),
     ("⌘↩  ⌘⌫", "⌃↩  ⌃⌫", "Keep or reject the hunk"),
     ("⇧⌘↩  ⇧⌘⌫", "⌃⇧↩  ⌃⇧⌫", "Keep or reject every hunk"),
 ])

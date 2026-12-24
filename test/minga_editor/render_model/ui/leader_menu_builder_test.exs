@@ -66,4 +66,12 @@ defmodule MingaEditor.RenderModel.UI.LeaderMenuBuilderTest do
     assert %{command: "agent_session_archive"} = agent_menu["m a"]
     assert %{command: "agent_stop_session"} = agent_menu["m x"]
   end
+
+  test "platform_keys?: false omits every macOS ⌘ equivalent for non-macOS frontends" do
+    items =
+      LeaderMenuBuilder.build(Defaults.leader_trie(), Bindings.new(), nil, platform_keys?: false)
+
+    assert items != []
+    assert Enum.all?(items, &(&1.platform_key == ""))
+  end
 end
