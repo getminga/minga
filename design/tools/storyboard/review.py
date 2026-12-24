@@ -195,7 +195,8 @@ def cmd_inputs(args):
                 raise Failure(f"board {board!r} of {sid} is outside design/boards")
             png = folder / f"board-{frontend}-{Path(board).stem}.png"
             if source.is_file() and not png.exists():
-                captures.append(partial(screenshot, source, png, 1460, 920))
+                w, h = board_dimensions(source)
+                captures.append(partial(screenshot, source, png, w, h))
             boards.append({"frontend": frontend, "board": f"design/boards/{board}", "file": str(png)})
         review["scenarios"].append({"id": sid, "title": scenario["title"], "macos": macos, "frames": frames,
                                     "boards": boards})

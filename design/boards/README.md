@@ -23,6 +23,10 @@ Each board is one self-contained HTML file. Open it in any browser; it needs no 
 | `Chrome_Chat_States` | Acceptance board for the model pill (`#5433`), thinking steps, tool calls, and `*minga-queue*` outbox strips (`#5570`). |
 | `Chrome_Chat_Complete` | Acceptance board for slash command, model, thinking level, and file mention completion above the composer (`#5434`). |
 | `Chrome_Skills` | A proposal, not yet an acceptance target: the skills page and `/skill:` completion. |
+| `Chrome_Home` | Static acceptance board for `*home*` (`#6092`, `#5996`): Outside Home, Project Home, plain folder Home, narrow `480 pt` stack, `840 pt` pane-width wrap, and exact Frappé, Latte, and AstroDark theme checks. |
+| `Chrome_Home_Dialog` | Static acceptance board for the window-level `New project` modal dialog (`start.new_project`, `MingaEditor.State.ModalOverlay`). |
+| `Chrome_Onboarding_Core` | Static acceptance board for the 2-step Slice 1 `Servus.` onboarding shell (`start.onboarding.keys`, `start.onboarding.appearance`). |
+| `Chrome_Onboarding_Full` | Static acceptance board for the full 5-step `Servus.` onboarding shell (`start.onboarding.ai`, `start.onboarding.integrations`, `start.onboarding.extras`). |
 | `Linux_*` | The four places Linux differs from macOS: the window frame on GNOME, KDE and a tiling window manager, focus lost, the background needs-you notice, and where each ⌘ key goes. Every other surface on Linux follows its macOS board; see [`linux.md`](../../docs/design/linux.md). |
 | `Theme_frappe_*`, `Theme_latte_*` | Four core boards in Catppuccin Frappé (the default) and Latte, to show every colour is a theme role. |
 | `StoryboardInventory`, `StoryboardFlow` | The scenario inventory as a grid, and the design-time flow map. Both are generated from `scenarios.toml`. |
@@ -37,7 +41,7 @@ Do not edit a generated board by hand. Change its generator in [`design/tools/`]
 sh design/tools/rebuild_boards.sh
 ```
 
-The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`, `MCP_Control`, `LSP_Modeline`, `Composer_Image`, `Chrome_Type`, `Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`, `Chrome_Skills`) have no generator; edit those files directly.
+The script regenerates generated boards, themes them, and writes the standalone copies here. The hand-made boards (`V41Review`, `V41Open`, `V41Talk`, `V41Terminal`, `V3Diagnostics`, `V3NeedsYou`, `Fold_Capsule`, `Output_Drawer`, `MCP_Control`, `LSP_Modeline`, `Composer_Image`, `Chrome_Type`, `Chrome_Chat`, `Chrome_Chat_States`, `Chrome_Chat_Complete`, `Chrome_Skills`, `Chrome_Home`, `Chrome_Home_Dialog`, `Chrome_Onboarding_Core`, `Chrome_Onboarding_Full`) have no generator; edit those files directly.
 
 When a board changes a rule, change the rule in [`docs/design/`](../../docs/design/README.md) in the same pull request. `python3 design/tools/storyboard/check.py` fails when a scenario names a board that is not in this folder, and when a designed scenario has no board for a frontend it lists.
 

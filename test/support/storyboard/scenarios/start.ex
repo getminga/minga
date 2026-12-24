@@ -117,6 +117,61 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         4056,
         "opening a subdirectory goes to the project root"
       ),
+      Entry.pending(
+        "start.empty.cua",
+        6093,
+        "Outside Home with CUA keymap focusing the composer on launch"
+      ),
+      Entry.pending(
+        "start.empty.composer",
+        6093,
+        "Outside Home (Vim) with focused composer and inline legend"
+      ),
+      Entry.pending(
+        "start.empty.fresh",
+        6093,
+        "Outside Home with zero projects and zero chats"
+      ),
+      Entry.pending(
+        "start.empty.no_provider",
+        6093,
+        "Outside Home with no AI provider connected"
+      ),
+      Entry.pending(
+        "start.open_dir.home.cua",
+        6093,
+        "Project Home with CUA keymap on macOS and Linux"
+      ),
+      Entry.pending(
+        "start.new_project",
+        6093,
+        "window-level New project modal dialog overlay"
+      ),
+      Entry.pending(
+        "start.onboarding.keys",
+        6085,
+        "Servus. onboarding step 1: Keys"
+      ),
+      Entry.pending(
+        "start.onboarding.appearance",
+        6085,
+        "Servus. onboarding step 2: Appearance"
+      ),
+      Entry.pending(
+        "start.onboarding.ai",
+        6084,
+        "Servus. onboarding step 3: AI and models"
+      ),
+      Entry.pending(
+        "start.onboarding.integrations",
+        6084,
+        "Servus. onboarding step 4: Integrations"
+      ),
+      Entry.pending(
+        "start.onboarding.extras",
+        6084,
+        "Servus. onboarding step 5: Extras and ON FINISH"
+      ),
       Entry.built("start.open_dir.not_project",
         reach: "",
         start: [place: :folder],
