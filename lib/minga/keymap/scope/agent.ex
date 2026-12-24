@@ -314,6 +314,7 @@ defmodule Minga.Keymap.Scope.Agent do
     |> Bindings.bind(~k(t), :agent_pick_thinking, "Pick thinking level")
     |> Bindings.bind(~k(r), :agent_session_rename, "Rename agent")
     |> Bindings.bind(~k(a), :agent_session_archive, "Archive or unarchive agent")
+    |> Bindings.bind(~k(p), :agent_move_to_project, "Move to project")
     |> Bindings.bind(~k(k), :agent_checklist, "Inspect checklist")
     |> Bindings.bind(~k(q), :agent_queued_inputs, "Open queue")
     |> Bindings.bind(~k(h), :agent_retained_history, "Read retained messages")
@@ -572,6 +573,7 @@ defmodule Minga.Keymap.Scope.Agent do
          {"SPC m t", "Pick thinking level"},
          {"SPC m r", "Rename agent"},
          {"SPC m a", "Archive or unarchive agent"},
+         {"SPC m p", "Move chat to project"},
          {"SPC m k / /tasks", "Inspect checklist"},
          {"SPC m q", "Inspect queued inputs"},
          {"SPC m h", "Read retained messages"},

@@ -140,6 +140,7 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 | `SPC m t` | Pick the thinking level | shipped (#5994) |
 | `SPC m r` | Rename agent | shipped (#5994) |
 | `SPC m a` | Archive or unarchive the current saved session | shipped (#5994) |
+| `SPC m p` | Move the current chat into a new or existing project | shipped (#5995) |
 | `SPC m k` | Inspect the checklist | shipped (#5994) |
 | `SPC m q` | Focus `*minga-queue*` inside the agent view | shipped (#5994) |
 | `SPC m h` | Read retained messages | shipped (#5994) |

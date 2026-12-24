@@ -686,6 +686,118 @@ defmodule MingaAgent.WorkingFolderTest do
     assert Bitwise.band(mode, 0o077) == 0
   end
 
+  describe "scratch/1 and cleanup_if_empty/1" do
+    test "creates a private 0o700 directory under scratch_base_dir and removes it only when empty" do
+      session_id = "session-test-#{System.unique_integer([:positive])}"
+      {:scratch, dir} = folder = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      assert String.starts_with?(dir, Path.dirname(dir) <> "/")
+      assert Path.basename(dir) == session_id
+      assert {:ok, %File.Stat{type: :directory, mode: mode}} = File.lstat(dir)
+      assert Bitwise.band(mode, 0o077) == 0
+
+      assert WorkingFolder.available?(folder)
+      assert WorkingFolder.root(folder) == dir
+      assert WorkingFolder.root_or_placeholder(folder) == dir
+      assert WorkingFolder.refusal(folder) == nil
+      refute WorkingFolder.project_config_allowed?(folder)
+      refute WorkingFolder.read_only?(folder)
+
+      assert WorkingFolder.notice(folder) ==
+               "Minga is working in a scratch folder. Move it to a project anytime with SPC m p."
+
+      # Non-empty scratch dir is kept.
+      file = Path.join(dir, "proto.txt")
+      File.write!(file, "hello")
+      assert :kept = WorkingFolder.cleanup_if_empty(folder)
+      assert File.exists?(file)
+
+      # Empty scratch dir is removed.
+      File.rm!(file)
+      assert :ok = WorkingFolder.cleanup_if_empty(folder)
+      refute File.exists?(dir)
+      assert :ok = WorkingFolder.cleanup_if_empty(folder)
+    end
+
+    test "cleanup_if_empty never deletes a non-scratch directory", %{tmp_dir: dir} do
+      other = Path.join(dir, "empty-project")
+      File.mkdir_p!(other)
+
+      assert :kept = WorkingFolder.cleanup_if_empty({:scratch, other})
+      assert File.dir?(other)
+      assert :kept = WorkingFolder.cleanup_if_empty({:folder, other})
+      assert File.dir?(other)
+    end
+
+    test "scratch_dir rejects path traversal and separators" do
+      for bad <- ["", ".", "..", "a/b", "a\\b", "a\0b"] do
+        assert_raise ArgumentError, fn -> WorkingFolder.scratch_dir(bad) end
+      end
+    end
+
+    test "stored, restored, and in_place keep scratch chats writable everywhere" do
+      session_id = "session-restore-#{System.unique_integer([:positive])}"
+      {:scratch, dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      assert %{"kind" => "scratch", "root" => ^dir} = stored = WorkingFolder.stored(scratch)
+      assert WorkingFolder.restored(stored) == scratch
+
+      assert WorkingFolder.in_place(scratch, nil) == scratch
+      assert WorkingFolder.in_place(scratch, {:unavailable, :none}) == scratch
+      assert WorkingFolder.in_place(scratch, {:project, "/other/project"}) == scratch
+      refute WorkingFolder.read_only?(WorkingFolder.in_place(scratch, {:project, "/other"}))
+
+      File.rmdir!(dir)
+      assert {:unavailable, {:gone, :scratch, ^dir}} = gone = WorkingFolder.restored(stored)
+      assert WorkingFolder.read_only?(gone)
+      assert WorkingFolder.stored(gone) == stored
+    end
+
+    test "pin_launch and validate_launch accept an unchanged scratch directory" do
+      session_id = "session-pin-#{System.unique_integer([:positive])}"
+      {:scratch, dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      selection = WorkingFolder.pin_launch(scratch)
+      assert {:ok, ^scratch} = WorkingFolder.validate_launch(selection)
+
+      File.rmdir!(dir)
+      assert :folder_changed = WorkingFolder.validate_launch(selection)
+    end
+  end
+
+  describe "validate_move_target/1" do
+    test "classifies existing and missing directories and expands ~", %{tmp_dir: dir} do
+      existing = Path.join(dir, "existing")
+      missing = Path.join(dir, "nested/new-app")
+      file = Path.join(dir, "plain.txt")
+      File.mkdir_p!(existing)
+      File.write!(file, "hi")
+      {:ok, canonical_existing} = Minga.Project.Root.canonical_path(existing)
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+      canonical_missing = Path.join(canonical_dir, "nested/new-app")
+
+      assert WorkingFolder.validate_move_target(existing) == {:ok, {:existing, canonical_existing}}
+      assert WorkingFolder.validate_move_target(missing) == {:ok, {:create, canonical_missing}}
+      assert {:error, {:not_a_directory, _}} = WorkingFolder.validate_move_target(file)
+      assert {:error, :invalid_path} = WorkingFolder.validate_move_target("")
+      assert {:error, :invalid_path} = WorkingFolder.validate_move_target("relative/path")
+    end
+
+    test "refuses ~, /, and a nonexistent child under a symlink to ~", %{tmp_dir: dir} do
+      {:ok, home} = Minga.Project.Root.canonical_path(Path.expand("~"))
+      home_link = Path.join(dir, "home-link")
+      File.ln_s!(home, home_link)
+
+      assert {:error, {:too_broad, ^home}} = WorkingFolder.validate_move_target("~")
+      assert {:error, {:too_broad, ^home}} = WorkingFolder.validate_move_target(home)
+      assert {:error, {:too_broad, "/"}} = WorkingFolder.validate_move_target("/")
+      assert {:error, {:too_broad, ^home}} = WorkingFolder.validate_move_target(home_link)
+    end
+  end
+
   # A system prompt with the Environment section the way Minga ends every prompt.
   defp prompt(environment_line),
     do: "You are Minga.\n\n<rules>\n</rules>\n\n## Environment\n\n" <> environment_line

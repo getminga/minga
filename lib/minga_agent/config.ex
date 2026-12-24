@@ -22,7 +22,7 @@ defmodule MingaAgent.Config do
   alias MingaAgent.Hooks.Registry, as: HookRegistry
 
   @unconfigured_model "unknown"
-  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree)
+  @default_destructive_tools ~w(write_file edit_file delete_file shell git_stage git_commit rename set_worktree move_to_project)
 
   @artifact_limit_defaults %{
     root_bytes: 1024 * 1024 * 1024,

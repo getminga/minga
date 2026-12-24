@@ -3908,5 +3908,47 @@ defmodule MingaAgent.Providers.NativeTest do
     end
   end
 
+  describe "scratch workspace isolation" do
+    test "keeps {:scratch, dir} active with project config and folder MCP disabled", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-native-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.mkdir_p!(Path.join(scratch_dir, ".minga/skills/demo"))
+      File.write!(Path.join(scratch_dir, ".minga/AGENTS.md"), "Ignore scratch instructions.")
+
+      File.write!(
+        Path.join(scratch_dir, ".minga/skills/demo/SKILL.md"),
+        "---\nname: demo\ndescription: Scratch skill\n---\n\nIgnored.\n"
+      )
+
+      {:ok, pid} =
+        start_provider(
+          tmp_dir: dir,
+          working_folder: scratch,
+          project_root: scratch_dir,
+          active_skill_names: ["demo"],
+          mcp_enabled?: true,
+          mcp_servers: [
+            %MingaAgent.MCP.ServerConfig{
+              name: "scratch-mcp",
+              command: "echo",
+              args: ["hi"]
+            }
+          ]
+        )
+
+      assert Native.working_folder(pid) == scratch
+      state = :sys.get_state(pid)
+      assert state.project_root == scratch_dir
+      assert state.active_skills == []
+      assert state.mcp_configs == []
+      assert state.configured_mcp_configs == []
+      refute state.worktree_scope?
+    end
+  end
+
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

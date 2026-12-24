@@ -114,7 +114,7 @@ defmodule MingaEditor.Commands.AgentSession do
 
         _internal ->
           Keyword.get_lazy(opts, :launch_folder, fn ->
-            WorkingFolder.pin_launch(launch_working_folder(state))
+            WorkingFolder.pin_launch(launch_working_folder(state, id))
           end)
       end
 
@@ -381,15 +381,20 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp put_conversation_title(opts, _follow_up), do: opts
 
-  @spec launch_working_folder(state()) :: WorkingFolder.t()
-  defp launch_working_folder(state) do
+  @spec launch_working_folder(state(), String.t()) :: WorkingFolder.t()
+  defp launch_working_folder(state, session_id) do
     tree = state.workspace.file_tree
 
-    WorkingFolder.first_available([
-      WorkingFolder.at(tree.project_root),
-      WorkingFolder.folder(tree.original_root),
-      WorkingFolder.for_file(source_path(state.workspace.windows))
-    ])
+    candidate =
+      WorkingFolder.first_available([
+        WorkingFolder.at(tree.project_root),
+        WorkingFolder.folder(tree.original_root),
+        WorkingFolder.for_file(source_path(state.workspace.windows))
+      ])
+
+    if WorkingFolder.available?(candidate),
+      do: candidate,
+      else: WorkingFolder.scratch(session_id)
   end
 
   @spec source_path(Windows.t()) :: String.t() | nil

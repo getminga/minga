@@ -1358,9 +1358,12 @@ defmodule MingaAgent.SessionStoreTest do
       folders = [
         {{:project, "/work/minga"}, %{"kind" => "project", "root" => "/work/minga"}},
         {{:folder, "/work/notes"}, %{"kind" => "folder", "root" => "/work/notes"}},
+        {{:scratch, "/work/scratch/s1"}, %{"kind" => "scratch", "root" => "/work/scratch/s1"}},
         {{:unavailable, :none}, %{"kind" => "none"}},
         {{:unavailable, {:gone, :folder, "/work/gone"}},
-         %{"kind" => "folder", "root" => "/work/gone"}}
+         %{"kind" => "folder", "root" => "/work/gone"}},
+        {{:unavailable, {:gone, :scratch, "/work/scratch/gone"}},
+         %{"kind" => "scratch", "root" => "/work/scratch/gone"}}
       ]
 
       for {{working_folder, stored}, index} <- Enum.with_index(folders) do

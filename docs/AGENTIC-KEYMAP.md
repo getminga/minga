@@ -222,6 +222,7 @@ Inside an active Agent chat, `SPC m` is labeled **Agent** and holds:
 | `SPC m t` | Pick the thinking level |
 | `SPC m r` | Rename the agent |
 | `SPC m a` | Archive or unarchive the current saved session |
+| `SPC m p` | Move the current chat into a new or existing project |
 | `SPC m k` | Inspect the checklist |
 | `SPC m q` | Focus `*minga-queue*` inside the agent view |
 | `SPC m h` | Read retained messages |

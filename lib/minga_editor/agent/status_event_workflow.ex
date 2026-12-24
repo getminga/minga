@@ -21,6 +21,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   def status_changed(%EditorState{} = state, status) do
     state
     |> transition_status(status)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(status)
     |> MingaEditor.schedule_render(16)
     |> log_status(status)
   end

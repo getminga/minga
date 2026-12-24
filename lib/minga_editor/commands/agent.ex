@@ -2815,6 +2815,12 @@ defmodule MingaEditor.Commands.Agent do
         execute: &MingaEditor.Agent.SessionOrganization.toggle_archive/1
       },
       %Minga.Command{
+        name: :agent_move_to_project,
+        description: "Move chat to project",
+        requires_buffer: false,
+        execute: &MingaEditor.Agent.ProjectMove.open/1
+      },
+      %Minga.Command{
         name: :agent_session_history,
         description: "Switch agent",
         requires_buffer: false,

@@ -189,6 +189,21 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(%EditorState{} = state, session_pid, :queues_recalled),
     do: SessionEventWorkflow.queues_recalled(state, session_pid)
 
+  def dispatch(
+        %EditorState{} = state,
+        _session_pid,
+        {:move_to_project_requested, session_id, canonical_path, create?}
+      )
+      when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?),
+      do: MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, canonical_path, create?)
+
+  def dispatch(
+        %EditorState{} = state,
+        _session_pid,
+        {:working_folder_changed, _session_id, _folder}
+      ),
+      do: MingaEditor.schedule_render(state, 16)
+
   def dispatch(%EditorState{} = state, _session_pid, _unknown), do: state
 
   @spec reject_model_selection(EditorState.t(), String.t()) :: EditorState.t()
