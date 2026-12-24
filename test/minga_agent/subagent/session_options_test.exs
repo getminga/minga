@@ -75,4 +75,40 @@ defmodule MingaAgent.Subagent.SessionOptionsTest do
     refute Keyword.has_key?(provider_opts, :working_folder)
     assert Keyword.fetch!(provider_opts, :project_root) == "/remote/wt"
   end
+
+  test "preserves explicit working_folder passed through provider_opts" do
+    scratch_dir = "/Users/example/.local/share/minga/scratch/remote-1"
+
+    parent =
+      SubagentContext.new(
+        provider_module: MingaAgent.Providers.Native,
+        provider_name: "native",
+        provider_id: "native",
+        provider_source: {:bundle, :native_provider},
+        project_root: "/local/repo",
+        working_folder: {:project, "/local/repo"}
+      )
+
+    assert {:ok, scratch_opts} =
+             SessionOptions.build(
+               parent_context: parent,
+               project_root: scratch_dir,
+               provider_opts: [working_folder: {:scratch, scratch_dir}]
+             )
+
+    scratch_provider_opts = Keyword.fetch!(scratch_opts, :provider_opts)
+    assert Keyword.fetch!(scratch_provider_opts, :working_folder) == {:scratch, scratch_dir}
+    assert Keyword.fetch!(scratch_provider_opts, :project_root) == scratch_dir
+
+    assert {:ok, unavailable_opts} =
+             SessionOptions.build(
+               parent_context: parent,
+               project_root: scratch_dir,
+               provider_opts: [working_folder: {:unavailable, :none}]
+             )
+
+    unavailable_provider_opts = Keyword.fetch!(unavailable_opts, :provider_opts)
+    assert Keyword.fetch!(unavailable_provider_opts, :working_folder) == {:unavailable, :none}
+    assert Keyword.fetch!(unavailable_provider_opts, :project_root) == nil
+  end
 end

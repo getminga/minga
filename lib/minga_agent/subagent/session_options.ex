@@ -30,10 +30,11 @@ defmodule MingaAgent.Subagent.SessionOptions do
   @spec build(opts()) :: {:ok, keyword()} | {:error, {:provider_resolution_failed, String.t()}}
   def build(opts) do
     parent = resolve_parent_context(opts)
+    caller_provider_opts = Keyword.get(opts, :provider_opts, [])
 
     {working_folder, root} =
       resolve_folder_and_root(
-        Keyword.get(opts, :working_folder),
+        Keyword.get(opts, :working_folder) || Keyword.get(caller_provider_opts, :working_folder),
         Keyword.get(opts, :project_root),
         parent
       )
@@ -46,7 +47,7 @@ defmodule MingaAgent.Subagent.SessionOptions do
           |> maybe_put(:model, parent.model)
           |> maybe_put(:thinking_level, parent.thinking_level)
           |> maybe_put_skills(parent.active_skill_names)
-          |> Keyword.merge(passthrough(Keyword.get(opts, :provider_opts, [])))
+          |> Keyword.merge(passthrough(caller_provider_opts))
 
         {:ok,
          [
@@ -68,6 +69,10 @@ defmodule MingaAgent.Subagent.SessionOptions do
           String.t() | nil,
           SubagentContext.t()
         ) :: {WorkingFolder.t() | nil, String.t() | nil}
+  defp resolve_folder_and_root({:unavailable, _reason} = unavailable, _explicit_root, _parent) do
+    {unavailable, nil}
+  end
+
   defp resolve_folder_and_root(explicit_folder, explicit_root, _parent)
        when is_tuple(explicit_folder) do
     {explicit_folder, explicit_root || WorkingFolder.root(explicit_folder)}
