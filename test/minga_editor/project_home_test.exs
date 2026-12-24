@@ -169,7 +169,17 @@ defmodule MingaEditor.ProjectHomeTest do
   end
 
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
-    editor = open_home(ctx, editing_model: :cua)
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        agent_provider_opts:
+          Minga.Test.ScriptedProvider.script([
+            {:event, %MingaAgent.Event.AgentStart{}},
+            {:event, %MingaAgent.Event.TextDelta{delta: "Reply"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ])
+      )
+
     max_draft = String.duplicate("λ", div(Launchpad.max_composer_bytes(), 2))
     assert byte_size(max_draft) == Launchpad.max_composer_bytes()
 
@@ -192,11 +202,8 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(editor, "<CR>")
     refute showing_home?(editor)
 
-    state_after = editor_state(editor)
-    convo_id = Conversations.focused_id(state_after)
-    assert is_binary(convo_id)
-    {:ok, convo} = Conversations.fetch(state_after, convo_id)
-    assert MingaEditor.Agent.PromptBuffer.prompt_text(convo.ui) == max_draft
+    assert_receive {:scripted_provider_prompt, _provider, ^max_draft}
+    refute_receive {:scripted_provider_prompt, _provider, _duplicate}
   end
 
   test "input beyond the composer draft limit is handled visibly without losing the existing draft",
@@ -1870,7 +1877,7 @@ defmodule MingaEditor.ProjectHomeTest do
       assert configured_state.conversations == %{}
       configured_model = home_empty_state(configured_state)
       assert configured_model.provider_status == :connected
-      assert configured_model.model_label == "gpt-6.1-sol"
+      assert configured_model.model_label == "GPT 6.1 Sol"
       assert configured_model.thinking_label == "Medium"
       refute configured_model.composer_placeholder =~ "connects a provider"
     end
@@ -2674,7 +2681,117 @@ defmodule MingaEditor.ProjectHomeTest do
       send(registry_pid, :release_registry)
       assert :ok = Task.await(blocker)
     end
+
+    test "missing configured hosted or contributed model under an otherwise-ready provider reports :none, retains draft, and opens the model picker",
+         ctx do
+      hosted_options =
+        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_hosted_opts)
+
+      {:ok, _} = Minga.Config.Options.set(hosted_options, :agent_model, "openai:gpt-missing")
+
+      hosted =
+        open_home(ctx,
+          options_server: hosted_options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+                model_id: "gpt-6.1-sol",
+                display_name: "GPT 6.1 Sol"
+              )
+          ]
+        )
+
+      hosted_model = home_empty_state(editor_state(hosted))
+      assert hosted_model.provider_status == :none
+      assert hosted_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(hosted))
+
+      send(
+        hosted.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale hosted draft"}}}
+      )
+
+      send(hosted.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      hosted_after = editor_state(hosted)
+      assert hosted_after.workspace.launchpad.composer_text == "Keep stale hosted draft"
+      assert hosted_after.shell_runtime.state.notice.message =~ "openai:gpt-missing"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               hosted_after.shell_runtime.state.modal
+
+      # Missing contributed route model under a ready contributed route behaves identically.
+      route_registry = :"missing_route_model_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: route_registry})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-a",
+          display_name: "Model A",
+          reasoning_levels: ["off"]
+        )
+
+      {:ok, reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          route_registry,
+          [
+            source: {:extension, :route_missing_model},
+            id: "route_m",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route M"
+          ],
+          config: [models: [model_a]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(
+          registry_or_name(route_registry),
+          reporter,
+          {:ready, "acct"}
+        )
+
+      route_options =
+        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_route_opts)
+
+      {:ok, _} = Minga.Config.Options.set(route_options, :agent_model, "route_m:model-missing")
+
+      route_home =
+        open_home(ctx,
+          options_server: route_options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [inference_routes: route_registry, models: [], providers: []]
+          ]
+        )
+
+      route_model = home_empty_state(editor_state(route_home))
+      assert route_model.provider_status == :none
+      assert route_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(route_home))
+
+      send(
+        route_home.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale route draft"}}}
+      )
+
+      send(route_home.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      route_after = editor_state(route_home)
+      assert route_after.workspace.launchpad.composer_text == "Keep stale route draft"
+      assert route_after.shell_runtime.state.notice.message =~ "route_m:model-missing"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               route_after.shell_runtime.state.modal
+    end
   end
+
+  defp registry_or_name(name), do: name
 
   defp reject_loop(test_pid) do
     receive do

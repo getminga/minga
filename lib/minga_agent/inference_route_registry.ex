@@ -245,26 +245,59 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
   @doc "Reads the ETS route status map if the registry's snapshot table is available, without messaging the registry."
   @spec cached_statuses_snapshot(server()) :: {:ok, %{String.t() => Status.t()}} | :unavailable
-  def cached_statuses_snapshot(server) when is_atom(server) and not is_nil(server) do
-    case :ets.lookup(server, :route_statuses) do
-      [{:route_statuses, statuses}] -> {:ok, statuses}
-      [] -> {:ok, %{}}
+  def cached_statuses_snapshot(server) do
+    case lookup_ets(server, :route_statuses) do
+      {:ok, statuses} -> {:ok, statuses}
+      :empty -> {:ok, %{}}
+      :unavailable -> :unavailable
+    end
+  end
+
+  @doc "Looks up a registered route by id from ETS without messaging the registry."
+  @spec cached_lookup(server(), String.t()) :: {:ok, Entry.t()} | {:error, :not_found}
+  def cached_lookup(server, id) when is_binary(id) do
+    case lookup_ets(server, :route_entries) do
+      {:ok, entries} ->
+        case Map.fetch(entries, id) do
+          {:ok, entry} -> {:ok, entry}
+          :error -> {:error, :not_found}
+        end
+
+      _missing ->
+        {:error, :not_found}
+    end
+  end
+
+  @doc "Lists registered routes sorted by id from ETS without messaging the registry."
+  @spec cached_list(server()) :: [Entry.t()]
+  def cached_list(server) do
+    case lookup_ets(server, :route_entries) do
+      {:ok, entries} -> entries |> Map.values() |> Enum.sort_by(& &1.spec.id)
+      _missing -> []
+    end
+  end
+
+  @spec lookup_ets(server(), atom()) :: {:ok, term()} | :empty | :unavailable
+  defp lookup_ets(server, key) when is_atom(server) and not is_nil(server) do
+    case :ets.lookup(server, key) do
+      [{^key, value}] -> {:ok, value}
+      [] -> :empty
     end
   rescue
     ArgumentError -> :unavailable
   end
 
-  def cached_statuses_snapshot(server) when is_pid(server) and node(server) == node() do
+  defp lookup_ets(server, key) when is_pid(server) and node(server) == node() do
     case Process.info(server, :registered_name) do
       {:registered_name, name} when is_atom(name) and not is_nil(name) ->
-        cached_statuses_snapshot(name)
+        lookup_ets(name, key)
 
       _unregistered ->
         :unavailable
     end
   end
 
-  def cached_statuses_snapshot(_server), do: :unavailable
+  defp lookup_ets(_server, _key), do: :unavailable
 
   @doc "Reads the revision and catalog usage facts from one atomic owner publication."
   @spec discovery_snapshot(discovery_ref()) :: {non_neg_integer(), UsageLimits.t()} | :unavailable
@@ -369,7 +402,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
         :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
       end
 
-    :ets.insert(discovery, [{:discovery, 0, UsageLimits.new()}, {:route_statuses, %{}}])
+    :ets.insert(discovery, [
+      {:discovery, 0, UsageLimits.new()},
+      {:route_statuses, %{}},
+      {:route_entries, %{}}
+    ])
 
     {:ok,
      %{
@@ -632,7 +669,11 @@ defmodule MingaAgent.InferenceRouteRegistry do
   @spec sync_route_statuses(state()) :: true
   defp sync_route_statuses(state) do
     statuses = Map.new(state.routes, fn {id, entry} -> {id, entry.status} end)
-    :ets.insert(state.discovery_revision, {:route_statuses, statuses})
+
+    :ets.insert(state.discovery_revision, [
+      {:route_statuses, statuses},
+      {:route_entries, state.routes}
+    ])
   end
 
   @spec discovery_changed(state(), :registration | :result) :: :ok
@@ -699,12 +740,10 @@ defmodule MingaAgent.InferenceRouteRegistry do
 
     next_state = %{state | routes: Map.put(state.routes, spec.id, entry)}
 
-    if previous.status != entry.status do
+    if previous.models != entry.models or previous.status != entry.status do
       sync_route_statuses(next_state)
+      discovery_changed(next_state, :result)
     end
-
-    if previous.models != entry.models or previous.status != entry.status,
-      do: discovery_changed(next_state, :result)
 
     next_state
   end

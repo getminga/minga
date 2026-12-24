@@ -88,6 +88,61 @@ defmodule MingaAgent.ModelDiscovery do
   @spec cached_shared() :: snapshot() | :unavailable
   def cached_shared, do: cached(:shared)
 
+  @doc "Reads the resident shared credential snapshot without touching files or messaging the discovery process."
+  @spec cached_shared_credentials() :: {:ok, Credentials.Snapshot.t()} | :unavailable
+  def cached_shared_credentials do
+    case :ets.lookup(@table, :shared_credentials) do
+      [{:shared_credentials, generation, versions, snapshot}] ->
+        if credential_versions(generation) == versions, do: {:ok, snapshot}, else: :unavailable
+
+      [] ->
+        :unavailable
+    end
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  @doc "Reads the resident resolution for the configured shared model string without blocking."
+  @spec cached_shared_configured(String.t()) ::
+          {:ok, {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
+          | :unavailable
+  def cached_shared_configured(model_spec) when is_binary(model_spec) do
+    case :ets.lookup(@table, :shared_configured) do
+      [
+        {:shared_configured, generation, versions, routes, route_version, route_guards,
+         ^model_spec, result}
+      ] ->
+        if credential_versions(generation) == versions and
+             revision_current?(routes, route_version) and
+             not configured_route_stale?(result, route_guards) do
+          {:ok, result}
+        else
+          :unavailable
+        end
+
+      _other ->
+        :unavailable
+    end
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  @spec configured_route_stale?(
+          {:ok, ModelSelection.t()} | {:error, term()},
+          map()
+        ) :: boolean()
+  defp configured_route_stale?(
+         {:ok, %ModelSelection{route: %{origin: {:contributed, id, _}}}},
+         guards
+       ) do
+    case Map.fetch(guards, id) do
+      {:ok, guard} -> :atomics.get(guard, 1) == 0
+      :error -> true
+    end
+  end
+
+  defp configured_route_stale?(_result, _guards), do: false
+
   @doc "Reads a resident snapshot with its transportable authoritative revision."
   @spec remote_cached(pid()) ::
           {:ok, [ModelCandidate.t()], String.t() | nil, pos_integer()} | :unavailable
@@ -536,7 +591,13 @@ defmodule MingaAgent.ModelDiscovery do
 
   @impl true
   def handle_info({:minga_event, :option_changed, %{name: name}}, state)
-      when name in [:agent_model_favorites, :agent_models, :agent_max_tokens] do
+      when name in [
+             :agent_model,
+             :agent_thinking_level,
+             :agent_model_favorites,
+             :agent_models,
+             :agent_max_tokens
+           ] do
     {:noreply,
      if(Map.has_key?(state.contexts, :shared), do: rebuild(state, :shared), else: state)}
   end
@@ -631,6 +692,7 @@ defmodule MingaAgent.ModelDiscovery do
       )
 
       context = %{
+        key: key,
         opts: opts,
         paths: {api_path, oauth_path},
         file_revisions: {:unread, :unread},
@@ -644,6 +706,7 @@ defmodule MingaAgent.ModelDiscovery do
         codex: {:error, :not_loaded},
         apple: nil,
         candidates: [],
+        configured: nil,
         notice: nil,
         refreshed: nil,
         routes: MapSet.new(),
@@ -709,6 +772,7 @@ defmodule MingaAgent.ModelDiscovery do
         codex: if(oauth_changed?, do: {:error, :not_loaded}, else: context.codex),
         oauth_ref: if(oauth_changed?, do: nil, else: context.oauth_ref),
         candidates: candidates,
+        configured: nil,
         refreshed: nil,
         routes: if(api_changed?, do: MapSet.new(), else: context.routes),
         verified_routes: if(api_changed?, do: %{}, else: context.verified_routes),
@@ -854,7 +918,13 @@ defmodule MingaAgent.ModelDiscovery do
 
   defp install(state, _key, _context, {:route, _id, _registration}, _result), do: state
 
-  defp install(state, key, context, :build, {candidates, notice, route_version, route_guards})
+  defp install(
+         state,
+         key,
+         context,
+         :build,
+         {candidates, notice, route_version, route_guards, configured}
+       )
        when is_list(candidates) do
     if context.dirty? or not revision_current?(context.route_revision, route_version) do
       rebuild(state, key)
@@ -863,6 +933,7 @@ defmodule MingaAgent.ModelDiscovery do
       |> put_context(key, %{
         context
         | candidates: candidates,
+          configured: configured,
           notice: notice,
           route_version: route_version,
           route_guards: route_guards,
@@ -876,6 +947,7 @@ defmodule MingaAgent.ModelDiscovery do
     context = %{
       context
       | candidates: [],
+        configured: nil,
         notice: "Could not prepare available models.",
         route_version: revision_value(context.route_revision),
         ready?: true
@@ -899,6 +971,15 @@ defmodule MingaAgent.ModelDiscovery do
         codex: codex,
         refreshed: System.monotonic_time(:millisecond)
     }
+
+    if key == :shared do
+      versions = {context.version, context.oauth_version, context.api_version}
+      :ets.insert(@table, {:shared_credentials, context.generation, versions, snapshot})
+
+      if :ets.lookup(@table, :shared) == [] do
+        broadcast_shared_change(context)
+      end
+    end
 
     state = put_context(state, key, context)
 
@@ -1086,7 +1167,9 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   @spec build(context()) ::
-          {[ModelCandidate.t()], String.t() | nil, non_neg_integer() | :unavailable, map()}
+          {[ModelCandidate.t()], String.t() | nil, non_neg_integer() | :unavailable, map(),
+           {String.t(), {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
+           | nil}
   defp build(context) do
     route_version = revision_value(context.route_revision)
 
@@ -1142,18 +1225,92 @@ defmodule MingaAgent.ModelDiscovery do
         _ -> nil
       end
 
+    configured =
+      if context.key == :shared do
+        resolve_shared_configured(opts, context)
+      else
+        nil
+      end
+
     {UsageLimits.annotate(usage, candidates, DateTime.utc_now()), notice, route_version,
-     route_guards}
+     route_guards, configured}
+  end
+
+  @spec resolve_shared_configured(keyword(), context()) ::
+          {String.t(), {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
+          | nil
+  defp resolve_shared_configured(opts, context) do
+    config = Keyword.fetch!(opts, :config)
+
+    if is_binary(config.model) and config.model != "" and
+         config.model != Config.unconfigured_model() do
+      resolve_opts =
+        Keyword.merge(opts,
+          credential_snapshot: context.snapshot,
+          require_apple_ready: true,
+          apple_selection_readiness: context.apple || {:error, :unsupported}
+        )
+
+      result =
+        case ModelResolver.resolve(config.model, resolve_opts) do
+          {:ok, selection} ->
+            {:ok, apply_shared_configured_thinking(selection, config)}
+
+          {:error, _reason} = error ->
+            error
+        end
+
+      {config.model, result}
+    else
+      nil
+    end
+  end
+
+  @spec apply_shared_configured_thinking(ModelSelection.t(), Config.t()) :: ModelSelection.t()
+  defp apply_shared_configured_thinking(selection, _config) do
+    level = Config.configured_thinking_level(Minga.Config.Options)
+
+    if is_binary(level) and level in selection.policy.reasoning.options do
+      case ModelSelection.with_reasoning(selection, level) do
+        {:ok, updated} -> updated
+        {:error, _reason} -> selection
+      end
+    else
+      selection
+    end
+  rescue
+    ArgumentError -> selection
+  catch
+    :exit, _reason -> selection
   end
 
   @spec publish_context(state(), term()) :: state()
   defp publish_context(state, :shared) do
     context = Map.fetch!(state.contexts, :shared)
+    write_shared_configured(context)
     write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
     publish_registered_sessions(state, :shared)
   end
 
   defp publish_context(state, key), do: publish_registered_sessions(state, key)
+
+  @spec write_shared_configured(context()) :: :ok
+  defp write_shared_configured(%{configured: {model_spec, result}} = context) do
+    versions = {context.version, context.oauth_version, context.api_version}
+
+    :ets.insert(
+      @table,
+      {:shared_configured, context.generation, versions, context.route_revision,
+       context.route_version, context.route_guards, model_spec, result}
+    )
+
+    :ok
+  end
+
+  defp write_shared_configured(_context) do
+    :ets.delete(@table, :shared_configured)
+    :ok
+  end
 
   @spec publish_registered_sessions(state(), term()) :: state()
   defp publish_registered_sessions(state, key) do
@@ -1233,16 +1390,20 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   @spec broadcast_snapshot_change(pid() | :shared, context(), pos_integer()) :: :ok
-  defp broadcast_snapshot_change(:shared, context, _publication) do
-    events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
-    Minga.Events.broadcast(:agent_shared_model_discovery_changed, %{}, events)
-  end
+  defp broadcast_snapshot_change(:shared, context, _publication),
+    do: broadcast_shared_change(context)
 
   defp broadcast_snapshot_change(session, context, publication) do
     events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
     Minga.Events.broadcast(:agent_model_discovery_changed, %{session: session}, events)
     send(session, {:model_discovery_updated, publication})
     :ok
+  end
+
+  @spec broadcast_shared_change(context()) :: :ok
+  defp broadcast_shared_change(context) do
+    events = Keyword.get(context.opts, :events_registry, Minga.Events.default_registry())
+    Minga.Events.broadcast(:agent_shared_model_discovery_changed, %{}, events)
   end
 
   @spec start_job(state(), term(), term(), (-> term())) :: state()

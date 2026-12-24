@@ -102,9 +102,38 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     assert_receive {:native_llm_called, "gpt-native"}
 
-    # A non-ms2 Native catalog spec whose provider prefix collides with an extension ID is not misrouted.
+    # A non-ms2 Native model spec whose route prefix collides with an extension ID is not misrouted.
     {:ok, _} = Minga.Config.Options.set(options, :agent_provider, :auto)
     {:ok, _} = Minga.Config.Options.set(options, :agent_model, "#{ext_id}:model-one")
+
+    colliding_routes = :"colliding_routes_#{System.unique_integer([:positive])}"
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: colliding_routes})
+
+    route_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "model-one",
+        display_name: "Model One",
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, route_reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        colliding_routes,
+        [
+          source: {:extension, :colliding_route},
+          id: ext_id,
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Colliding Route"
+        ],
+        config: [models: [route_model]]
+      )
+
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(
+        colliding_routes,
+        route_reporter,
+        {:ready, "acct"}
+      )
 
     colliding =
       open_home(ctx,
@@ -112,11 +141,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         agent_provider_module: nil,
         agent_session_manager: self(),
         agent_provider_opts: [
-          credential_opts: [
-            env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
-            credentials_reader: fn _path -> {:ok, %{}} end
-          ],
-          model_resolver_opts: resolver_opts
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [inference_routes: colliding_routes, models: [], providers: []]
         ]
       )
 
@@ -271,6 +297,65 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       |> MingaEditor.State.enter_empty_state()
 
     assert {:connected, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
+  end
+
+  test "Home readiness refresh and Send do not call Credentials.snapshot on the Editor process when shared discovery is unavailable",
+       ctx do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+
+    editor =
+      open_home(ctx,
+        options_server: options,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    {:module, MingaAgent.Credentials} = Code.ensure_loaded(MingaAgent.Credentials)
+    test_pid = self()
+    tracer = spawn_link(fn -> collect_credential_calls(test_pid, []) end)
+    :erlang.trace_pattern({MingaAgent.Credentials, :snapshot, :_}, true, [])
+    :erlang.trace(editor.editor, true, [:call, {:tracer, tracer}])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep non-blocking"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      _ = editor_state(editor)
+
+      _ = Launchpad.refresh_readiness(editor_state(editor))
+
+      :erlang.trace(editor.editor, false, [:call])
+      :erlang.trace(self(), false, [:call])
+      ref_editor = :erlang.trace_delivered(editor.editor)
+      assert_receive {:trace_delivered, _, ^ref_editor}
+      ref_self = :erlang.trace_delivered(self())
+      assert_receive {:trace_delivered, _, ^ref_self}
+      send(tracer, {:take, self()})
+      assert_receive {:credential_calls, []}
+    after
+      :erlang.trace(editor.editor, false, [:call])
+      :erlang.trace(self(), false, [:call])
+      :erlang.trace_pattern({MingaAgent.Credentials, :snapshot, :_}, false, [])
+      send(tracer, :stop)
+    end
+  end
+
+  defp collect_credential_calls(owner, calls) do
+    receive do
+      {:trace, _pid, :call, call} ->
+        collect_credential_calls(owner, [call | calls])
+
+      {:take, caller} ->
+        send(caller, {:credential_calls, calls})
+        collect_credential_calls(owner, [])
+
+      :stop ->
+        :ok
+    end
   end
 
   defp home_empty_state(state) do

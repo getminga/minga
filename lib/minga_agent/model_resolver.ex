@@ -949,7 +949,14 @@ defmodule MingaAgent.ModelResolver do
 
   @spec fetch_route(String.t(), keyword()) :: {:ok, RouteEntry.t()} | {:error, resolution_error()}
   defp fetch_route(route_id, opts) do
-    case InferenceRouteRegistry.lookup(route_registry(opts), route_id) do
+    result =
+      if Keyword.get(opts, :route_lookup) == :cached do
+        InferenceRouteRegistry.cached_lookup(route_registry(opts), route_id)
+      else
+        InferenceRouteRegistry.lookup(route_registry(opts), route_id)
+      end
+
+    case result do
       {:ok, entry} -> {:ok, entry}
       {:error, :not_found} -> route_not_registered(route_id)
     end
@@ -967,8 +974,17 @@ defmodule MingaAgent.ModelResolver do
 
   defp load_route_catalog(%RouteEntry{models_pending?: true} = entry, opts) do
     case InferenceRouteRegistry.read_initial_catalog(entry) do
-      {:ok, catalog} ->
-        install_route_catalog(entry, catalog, opts)
+      {:ok, {status, models} = catalog} ->
+        if Keyword.get(opts, :route_lookup) == :cached do
+          loaded =
+            entry
+            |> RouteEntry.with_models(models)
+            |> RouteEntry.with_status(RouteStatus.with_availability(entry.status, status))
+
+          {:ok, loaded}
+        else
+          install_route_catalog(entry, catalog, opts)
+        end
 
       {:error, _invalid} ->
         route_error("Could not read the saved #{entry.spec.display_name} models.")
@@ -994,7 +1010,11 @@ defmodule MingaAgent.ModelResolver do
 
   @spec registered_routes(keyword()) :: [RouteEntry.t()]
   defp registered_routes(opts) do
-    InferenceRouteRegistry.list(route_registry(opts))
+    if Keyword.get(opts, :route_lookup) == :cached do
+      InferenceRouteRegistry.cached_list(route_registry(opts))
+    else
+      InferenceRouteRegistry.list(route_registry(opts))
+    end
   catch
     :exit, _reason -> []
   end

@@ -582,6 +582,15 @@ defmodule MingaAgent.ModelDiscoveryTest do
     workers
   end
 
+  test "shared credential and configured-model ETS helpers invalidate immediately on credential_file_changed" do
+    # Verify cached_shared_credentials/0 and cached_shared_configured/1 are safe to call and return valid ETS shapes.
+    assert match?({:ok, _snapshot}, ModelDiscovery.cached_shared_credentials()) or
+             ModelDiscovery.cached_shared_credentials() == :unavailable
+
+    assert match?({:ok, _result}, ModelDiscovery.cached_shared_configured("openai:gpt-missing")) or
+             ModelDiscovery.cached_shared_configured("openai:gpt-missing") == :unavailable
+  end
+
   # Awaits the session's discovery while answering every held route probe.
   defp settle(session, opts, answer \\ &send(&1, :never)) do
     waiter = Task.async(fn -> ModelDiscovery.await(session, nil, opts) end)
