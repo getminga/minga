@@ -2679,12 +2679,14 @@ defmodule MingaEditor do
           Minga.RenderModel.UI.ConfigState.t()
   defp put_gui_leader_menu(snapshot, state) do
     {mode_leader_trie, label} = MingaEditor.Commands.mode_leader_for(state)
+    platform_keys? = state.frontend.capabilities.platform == :macos
 
     items =
       MingaEditor.RenderModel.UI.LeaderMenuBuilder.build(
         Minga.Keymap.leader_trie(state.interaction.keymap_server),
         mode_leader_trie,
-        label
+        label,
+        platform_keys?: platform_keys?
       )
 
     MingaEditor.RenderModel.UI.ConfigStateBuilder.with_leader_menu(snapshot, items)

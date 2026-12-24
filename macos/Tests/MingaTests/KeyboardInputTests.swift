@@ -1255,6 +1255,33 @@ struct KeyboardInputTests {
             #expect(spy.keyPressCalls[index].codepoint == expected)
         }
     }
+
+    @Test("desktop menu command shortcuts yield to AppKit so shifted chords keep their Shift bit and run once")
+    @MainActor func desktopMenuShortcutsYieldToAppKit() throws {
+        let chords: [(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, char: String)] = [
+            (35, .command, "p"),
+            (35, [.command, .shift], "p"),
+            (35, [.command, .shift], "P"),
+            (45, .command, "n"),
+            (45, [.command, .shift], "n"),
+            (45, [.command, .shift], "N"),
+            (31, .command, "o"),
+            (11, .command, "b"),
+            (15, [.command, .shift], "r"),
+            (15, [.command, .shift], "R")
+        ]
+
+        for chord in chords {
+            let event = try #require(keyEvent(
+                keyCode: chord.keyCode,
+                modifiers: chord.modifiers,
+                characters: chord.char,
+                charactersIgnoringModifiers: chord.char
+            ))
+            #expect(EditorFocusPolicy.shouldYieldSystemCommandShortcut(event),
+                    "expected \(chord.modifiers) \(chord.char) to yield to AppKit")
+        }
+    }
 }
 
 private func keyboardFileTreeEntry(

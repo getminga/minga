@@ -83,6 +83,62 @@ defmodule MingaEditor.Commands.ProjectTest do
     assert state.workspace.file_tree.project_root == nil
   end
 
+  test "project_find_file falls back to DirectorySource when no conversation root or project is active" do
+    Project.close()
+    _ = Call.state(Project)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
+    assert picker.source == MingaEditor.UI.Picker.DirectorySource
+  end
+
+  test "project_find_file uses FileSource inside an active project", %{tmp_dir: tmp_dir} do
+    root = Path.join(tmp_dir, "active-project")
+    File.mkdir_p!(root)
+    File.write!(Path.join(root, "alpha.txt"), "hello")
+    Project.switch(root)
+    _ = Call.state(Project)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> ProjectCommands.execute(:project_find_file)
+
+    {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
+    assert picker.source == MingaEditor.UI.Picker.FileSource
+    assert picker.context == nil
+  end
+
+  test "project_find_file keeps focused conversation root precedence over active project", %{
+    tmp_dir: tmp_dir
+  } do
+    project_root = Path.join(tmp_dir, "active-project")
+    File.mkdir_p!(project_root)
+    {:ok, canonical_root} = Root.canonical_path(project_root)
+    Project.switch(project_root)
+    _ = Call.state(Project)
+
+    window = MingaEditor.Window.new_agent_chat(1, "conv-1", MingaEditor.Viewport.new(24, 80), nil)
+
+    state =
+      TestHelpers.base_state(content: "buffer")
+      |> set_file_tree_root(project_root)
+
+    windows = MingaEditor.State.Windows.set_map(state.workspace.windows, %{1 => window})
+    state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+    state = ProjectCommands.execute(state, :project_find_file)
+
+    {:picker, %{picker_ui: picker}} = state.shell_runtime.state.modal
+    assert picker.source == MingaEditor.UI.Picker.FileSource
+
+    assert %{
+             conversation_origin: "conv-1",
+             directory_activation: {%Root{path: ^canonical_root}, _activation_id}
+           } = picker.context
+  end
+
   @spec set_file_tree_root(EditorState.t(), String.t()) :: EditorState.t()
   defp set_file_tree_root(state, root) do
     file_tree = FileTreeState.set_project_root(state.workspace.file_tree, root)

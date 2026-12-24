@@ -9,7 +9,7 @@ CUA is a named key profile. A user who sets `:editing_model` to `:cua` gets the 
 Within the CUA profile, an explicit allow-list of platform conventions is exempt from grammar rules 4 and 5:
 
 - **Clipboard and history:** ⌘C, ⌘V, ⌘X, ⌘Z, ⇧⌘Z, ⌘A on macOS, and ⌃C, ⌃V, ⌃X, ⌃Z, ⌃Y, ⌃A on Linux and in the terminal. These may be the only binding for their action, not just aliases.
-- **Command palette:** ⌃P and ⌃⇧P.
+- **Command palette:** ⌃P and ⌃⇧P (amended below: ⌃P moves to Find a file and ⌃⇧P stays Command palette).
 - **New line without sending in the composer:** ⌃J and ⌥↩.
 
 Everything else in the grammar still applies inside the profile:
@@ -32,6 +32,20 @@ A focused staged Diff Review is its own grammar context, not a second meaning in
 - ⌥↓ and ⌥↑: next and previous hunk (`agent_next_code_block`, `agent_prev_code_block`).
 
 ⌘↩ and ⌘⌫ are the keep and undo pair Cursor and VS Code use for agent edits. The ⌃ forms exist because a terminal cannot send ⌘. These chords are not CUA conventions outside the review, and rule 6 still applies inside it. The full key table is in [keys.md](../design/keys.md#diff-review).
+
+## Amendment: Desktop navigation and workspace chords (2026-12-24)
+
+CUA users expect the same core desktop chords across every pane (`Editor`, `Agent`, `FileTree`, and `GitStatus`) rather than only inside the text editor. Inside CUA states, these desktop chords are exempt from rules 4 and 5 through one shared group (`:cua_desktop_chords` in `lib/minga/keymap/shared_groups.ex`):
+
+- **Find a file (`:project_find_file`):** ⌘P (macOS menu) and ⌃P (Linux CUA). This moves ⌃P off `:command_palette`.
+- **Command palette (`:command_palette`):** ⇧⌘P (macOS menu) and ⌃⇧P (Linux CUA).
+- **New buffer (`:new_buffer`):** ⌘N (macOS menu, existing) and ⌃N (Linux CUA).
+- **New project (`:project_new`):** ⇧⌘N (macOS menu) and ⌃⇧N (Linux CUA); `SPC p n` in Vim.
+- **Open… (`:open_file_dialog`):** stays ⌘O on macOS only; left unbound on Linux because the GTK4 frontend does not support native OS file dialogs.
+- **Toggle File Tree (`:toggle_file_tree`):** ⌘B (macOS menu, existing) and ⌃B (Linux CUA, working even while File Tree holds focus).
+- **Review Minga's edits (`:task_review`):** ⇧⌘R (macOS menu) and ⌃⇧R (Linux CUA).
+
+On macOS, `⌘P`, `⇧⌘P`, `⌘N`, `⇧⌘N`, `⌘O`, `⌘B`, and `⇧⌘R` are registered as menu items in `MingaMenuCommands` (active in both Vim and CUA modes) and yielded by `EditorFocusPolicy.shouldYieldSystemCommandShortcut(_:)` so `⇧⌘` chords never lose their Shift bit or fire twice. On Linux, the shared `:cua_desktop_chords` group is included in all four desktop CUA scopes.
 
 ## Context
 

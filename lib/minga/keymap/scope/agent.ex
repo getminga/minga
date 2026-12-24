@@ -41,7 +41,11 @@ defmodule Minga.Keymap.Scope.Agent do
   # Group specs for each vim state.
   @insert_groups [:ctrl_agent_common, :newline_variants]
   @input_normal_groups [:ctrl_agent_common]
-  @cua_groups [:newline_variants, {:cua_navigation, exclude: [:half_page_up, :half_page_down]}]
+  @cua_groups [
+    :newline_variants,
+    :cua_desktop_chords,
+    {:cua_navigation, exclude: [:half_page_up, :half_page_down]}
+  ]
 
   # ── Behaviour callbacks ────────────────────────────────────────────────────
 
@@ -332,6 +336,7 @@ defmodule Minga.Keymap.Scope.Agent do
     [
       :ctrl_agent_common,
       :newline_variants,
+      :cua_desktop_chords,
       {:cua_navigation, exclude: [:half_page_up, :half_page_down]}
     ]
   end

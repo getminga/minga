@@ -51,6 +51,14 @@ defmodule Minga.Keymap.CUADefaults do
   end
 
   @doc """
+  Desktop chords shared across all four CUA desktop scopes (`editor`, `agent`, `file_tree`, `git_status`).
+  """
+  @spec desktop_chords_trie() :: Bindings.node_t()
+  def desktop_chords_trie do
+    Bindings.merge_group(Bindings.new(), :cua_desktop_chords)
+  end
+
+  @doc """
   Common editing primitives: Escape, Enter, Backspace.
 
   These are surface-neutral defaults. Scopes override specific keys

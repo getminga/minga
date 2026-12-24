@@ -102,7 +102,10 @@ defmodule MingaEditor.RenderModel.UI.Builder do
           Minga.RenderModel.UI.WhichKey.t() | nil
   defp build_which_key(%Context{intent: %{frame: %{shell_state: %{whichkey: wk}}}} = ctx, sb_data)
        when wk != nil do
-    WhichKeyBuilder.build(wk, counts: which_key_counts(ctx, sb_data), platform_keys?: ctx.gui?)
+    WhichKeyBuilder.build(wk,
+      counts: which_key_counts(ctx, sb_data),
+      platform_keys?: ctx.intent.frame.capabilities.platform == :macos
+    )
   end
 
   defp build_which_key(_ctx, _sb_data), do: nil

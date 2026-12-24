@@ -50,7 +50,8 @@ defmodule MingaEditor.Input.Scoped do
   @spec agent_stop_key_hint(EditorState.t(), Minga.RenderModel.UI.FocusOwner.t()) ::
           String.t() | nil
   def agent_stop_key_hint(
-        %{workspace: %{keymap_scope: :agent}} = state,
+        %{frontend: %{capabilities: %{platform: :macos}}, workspace: %{keymap_scope: :agent}} =
+          state,
         %{surface: :agent, responder: :editor_view}
       ) do
     if agent_shortcut(state, @native_stop) == {:command, :agent_abort},
@@ -58,7 +59,8 @@ defmodule MingaEditor.Input.Scoped do
   end
 
   def agent_stop_key_hint(
-        %{workspace: %{keymap_scope: :editor}} = state,
+        %{frontend: %{capabilities: %{platform: :macos}}, workspace: %{keymap_scope: :editor}} =
+          state,
         %{surface: :editor, responder: :editor_view}
       ) do
     cua? = cua_active?(state)

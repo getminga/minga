@@ -636,5 +636,82 @@ class MergeGroupDescriptionTest(unittest.TestCase):
         self.assertEqual(listing["invalid"], [])
 
 
+class GtkTranscriptSelectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_manifest(self, platform_dependent, scenarios):
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "manifest.json").write_text(json.dumps({
+            "version": 1,
+            "themes": ["catppuccin_frappe"],
+            "targets": [{"frontend": "macos", "size": "1440"}],
+            "platform_dependent_scenarios": platform_dependent,
+            "scenarios": scenarios,
+        }))
+
+    def touch_transcript(self, scenario, name):
+        path = self.out / "transcripts" / scenario / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+        return path
+
+    def test_listed_scenario_fails_loudly_when_gtk4_transcript_is_missing(self):
+        self.write_manifest(
+            ["edit.whichkey.leader"],
+            [{"id": "edit.whichkey.leader", "status": "built"}],
+        )
+        self.touch_transcript("edit.whichkey.leader", "macos-catppuccin_frappe-1440.json")
+        with self.assertRaisesRegex(renders.Failure, "edit.whichkey.leader.*gtk4"):
+            renders.select_gtk_transcripts(self.out)
+
+    def test_listed_scenario_fails_loudly_when_directory_is_missing(self):
+        self.write_manifest(
+            ["edit.whichkey.leader"],
+            [{"id": "edit.whichkey.leader", "status": "built"}],
+        )
+        (self.out / "transcripts").mkdir(parents=True, exist_ok=True)
+        with self.assertRaisesRegex(renders.Failure, "edit.whichkey.leader.*gtk4"):
+            renders.select_gtk_transcripts(self.out)
+
+    def test_listed_scenario_fails_loudly_when_one_target_lacks_gtk4(self):
+        self.write_manifest(
+            ["edit.whichkey.leader"],
+            [{"id": "edit.whichkey.leader", "status": "built"}],
+        )
+        self.touch_transcript("edit.whichkey.leader", "macos-catppuccin_frappe-1440.json")
+        self.touch_transcript("edit.whichkey.leader", "macos-astrodark-1440.json")
+        self.touch_transcript("edit.whichkey.leader", "gtk4-catppuccin_frappe-1440.json")
+        with self.assertRaisesRegex(renders.Failure, "gtk4-astrodark-1440.json"):
+            renders.select_gtk_transcripts(self.out)
+
+    def test_listed_scenario_uses_gtk4_and_unlisted_falls_back_to_macos(self):
+        self.write_manifest(
+            ["edit.whichkey.leader"],
+            [
+                {"id": "edit.whichkey.leader", "status": "built"},
+                {"id": "edit.basic", "status": "built"},
+            ],
+        )
+        self.touch_transcript("edit.whichkey.leader", "macos-catppuccin_frappe-1440.json")
+        wk_gtk = self.touch_transcript("edit.whichkey.leader", "gtk4-catppuccin_frappe-1440.json")
+        basic_mac = self.touch_transcript("edit.basic", "macos-catppuccin_frappe-1440.json")
+
+        selected = renders.select_gtk_transcripts(self.out)
+        self.assertEqual(selected, [basic_mac, wk_gtk])
+
+    def test_unlisted_scenario_prefers_gtk4_when_present(self):
+        self.write_manifest([], [{"id": "edit.basic", "status": "built"}])
+        self.touch_transcript("edit.basic", "macos-catppuccin_frappe-1440.json")
+        basic_gtk = self.touch_transcript("edit.basic", "gtk4-catppuccin_frappe-1440.json")
+
+        selected = renders.select_gtk_transcripts(self.out)
+        self.assertEqual(selected, [basic_gtk])
+
+
 if __name__ == "__main__":
     unittest.main()

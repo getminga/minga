@@ -254,11 +254,59 @@ def cmd_render_macos(args):
     print(f"rendered {len(jobs)} macOS frames into {renders}")
 
 
+def select_gtk_transcripts(out):
+    """Selects transcripts for GTK4 rendering.
+
+    Scenarios listed in manifest["platform_dependent_scenarios"] MUST supply matching
+    gtk4-*.json transcripts and never fall back to macos-*.json. Unlisted scenarios
+    prefer gtk4-*.json when present and fall back to macos-*.json otherwise.
+    """
+    transcripts_dir = out / "transcripts"
+    if not transcripts_dir.is_dir():
+        raise Failure(f"no transcripts under {transcripts_dir}; run `renders.py render` first")
+    manifest = load_manifest(out)
+    platform_dependent = set(manifest.get("platform_dependent_scenarios", []))
+    selected = []
+
+    scenario_dirs = sorted(path for path in transcripts_dir.iterdir() if path.is_dir())
+    present_ids = {path.name for path in scenario_dirs}
+    for scenario_id in sorted(platform_dependent):
+        if scenario_id in present_ids:
+            continue
+        if any(s["id"] == scenario_id and s.get("status") == "built" for s in manifest.get("scenarios", [])):
+            raise Failure(f"platform-dependent scenario {scenario_id} is missing gtk4 transcripts")
+
+    for directory in scenario_dirs:
+        scenario_id = directory.name
+        gtk4_files = sorted(directory.glob("gtk4-*.json"))
+        macos_files = sorted(directory.glob("macos-*.json"))
+        if scenario_id in platform_dependent:
+            if not gtk4_files:
+                raise Failure(
+                    f"platform-dependent scenario {scenario_id} is missing gtk4-*.json transcripts"
+                )
+            gtk4_keys = {path.name.removeprefix("gtk4-") for path in gtk4_files}
+            missing = [
+                "gtk4-" + path.name.removeprefix("macos-")
+                for path in macos_files
+                if path.name.removeprefix("macos-") not in gtk4_keys
+            ]
+            if missing:
+                raise Failure(
+                    f"platform-dependent scenario {scenario_id} is missing gtk4 transcript(s): {missing}"
+                )
+            selected.extend(gtk4_files)
+        else:
+            selected.extend(gtk4_files if gtk4_files else macos_files)
+
+    if not selected:
+        raise Failure(f"no macOS or GTK4 transcripts under {transcripts_dir}; run `renders.py render` first")
+    return selected
+
+
 def cmd_render_gtk(args):
     out = args.out
-    transcripts = sorted((out / "transcripts").glob("*/macos-*.json"))
-    if not transcripts:
-        raise Failure(f"no macOS transcripts under {out / 'transcripts'}; run `renders.py render` first")
+    transcripts = select_gtk_transcripts(out)
     renders = out / "renders"
     streams_dir = out / "gtk-streams"
     if streams_dir.exists():
@@ -275,7 +323,8 @@ def cmd_render_gtk(args):
         width = int(window["width"])
         height = int(window["height"])
         scenario = payload.get("scenario", path.parent.name)
-        gtk_stem = "gtk-" + path.stem.removeprefix("macos-")
+        suffix = path.stem.removeprefix("gtk4-").removeprefix("macos-")
+        gtk_stem = "gtk-" + suffix
         stream_path = streams_dir / path.parent.name / f"{gtk_stem}.stream"
         stream_path.parent.mkdir(parents=True, exist_ok=True)
         raw_stream = bytearray()

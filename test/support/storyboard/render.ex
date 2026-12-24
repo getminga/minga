@@ -36,12 +36,13 @@ defmodule Minga.Test.Storyboard.Render do
     "code.references.no_server",
     "start.open_dir.restored"
   ]
+  @platform_dependent_scenarios ["edit.whichkey.leader"]
   @macos_geometry_path "test/storyboard/macos_geometry.json"
   @external_resource @macos_geometry_path
   @macos_geometry @macos_geometry_path |> File.read!() |> JSON.decode!()
 
   @typedoc "The frontend a transcript is for."
-  @type frontend :: :tui | :macos
+  @type frontend :: :tui | :macos | :gtk4
 
   @typedoc """
   One render target: a frontend, a theme and a size.
@@ -80,9 +81,16 @@ defmodule Minga.Test.Storyboard.Render do
     for theme <- @themes, target <- standard_sizes(), do: %{target | theme: theme}
   end
 
+  @doc "The scenarios whose packets differ by frontend platform and therefore require dedicated `:gtk4` transcripts."
+  @spec platform_dependent_scenarios() :: [String.t()]
+  def platform_dependent_scenarios, do: @platform_dependent_scenarios
+
   @doc "The standard targets and any extra targets that exercise a distinct layout in this scenario."
   @spec targets(String.t()) :: [target()]
-  def targets(id), do: targets() ++ extra_targets(id)
+  def targets(id) do
+    gtk4 = if id in @platform_dependent_scenarios, do: gtk4_targets(), else: []
+    targets() ++ gtk4 ++ extra_targets(id)
+  end
 
   @doc "The targets a journey strip renders at: the default theme, one size per frontend."
   @spec strip_targets() :: [target()]
@@ -114,7 +122,21 @@ defmodule Minga.Test.Storyboard.Render do
       image_support: :native,
       float_support: :native,
       text_rendering: :proportional,
-      semantic_ui: true
+      semantic_ui: true,
+      platform: :macos
+    }
+  end
+
+  def capabilities(:gtk4) do
+    %Capabilities{
+      frontend_type: :native_gui,
+      color_depth: :rgb,
+      unicode_width: :unicode_15,
+      image_support: :native,
+      float_support: :native,
+      text_rendering: :proportional,
+      semantic_ui: true,
+      platform: :gtk4
     }
   end
 
@@ -405,7 +427,8 @@ defmodule Minga.Test.Storyboard.Render do
     }
   end
 
-  def fitted_target(%{frontend: :macos, chrome_grid: chrome_grid} = target, %Model{} = model) do
+  def fitted_target(%{frontend: frontend, chrome_grid: chrome_grid} = target, %Model{} = model)
+      when frontend in [:macos, :gtk4] do
     open = Enum.filter(@grid_chrome, &Model.open?(model, &1))
 
     open =
@@ -430,7 +453,7 @@ defmodule Minga.Test.Storyboard.Render do
       :error ->
         if Enum.any?(open, &(&1 in @native_chrome)) do
           raise ArgumentError,
-                "macos at #{target.size} shows #{key} beside or below the editor, but its chrome_grid has no " <>
+                "#{frontend} at #{target.size} shows #{key} beside or below the editor, but its chrome_grid has no " <>
                   "#{inspect(key)} entry; add the grid that frontend reports to test/storyboard/macos_geometry.json"
         end
 
@@ -544,6 +567,7 @@ defmodule Minga.Test.Storyboard.Render do
       "themes" => Enum.map(@themes, &Atom.to_string/1),
       "strip_theme" => Atom.to_string(@strip_theme),
       "targets" => Enum.map(standard_sizes(), &target_json/1),
+      "platform_dependent_scenarios" => @platform_dependent_scenarios,
       "scenarios" => Enum.map(Inventory.designed_ids(), &scenario_json/1),
       "journeys" => journeys
     }
@@ -635,6 +659,14 @@ defmodule Minga.Test.Storyboard.Render do
       text_inset: 0
     }
   end
+
+  @spec gtk4_targets() :: [target()]
+  defp gtk4_targets do
+    for theme <- @themes, do: %{gtk4_target(@standard_macos_size) | theme: theme}
+  end
+
+  @spec gtk4_target(String.t()) :: target()
+  defp gtk4_target(size), do: %{macos_target(size) | frontend: :gtk4}
 
   @spec macos_target(String.t()) :: target()
   defp macos_target(size) do

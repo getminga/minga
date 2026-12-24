@@ -331,6 +331,10 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
         Minga.Config.get(:space_leader)
       ) || ""
 
+    stop_key =
+      if intent.frame.capabilities.platform == :macos,
+        do: DefaultKeys.platform_key(:agent_abort)
+
     shell_state = intent.frame.shell_state
     session = transcript_session(agent_ui)
     approval = pending_approval(shell_pending_approval(shell_state), session)
@@ -343,7 +347,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       footer: resident_footer(identity, session),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
-        derive_message(item, decoration, {scope, source_scope, recovery_hint})
+        derive_message(item, decoration, {scope, source_scope, recovery_hint, stop_key})
       end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
@@ -656,9 +660,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp focused_composer_hints(ctx, stoppable?, continuable?) do
     AgentScope.composer_key_hints(
       composer_focus(ctx.intent.frame.editing_model, ctx.workspace.editing.mode),
-      native_gui:
-        ctx.intent.frame.backend != :gtk and
-          MingaEditor.Frontend.gui?(ctx.intent.frame.capabilities),
+      native_gui: ctx.intent.frame.capabilities.platform == :macos,
       busy: busy?(ctx.intent.frame.shell_state),
       sends_queued: sends_queued?(ctx),
       enter_sends: ctx.intent.frame.chat_enter_sends,
@@ -914,7 +916,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # MingaAgent struct.
 
   @typep action_context ::
-           {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t()}
+           {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t(),
+            String.t() | nil}
            | nil
   @spec derive_message(
           TranscriptProjection.Index.display_item(),
@@ -993,7 +996,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @spec tool_call_view(ToolCall.t(), action_context(), pos_integer()) :: ToolCallView.t()
   defp tool_call_view(%ToolCall{} = tc, context, id) do
-    {scope, source_scope, hint} = context || {nil, nil, ""}
+    {scope, source_scope, hint, stop_key} = context || {nil, nil, "", nil}
     recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
     preview = tool_call_preview(tc)
     status = tool_call_status(tc)
@@ -1011,7 +1014,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       collapsed: tc.collapsed,
       duration_ms: tc.duration_ms,
       started_at_unix_ms: if(status == :running, do: tc.started_at_unix_ms),
-      stop_key: if(status == :running, do: DefaultKeys.platform_key(:agent_abort)),
+      stop_key: if(status == :running, do: stop_key),
       diff_counts: if(status == :complete, do: tc.diff_counts),
       auto_approved_scope: tc.auto_approved_scope,
       preview_kind: if(preview, do: preview.kind, else: :target),

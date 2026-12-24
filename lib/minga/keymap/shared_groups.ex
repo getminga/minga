@@ -49,6 +49,7 @@ defmodule Minga.Keymap.SharedGroups do
           :ctrl_agent_common
           | :cua_navigation
           | :cua_cmd_chords
+          | :cua_desktop_chords
           | :newline_variants
 
   @doc "All known group names."
@@ -58,6 +59,7 @@ defmodule Minga.Keymap.SharedGroups do
       :ctrl_agent_common,
       :cua_navigation,
       :cua_cmd_chords,
+      :cua_desktop_chords,
       :newline_variants
     ]
   end
@@ -71,6 +73,7 @@ defmodule Minga.Keymap.SharedGroups do
   def get(:ctrl_agent_common), do: ctrl_agent_common()
   def get(:cua_navigation), do: cua_navigation()
   def get(:cua_cmd_chords), do: cua_cmd_chords()
+  def get(:cua_desktop_chords), do: cua_desktop_chords()
   def get(:newline_variants), do: newline_variants()
 
   def get(name) do
@@ -140,6 +143,28 @@ defmodule Minga.Keymap.SharedGroups do
       {~k(C-y), :redo, "Redo"},
       {~k(C-v), :paste_after, "Paste"},
       {~k(C-a), :select_all, "Select all"}
+    ]
+  end
+
+  @doc """
+  CUA desktop chords shared across every desktop scope (`editor`, `agent`, `file_tree`, and `git_status`).
+
+  Provides the Linux CUA equivalents of the macOS menu shortcuts so every chord works regardless of which pane holds focus. `⌃O` stays unbound on Linux because the GTK4 frontend ignores native OS file dialogs.
+  """
+  @spec cua_desktop_chords() :: [binding()]
+  def cua_desktop_chords do
+    ctrl = 0x02
+
+    [
+      {~k(C-p), :project_find_file, "Find file"},
+      {~k(C-S-p), :command_palette, "Command palette"},
+      {[{?P, ctrl ||| @shift}], :command_palette, "Command palette"},
+      {~k(C-n), :new_buffer, "New buffer"},
+      {~k(C-S-n), :project_new, "New project"},
+      {[{?N, ctrl ||| @shift}], :project_new, "New project"},
+      {~k(C-b), :toggle_file_tree, "Toggle file tree"},
+      {~k(C-S-r), :task_review, "Review agent changes"},
+      {[{?R, ctrl ||| @shift}], :task_review, "Review agent changes"}
     ]
   end
 

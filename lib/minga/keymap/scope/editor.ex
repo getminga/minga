@@ -21,10 +21,8 @@ defmodule Minga.Keymap.Scope.Editor do
 
   alias Minga.Keymap.Bindings
 
-  import Minga.Keymap.Sigil
-
   # Groups included by this scope.
-  @cua_groups [:cua_cmd_chords]
+  @cua_groups [:cua_cmd_chords, :cua_desktop_chords]
 
   @impl true
   @spec included_groups() :: [atom() | {atom(), keyword()}]
@@ -66,14 +64,6 @@ defmodule Minga.Keymap.Scope.Editor do
 
   @spec cua_trie() :: Bindings.node_t()
   defp cua_trie do
-    build_trie(
-      groups: @cua_groups,
-      then: fn trie ->
-        trie
-        |> Bindings.bind(~k(C-p), :command_palette, "Command palette")
-        |> Bindings.bind(~k(C-S-p), :command_palette, "Command palette")
-        |> Bindings.bind([{?P, 0x03}], :command_palette, "Command palette")
-      end
-    )
+    build_trie(groups: @cua_groups)
   end
 end

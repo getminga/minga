@@ -118,6 +118,7 @@ Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help t
 | `SPC p r` | Recent files in the project |
 | `SPC p .` | Browse the project |
 | `SPC p a` | Add a known project |
+| `SPC p n` | New project |
 | `SPC p d` | Remove a known project |
 | `SPC p i` | Rebuild the project file cache |
 | `SPC p T` | Run the project's tests |
@@ -326,7 +327,13 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⌘S` | `⌃S` | Save |
 | `⌘↩` | `⌃↩` | Keep Minga change at the cursor or selection |
 | `⌘⌫` | `⌃⌫` | Reject Minga change at the cursor or selection |
-| | `⌃P` | Run a command by name |
+| `⌘P` | `⌃P` | Find a file (falls back outside a project) |
+| `⇧⌘P` | `⌃⇧P` | Run a command by name |
+| `⌘N` | `⌃N` | New buffer |
+| `⇧⌘N` | `⌃⇧N` | New project |
+| `⌘O` | | Open… (macOS only) |
+| `⌘B` | `⌃B` | Toggle File Tree |
+| `⇧⌘R` | `⌃⇧R` | Review Minga's edits |
 
 ## In the agent review
 
