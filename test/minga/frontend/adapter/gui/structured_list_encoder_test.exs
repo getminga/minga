@@ -173,6 +173,116 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert Protocol.decode_event(encode_payload.(2, 0, "set_query", 0, 0, "")) ==
              {:error, :malformed}
+
+    # Singleton surfaces: Home Hub (192), New Project Modal (193), and Servus. Onboarding (194).
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 1)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_submit", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_insert_newline", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "pick_model", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "review", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "review", 0}}}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 0, "Plan λ")) ==
+             {:ok,
+              {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Plan λ"}}}
+
+    assert Protocol.decode_event(encode.(192, 0, "composer_submit", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 2)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "composer_submit", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "pick_model", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "review", 1)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 0, "composer_change", 0, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 1, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 1, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode.(193, 1, "submit", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 193, 1, "submit", 0}}}
+
+    assert Protocol.decode_event(encode.(193, 1, "cancel", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 0, "~/code/app")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~/code/app"}}}
+
+    assert Protocol.decode_event(encode.(193, 0, "submit", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(193, 1, "submit", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(193, 1, "cancel", 1)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 1, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 1, "")) ==
+             {:error, :malformed}
+
+    for verb <- ["next", "back", "finish", "skip", "cancel", "copy_config_preview"] do
+      assert Protocol.decode_event(encode.(194, 1, verb, 0)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 0}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 1)) == {:error, :malformed}
+    end
+
+    for verb <- ["set_editing_model", "custom_font_focus", "set_font_ligatures"] do
+      assert Protocol.decode_event(encode.(194, 1, verb, 0)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 0}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 1)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 1}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 2)) == {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 194, 1, "set_font_size", 0}}}
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 255)) ==
+             {:ok, {:gui_action, {:surface_action, 194, 1, "set_font_size", 255}}}
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 256)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "select_step", 0, 0, "keys")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 194, 1, "select_step", 0, 0, "keys"}}}
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "select_step", 0, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(
+             encode_payload.(194, 1, "select_step", 0, 0, String.duplicate("a", 256))
+           ) ==
+             {:error, :malformed}
+
+    for verb <- ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts"] do
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 0, "val")) ==
+               {:ok, {:gui_action, {:surface_action_payload, 194, 1, verb, 0, 0, "val"}}}
+
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 1, 0, "val")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 1, "val")) ==
+               {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(encode.(194, 0, "next", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(195, 1, "next", 0)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(195, 1, "select_step", 0, 0, "keys")) ==
+             {:error, :malformed}
   end
 
   test "encodes surface_id, placement, glyph, and tone enum atoms to their wire bytes" do

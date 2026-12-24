@@ -209,20 +209,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return oversizedString(message, limit: Int(UInt16.max))
         case .emptyStateActivate(let id):
             return oversizedString(id, limit: Int(UInt8.max))
-        case .emptyStateComposerChange(let text):
-            return oversizedString(text, limit: Int(UInt16.max))
-        case .newProjectModalChange(let pathText):
-            return oversizedString(pathText, limit: Int(UInt16.max))
-        case .onboardingSelectStep(let stepID):
-            return oversizedString(stepID, limit: Int(UInt8.max))
-        case .onboardingSetTheme(let themeID):
-            return oversizedString(themeID, limit: Int(UInt16.max))
-        case .onboardingSetFontFamily(let fontFamily):
-            return oversizedString(fontFamily, limit: Int(UInt16.max))
-        case .onboardingCustomFontChange(let text):
-            return oversizedString(text, limit: Int(UInt16.max))
-        case .onboardingSetAvailableFonts(let families):
-            return oversizedString(families, limit: Int(UInt16.max))
         case .taskReviewAction(_, let generation, let offer, let intent):
             guard generation != 0 else { return .invalidPayload("Review generation is missing") }
             switch intent {
@@ -274,6 +260,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 if actionID == "link", rowID == 0 {
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
                 }
+            case .singleton(let singletonSurface):
+                if let rejection = validateSingletonSurfaceAction(singletonSurface, actionID: actionID, rowID: rowID) {
+                    return rejection
+                }
             }
             return nil
         case .surfaceActionPayload(let surface, let offer, let actionID, let rowID, let auxID, let payload):
@@ -290,6 +280,10 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 if actionID == "observe_viewport", rowID == 0 || auxID > UInt64(UInt32.max) || !payload.isEmpty {
                     return .invalidPayload("Output observe_viewport requires row id > 0, aux id in 0..u32::MAX, and empty payload")
                 }
+            }
+            if case .singleton(let singletonSurface) = surface,
+               let rejection = validateSingletonSurfaceActionPayload(singletonSurface, actionID: actionID, rowID: rowID, auxID: auxID, payload: payload) {
+                return rejection
             }
             return nil
         case .pickerQueryChanged(_, _, let text):
@@ -433,11 +427,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
              .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
-             .emptyStateComposerFocus, .emptyStateComposerSubmit, .emptyStateComposerInsertNewline,
-             .emptyStatePickModel, .emptyStateReview, .newProjectModalSubmit, .newProjectModalCancel,
-             .onboardingNext, .onboardingBack, .onboardingFinish, .onboardingSkip, .onboardingCancel,
-             .onboardingSetEditingModel, .onboardingCustomFontFocus, .onboardingSetFontSize,
-             .onboardingSetFontLigatures, .onboardingCopyConfigPreview,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,
@@ -448,6 +437,54 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .searchPrevious, .searchDismiss, .agentNotificationOpen:
             return nil
         }
+    }
+
+    private func validateSingletonSurfaceAction(_ surface: Wire.SingletonSurface, actionID: String, rowID: UInt64) -> OutboundActionRejection? {
+        switch surface {
+        case .emptyState:
+            if actionID == "composer_focus", rowID > 1 {
+                return .invalidPayload("Home composer_focus requires row id 0 or 1")
+            }
+            if ["composer_submit", "composer_insert_newline", "pick_model", "review"].contains(actionID), rowID != 0 {
+                return .invalidPayload("Known Home unit surface actions must carry row id 0")
+            }
+        case .newProjectModal:
+            if ["submit", "cancel"].contains(actionID), rowID != 0 {
+                return .invalidPayload("Known New project modal surface actions must carry row id 0")
+            }
+        case .onboarding:
+            if ["next", "back", "finish", "skip", "cancel", "copy_config_preview"].contains(actionID), rowID != 0 {
+                return .invalidPayload("Known onboarding unit surface actions must carry row id 0")
+            }
+            if ["set_editing_model", "custom_font_focus", "set_font_ligatures"].contains(actionID), rowID > 1 {
+                return .invalidPayload("Onboarding boolean/model surface actions require row id 0 or 1")
+            }
+            if actionID == "set_font_size", rowID > 255 {
+                return .invalidPayload("Onboarding set_font_size requires row id in 0..255")
+            }
+        }
+        return nil
+    }
+
+    private func validateSingletonSurfaceActionPayload(_ surface: Wire.SingletonSurface, actionID: String, rowID: UInt64, auxID: UInt64, payload: String) -> OutboundActionRejection? {
+        switch surface {
+        case .emptyState:
+            if actionID == "composer_change", rowID != 0 || auxID != 0 {
+                return .invalidPayload("Home composer_change must carry row id 0 and aux id 0")
+            }
+        case .newProjectModal:
+            if actionID == "change", rowID != 0 || auxID != 0 {
+                return .invalidPayload("New project modal change must carry row id 0 and aux id 0")
+            }
+        case .onboarding:
+            if actionID == "select_step", rowID != 0 || auxID != 0 || payload.isEmpty || payload.utf8.count > Int(UInt8.max) {
+                return .invalidPayload("Onboarding select_step requires row id 0, aux id 0, and a 1..255 byte payload")
+            }
+            if ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts"].contains(actionID), rowID != 0 || auxID != 0 {
+                return .invalidPayload("Onboarding payload surface actions must carry row id 0 and aux id 0")
+            }
+        }
+        return nil
     }
 
     private func oversizedString(_ text: String, limit: Int) -> OutboundActionRejection? {

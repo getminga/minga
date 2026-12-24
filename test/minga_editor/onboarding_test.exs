@@ -8,6 +8,7 @@ defmodule MingaEditor.OnboardingTest do
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
@@ -960,15 +961,29 @@ defmodule MingaEditor.OnboardingTest do
     end
   end
 
-  describe "gui_action decoding for 0x94..0xA2" do
-    test "decodes onboarding_set_available_fonts splitting, trimming, and filtering empties" do
+  describe "surface_action decoding and dispatch for onboarding (194)" do
+    test "decodes and dispatches set_available_fonts splitting, trimming, and filtering empties" do
       raw = "  JetBrains Mono \n\n SF Mono\n   \nFira Code"
+      action = "set_available_fonts"
 
-      assert {:ok, {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "Fira Code"]}} =
+      assert {:ok, {:surface_action_payload, 194, 1, "set_available_fonts", 0, 0, ^raw}} =
                ProtocolGUI.decode_gui_action(
-                 Opcodes.gui_action_onboarding_set_available_fonts(),
-                 <<byte_size(raw)::16, raw::binary>>
+                 Opcodes.gui_action_surface_action_payload(),
+                 <<194::8, 1::64, byte_size(action)::8, action::binary, 0::64, 0::64,
+                   byte_size(raw)::16, raw::binary>>
                )
+
+      ctx = start_home_editor()
+      opened = OnboardingCommands.open(state(ctx), origin: :setup)
+
+      updated =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 1, "set_available_fonts", 0, 0, raw}
+        )
+
+      assert {:onboarding, onboarding} = updated.shell_runtime.state.modal
+      assert onboarding.available_fonts == ["JetBrains Mono", "SF Mono", "Fira Code"]
     end
   end
 

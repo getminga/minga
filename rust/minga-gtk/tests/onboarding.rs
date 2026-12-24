@@ -33,7 +33,7 @@ use minga_wire::generated::messages::{
     OnboardingStep, OnboardingThemeOption, OnboardingToken,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::outbound::{GuiAction, Outbound, SINGLETON_OFFER, SURFACE_ONBOARDING};
 
 const CHILD: &str = "MINGA_ONBOARDING_TEST_CHILD";
 
@@ -474,9 +474,12 @@ fn child() {
     let prop = surface.route_key_press(gdk::Key::j, gdk::ModifierType::empty());
     assert_eq!(prop, Some(glib::Propagation::Stop));
     assert!(
-        sent_actions
-            .borrow()
-            .contains(&GuiAction::OnboardingSetEditingModel { editing_model: 0 }),
+        sent_actions.borrow().contains(&GuiAction::SurfaceAction {
+            surface_id: SURFACE_ONBOARDING,
+            offer: SINGLETON_OFFER,
+            action_id: b"set_editing_model".to_vec(),
+            row_id: 0,
+        }),
         "pressing j in CUA Step 1 emits Vim editing model"
     );
 

@@ -121,8 +121,17 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(no_prov, "i   <CR>")
     assert showing_home?(no_prov)
 
-    send(no_prov.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}})
-    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      no_prov.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep me"}}}
+    )
+
+    send(
+      no_prov.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
     assert showing_home?(no_prov)
 
@@ -132,7 +141,10 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(no_prov, "<Esc>")
     assert editor_state(no_prov).shell_runtime.state.modal == :none
 
-    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(
+      no_prov.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+    )
 
     assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
              editor_state(no_prov).shell_runtime.state.modal
@@ -143,13 +155,22 @@ defmodule MingaEditor.ProjectHomeTest do
 
     send(
       connected.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft prompt"}}}
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Draft prompt"}}}
     )
 
-    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_insert_newline}})
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}}
+    )
+
     assert editor_state(connected).workspace.launchpad.composer_text == "Draft prompt\n"
 
-    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     refute showing_home?(connected)
     assert is_binary(Conversations.focused_id(editor_state(connected)))
   end
@@ -535,12 +556,16 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
     assert payload.path_text == ""
 
-    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~"}}}
+    )
+
     assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
     assert broad.error != ""
     refute broad.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_cancel}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}})
     assert editor_state(editor).shell_runtime.state.modal == :none
   end
 

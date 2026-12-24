@@ -2,7 +2,7 @@
 //!
 //! Mounted directly on the shell's root `gtk::Overlay` above panes, drawers, and modeline so it owns the full window while visible. Renders the pinned three-zone shell (header + step bar, scrollable `7:5` body collapsing below `840 px`, pinned footer) for Slice 1's two registered steps (`keys` and `appearance`), ready for Slices 2 through 4 to plug in Steps 3, 4, and 5.
 //!
-//! Uses Linux `⌃` CUA chords from the BEAM with zero macOS command glyphs, omits the macOS font zoom hint when `font_zoom_hint` is empty, discovers filtered Pango/Fontconfig monospace families (`0xA2`), keeps editable font-size typing local until `↩` or blur (`0x9F`), renders `retry.ex` with the bundled `Symbols Nerd Font Mono` face and explicit ligature-off CSS, and emits outbound `0x94..0xA2` actions with zero local config file writing.
+//! Uses Linux `⌃` CUA chords from the BEAM with zero macOS command glyphs, omits the macOS font zoom hint when `font_zoom_hint` is empty, discovers filtered Pango/Fontconfig monospace families (`set_available_fonts`), keeps editable font-size typing local until `↩` or blur (`set_font_size`), renders `retry.ex` with the bundled `Symbols Nerd Font Mono` face and explicit ligature-off CSS, and emits `surface_action` (`0x89`) / `surface_action_payload` (`0x8A`) actions with `SURFACE_ONBOARDING = 194` and `SINGLETON_OFFER = 1` with zero local config file writing.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use minga_wire::generated::messages::{
     OnboardingEditingModelOption, OnboardingFontOption, OnboardingHeader, OnboardingKeysSection,
     OnboardingNav, OnboardingStep, OnboardingThemeOption,
 };
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_ONBOARDING};
 
 use super::home::{ShortcutSegment, build_orbit_mark, shortcut_segments};
 use super::which_key::is_light_rgb;
@@ -317,101 +317,109 @@ pub fn build_orbit_indicator(size: i32) -> gtk::DrawingArea {
     build_orbit_mark(size, "minga-onboarding-twist-color")
 }
 
-/// Chooses `OnboardingSkip` for first-run skip labels or `OnboardingCancel` for `:setup` cancel labels.
+fn onboarding_surface_action(action_id: &[u8], row_id: u64) -> GuiAction {
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: action_id.to_vec(),
+        row_id,
+    }
+}
+
+fn onboarding_surface_action_payload(action_id: &[u8], payload: Vec<u8>) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_ONBOARDING,
+        offer: SINGLETON_OFFER,
+        action_id: action_id.to_vec(),
+        row_id: 0,
+        aux_id: 0,
+        payload,
+    }
+}
+
+/// Chooses `skip` for first-run skip labels or `cancel` for `:setup` cancel labels.
 pub fn dismiss_action(skip_label: &[u8]) -> GuiAction {
     let label = decode_utf8(skip_label);
     if label.to_ascii_lowercase().starts_with("skip") {
-        GuiAction::OnboardingSkip
+        skip_action()
     } else {
-        GuiAction::OnboardingCancel
+        cancel_action()
     }
 }
 
-/// Outbound `0x94`: jump directly to a registered step.
+/// Jump directly to a registered step.
 pub fn select_step_action(step_id: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::OnboardingSelectStep {
-        step_id: step_id.into(),
-    }
+    onboarding_surface_action_payload(b"select_step", step_id.into())
 }
 
-/// Outbound `0x95`: advance to the next step.
+/// Advance to the next step.
 pub fn next_action() -> GuiAction {
-    GuiAction::OnboardingNext
+    onboarding_surface_action(b"next", 0)
 }
 
-/// Outbound `0x96`: return to the previous step.
+/// Return to the previous step.
 pub fn back_action() -> GuiAction {
-    GuiAction::OnboardingBack
+    onboarding_surface_action(b"back", 0)
 }
 
-/// Outbound `0x97`: finish onboarding and persist config.
+/// Finish onboarding and persist config.
 pub fn finish_action() -> GuiAction {
-    GuiAction::OnboardingFinish
+    onboarding_surface_action(b"finish", 0)
 }
 
-/// Outbound `0x98`: skip first-run onboarding with defaults.
+/// Skip first-run onboarding with defaults.
 pub fn skip_action() -> GuiAction {
-    GuiAction::OnboardingSkip
+    onboarding_surface_action(b"skip", 0)
 }
 
-/// Outbound `0x99`: cancel `:setup` and roll back preview changes.
+/// Cancel `:setup` and roll back preview changes.
 pub fn cancel_action() -> GuiAction {
-    GuiAction::OnboardingCancel
+    onboarding_surface_action(b"cancel", 0)
 }
 
-/// Outbound `0x9A`: select editing model (`0` = Vim, `1` = CUA).
+/// Select editing model (`0` = Vim, `1` = CUA).
 pub fn set_editing_model_action(model: OnboardingEditingModel) -> GuiAction {
-    GuiAction::OnboardingSetEditingModel {
-        editing_model: model.to_wire(),
-    }
+    onboarding_surface_action(b"set_editing_model", u64::from(model.to_wire()))
 }
 
-/// Outbound `0x9B`: select a theme by atom id string.
+/// Select a theme by atom id string.
 pub fn set_theme_action(theme_id: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::OnboardingSetTheme {
-        theme_id: theme_id.into(),
-    }
+    onboarding_surface_action_payload(b"set_theme", theme_id.into())
 }
 
-/// Outbound `0x9C`: select a font family (or empty slice to enter `Custom font…` mode).
+/// Select a font family (or empty slice to enter `Custom font…` mode).
 pub fn set_font_family_action(font_family: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::OnboardingSetFontFamily {
-        font_family: font_family.into(),
-    }
+    onboarding_surface_action_payload(b"set_font_family", font_family.into())
 }
 
-/// Outbound `0x9D`: report custom font entry focus change.
+/// Report custom font entry focus change.
 pub fn custom_font_focus_action(focused: bool) -> GuiAction {
-    GuiAction::OnboardingCustomFontFocus { focused }
+    onboarding_surface_action(b"custom_font_focus", u64::from(focused))
 }
 
-/// Outbound `0x9E`: report custom font entry text change.
+/// Report custom font entry text change.
 pub fn custom_font_change_action(text: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::OnboardingCustomFontChange { text: text.into() }
+    onboarding_surface_action_payload(b"custom_font_change", text.into())
 }
 
-/// Outbound `0x9F`: commit a clamped font size (`6..=72`).
+/// Commit a clamped font size (`6..=72`).
 pub fn set_font_size_action(font_size: i32) -> GuiAction {
-    GuiAction::OnboardingSetFontSize {
-        font_size: clamp_font_size(font_size),
-    }
+    onboarding_surface_action(b"set_font_size", u64::from(clamp_font_size(font_size)))
 }
 
-/// Outbound `0xA0`: toggle OpenType ligatures.
+/// Toggle OpenType ligatures.
 pub fn set_font_ligatures_action(enabled: bool) -> GuiAction {
-    GuiAction::OnboardingSetFontLigatures { enabled }
+    onboarding_surface_action(b"set_font_ligatures", u64::from(enabled))
 }
 
-/// Outbound `0xA1`: copy the generated `config.exs` preview.
+/// Copy the generated `config.exs` preview.
 pub fn copy_config_preview_action() -> GuiAction {
-    GuiAction::OnboardingCopyConfigPreview
+    onboarding_surface_action(b"copy_config_preview", 0)
 }
 
-/// Outbound `0xA2`: send newline-delimited discovered monospace families.
+/// Send newline-delimited discovered monospace families.
 pub fn set_available_fonts_action(families: &[String]) -> GuiAction {
-    GuiAction::OnboardingSetAvailableFonts {
-        families: encode_available_fonts(families),
-    }
+    onboarding_surface_action_payload(b"set_available_fonts", encode_available_fonts(families))
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -3022,69 +3030,67 @@ mod tests {
 
     #[test]
     fn outbound_action_builders_match_wire_variants() {
+        let unit = |action_id: &[u8], row_id: u64| GuiAction::SurfaceAction {
+            surface_id: SURFACE_ONBOARDING,
+            offer: SINGLETON_OFFER,
+            action_id: action_id.to_vec(),
+            row_id,
+        };
+        let payload = |action_id: &[u8], bytes: &[u8]| GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_ONBOARDING,
+            offer: SINGLETON_OFFER,
+            action_id: action_id.to_vec(),
+            row_id: 0,
+            aux_id: 0,
+            payload: bytes.to_vec(),
+        };
         assert_eq!(
             select_step_action("appearance"),
-            GuiAction::OnboardingSelectStep {
-                step_id: b"appearance".to_vec()
-            }
+            payload(b"select_step", b"appearance")
         );
-        assert_eq!(next_action(), GuiAction::OnboardingNext);
-        assert_eq!(back_action(), GuiAction::OnboardingBack);
-        assert_eq!(finish_action(), GuiAction::OnboardingFinish);
-        assert_eq!(skip_action(), GuiAction::OnboardingSkip);
-        assert_eq!(cancel_action(), GuiAction::OnboardingCancel);
-        assert_eq!(
-            dismiss_action(b"Skip with defaults"),
-            GuiAction::OnboardingSkip
-        );
-        assert_eq!(dismiss_action(b"Cancel"), GuiAction::OnboardingCancel);
+        assert_eq!(next_action(), unit(b"next", 0));
+        assert_eq!(back_action(), unit(b"back", 0));
+        assert_eq!(finish_action(), unit(b"finish", 0));
+        assert_eq!(skip_action(), unit(b"skip", 0));
+        assert_eq!(cancel_action(), unit(b"cancel", 0));
+        assert_eq!(dismiss_action(b"Skip with defaults"), unit(b"skip", 0));
+        assert_eq!(dismiss_action(b"Cancel"), unit(b"cancel", 0));
         assert_eq!(
             set_editing_model_action(OnboardingEditingModel::Vim),
-            GuiAction::OnboardingSetEditingModel { editing_model: 0 }
+            unit(b"set_editing_model", 0)
         );
         assert_eq!(
             set_editing_model_action(OnboardingEditingModel::Cua),
-            GuiAction::OnboardingSetEditingModel { editing_model: 1 }
+            unit(b"set_editing_model", 1)
         );
         assert_eq!(
             set_theme_action("catppuccin_latte"),
-            GuiAction::OnboardingSetTheme {
-                theme_id: b"catppuccin_latte".to_vec()
-            }
+            payload(b"set_theme", b"catppuccin_latte")
         );
         assert_eq!(
             set_font_family_action("Fira Code"),
-            GuiAction::OnboardingSetFontFamily {
-                font_family: b"Fira Code".to_vec()
-            }
+            payload(b"set_font_family", b"Fira Code")
         );
         assert_eq!(
             custom_font_focus_action(true),
-            GuiAction::OnboardingCustomFontFocus { focused: true }
+            unit(b"custom_font_focus", 1)
         );
         assert_eq!(
             custom_font_change_action("Input"),
-            GuiAction::OnboardingCustomFontChange {
-                text: b"Input".to_vec()
-            }
+            payload(b"custom_font_change", b"Input")
         );
-        assert_eq!(
-            set_font_size_action(200),
-            GuiAction::OnboardingSetFontSize { font_size: 72 }
-        );
+        assert_eq!(set_font_size_action(200), unit(b"set_font_size", 72));
         assert_eq!(
             set_font_ligatures_action(false),
-            GuiAction::OnboardingSetFontLigatures { enabled: false }
+            unit(b"set_font_ligatures", 0)
         );
         assert_eq!(
             copy_config_preview_action(),
-            GuiAction::OnboardingCopyConfigPreview
+            unit(b"copy_config_preview", 0)
         );
         assert_eq!(
             set_available_fonts_action(&["Fira Code".to_owned(), "Hack".to_owned()]),
-            GuiAction::OnboardingSetAvailableFonts {
-                families: b"Fira Code\nHack".to_vec()
-            }
+            payload(b"set_available_fonts", b"Fira Code\nHack")
         );
     }
 

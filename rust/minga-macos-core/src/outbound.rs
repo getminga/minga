@@ -15,7 +15,8 @@ use minga_wire::outbound::{
     InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation,
     OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
     QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
-    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch, ScrollDirection,
+    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SURFACE_EMPTY_STATE,
+    SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch, ScrollDirection,
     SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
     TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
     WindowRefMiss,
@@ -506,56 +507,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_EMPTY_STATE_ACTIVATE => GuiAction::EmptyStateActivate {
             item_id: s.bytes(0),
         },
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS => GuiAction::EmptyStateComposerFocus {
-            focused: s.u32s[0] != 0,
-        },
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE => {
-            GuiAction::EmptyStateComposerChange { text: s.bytes(0) }
-        }
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT => GuiAction::EmptyStateComposerSubmit,
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE => {
-            GuiAction::EmptyStateComposerInsertNewline
-        }
-        op::GUI_ACTION_EMPTY_STATE_PICK_MODEL => GuiAction::EmptyStatePickModel,
-        op::GUI_ACTION_EMPTY_STATE_REVIEW => GuiAction::EmptyStateReview,
-        op::GUI_ACTION_NEW_PROJECT_MODAL_CHANGE => GuiAction::NewProjectModalChange {
-            path_text: s.bytes(0),
-        },
-        op::GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT => GuiAction::NewProjectModalSubmit,
-        op::GUI_ACTION_NEW_PROJECT_MODAL_CANCEL => GuiAction::NewProjectModalCancel,
-        op::GUI_ACTION_ONBOARDING_SELECT_STEP => GuiAction::OnboardingSelectStep {
-            step_id: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_NEXT => GuiAction::OnboardingNext,
-        op::GUI_ACTION_ONBOARDING_BACK => GuiAction::OnboardingBack,
-        op::GUI_ACTION_ONBOARDING_FINISH => GuiAction::OnboardingFinish,
-        op::GUI_ACTION_ONBOARDING_SKIP => GuiAction::OnboardingSkip,
-        op::GUI_ACTION_ONBOARDING_CANCEL => GuiAction::OnboardingCancel,
-        op::GUI_ACTION_ONBOARDING_SET_EDITING_MODEL => GuiAction::OnboardingSetEditingModel {
-            editing_model: s.u8s[0],
-        },
-        op::GUI_ACTION_ONBOARDING_SET_THEME => GuiAction::OnboardingSetTheme {
-            theme_id: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_SET_FONT_FAMILY => GuiAction::OnboardingSetFontFamily {
-            font_family: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS => GuiAction::OnboardingCustomFontFocus {
-            focused: s.u8s[0] != 0,
-        },
-        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE => {
-            GuiAction::OnboardingCustomFontChange { text: s.bytes(0) }
-        }
-        op::GUI_ACTION_ONBOARDING_SET_FONT_SIZE => GuiAction::OnboardingSetFontSize {
-            font_size: s.u8s[0],
-        },
-        op::GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES => GuiAction::OnboardingSetFontLigatures {
-            enabled: s.u8s[0] != 0,
-        },
-        op::GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW => GuiAction::OnboardingCopyConfigPreview,
-        op::GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS => GuiAction::OnboardingSetAvailableFonts {
-            families: s.bytes(0),
-        },
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
         // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).
@@ -843,6 +794,36 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     (b"link", 0) => return None,
                     _ => {}
                 },
+                SURFACE_EMPTY_STATE => match (action_id.as_slice(), row_id) {
+                    (b"composer_focus", r) if r > 1 => return None,
+                    (
+                        b"composer_submit" | b"composer_insert_newline" | b"pick_model" | b"review",
+                        r,
+                    ) if r != 0 => return None,
+                    _ => {}
+                },
+                SURFACE_NEW_PROJECT_MODAL => match (action_id.as_slice(), row_id) {
+                    (b"submit" | b"cancel", r) if r != 0 => return None,
+                    _ => {}
+                },
+                SURFACE_ONBOARDING => match (action_id.as_slice(), row_id) {
+                    (
+                        b"next"
+                        | b"back"
+                        | b"finish"
+                        | b"skip"
+                        | b"cancel"
+                        | b"copy_config_preview",
+                        r,
+                    ) if r != 0 => return None,
+                    (b"set_editing_model" | b"custom_font_focus" | b"set_font_ligatures", r)
+                        if r > 1 =>
+                    {
+                        return None;
+                    }
+                    (b"set_font_size", r) if r > 255 => return None,
+                    _ => {}
+                },
                 _ => return None,
             }
             GuiAction::SurfaceAction {
@@ -852,7 +833,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 row_id,
             }
         }
-        // surface_action_payload: u8s[0] surface_id (0..=7 or 128..=131), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
+        // surface_action_payload: u8s[0] surface_id (0..=7, 128..=131, or 192..=194), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
         op::GUI_ACTION_SURFACE_ACTION_PAYLOAD => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -860,7 +841,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             let row_id = s.u64s[1];
             let aux_id = s.u64s[2];
             let payload = s.bytes(1);
-            if !(matches!(surface_id, 0..=7 | 128..=131))
+            if !(matches!(surface_id, 0..=7 | 128..=131 | 192..=194))
                 || offer == 0
                 || action_id.is_empty()
                 || action_id.len() > 255
@@ -868,8 +849,8 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             {
                 return None;
             }
-            if surface_id == 2 {
-                match action_id.as_slice() {
+            match surface_id {
+                2 => match action_id.as_slice() {
                     b"set_query" if row_id != 0 || aux_id != 0 => return None,
                     b"scroll_away"
                         if row_id == 0
@@ -885,7 +866,37 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                         return None;
                     }
                     _ => {}
+                },
+                SURFACE_EMPTY_STATE => {
+                    if action_id == b"composer_change" && (row_id != 0 || aux_id != 0) {
+                        return None;
+                    }
                 }
+                SURFACE_NEW_PROJECT_MODAL => {
+                    if action_id == b"change" && (row_id != 0 || aux_id != 0) {
+                        return None;
+                    }
+                }
+                SURFACE_ONBOARDING => match action_id.as_slice() {
+                    b"select_step"
+                        if row_id != 0
+                            || aux_id != 0
+                            || payload.is_empty()
+                            || payload.len() > 255 =>
+                    {
+                        return None;
+                    }
+                    b"set_theme"
+                    | b"set_font_family"
+                    | b"custom_font_change"
+                    | b"set_available_fonts"
+                        if row_id != 0 || aux_id != 0 =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                },
+                _ => {}
             }
             GuiAction::SurfaceActionPayload {
                 surface_id,

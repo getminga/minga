@@ -119,22 +119,35 @@ nonisolated public enum FrontendActionComposition {
     }
 
     public static func outbound(_ action: EmptyStateView.Action) -> OutboundAction {
-        switch action {
+        let surface: Wire.SurfaceID = .singleton(.emptyState)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
         case .activate(let id): .emptyStateActivate(id: id)
-        case .focusComposer(let focused): .emptyStateComposerFocus(focused: focused)
-        case .changeComposer(let text): .emptyStateComposerChange(text: text)
-        case .submitComposer: .emptyStateComposerSubmit
-        case .insertComposerNewline: .emptyStateComposerInsertNewline
-        case .pickModel: .emptyStatePickModel
-        case .review: .emptyStateReview
+        case .focusComposer(let focused):
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_focus", rowID: focused ? 1 : 0)
+        case .changeComposer(let text):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "composer_change", rowID: 0, auxID: 0, payload: text)
+        case .submitComposer:
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_submit", rowID: 0)
+        case .insertComposerNewline:
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_insert_newline", rowID: 0)
+        case .pickModel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "pick_model", rowID: 0)
+        case .review:
+            .surfaceAction(surface: surface, offer: offer, actionID: "review", rowID: 0)
         }
     }
 
     public static func outbound(_ action: NewProjectModalView.Action) -> OutboundAction {
-        switch action {
-        case .changePath(let pathText): .newProjectModalChange(pathText: pathText)
-        case .submit: .newProjectModalSubmit
-        case .cancel: .newProjectModalCancel
+        let surface: Wire.SurfaceID = .singleton(.newProjectModal)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
+        case .changePath(let pathText):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "change", rowID: 0, auxID: 0, payload: pathText)
+        case .submit:
+            .surfaceAction(surface: surface, offer: offer, actionID: "submit", rowID: 0)
+        case .cancel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "cancel", rowID: 0)
         }
     }
 
