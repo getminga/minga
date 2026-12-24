@@ -59,6 +59,12 @@ public struct EmptyStateView: View {
             }
             .scrollIndicators(.never)
             .background(theme.roleColor(.surface))
+            .background {
+                Color.clear
+                    .anatomyPart("home.pane", text: isStacked ? "stacked" : "twoColumn")
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
