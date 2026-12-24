@@ -652,7 +652,7 @@ fn child() {
         "missing configured default must select Custom font… instead of index 0"
     );
     assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
-    assert!(gtk::prelude::WidgetExt::is_visible(&custom_entry));
+    assert!(WidgetExt::is_visible(&custom_entry));
 
     // Selecting the first real font from Custom font… must emit OnboardingSetFontFamily.
     sent_actions.borrow_mut().clear();
@@ -706,7 +706,7 @@ fn child() {
         labels.iter().all(|l| !l.contains("(Bundled)")),
         "non-bundled fonts must never carry (Bundled)"
     );
-    assert!(!gtk::prelude::WidgetExt::is_visible(&custom_entry));
+    assert!(!WidgetExt::is_visible(&custom_entry));
 
     // 7. Reopened custom unavailable font shows Custom font…, the typed name, and the fallback status.
     let mut reopened_custom = sample_appearance(
@@ -744,7 +744,7 @@ fn child() {
 
     assert_eq!(dropdown.selected(), 2);
     assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
-    assert!(gtk::prelude::WidgetExt::is_visible(&custom_entry));
+    assert!(WidgetExt::is_visible(&custom_entry));
     assert_eq!(custom_entry.text().as_str(), "My Missing Mono");
     assert!(
         visible_labels(&root).iter().any(|l| l
@@ -780,7 +780,7 @@ fn child() {
         dropdown_labels(&dropdown),
         vec!["monospace", "Custom font…"]
     );
-    assert!(!gtk::prelude::WidgetExt::is_visible(&custom_entry));
+    assert!(!WidgetExt::is_visible(&custom_entry));
 
     sent_actions.borrow_mut().clear();
     dropdown.set_selected(1);
@@ -824,7 +824,7 @@ fn child() {
 
     assert_eq!(dropdown.selected(), 0);
     assert_eq!(selected_dropdown_label(&dropdown), "Büro Mono");
-    assert!(!gtk::prelude::WidgetExt::is_visible(&custom_entry));
+    assert!(!WidgetExt::is_visible(&custom_entry));
     assert_eq!(
         minga_gtk::surface::onboarding::effective_preview_font_family(&non_ascii_reopen),
         "Büro Mono"
