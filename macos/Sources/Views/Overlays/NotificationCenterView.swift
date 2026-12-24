@@ -56,7 +56,7 @@ private struct MoreNotificationsPill: View {
         Button {
             sendAction?(.openMessages)
         } label: {
-            HStack(spacing: Spacing.xs) {
+            HStack(spacing: Spacing.md) {
                 Text("+\(hidden) more")
                     .font(Typography.font(.caption, weight: .medium))
                     .foregroundStyle(theme.popupFg)
@@ -66,8 +66,8 @@ private struct MoreNotificationsPill: View {
             }
             .padding(.horizontal, Spacing.md)
             .padding(.vertical, Spacing.xs)
-            .background(theme.popupBg, in: Capsule())
-            .overlay { Capsule().strokeBorder(theme.popupBorder, lineWidth: 1) }
+            .background(theme.popupBg, in: RoundedRectangle(cornerRadius: Radius.md))
+            .overlay { RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.popupBorder, lineWidth: 1) }
         }
         .buttonStyle(.plain)
         .help("Open Messages")
@@ -135,7 +135,7 @@ private struct NotificationCard: View {
                         Button {
                             sendAction?(.invoke(id: notification.id, actionID: action.id))
                         } label: {
-                            HStack(spacing: Spacing.xs) {
+                            HStack(spacing: Spacing.md) {
                                 Text(action.label)
                                     .font(Typography.font(.small, weight: .medium))
                                     .foregroundStyle(theme.accent)
@@ -147,7 +147,7 @@ private struct NotificationCard: View {
                             }
                             .padding(.horizontal, Spacing.md)
                             .padding(.vertical, Spacing.xs)
-                            .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.md))
                         }
                         .buttonStyle(.plain)
                     }
@@ -191,7 +191,7 @@ private struct NotificationCard: View {
         }
     }
 
-    /// A chip card's footer: below a hairline, each action as a button chip with its key in a keycap, right-aligned (docs/design/anatomy.md, "Error card").
+    /// A chip card's footer: below a hairline, each action as a right-aligned button with a plain trailing shortcut (docs/design/anatomy.md, "Error card").
     private var chipActionRow: some View {
         VStack(spacing: Spacing.md) {
             Rectangle()
@@ -204,7 +204,7 @@ private struct NotificationCard: View {
                     Button {
                         sendAction?(.invoke(id: notification.id, actionID: action.id))
                     } label: {
-                        HStack(spacing: Spacing.xs) {
+                        HStack(spacing: Spacing.md) {
                             Text(action.label)
                                 .font(Typography.font(.small, weight: .medium))
                                 .foregroundStyle(theme.accent)
@@ -212,13 +212,11 @@ private struct NotificationCard: View {
                                 Text(action.key)
                                     .font(Typography.monospacedSmall)
                                     .foregroundStyle(theme.popupMutedFg)
-                                    .padding(.horizontal, Spacing.xs)
-                                    .background(theme.popupBg.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.sm))
                             }
                         }
-                        .padding(.horizontal, Spacing.sm)
+                        .padding(.horizontal, Spacing.md)
                         .padding(.vertical, Spacing.xs)
-                        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.md))
                     }
                     .buttonStyle(.plain)
                     .help(action.key.isEmpty ? action.label : "\(action.label) · \(action.key)")

@@ -72,12 +72,12 @@ struct TasksDrawerPresentationTests {
         #expect(Set(titles.compactMap(\.text)) == Set(rows.map(\.title)))
         #expect(Set(words.compactMap(\.text)) == Set(rows.map(\.words)))
         #expect(Set(ages.compactMap(\.text)) == Set(rows.map(\.age)))
-        #expect(Set(controls.compactMap(\.text)) == Set(rows.flatMap(\.actions).map { "\($0.key) \($0.label)" }))
+        #expect(Set(controls.compactMap(\.text)) == Set(rows.flatMap(\.actions).map { "\($0.label) \($0.key)" }))
         #expect(controls.count == rows.flatMap(\.actions).count)
         let request = try #require(parts.first { $0.name == "listRow.request" })
         let firstTitle = try #require(titles.first)
         #expect(abs(request.frame.minX - firstTitle.frame.minX) < 1)
-        let approvalLabels = Set(approvalActions.map { "\($0.key) \($0.label)" })
+        let approvalLabels = Set(approvalActions.map { "\($0.label) \($0.key)" })
         let approvalControls = controls.filter { approvalLabels.contains($0.text ?? "") }
         let firstAction = try #require(approvalControls.first)
         #expect(abs(firstAction.frame.minX - firstTitle.frame.minX) < 1)
@@ -307,6 +307,30 @@ struct TasksDrawerPresentationTests {
         let unfocused = try editorFrame(drawer: drawer(focused: false, rows: rows))
         #expect(focused == unfocused)
         #expect(try editorFrame(drawer: .hidden).height > unfocused.height)
+    }
+
+    @Test("Compact header hints keep full action name and key for VoiceOver")
+    func compactHeaderHintsRetainFullAccessibilityLabel() throws {
+        let model = Wire.TasksDrawer(
+            visible: true, focused: true, name: "*minga-tasks*", title: "Agents", note: "",
+            counts: [(state: .working, count: 1)],
+            hints: [
+                .init(key: "j/k", label: "move"),
+                .init(key: "↩", label: "open"),
+                .init(key: "q", label: "close"),
+            ],
+            rows: []
+        )
+        let state = TasksDrawerState()
+        state.update(model)
+        let body = try TasksDrawerView(state: state, sendAction: nil, availableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        // ViewThatFits renders both wide (showLabel=true) and compact (showLabel=false) header lines; both must keep the full label.
+        let moveParts = body.findAll { (try? $0.accessibilityLabel().string()) == "move j/k" }
+        let openParts = body.findAll { (try? $0.accessibilityLabel().string()) == "open ↩" }
+        #expect(moveParts.count >= 2)
+        #expect(openParts.count >= 2)
     }
 
     @Test("Small state ink and selection remain readable on dark and light raised panels")

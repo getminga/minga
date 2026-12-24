@@ -648,13 +648,13 @@ impl AgentApprovalCard {
                 .accessible_role(gtk::AccessibleRole::Presentation)
                 .build();
             for token in key_hint_tokens(hint_keys.as_ref()) {
-                let keycap_label = gtk::Label::builder()
+                let key_lbl = gtk::Label::builder()
                     .label(token)
                     .single_line_mode(true)
                     .accessible_role(gtk::AccessibleRole::Presentation)
-                    .css_classes(["minga-approval-hint-keycap", "monospace"])
+                    .css_classes(["minga-approval-hint-key", "monospace"])
                     .build();
-                keycaps_box.append(&keycap_label);
+                keycaps_box.append(&key_lbl);
             }
             let action_label = gtk::Label::builder()
                 .label(hint_action.as_ref())
@@ -687,7 +687,7 @@ impl AgentApprovalCard {
 
             let pill_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing((metrics::spacing::MD - metrics::spacing::PIXEL) as i32)
+                .spacing(metrics::spacing::MD as i32)
                 .valign(gtk::Align::Center)
                 .build();
             if is_primary || is_deny {

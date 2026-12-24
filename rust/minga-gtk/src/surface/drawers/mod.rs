@@ -1509,18 +1509,18 @@ fn build_hint_widget(
 ) -> gtk::Widget {
     let key_text = safe_text(&hint.key);
     let label_text = safe_text(&hint.label);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, metrics::CHIP_SIDE_PX as i32);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+    let label = gtk::Label::builder()
+        .label(label_text.as_ref())
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
     let key = gtk::Label::builder()
         .label(key_text.as_ref())
         .css_classes(["minga-structured-list-key"])
         .build();
     key.set_accessible_role(gtk::AccessibleRole::Presentation);
-    let label = gtk::Label::builder()
-        .label(label_text.as_ref())
-        .ellipsize(pango::EllipsizeMode::End)
-        .build();
-    content.append(&key);
     content.append(&label);
+    content.append(&key);
 
     if hint.action_id.is_empty() {
         let pill = gtk::Box::builder()
@@ -1665,7 +1665,9 @@ fn build_footer_control(
 ) -> gtk::Button {
     let key_text = safe_text(&control.key);
     let label_text = safe_text(&control.label);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, metrics::CHIP_SIDE_PX as i32);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
+    let label = gtk::Label::builder().label(label_text.as_ref()).build();
+    content.append(&label);
     if !key_text.is_empty() {
         let key = gtk::Label::builder()
             .label(key_text.as_ref())
@@ -1674,8 +1676,6 @@ fn build_footer_control(
         key.set_accessible_role(gtk::AccessibleRole::Presentation);
         content.append(&key);
     }
-    let label = gtk::Label::builder().label(label_text.as_ref()).build();
-    content.append(&label);
 
     let a11y = if control.accessibility_label.is_empty() {
         label_text.into_owned()

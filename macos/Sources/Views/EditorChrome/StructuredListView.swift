@@ -171,7 +171,7 @@ public struct StructuredListView: View {
                 }
                 if !control.key.isEmpty {
                     Text(control.key)
-                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                        .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accent)
                         .accessibilityHidden(true)
                 }
@@ -179,8 +179,8 @@ public struct StructuredListView: View {
             .font(Typography.font(.body))
             .padding(.horizontal, ListDrawerMetrics.pillSide)
             .frame(height: ListDrawerMetrics.pillHeight)
-            .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+            .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.md))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
         .disabled(control.flags.contains(.disabled))
@@ -267,15 +267,15 @@ public struct StructuredListView: View {
                 Button {
                     emit(actionID: control.actionID, rowID: 0, from: list)
                 } label: {
-                    HStack(spacing: Spacing.xs) {
-                        if !control.key.isEmpty {
-                            Text(control.key)
-                                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(theme.accent)
-                        }
+                    HStack(spacing: Spacing.md) {
                         Text(control.label)
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.chromeSecondaryFg)
+                        if !control.key.isEmpty {
+                            Text(control.key)
+                                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.accent)
+                        }
                     }
                     .contentShape(Rectangle())
                 }

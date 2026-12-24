@@ -1102,26 +1102,26 @@ impl Surface for SubagentPeekSurface {
 fn build_close_pill_content() -> gtk::Box {
     let pair = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::XS as i32)
+        .spacing(metrics::spacing::MD as i32)
         .valign(gtk::Align::Center)
-        .build();
-    let key_lbl = gtk::Label::builder()
-        .label("q")
-        .single_line_mode(true)
-        .css_classes([
-            "minga-text-body",
-            "monospace",
-            "minga-semibold",
-            "minga-subagent-accent-ink",
-        ])
         .build();
     let text_lbl = gtk::Label::builder()
         .label("Close")
         .single_line_mode(true)
         .css_classes(["minga-text-body", "minga-medium"])
         .build();
-    pair.append(&key_lbl);
+    let key_lbl = gtk::Label::builder()
+        .label("q")
+        .single_line_mode(true)
+        .css_classes([
+            "minga-text-small",
+            "monospace",
+            "minga-semibold",
+            "minga-subagent-accent-ink",
+        ])
+        .build();
     pair.append(&text_lbl);
+    pair.append(&key_lbl);
     pair
 }
 

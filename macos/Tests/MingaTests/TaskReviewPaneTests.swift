@@ -509,7 +509,7 @@ struct TaskReviewPaneTests {
         }
     }
 
-    @Test("Direction A header rail (32pt), pinned Task Summary card, recessed keycaps, middle path, and grouped diff render cleanly")
+    @Test("Direction A header rail (32pt), pinned Task Summary card, plain inline keys, middle path, and grouped diff render cleanly")
     func directionASummaryAndDiffDraw() async throws {
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder

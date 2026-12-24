@@ -75,8 +75,11 @@ public struct ResyncOverlay: View {
         .padding(.horizontal, Spacing.md)
         .padding(.vertical, Spacing.sm)
         .background(theme.popupBg.opacity(0.92))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(theme.popupBorder, lineWidth: 1))
+        .clipShape(showRetryIcon ? AnyShape(RoundedRectangle(cornerRadius: Radius.md)) : AnyShape(Capsule()))
+        .overlay(
+            (showRetryIcon ? AnyShape(RoundedRectangle(cornerRadius: Radius.md)) : AnyShape(Capsule()))
+                .stroke(theme.popupBorder, lineWidth: 1)
+        )
         .padding(Spacing.lg)
     }
 }

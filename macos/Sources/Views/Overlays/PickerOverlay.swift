@@ -239,8 +239,8 @@ public struct PickerOverlay: View {
         HStack(spacing: compact ? Spacing.sm : ListDrawerMetrics.headerGap) {
             ForEach(Array(state.hints.enumerated()), id: \.offset) { _, hint in
                 SwitcherHeaderHintPill(key: hint.keys, label: hint.word, theme: theme)
-                    .anatomyPart("drawer.hint", text: "\(hint.keys) \(hint.word)", font: .body)
-                    .accessibilityLabel("\(hint.keys) \(hint.word)")
+                    .anatomyPart("drawer.hint", text: "\(hint.word) \(hint.keys)", font: .body)
+                    .accessibilityLabel("\(hint.word) \(hint.keys)")
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -353,7 +353,7 @@ public struct PickerOverlay: View {
             .padding(.horizontal, Spacing.sm)
             .padding(.vertical, Spacing.hairline)
             .background(
-                Capsule()
+                RoundedRectangle(cornerRadius: Radius.sm)
                     .fill(theme.accent.opacity(0.14))
             )
             .accessibilityLabel(Text("Picker mode \(state.modePrefix)"))
@@ -789,36 +789,27 @@ private enum PickerAccessibilityFocus: Hashable {
     case item(UInt32, UInt32)
 }
 
-/// Neutral recessed monospaced keycap pill for Switcher drawer header hints.
+/// Plain inline shortcut button for Switcher drawer header hints.
 private struct SwitcherHeaderHintPill: View {
     let key: String
     let label: String
     let theme: ThemeColors
 
     var body: some View {
-        HStack(spacing: Spacing.sm) {
-            Text(key)
-                .font(Typography.font(.caption, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.roleColor(.textMuted))
-                .padding(.horizontal, TaskReviewMetrics.keycapPaddingH)
-                .frame(minWidth: TaskReviewMetrics.keycapMinWidth)
-                .frame(height: TaskReviewMetrics.keycapHeight)
-                .background(theme.roleColor(.surfaceBar), in: RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius))
-                .overlay {
-                    RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
-                        .strokeBorder(theme.roleColor(.border).opacity(0.45), lineWidth: Spacing.pixel)
-                }
-                .fixedSize(horizontal: true, vertical: false)
+        HStack(spacing: Spacing.md) {
             Text(label)
                 .font(Typography.font(.body))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(1)
+            Text(key)
+                .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.accent)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.leading, Spacing.sm)
-        .padding(.trailing, ListDrawerMetrics.pillSide)
+        .padding(.horizontal, ListDrawerMetrics.pillSide)
         .frame(height: ListDrawerMetrics.pillHeight)
-        .background(theme.popupFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.xl))
-        .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+        .background(theme.popupFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.md))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
     }
 }
 
@@ -971,7 +962,7 @@ private struct PickerItemRow: View {
                 .padding(.horizontal, Spacing.sm)
                 .padding(.vertical, Spacing.hairline)
                 .background(
-                    RoundedRectangle(cornerRadius: Radius.sm)
+                    Capsule()
                         .fill(tone.opacity(0.12))
                 )
                 .fixedSize()

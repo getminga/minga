@@ -560,8 +560,8 @@ private struct QueueSendPillButton: View {
             .foregroundStyle(accent)
             .padding(.horizontal, Spacing.md)
             .frame(height: 24)
-            .background(accent.opacity(isHovered && enabled ? 0.26 : 0.16), in: Capsule())
-            .contentShape(Capsule())
+            .background(accent.opacity(isHovered && enabled ? 0.26 : 0.16), in: RoundedRectangle(cornerRadius: Radius.md))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
         .fixedSize()

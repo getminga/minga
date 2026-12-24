@@ -608,7 +608,7 @@ fn child() {
     collect_descendants(&approval.widget(), &mut hint_keycaps);
     let keycap_labels: Vec<gtk::Label> = hint_keycaps
         .iter()
-        .filter(|l| l.has_css_class("minga-approval-hint-keycap"))
+        .filter(|l| l.has_css_class("minga-approval-hint-key"))
         .cloned()
         .collect();
     assert_eq!(
@@ -617,7 +617,7 @@ fn child() {
             .map(|l| l.text().to_string())
             .collect::<Vec<_>>(),
         vec!["esc".to_string(), "esc".to_string()],
-        "non-zero status must still draw BEAM-sent key hint as individual keycaps"
+        "non-zero status must still draw BEAM-sent key hint as individual plain monospaced glyphs"
     );
     for label in &keycap_labels {
         assert_eq!(

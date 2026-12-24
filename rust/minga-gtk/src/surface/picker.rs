@@ -1688,25 +1688,24 @@ impl PickerInner {
             let word = checked_text(&hint.word);
             let pill = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::SM as i32)
+                .spacing(metrics::spacing::MD as i32)
                 .valign(gtk::Align::Center)
                 .css_classes(["minga-picker-hint-pill"])
-                .build();
-            let keycap = gtk::Label::builder()
-                .label(key.as_ref())
-                .xalign(0.5)
-                .single_line_mode(true)
-                .valign(gtk::Align::Center)
-                .css_classes(["monospace", "minga-picker-hint-keycap"])
                 .build();
             let word_lbl = gtk::Label::builder()
                 .label(word.as_ref())
                 .single_line_mode(true)
                 .css_classes(["minga-picker-hint-label"])
                 .build();
-            pill.append(&keycap);
+            let key_lbl = gtk::Label::builder()
+                .label(key.as_ref())
+                .single_line_mode(true)
+                .valign(gtk::Align::Center)
+                .css_classes(["monospace", "minga-picker-hint-key"])
+                .build();
             pill.append(&word_lbl);
-            pill.update_property(&[gtk::accessible::Property::Label(&format!("{key} {word}"))]);
+            pill.append(&key_lbl);
+            pill.update_property(&[gtk::accessible::Property::Label(&format!("{word} {key}"))]);
             self.switcher_hints_box.append(&pill);
         }
         self.switcher_hints_box.set_visible(!hints.is_empty());

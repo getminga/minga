@@ -333,14 +333,8 @@ public enum TaskReviewMetrics {
     public static let pillGap: CGFloat = Spacing.sm
     /// 22pt: hit size for the `···` overflow menu button in the header rail.
     public static let overflowButtonSize: CGFloat = 22
-    /// 17pt: minimum width of a recessed monospaced shortcut keycap.
-    public static let keycapMinWidth: CGFloat = 17
-    /// 16pt: height of a recessed monospaced shortcut keycap.
-    public static let keycapHeight: CGFloat = 16
-    /// 4pt: horizontal padding inside a recessed keycap.
-    public static let keycapPaddingH: CGFloat = Spacing.xs
-    /// 4pt: corner radius of a recessed keycap.
-    public static let keycapRadius: CGFloat = Radius.sm
+    /// 17pt: minimum width of the aligned monospaced shortcut key column.
+    public static let keyColumnMinWidth: CGFloat = 17
     /// 5pt: pending dot diameter on unreviewed hunk rows.
     public static let pendingDotSize: CGFloat = PaneHeaderMetrics.modifiedDotSize
     /// 32pt: leading indent for hunk rows beneath a file row.

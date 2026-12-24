@@ -1626,7 +1626,7 @@ impl TaskReviewSurface {
     ) -> gtk::Button {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(metrics::spacing::MD as i32)
             .valign(gtk::Align::Center)
             .build();
 
@@ -1754,7 +1754,7 @@ impl TaskReviewSurface {
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(metrics::spacing::MD as i32)
             .valign(gtk::Align::Center)
             .build();
 
@@ -2748,11 +2748,9 @@ fn build_kicker(data: &ReviewSummaryData) -> gtk::Box {
 fn build_keycap(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
-        .xalign(0.5)
-        .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .single_line_mode(true)
-        .css_classes(["minga-review-keycap", "monospace"])
+        .css_classes(["minga-review-key-glyph", "monospace"])
         .build()
 }
 

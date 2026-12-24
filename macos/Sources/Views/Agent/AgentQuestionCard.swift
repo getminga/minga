@@ -124,10 +124,10 @@ struct AgentQuestionCard: View {
             .padding(.vertical, Spacing.hairline)
             .background(
                 Int(question.step) == index ? selection.opacity(question.focused ? 0.28 : 0.14) : theme.agentTextFg.opacity(0.06),
-                in: RoundedRectangle(cornerRadius: Radius.sm)
+                in: RoundedRectangle(cornerRadius: Radius.md)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Radius.sm)
+                RoundedRectangle(cornerRadius: Radius.md)
                     .strokeBorder(Int(question.step) == index ? selection.opacity(0.45) : theme.agentTextFg.opacity(0.12), lineWidth: Spacing.pixel)
             )
         }
@@ -409,9 +409,9 @@ struct AgentQuestionCard: View {
                         .padding(.horizontal, Spacing.md)
                         .padding(.vertical, Spacing.hairline)
                         .foregroundStyle(selection)
-                        .background(selection.opacity(0.16), in: RoundedRectangle(cornerRadius: Radius.sm))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(selection.opacity(0.4), lineWidth: Spacing.pixel))
-                        .contentShape(RoundedRectangle(cornerRadius: Radius.sm))
+                        .background(selection.opacity(0.16), in: RoundedRectangle(cornerRadius: Radius.md))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(selection.opacity(0.4), lineWidth: Spacing.pixel))
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                     }
                     .buttonStyle(.plain)
                     .focusable(false)

@@ -699,8 +699,8 @@ struct AgentConversationList: View {
                 .foregroundStyle(theme.agentMutedFg)
                 .padding(.horizontal, Spacing.md)
                 .padding(.vertical, Spacing.xs)
-                .background(Capsule().fill(theme.agentCodeBg.opacity(0.75)))
-                .overlay(Capsule().strokeBorder(theme.agentCodeBorder.opacity(0.25), lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(0.75)))
+                .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(theme.agentCodeBorder.opacity(0.25), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(sendAction == nil)
@@ -1623,11 +1623,11 @@ struct AgentConversationList: View {
         .padding(.horizontal, Spacing.lg)
         .padding(.vertical, Spacing.sm)
         .background(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .fill(theme.agentCodeBg.opacity(0.9))
         )
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: Radius.md)
                 .strokeBorder(theme.agentCodeBorder.opacity(0.3), lineWidth: 1)
         )
     }
