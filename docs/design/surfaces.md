@@ -259,7 +259,7 @@ Files never need closing; only unsaved or unreviewed work is called out. Back an
 - **`minga` with no arguments** behaves like `minga .` inside a project. Outside any project, `*home*` lists recent projects, numbered.
 - **macOS routes** (dragging a folder onto the Dock icon, File › Open Folder) take the same path. The TUI and macOS draw the same picture.
 
-A conversation started outside a project works in an isolated per-conversation scratch directory and can move in place into a new or existing project with `SPC m p` (`:agent_move_to_project`) or the `move_to_project` tool while keeping its history. Restored conversations that cannot continue in the current folder are read-only, keep their existing history, and explain the folder restriction in the transcript and read-only notification without offering **New agent in folder…**.
+Outside a project, a new conversation uses an open plain folder or the current file's folder, or an isolated per-conversation scratch directory when neither is available (such as `*home*` or a too-broad folder). While idle with no unreviewed edits, a writable conversation can move in place into a new or existing project with `SPC m p` (`:agent_move_to_project`) or the `move_to_project` tool while keeping its history. Restored conversations that cannot continue in the current folder are read-only, keep their existing history, and explain the folder restriction in the transcript and read-only notification without offering **New agent in folder…**.
 
 ## Empty states and notices with actions
 
