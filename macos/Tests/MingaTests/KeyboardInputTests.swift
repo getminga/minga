@@ -1329,6 +1329,16 @@ struct KeyboardInputTests {
             ))
             #expect(EditorNSView.shouldYieldModalSystemShortcut(event))
         }
+
+        // Space in the New Project modal is literal text, not a CUA space-leader gesture.
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+        let space = try spaceEvent()
+        view.keyDown(with: space)
+        #expect(spaceLeaderTraffic(spy) == [.space])
+        #expect(spy.keyPressCalls.last?.codepoint == 32)
     }
 }
 

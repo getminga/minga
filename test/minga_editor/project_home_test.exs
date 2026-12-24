@@ -1486,6 +1486,21 @@ defmodule MingaEditor.ProjectHomeTest do
       closed = send_gui_action_sync(editor, :new_project_modal_cancel)
       assert closed.shell_runtime.state.modal == :none
     end
+
+    test "CUA space_leader_gesture types literal spaces and chorded characters into New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/My")
+
+      send_gui_action_sync(editor, {:space_leader_gesture, :begin})
+      after_tap = send_gui_action_sync(editor, {:space_leader_gesture, :tap})
+      assert {:new_project, %{path_text: "~/My "}} = after_tap.shell_runtime.state.modal
+
+      send_gui_action_sync(editor, {:space_leader_gesture, :begin})
+      after_chord = send_gui_action_sync(editor, {:space_leader_gesture, {:chord, ?P, 0}})
+      assert {:new_project, %{path_text: "~/My  P"}} = after_chord.shell_runtime.state.modal
+    end
   end
 
   defp mode_pill_text(editor) do

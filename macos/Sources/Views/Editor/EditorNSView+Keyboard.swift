@@ -503,6 +503,7 @@ extension EditorNSView {
     /// BEAM state remains authoritative; this adds a short local prediction so text typed immediately after `i` is not misclassified as a normal-mode leader chord before the status bar message catches up.
     private func spaceLeaderShouldTreatSpaceLiterally() -> Bool {
         if Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) { return true }
+        if dispatcher.guiState.newProjectModalState.visible { return true }
         if dispatcher.guiState.subagentPeekState.metadata.pane?.editing == true { return true }
         if dispatcher.guiState.agentChatState.question?.focused == true { return true }
         return optimisticTextInputMode

@@ -151,6 +151,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                     (is_tuple(action) and
                        elem(action, 0) in [
                          :new_project_modal_change,
+                         :space_leader_gesture,
                          :text_commit,
                          :font_size_adjust,
                          :notification_dismiss
