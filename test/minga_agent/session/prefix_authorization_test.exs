@@ -1204,7 +1204,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     tool_result = saved_tool_result(context, session, "dest-read-call")
     assert tool_result.metadata.is_error == false
     assert Enum.map_join(tool_result.content, "", & &1.text) =~ "destination file content"
-    assert List.last(req3_messages).role == :tool
+    assert [%ReqLLM.Message{role: :tool}] = Enum.take(req3_messages, -1)
 
     # Save and reopen the moved chat in its destination project, then send a follow-up.
     send(session, :save_session)
@@ -1235,7 +1235,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert "git_status" in Enum.map(req4_options[:tools], & &1.name)
     assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("prototype in scratch")))
     assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("read lib/dest.ex")))
-    assert List.last(req4_messages) == ReqLLM.Context.user("follow up after reopen")
+    assert Enum.take(req4_messages, -1) == [ReqLLM.Context.user("follow up after reopen")]
   end
 
   test "a failed move persistence rolls back the prefix transition so the original conversation continues",
@@ -1272,6 +1272,59 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
     assert req2_system =~ "Original project instructions."
     refute req2_system =~ "Destination instructions."
+  end
+
+  test "moving a completed-turn chat with no running provider is refused without altering folder or continuation",
+       context do
+    File.mkdir_p!(Path.join(context.project, ".git"))
+    {:ok, canon_proj} = Minga.Project.Root.canonical_path(context.project)
+    source_folder = {:project, canon_proj}
+
+    dest = Path.join(context.dir, "no-provider-dest")
+    File.mkdir_p!(Path.join(dest, ".git"))
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    record = saved_conversation(context, source_folder)
+
+    assert {:ok, before_saved} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+
+    refute before_saved.continuation.prefixes.selected == :unknown
+    assert before_saved.continuation.messages != []
+
+    empty = Path.join(context.dir, "no-credentials")
+    none = [config_dir: empty, env: %{}, oauth_path: Path.join(empty, "oauth.json")]
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        provider?: false,
+        provider_opts: [
+          credential_opts: none,
+          project_root: canon_proj,
+          working_folder: source_folder
+        ],
+        session_opts: [credentials_snapshot_fn: fn -> Credentials.snapshot(none) end]
+      )
+
+    assert Session.get_provider(session) == nil
+    assert :ok = Session.load_session(session, record)
+    assert Session.working_folder(session) == source_folder
+    assert Session.get_provider(session) == nil
+
+    assert {:error, :provider_prefix_transition_unavailable} =
+             Session.change_working_folder(session, {:project, canon_dest})
+
+    assert Session.working_folder(session) == source_folder
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+    assert Call.state(session).continuation == before_saved.continuation
+
+    assert {:ok, after_saved} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+
+    assert after_saved.continuation == before_saved.continuation
+    assert after_saved.stored_working_folder == %{"kind" => "project", "root" => canon_proj}
+    assert stored_folder(context, record) == %{"kind" => "project", "root" => canon_proj}
   end
 
   defp replace_advice_result do

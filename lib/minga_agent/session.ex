@@ -16047,11 +16047,30 @@ defmodule MingaAgent.Session do
         end
 
       nil ->
-        {:ok, state, :unchanged, nil}
+        prepare_detached_working_folder_prefix(state)
     end
   end
 
   defp prepare_working_folder_prefix(state), do: {:ok, state, :unchanged, nil}
+
+  @spec prepare_detached_working_folder_prefix(state()) ::
+          {:ok, state(), :unchanged, nil} | {:error, term()}
+  defp prepare_detached_working_folder_prefix(state) do
+    with :ok <- ensure_prefix_transition_idle(state) do
+      if native_continuation_requires_prefix_transition?(state.continuation),
+        do: {:error, :provider_prefix_transition_unavailable},
+        else: {:ok, state, :unchanged, nil}
+    end
+  end
+
+  @spec native_continuation_requires_prefix_transition?(Continuation.t()) :: boolean()
+  defp native_continuation_requires_prefix_transition?(%Continuation{
+         messages: [],
+         prefixes: %{selected: :unknown}
+       }),
+       do: false
+
+  defp native_continuation_requires_prefix_transition?(%Continuation{}), do: true
 
   @spec commit_working_folder_prefix(
           state(),
@@ -16061,7 +16080,7 @@ defmodule MingaAgent.Session do
   defp commit_working_folder_prefix(state, _status, nil), do: state
 
   defp commit_working_folder_prefix(state, status, {provider, token, _prefix}) do
-    commit_native_provider_preview_best_effort(provider, token)
+    commit_native_provider_preview_best_effort(provider, token, state.prefix_preview_timeout)
     announce_prefix_transition(state, status)
   end
 
@@ -16081,12 +16100,28 @@ defmodule MingaAgent.Session do
   defp append_working_folder_omission_notice(state, status, {_provider, _token, prefix}),
     do: elem(append_prefix_omission_notice(state, status, prefix), 0)
 
-  @spec commit_native_provider_preview_best_effort(pid(), reference()) :: :ok
-  defp commit_native_provider_preview_best_effort(provider, token) do
-    _reply = GenServer.call(provider, {:commit_prefix_preview, token})
-    :ok
+  @spec commit_native_provider_preview_best_effort(pid(), reference(), timeout()) :: :ok
+  defp commit_native_provider_preview_best_effort(provider, token, timeout) do
+    case GenServer.call(provider, {:commit_prefix_preview, token}, timeout) do
+      :ok ->
+        :ok
+
+      other ->
+        Minga.Log.warning(
+          :agent,
+          "[Agent.Session] unexpected commit_prefix_preview reply during working folder move: #{inspect(other)}"
+        )
+
+        :ok
+    end
   catch
-    :exit, _reason -> :ok
+    :exit, reason ->
+      Minga.Log.warning(
+        :agent,
+        "[Agent.Session] commit_prefix_preview exited during working folder move: #{inspect(reason)}"
+      )
+
+      :ok
   end
 
   @spec commit_native_prefix_preview(
@@ -18395,6 +18430,7 @@ defmodule MingaAgent.Session do
           {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
   defp change_working_folder_workflow(state, new_folder) do
     with :ok <- ensure_session_idle_for_move(state),
+         :ok <- ensure_prefix_transition_idle(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_valid_move_destination(new_folder) do
       perform_working_folder_change(state, new_folder)
