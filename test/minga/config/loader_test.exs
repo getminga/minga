@@ -3439,6 +3439,45 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :theme) == :catppuccin_latte
       assert Options.get(test_options_server(), :font_size) == 18
     end
+
+    test "preserves marker text inside a multiline string and applies new settings via Loader" do
+      initial = """
+      example = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      \"\"\"
+
+      Minga.Config.set(:tab_width, if(String.contains?(example, "set :theme, :catppuccin_frappe"), do: 6, else: 2))
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 17
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "set :theme, :catppuccin_frappe"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 17
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

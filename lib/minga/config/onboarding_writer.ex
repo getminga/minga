@@ -13,6 +13,7 @@ defmodule Minga.Config.OnboardingWriter do
 
   @managed_keys [:editing_model, :theme, :font_family, :font_size, :font_ligatures]
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
+  @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
   @end_marker "# END minga onboarding"
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
@@ -181,12 +182,71 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec replace_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
   defp replace_bounded_block(existing, block) do
+    case Code.string_to_quoted_with_comments(existing, []) do
+      {:ok, _ast, comments} ->
+        replace_comment_bounded_block(existing, comments, block)
+
+      {:error, _reason} ->
+        replace_regex_bounded_block(existing, block)
+    end
+  end
+
+  @spec replace_comment_bounded_block(String.t(), [map()], String.t()) ::
+          {:ok, String.t()} | :not_found
+  defp replace_comment_bounded_block(existing, comments, block) do
+    with %{line: begin_line} <-
+           Enum.find(comments, fn
+             %{column: 1, text: text} -> Regex.match?(@begin_marker_regex, text)
+             _other -> false
+           end),
+         %{line: end_line} <-
+           Enum.find(comments, fn
+             %{line: line, column: 1, text: @end_marker} -> line > begin_line
+             _other -> false
+           end) do
+      newlines = :binary.matches(existing, "\n")
+      start_offset = line_start_offset(newlines, begin_line)
+      end_offset = line_end_offset(existing, newlines, end_line)
+      prefix = binary_part(existing, 0, start_offset)
+      suffix = binary_part(existing, end_offset, byte_size(existing) - end_offset)
+      {:ok, prefix <> block <> suffix}
+    else
+      _not_found -> :not_found
+    end
+  end
+
+  @spec replace_regex_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
+  defp replace_regex_bounded_block(existing, block) do
     regex = ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n.*?^# END minga onboarding/ms
 
     if Regex.match?(regex, existing) do
       {:ok, Regex.replace(regex, existing, fn _ -> block end, global: false)}
     else
       :not_found
+    end
+  end
+
+  @spec line_start_offset([{non_neg_integer(), pos_integer()}], pos_integer()) ::
+          non_neg_integer()
+  defp line_start_offset(_newlines, 1), do: 0
+
+  defp line_start_offset(newlines, line) do
+    {pos, 1} = Enum.at(newlines, line - 2)
+    pos + 1
+  end
+
+  @spec line_end_offset(String.t(), [{non_neg_integer(), pos_integer()}], pos_integer()) ::
+          non_neg_integer()
+  defp line_end_offset(existing, newlines, line) do
+    case Enum.at(newlines, line - 1) do
+      {pos, 1} when pos > 0 ->
+        if :binary.at(existing, pos - 1) == ?\r, do: pos - 1, else: pos
+
+      {pos, 1} ->
+        pos
+
+      nil ->
+        byte_size(existing)
     end
   end
 

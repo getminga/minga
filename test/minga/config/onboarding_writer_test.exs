@@ -127,6 +127,32 @@ defmodule Minga.Config.OnboardingWriterTest do
         assert {:ok, _ast} = Code.string_to_quoted(merged)
       end
     end
+
+    test "ignores marker text inside multiline strings and replaces only real comment markers" do
+      existing = """
+      example = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old_example
+      # END minga onboarding
+      \"\"\"
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "set :theme, :old_example"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do
