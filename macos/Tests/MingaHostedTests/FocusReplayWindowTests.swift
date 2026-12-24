@@ -1709,6 +1709,144 @@ struct FocusReplayWindowTests {
         }
     }
 
+    @Test("Onboarding ⌘+ and ⌘- view menu zoom updates the stepper and code sample")
+    func onboardingCommandZoomUpdatesStepperAndCodeSample() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_cmd_zoom")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        window.setContentSize(NSSize(width: 1160, height: 800))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 1160, height: 800))
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        var currentSize: UInt8 = 16
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            fontFamily: "Menlo",
+            fontSize: currentSize
+        ))
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func findCodeSampleDocumentHeight(in view: NSView) -> CGFloat? {
+            if let scroll = view as? NSScrollView,
+               let doc = scroll.documentView,
+               scroll.bounds.height <= OnboardingMetrics.codeSampleMaxHeight + 2,
+               doc.bounds.height > 40,
+               doc.bounds.height <= OnboardingMetrics.codeSampleMaxHeight + 2 {
+                return doc.bounds.height
+            }
+            for subview in view.subviews {
+                if let found = findCodeSampleDocumentHeight(in: subview) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        var initialSampleHeight: CGFloat?
+        try await waitUntil("onboarding mounted at 16 pt") {
+            initialSampleHeight = findCodeSampleDocumentHeight(in: host)
+            return findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "16"
+                && initialSampleHeight != nil
+        }
+        let baselineHeight = try #require(initialSampleHeight)
+
+        // Editor must yield ⌘+ and ⌘- to the View menu while Setup is open.
+        let cmdPlus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24
+        ))
+        let cmdMinus = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "-", charactersIgnoringModifiers: "-", isARepeat: false, keyCode: 27
+        ))
+        #expect(!editor.performKeyEquivalent(with: cmdPlus))
+        #expect(!editor.performKeyEquivalent(with: cmdMinus))
+
+        // Mirror MingaApp's View menu shortcuts and simulate BEAM's GuiActionHandler echo on .fontSizeAdjust.
+        final class MenuZoomTarget: NSObject {
+            let onAdjust: (UInt8) -> Void
+            init(_ onAdjust: @escaping (UInt8) -> Void) { self.onAdjust = onAdjust }
+            @objc func zoomIn(_ sender: Any?) { onAdjust(0x01) }
+            @objc func zoomOut(_ sender: Any?) { onAdjust(0x00) }
+        }
+        let target = MenuZoomTarget { direction in
+            let action: OutboundAction = .fontSizeAdjust(direction: direction)
+            actions.append(action)
+            if direction == 0x01 {
+                currentSize = min(UInt8(OnboardingView.maxFontSize), currentSize + 1)
+            } else if direction == 0x00 {
+                currentSize = max(UInt8(OnboardingView.minFontSize), currentSize - 1)
+            }
+            gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+                stepIndex: 1,
+                fontFamily: "Menlo",
+                fontSize: currentSize
+            ))
+        }
+        let menu = NSMenu(title: "View")
+        let incItem = NSMenuItem(title: "Increase Font Size", action: #selector(MenuZoomTarget.zoomIn(_:)), keyEquivalent: "+")
+        incItem.keyEquivalentModifierMask = .command
+        incItem.target = target
+        let decItem = NSMenuItem(title: "Decrease Font Size", action: #selector(MenuZoomTarget.zoomOut(_:)), keyEquivalent: "-")
+        decItem.keyEquivalentModifierMask = .command
+        decItem.target = target
+        menu.addItem(incItem)
+        menu.addItem(decItem)
+
+        #expect(menu.performKeyEquivalent(with: cmdPlus))
+        try await waitUntil("⌘+ updated stepper to 17 and grew code sample height (baseline=\(baselineHeight))") {
+            guard findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "17",
+                  let grown = findCodeSampleDocumentHeight(in: host) else { return false }
+            return grown > baselineHeight
+        }
+        #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x01)))
+
+        #expect(menu.performKeyEquivalent(with: cmdMinus))
+        try await waitUntil("⌘- updated stepper back to 16 and restored code sample height (baseline=\(baselineHeight))") {
+            guard findField(in: host, identifier: "onboarding.fontSize")?.stringValue == "16",
+                  let restored = findCodeSampleDocumentHeight(in: host) else { return false }
+            return abs(restored - baselineHeight) <= 1
+        }
+        #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x00)))
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }

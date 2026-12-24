@@ -9,6 +9,7 @@ defmodule MingaEditor.OnboardingTest do
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
   alias MingaEditor.Shell.Runtime
@@ -143,6 +144,32 @@ defmodule MingaEditor.OnboardingTest do
 
       st = OnboardingCommands.set_font_size(st, 120)
       assert current_onboarding(st).font_size == 72
+
+      # :font_size_adjust (⌘+ / ⌘- / ⌘0) routes through onboarding with 6..72 bounds.
+      st = OnboardingCommands.set_font_size(st, 7)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :decrease})
+      assert current_onboarding(st).font_size == 6
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :decrease})
+      assert current_onboarding(st).font_size == 6
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 7
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).appearance.font_size ==
+               7
+
+      st = OnboardingCommands.set_font_size(st, 71)
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 72
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
+      assert current_onboarding(st).font_size == 72
+
+      st = GuiActionHandler.dispatch(st, {:font_size_adjust, :reset})
+
+      assert current_onboarding(st).font_size ==
+               current_onboarding(st).rollback_snapshot.font_size
+
+      assert OnboardingBuilder.build_model(current_onboarding(st), nil, :macos).appearance.font_size ==
+               current_onboarding(st).rollback_snapshot.font_size
 
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
       assert current_onboarding(st).custom_font_status == :found
