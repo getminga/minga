@@ -5,9 +5,13 @@ defmodule MingaEditor.ProjectHomeTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
+  alias Minga.RenderModel.UI.EmptyState
   alias Minga.Test.Call
   alias MingaEditor.Input.EmptyState, as: HomeInput
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.Launchpad
 
   setup do
     root = Path.join(Minga.Test.TempDir.create!(), "project")
@@ -148,6 +152,113 @@ defmodule MingaEditor.ProjectHomeTest do
     send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
     refute showing_home?(connected)
     assert is_binary(Conversations.focused_id(editor_state(connected)))
+  end
+
+  test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
+    editor = open_home(ctx, editing_model: :cua)
+    max_draft = String.duplicate("λ", div(Launchpad.max_composer_bytes(), 2))
+    assert byte_size(max_draft) == Launchpad.max_composer_bytes()
+
+    send(editor.editor, {:minga_input, {:paste_event, max_draft}})
+    state = editor_state(editor)
+
+    assert showing_home?(editor)
+    assert state.workspace.launchpad.composer_text == max_draft
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    assert model.composer_text == max_draft
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+
+    send_keys_sync(editor, "<CR>")
+    refute showing_home?(editor)
+
+    state_after = editor_state(editor)
+    convo_id = Conversations.focused_id(state_after)
+    assert is_binary(convo_id)
+    {:ok, convo} = Conversations.fetch(state_after, convo_id)
+    assert MingaEditor.Agent.PromptBuffer.prompt_text(convo.ui) == max_draft
+  end
+
+  test "input beyond the composer draft limit is handled visibly without losing the existing draft",
+       ctx do
+    editor = open_home(ctx, editing_model: :cua)
+    existing = "Keep this existing draft"
+    send(editor.editor, {:minga_input, {:paste_event, existing}})
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+
+    too_big = String.duplicate("x", Launchpad.max_composer_bytes())
+    send(editor.editor, {:minga_input, {:paste_event, too_big}})
+
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+    assert notice_message(editor) == Launchpad.composer_limit_notice()
+
+    # Over-limit GUI composer change also preserves existing draft and notifies visibly.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, existing <> too_big}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+    assert notice_message(editor) == Launchpad.composer_limit_notice()
+
+    # Typing or inserting a newline when already at the exact limit preserves the draft and notifies visibly.
+    at_limit_editor = open_home(ctx, editing_model: :cua)
+    full_draft = String.duplicate("a", Launchpad.max_composer_bytes())
+    send(at_limit_editor.editor, {:minga_input, {:paste_event, full_draft}})
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+
+    send_keys_sync(at_limit_editor, "z")
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+    assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
+
+    send(
+      at_limit_editor.editor,
+      {:minga_input, {:gui_action, :empty_state_composer_insert_newline}}
+    )
+
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+    assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
+  end
+
+  test "workspace with a long list of recent chats renders a bounded view and keeps All sessions clickable",
+       ctx do
+    many_chats =
+      for i <- 1..300 do
+        %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
+      end
+
+    editor =
+      open_home(ctx, home: [place: :project, recents: ["lib/a.ex"], recent_chats: many_chats])
+
+    state = editor_state(editor)
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    chats = Enum.find(model.sections, &(&1.id == :recent_chats))
+    assert length(chats.items) == EmptyState.max_recent_chats() + 1
+    assert List.last(chats.items).id == "action-agent_session_history"
+    assert List.last(chats.items).label == "All sessions"
+
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_session_history"}}}
+    )
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+             editor_state(editor).shell_runtime.state.modal
   end
 
   test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do

@@ -42,6 +42,33 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoder do
   @v2_item_kinds %{recent_file: 1, action: 2, project: 4, task: 5}
   @v2_payload_version 2
 
+  @doc "Maximum `gui_empty_state` (`0xA5`) payload length in bytes (`uint16`)."
+  @spec max_payload_bytes() :: pos_integer()
+  def max_payload_bytes, do: EmptyState.max_payload_bytes()
+
+  @doc "Documented UTF-8 byte limit for `composer_text` inside a Home frame."
+  @spec max_composer_bytes() :: pos_integer()
+  def max_composer_bytes, do: EmptyState.max_composer_bytes()
+
+  @doc "Maximum item count per section (`uint8`)."
+  @spec max_section_items() :: pos_integer()
+  def max_section_items, do: EmptyState.max_section_items()
+
+  @doc "Returns the encoded v3 payload byte size for `model`."
+  @spec payload_bytes(EmptyState.t()) :: non_neg_integer()
+  def payload_bytes(%EmptyState{visible?: false}), do: 1
+  def payload_bytes(%EmptyState{} = model), do: byte_size(encode_payload(model))
+
+  @doc "Returns the encoded v3 wire byte size of a single Home item."
+  @spec item_wire_bytes(Item.t()) :: pos_integer()
+  def item_wire_bytes(%Item{} = item) do
+    :gui_empty_state
+    |> Writer.new()
+    |> then(&encode_item(item, &1))
+    |> Writer.finish()
+    |> byte_size()
+  end
+
   @spec encode(EmptyState.t() | nil, Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(nil, %Caches{} = caches), do: encode(%EmptyState{}, caches)
 

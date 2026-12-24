@@ -29,6 +29,24 @@ pub const ALL_SESSIONS_ITEM_ID: &str = "action-agent_session_history";
 pub const NEW_PROJECT_ITEM_ID: &str = "action-project_new";
 /// The action item id for `Add as project`.
 pub const ADD_PROJECT_ITEM_ID: &str = "action-project_add";
+/// Maximum UTF-8 byte length accepted by the BEAM for the Home prompt composer draft (#6126).
+pub const MAX_COMPOSER_BYTES: usize = 32_768;
+
+/// Clamps outbound `empty_state_composer_change` text to `u16::MAX` at a UTF-8 boundary when oversized so the BEAM always receives a valid wire string and can preserve the draft with a visible notice.
+pub fn outbound_composer_change_bytes(text: &str) -> (Vec<u8>, bool) {
+    if text.len() <= MAX_COMPOSER_BYTES {
+        return (text.as_bytes().to_vec(), false);
+    }
+    let max_wire = u16::MAX as usize;
+    if text.len() <= max_wire {
+        return (text.as_bytes().to_vec(), true);
+    }
+    let mut end = max_wire;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text.as_bytes()[..end].to_vec(), true)
+}
 
 /// Flag bits on `EmptyStateItem::flags` (`EmptyStateEncoder.item_flags/1`).
 pub const FLAG_UNSAVED_RECOVERY: u8 = 0x01;
@@ -385,6 +403,7 @@ struct HomeInner {
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composer_over_limit: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
     last_home: RefCell<Option<EmptyStateHome>>,
@@ -667,6 +686,7 @@ impl HomeSurface {
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composer_over_limit: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
             last_home: RefCell::new(None),
@@ -714,9 +734,11 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
-                inner.sink.action(GuiAction::EmptyStateComposerChange {
-                    text: text.into_bytes(),
-                });
+                let (payload, over_limit) = outbound_composer_change_bytes(&text);
+                inner.composer_over_limit.set(over_limit);
+                inner
+                    .sink
+                    .action(GuiAction::EmptyStateComposerChange { text: payload });
             }
         });
 
@@ -1898,8 +1920,11 @@ impl Surface for HomeSurface {
         }
         let changed = self.inner.last_home.borrow().as_ref() != Some(home);
         if changed {
+            self.inner.composer_over_limit.set(false);
             self.inner.render_home(home);
             *self.inner.last_home.borrow_mut() = Some(home.clone());
+        } else if self.inner.composer_over_limit.replace(false) {
+            self.inner.render_composer(home);
         }
     }
 }
@@ -2533,5 +2558,21 @@ mod tests {
         );
         assert_eq!(review_action(), GuiAction::EmptyStateReview);
         assert_eq!(pick_model_action(), GuiAction::EmptyStatePickModel);
+    }
+
+    #[test]
+    fn outbound_composer_change_keeps_supported_drafts_and_flags_oversized_input() {
+        let ok_draft = "a".repeat(MAX_COMPOSER_BYTES);
+        assert_eq!(
+            outbound_composer_change_bytes(&ok_draft),
+            (ok_draft.as_bytes().to_vec(), false)
+        );
+
+        let over_limit = "λ".repeat(40_000);
+        let (wire_bytes, over) = outbound_composer_change_bytes(&over_limit);
+        assert!(over);
+        assert!(wire_bytes.len() > MAX_COMPOSER_BYTES);
+        assert!(wire_bytes.len() <= u16::MAX as usize);
+        assert!(std::str::from_utf8(&wire_bytes).is_ok());
     }
 }

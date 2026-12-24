@@ -1,6 +1,8 @@
 defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
@@ -325,6 +327,52 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
              outside_chats.items
 
     assert outside_chats.empty == "No conversations yet. Type a prompt to start in Scratch."
+  end
+
+  test "large recent chat lists are bounded, keep active chats first and All sessions last, and encode inside 65,535 bytes with a max draft" do
+    chats =
+      for i <- 1..300 do
+        %{
+          id: "chat-#{i}",
+          label: "Conversation #{i}: " <> String.duplicate("w", 200),
+          live_state: if(i in [280, 299], do: :needs_you, else: :done),
+          group: if(i in [280, 299], do: :active, else: :earlier),
+          target_label: "minga",
+          recency_label: "2m",
+          snippet: String.duplicate("s", 250)
+        }
+      end
+
+    long_files = for i <- 1..50, do: "lib/" <> String.duplicate("nested/", 10) <> "file_#{i}.ex"
+
+    lp =
+      home(
+        place: :project,
+        project_root: "/work/" <> String.duplicate("long-project-", 10),
+        git: %{branch: "feature/" <> String.duplicate("branch-", 20), changed: 42},
+        recents: long_files,
+        recent_chats: chats,
+        composer_text: String.duplicate("λ", div(EmptyState.max_composer_bytes(), 2))
+      )
+
+    model = EmptyStateBuilder.build(ctx(lp))
+
+    recent = section(model, :recent)
+    assert length(recent.items) == EmptyState.max_primary_rows()
+
+    chats_section = section(model, :recent_chats)
+    assert length(chats_section.items) <= EmptyState.max_recent_chats() + 1
+    assert length(chats_section.items) <= EmptyState.max_section_items()
+
+    [first_chat, second_chat | _rest] = chats_section.items
+    assert first_chat.id == "task-chat-280"
+    assert second_chat.id == "task-chat-299"
+    assert List.last(chats_section.items).id == "action-agent_session_history"
+    assert List.last(chats_section.items).label == "All sessions"
+
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
   end
 
   describe "empty_list/4" do

@@ -15,6 +15,7 @@ defmodule MingaEditor.Input.EmptyState do
 
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
 
@@ -65,7 +66,7 @@ defmodule MingaEditor.Input.EmptyState do
       )
       when is_binary(text) do
     if showing_home?(state) do
-      {:handled, put_home(state, Launchpad.append_composer_text(home, text))}
+      {:handled, append_composer_text_or_notify(state, home, text)}
     else
       {:passthrough, state}
     end
@@ -102,7 +103,7 @@ defmodule MingaEditor.Input.EmptyState do
 
   defp route_composer_key(state, home, cp, mods)
        when cp >= 32 and band(mods, @chord_mods) == 0 do
-    {:handled, put_home(state, Launchpad.append_composer_text(home, <<cp::utf8>>))}
+    {:handled, append_composer_text_or_notify(state, home, <<cp::utf8>>)}
   end
 
   defp route_composer_key(state, _home, _cp, _mods), do: {:passthrough, state}
@@ -166,6 +167,18 @@ defmodule MingaEditor.Input.EmptyState do
     do: put_home(state, Launchpad.clear_pending_g(home))
 
   defp disarm(state, _home), do: state
+
+  @spec append_composer_text_or_notify(EditorState.t(), Launchpad.t(), String.t()) ::
+          EditorState.t()
+  defp append_composer_text_or_notify(state, home, text) do
+    case Launchpad.append_composer_text_checked(home, text) do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        NoticeWorkflow.publish(state, Launchpad.composer_limit_notice())
+    end
+  end
 
   @spec put_home(EditorState.t(), Launchpad.t()) :: EditorState.t()
   defp put_home(state, home) do

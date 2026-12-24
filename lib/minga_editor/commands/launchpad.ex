@@ -122,7 +122,15 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec change_composer(state(), String.t()) :: state()
   def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
       when is_binary(text) do
-    put_home(state, Launchpad.set_composer_text(home, text))
+    case Launchpad.set_composer_text_checked(home, text) do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        state
+        |> NoticeWorkflow.publish(Launchpad.composer_limit_notice())
+        |> EditorState.reset_frontend_render_state()
+    end
   end
 
   def change_composer(state, _text), do: state
@@ -130,7 +138,13 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Appends a newline to the `*home*` prompt composer draft text."
   @spec insert_composer_newline(state()) :: state()
   def insert_composer_newline(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    put_home(state, Launchpad.append_composer_text(home, "\n"))
+    case Launchpad.append_composer_text_checked(home, "\n") do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        NoticeWorkflow.publish(state, Launchpad.composer_limit_notice())
+    end
   end
 
   def insert_composer_newline(state), do: state

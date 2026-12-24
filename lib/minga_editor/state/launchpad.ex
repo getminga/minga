@@ -10,9 +10,12 @@ defmodule MingaEditor.State.Launchpad do
   """
 
   alias Minga.Project.Detector
+  alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.State.Conversation
 
-  @max_rows 9
+  @max_rows EmptyState.max_primary_rows()
+  @max_composer_bytes EmptyState.max_composer_bytes()
+  @max_recent_chats EmptyState.max_recent_chats()
 
   @typedoc "Where the home was opened: a marked project, a plain folder used as the root, or no root at all."
   @type place :: :project | :folder | :outside
@@ -161,7 +164,7 @@ defmodule MingaEditor.State.Launchpad do
       projects: projects,
       canonical_projects: Map.new(projects, &{&1, canonical(&1)}),
       composer_focused?: composer_focused?,
-      composer_text: Keyword.get(opts, :composer_text, ""),
+      composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
       overrides: overrides
     }
 
@@ -178,11 +181,11 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
-  defp chat_item_ids(%__MODULE__{overrides: %{recent_chats: chats}}, _task_ids)
+  defp chat_item_ids(%__MODULE__{overrides: %{recent_chats: chats}} = home, _task_ids)
        when is_list(chats),
-       do: Enum.map(chats, &task_id(&1.id))
+       do: ordered_chat_ids(home, [])
 
-  defp chat_item_ids(%__MODULE__{}, task_ids), do: task_ids
+  defp chat_item_ids(%__MODULE__{}, task_ids), do: Enum.take(task_ids, @max_recent_chats)
 
   @doc "The next actions for this home, as `{command, label}` in display order."
   @spec actions(t()) :: [{atom(), String.t()}]
@@ -237,16 +240,63 @@ defmodule MingaEditor.State.Launchpad do
   def toggle_composer_focus(%__MODULE__{composer_focused?: false} = home, _task_ids),
     do: focus_composer(home)
 
-  @doc "Replaces the prompt composer draft text."
-  @spec set_composer_text(t(), String.t()) :: t()
-  def set_composer_text(%__MODULE__{} = home, text) when is_binary(text),
-    do: %{home | composer_text: text}
+  @doc "Maximum UTF-8 byte length accepted by the Home prompt composer."
+  @spec max_composer_bytes() :: pos_integer()
+  def max_composer_bytes, do: @max_composer_bytes
 
-  @doc "Appends text to the prompt composer draft."
+  @doc "User-visible notice shown when composer input exceeds `max_composer_bytes/0`."
+  @spec composer_limit_notice() :: String.t()
+  def composer_limit_notice do
+    "Home prompt is limited to #{@max_composer_bytes} bytes; keeping existing draft"
+  end
+
+  @doc "Replaces the prompt composer draft text when it fits within `max_composer_bytes/0`."
+  @spec set_composer_text_checked(t(), String.t()) ::
+          {:ok, t()} | {:error, :composer_limit_exceeded}
+  def set_composer_text_checked(%__MODULE__{} = home, text) when is_binary(text) do
+    if byte_size(text) <= @max_composer_bytes do
+      {:ok, %{home | composer_text: text}}
+    else
+      {:error, :composer_limit_exceeded}
+    end
+  end
+
+  @doc "Replaces the prompt composer draft text, keeping the existing draft if it would exceed `max_composer_bytes/0`."
+  @spec set_composer_text(t(), String.t()) :: t()
+  def set_composer_text(%__MODULE__{} = home, text) when is_binary(text) do
+    case set_composer_text_checked(home, text) do
+      {:ok, updated} -> updated
+      {:error, :composer_limit_exceeded} -> home
+    end
+  end
+
+  @doc "Appends text to the prompt composer draft when the combined text fits within `max_composer_bytes/0`."
+  @spec append_composer_text_checked(t(), String.t()) ::
+          {:ok, t()} | {:error, :composer_limit_exceeded}
+  def append_composer_text_checked(%__MODULE__{composer_text: text} = home, addition)
+      when is_binary(addition) do
+    if byte_size(text) + byte_size(addition) <= @max_composer_bytes do
+      {:ok, %{home | composer_text: text <> addition}}
+    else
+      {:error, :composer_limit_exceeded}
+    end
+  end
+
+  @doc "Appends text to the prompt composer draft, keeping the existing draft if it would exceed `max_composer_bytes/0`."
   @spec append_composer_text(t(), String.t()) :: t()
-  def append_composer_text(%__MODULE__{composer_text: text} = home, addition)
-      when is_binary(addition),
-      do: %{home | composer_text: text <> addition}
+  def append_composer_text(%__MODULE__{} = home, addition) when is_binary(addition) do
+    case append_composer_text_checked(home, addition) do
+      {:ok, updated} -> updated
+      {:error, :composer_limit_exceeded} -> home
+    end
+  end
+
+  @spec clamp_composer_text(String.t()) :: String.t()
+  defp clamp_composer_text(text) when is_binary(text) and byte_size(text) <= @max_composer_bytes,
+    do: text
+
+  defp clamp_composer_text(text) when is_binary(text),
+    do: Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(text, @max_composer_bytes)
 
   @doc "Deletes the last grapheme from the prompt composer draft."
   @spec delete_composer_grapheme(t()) :: t()
@@ -324,7 +374,9 @@ defmodule MingaEditor.State.Launchpad do
         Map.get(chat, :group, chat_group(live_state)) == :active
       end)
 
-    Enum.map(active ++ earlier, &{:override, &1})
+    (active ++ earlier)
+    |> Enum.take(@max_recent_chats)
+    |> Enum.map(&{:override, &1})
   end
 
   def order_chats(%__MODULE__{}, tasks) do
@@ -333,7 +385,9 @@ defmodule MingaEditor.State.Launchpad do
         chat_group(MingaEditor.Agent.Tasks.Entry.state(entry)) == :active
       end)
 
-    Enum.map(active ++ earlier, &{:task, &1})
+    (active ++ earlier)
+    |> Enum.take(@max_recent_chats)
+    |> Enum.map(&{:task, &1})
   end
 
   @doc "The ordered item ids of the Home's recent chats (active before earlier)."
