@@ -293,6 +293,33 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"Review edits", ""} in palette_keys(gtk4)
       assert {"new project", ""} in option_hints(gtk4, :cua)
     end
+
+    test "ignores GTK clipboard chords, uppercase modified letters on :gtk4, and Option+printable on :macos" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-c", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-K", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "M-k", :keep_minga_change, "Keep")
+
+      gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(gtk4)
+      assert {"New project", ""} in palette_keys(gtk4)
+      assert {"new project", ""} in option_hints(gtk4, :cua)
+      assert {"Keep or reject Minga's edit at cursor", "⌥K / ⌃⌫"} in preview_keys(gtk4)
+      assert {"keep edit", "⌥K"} in option_hints(gtk4, :cua)
+
+      macos =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :macos)
+        )
+
+      assert {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"} in preview_keys(macos)
+      assert {"keep edit", "⌘↩"} in option_hints(macos, :cua)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do

@@ -11,11 +11,22 @@ defmodule Minga.Keymap.ShortcutDisplay do
   alias Minga.Keymap.Defaults
   alias Minga.Keymap.PromptKeys
 
-  import Bitwise, only: [band: 2]
+  import Bitwise, only: [band: 2, |||: 2]
 
   @shift 0x01
   @ctrl 0x02
+  @alt 0x04
   @super 0x08
+
+  @named_cua_codepoints [13, 9, 127, 27]
+  # Kitty named key ranges emitted by KeyPressIdentity.swift and rust/minga-gtk/src/shell/keys.rs
+  # (arrows 57_350..57_353, Home/End/PgUp/PgDn/F1-F12/Delete 57_360..57_376).
+  defguardp is_named_cua_key(cp)
+            when cp in @named_cua_codepoints or cp in 57_350..57_353 or cp in 57_360..57_376
+
+  # Cmd+key chords intercepted by macOS menus (EditorFocusPolicy.shouldYieldSystemCommandShortcut)
+  # or by EditorNSView+Keyboard.swift (Cmd+V paste, Cmd+G Find Pasteboard) before key dispatch.
+  @macos_intercepted_cmd_chars ~c"qhmnopswzxcvafb,=+-0[]g"
 
   @type editing_model :: :vim | :cua
   @type platform :: :macos | :gtk4 | :tui | :web | :headless
@@ -118,10 +129,7 @@ defmodule Minga.Keymap.ShortcutDisplay do
       # Input.Scoped.resolve_editor_key/3 only dispatches single-key bindings in {:editor, :cua};
       # multi-key sequences return {:prefix, _} without storing a pending prefix.
       {[key], ^command} ->
-        if reachable_cua_key?(key, platform) and
-             not displaced_uppercase_twin?(key, cua_trie, command),
-           do: [key],
-           else: []
+        if reachable_cua_key?(key, platform), do: [key], else: []
 
       _other ->
         []
@@ -133,30 +141,40 @@ defmodule Minga.Keymap.ShortcutDisplay do
     end
   end
 
+  # Matches what each frontend actually sends to Input.Scoped.resolve_editor_key/3:
+  # - GTK4 (`rust/minga-gtk/src/shell/keys.rs`) lowercases modified letters, intercepts ⌃⇧C / ⌃⇧V
+  #   for clipboard Copy / Paste before the keymap, and never dispatches ⌘ chords.
+  # - macOS (`EditorNSView+Keyboard.swift`, `KeyPressIdentity.swift`, `EditorFocusPolicy.swift`)
+  #   routes Option+printable through AppKit IME, lowercases shifted Control letters, strips Shift
+  #   on Command+printable chords, and yields system/menu Command chords before dispatch.
   @spec reachable_cua_key?(Bindings.key(), platform()) :: boolean()
-  defp reachable_cua_key?({_cp, mods}, platform) when platform != :macos,
-    do: band(mods, @super) == 0
+  defp reachable_cua_key?({cp, mods}, :macos) when is_named_cua_key(cp) do
+    is_integer(mods)
+  end
 
-  defp reachable_cua_key?(_key, :macos), do: true
+  defp reachable_cua_key?({cp, mods}, :macos) do
+    cond do
+      band(mods, @ctrl) != 0 ->
+        cp not in ?A..?Z and not (mods == (@ctrl ||| @super) and cp == ?f)
 
-  # SharedGroups.cua_desktop_chords binds both lowercase (C-S-n) and uppercase ({?N, ctrl | shift})
-  # forms of shifted desktop chords. GTK4 and KeyParser send the lowercase form, so if the user
-  # rebinds C-S-n to another command, the uppercase twin in Scope.Editor must not keep claiming
-  # the shortcut for the displaced default command.
-  @spec displaced_uppercase_twin?(Bindings.key(), Bindings.node_t(), command()) :: boolean()
-  defp displaced_uppercase_twin?({cp, mods}, cua_trie, command) when cp in ?A..?Z do
-    if band(mods, @shift) != 0 do
-      case Bindings.lookup(cua_trie, {cp + 32, mods}) do
-        {:command, other} when other != command -> true
-        {:prefix, _node} -> true
-        _other -> false
-      end
-    else
-      false
+      band(mods, @super) != 0 ->
+        band(mods, @shift) == 0 and not (mods == @super and cp in @macos_intercepted_cmd_chars)
+
+      true ->
+        false
     end
   end
 
-  defp displaced_uppercase_twin?(_key, _cua_trie, _command), do: false
+  defp reachable_cua_key?({cp, mods}, _non_macos) when is_named_cua_key(cp) do
+    band(mods, @super) == 0
+  end
+
+  defp reachable_cua_key?({cp, mods}, _non_macos) do
+    band(mods, @super) == 0 and
+      band(mods, @ctrl ||| @alt) != 0 and
+      cp not in ?A..?Z and
+      not (mods == (@ctrl ||| @shift) and cp in [?c, ?v])
+  end
 
   @spec cua_key_rank(Bindings.key(), Bindings.node_t() | nil, command()) ::
           {0 | 1, 0 | 1 | 2, Bindings.key()}
