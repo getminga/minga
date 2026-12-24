@@ -22,7 +22,7 @@ use minga_wire::outbound::GuiAction;
 use super::picker::adopted_caret_position;
 use super::which_key::is_light_rgb;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
-use crate::shell::text_sync::EchoTextReconciler;
+use crate::shell::text_sync::{EchoTextReconciler, fits_wire};
 use crate::style::{self, metrics};
 
 /// The default item id for the pinned `All sessions` footer action.
@@ -746,13 +746,29 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
-                inner
-                    .composer_reconciler
-                    .borrow_mut()
-                    .record_local_edit(&text);
-                inner.sink.action(GuiAction::EmptyStateComposerChange {
-                    text: text.into_bytes(),
-                });
+                let accepted = fits_wire(&text)
+                    && inner.sink.action(GuiAction::EmptyStateComposerChange {
+                        text: text.as_bytes().to_vec(),
+                    });
+                if accepted {
+                    inner
+                        .composer_reconciler
+                        .borrow_mut()
+                        .record_local_edit(&text);
+                } else {
+                    let revert = inner
+                        .composer_reconciler
+                        .borrow()
+                        .last_accepted()
+                        .to_string();
+                    let prev_pos = buffer.cursor_position();
+                    let caret = adopted_caret_position(prev_pos, &text, &revert);
+                    inner.applying_text.set(true);
+                    buffer.set_text(&revert);
+                    let iter = buffer.iter_at_offset(caret);
+                    buffer.place_cursor(&iter);
+                    inner.applying_text.set(false);
+                }
             }
         });
 

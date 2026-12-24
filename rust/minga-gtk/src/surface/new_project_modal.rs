@@ -17,7 +17,7 @@ use super::picker::adopted_caret_position;
 use super::which_key::is_light_rgb;
 use crate::shell::chrome::Chrome;
 use crate::shell::intents::IntentSink;
-use crate::shell::text_sync::EchoTextReconciler;
+use crate::shell::text_sync::{EchoTextReconciler, fits_wire};
 use crate::style::metrics;
 
 /// Logical state rendered inside the `New project` dialog body.
@@ -468,13 +468,25 @@ impl ModalInner {
                 return;
             }
             let text = entry.text();
-            inner
-                .path_reconciler
-                .borrow_mut()
-                .record_local_edit(text.as_str());
-            inner
-                .sink
-                .action(change_action(text.as_str().as_bytes().to_vec()));
+            let text_str = text.as_str();
+            let accepted = fits_wire(text_str)
+                && inner
+                    .sink
+                    .action(change_action(text_str.as_bytes().to_vec()));
+            if accepted {
+                inner
+                    .path_reconciler
+                    .borrow_mut()
+                    .record_local_edit(text_str);
+            } else {
+                let revert = inner.path_reconciler.borrow().last_accepted().to_string();
+                let prev_pos = entry.position();
+                let caret = adopted_caret_position(prev_pos, text_str, &revert);
+                inner.applying_text.set(true);
+                entry.set_text(&revert);
+                entry.set_position(caret);
+                inner.applying_text.set(false);
+            }
         });
 
         // Modal Capture-phase key handling on root: Escape / Ctrl-G cancels from anywhere inside the modal,
