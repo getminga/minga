@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use minga_model::model::Theme;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{GuiNotifications, NotificationCard};
+use minga_wire::generated::messages::{GuiNewProjectModal, GuiNotifications, NotificationCard};
 use minga_wire::hand::gui_config_state::GuiConfigState;
 use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
@@ -109,6 +109,19 @@ impl Chrome {
     /// Whether `self` and `other` hold the very empty state one frame sent.
     pub fn same_empty_state_command(&self, other: &Chrome) -> bool {
         same_arc(self.empty_state.as_ref(), other.empty_state.as_ref())
+    }
+
+    /// The last window-level New project modal a frame sent since the last keyframe, hidden or not, or `None` when none did.
+    pub fn new_project_modal(&self) -> Option<&GuiNewProjectModal> {
+        self.new_project_modal.as_deref()
+    }
+
+    /// Whether `self` and `other` hold the very New project modal one frame sent.
+    pub fn same_new_project_modal_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.new_project_modal.as_ref(),
+            other.new_project_modal.as_ref(),
+        )
     }
 
     /// The last config state any frame sent, kept across keyframes, or `None` before the first.

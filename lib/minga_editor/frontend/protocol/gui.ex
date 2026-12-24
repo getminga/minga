@@ -119,6 +119,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @op_gui_extension_runtime Opcodes.gui_extension_runtime()
 
   @gui_action_empty_state_activate Opcodes.gui_action_empty_state_activate()
+  @gui_action_empty_state_composer_focus Opcodes.gui_action_empty_state_composer_focus()
+  @gui_action_empty_state_composer_change Opcodes.gui_action_empty_state_composer_change()
+  @gui_action_empty_state_composer_submit Opcodes.gui_action_empty_state_composer_submit()
+  @gui_action_empty_state_composer_insert_newline Opcodes.gui_action_empty_state_composer_insert_newline()
+  @gui_action_empty_state_pick_model Opcodes.gui_action_empty_state_pick_model()
+  @gui_action_empty_state_review Opcodes.gui_action_empty_state_review()
+  @gui_action_new_project_modal_change Opcodes.gui_action_new_project_modal_change()
+  @gui_action_new_project_modal_submit Opcodes.gui_action_new_project_modal_submit()
+  @gui_action_new_project_modal_cancel Opcodes.gui_action_new_project_modal_cancel()
   @gui_action_toggle_panel Opcodes.gui_action_toggle_panel()
   @gui_action_output_drawer_action Opcodes.gui_action_output_drawer_action()
   @gui_action_open_file Opcodes.gui_action_open_file()
@@ -281,6 +290,15 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @typedoc "A semantic GUI action from the frontend."
   @type gui_action ::
           {:empty_state_activate, item_id :: String.t()}
+          | {:empty_state_composer_focus, boolean()}
+          | {:empty_state_composer_change, String.t()}
+          | :empty_state_composer_submit
+          | :empty_state_composer_insert_newline
+          | :empty_state_pick_model
+          | :empty_state_review
+          | {:new_project_modal_change, String.t()}
+          | :new_project_modal_submit
+          | :new_project_modal_cancel
           | {:toggle_panel, panel :: non_neg_integer()}
           | {:output_drawer_action, pos_integer(), pos_integer(), output_action()}
           | {:open_file, path :: String.t()}
@@ -785,6 +803,39 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   def decode_gui_action(@gui_action_empty_state_activate, <<len::8, id::binary-size(len)>>),
     do: {:ok, {:empty_state_activate, id}}
+
+  def decode_gui_action(@gui_action_empty_state_composer_focus, <<focused::8>>),
+    do: {:ok, {:empty_state_composer_focus, focused != 0}}
+
+  def decode_gui_action(
+        @gui_action_empty_state_composer_change,
+        <<len::16, text::binary-size(len)>>
+      ),
+      do: {:ok, {:empty_state_composer_change, text}}
+
+  def decode_gui_action(@gui_action_empty_state_composer_submit, <<>>),
+    do: {:ok, :empty_state_composer_submit}
+
+  def decode_gui_action(@gui_action_empty_state_composer_insert_newline, <<>>),
+    do: {:ok, :empty_state_composer_insert_newline}
+
+  def decode_gui_action(@gui_action_empty_state_pick_model, <<>>),
+    do: {:ok, :empty_state_pick_model}
+
+  def decode_gui_action(@gui_action_empty_state_review, <<>>),
+    do: {:ok, :empty_state_review}
+
+  def decode_gui_action(
+        @gui_action_new_project_modal_change,
+        <<len::16, path_text::binary-size(len)>>
+      ),
+      do: {:ok, {:new_project_modal_change, path_text}}
+
+  def decode_gui_action(@gui_action_new_project_modal_submit, <<>>),
+    do: {:ok, :new_project_modal_submit}
+
+  def decode_gui_action(@gui_action_new_project_modal_cancel, <<>>),
+    do: {:ok, :new_project_modal_cancel}
 
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 0::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, :open}}

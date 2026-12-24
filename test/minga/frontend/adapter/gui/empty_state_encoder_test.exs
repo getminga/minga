@@ -3,25 +3,49 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
 
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
+  alias Minga.Frontend.Adapter.GUI.NewProjectModalEncoder
   alias Minga.RenderModel.UI.EmptyState
   alias Minga.RenderModel.UI.EmptyState.Item
   alias Minga.RenderModel.UI.EmptyState.Section
+  alias Minga.RenderModel.UI.NewProjectModal
 
   @op_gui_empty_state Minga.Protocol.Opcodes.gui_empty_state()
+  @op_gui_new_project_modal Minga.Protocol.Opcodes.gui_new_project_modal()
 
   defp model do
     %EmptyState{
       visible?: true,
+      place: :project,
       focused_id: "recent-1",
       title: "minga",
       path: "~/code/minga",
+      project_icon: "minga",
+      git_branch: "main",
+      git_changed_count: 2,
+      last_commit_age: "2 h ago",
+      folder_note: "",
+      needs_you_count: 1,
+      working_count: 0,
+      review_label: "Review 2 files",
+      review_shortcut: "SPC a r",
       status: "main · 2 changed",
       note: "",
+      composer_focused?: true,
+      composer_text: "Refactor parser",
+      composer_target_label: "minga",
+      composer_is_scratch?: false,
+      composer_placeholder: "Ask Minga about minga…",
+      composer_focus_hint: "",
+      model_label: "Sonnet 5",
+      thinking_label: "Low",
+      provider_status: :connected,
+      installing_label: "",
       sections: [
         %Section{
           id: :recent,
-          title: "Recent",
+          title: "Recent files",
           empty: "None.",
+          active_count: 0,
           items: [
             %Item{
               id: "recent-1",
@@ -31,41 +55,67 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
               meta: "2 h ago",
               jump_key: "1",
               icon: "x",
-              icon_color: 0x61AFEF
+              icon_color: 0x61AFEF,
+              icon_kind: :file,
+              git_status: "M",
+              line_hint: "Ln 12",
+              dir_path: "lib",
+              filename: "a.ex",
+              error_count: 1,
+              recency_label: "2h",
+              pinned?: true,
+              minga_edit?: true
             }
           ]
         },
         %Section{
-          id: :tasks,
-          title: "Tasks",
+          id: :recent_chats,
+          title: "Recent chats",
+          empty: "No chats.",
+          active_count: 1,
           items: [
-            %Item{id: "task-3", kind: :task, label: "Fix", detail: "Needs you", state: :needs_you}
+            %Item{
+              id: "task-3",
+              kind: :recent_chat,
+              label: "Fix",
+              detail: "Needs you",
+              icon_kind: :chat,
+              live_state: :needs_you,
+              group: :active,
+              is_scratch?: true,
+              target_label: "Scratch",
+              recency_label: "2m",
+              snippet: "Approval pending"
+            }
           ]
         }
       ]
     }
   end
 
-  test "encodes the version 2 home payload layout" do
+  test "encodes the version 3 Home Hub payload layout including focused composer and text" do
     {cmd, _caches} = EmptyStateEncoder.encode(model(), Caches.new())
 
     assert <<@op_gui_empty_state, len::16, payload::binary-size(len)>> = cmd
 
-    status = "main · 2 changed"
-    status_len = byte_size(status)
+    assert <<3::8, 1::8, 5::16, "minga", 12::16, "~/code/minga", 5::8, "minga", 4::16, "main",
+             2::32, 7::8, "2 h ago", 0::16, 1::16, 0::16, 14::16, "Review 2 files", 7::8,
+             "SPC a r", 17::16, "main · 2 changed", 0::16, 8::8, "recent-1", 1::8, 15::16,
+             "Refactor parser", 5::8, "minga", 0::8, 24::16, "Ask Minga about minga…", 0::8,
+             8::16, "Sonnet 5", 3::8, "Low", 1::8, 0::16, 2::8, rest::binary>> = payload
 
-    assert <<2::8, 5::16, "minga", 12::16, "~/code/minga", ^status_len::16,
-             ^status::binary-size(^status_len), 0::16, 8::8, "recent-1", 2::8, rest::binary>> =
-             payload
-
-    # Recent files (1): title, empty line, one row (kind 1) with meta and no state.
-    assert <<1::8, 6::8, "Recent", 5::16, "None.", 1::8, 1::8, 8::8, "recent-1", 4::16, "a.ex",
-             3::16, "lib", 7::16, "2 h ago", 1::8, "1", 0::8, 1::8, "x", 0x61AFEF::32, 0::8,
+    # Recent files section (id 1) with flags 0x06 (pinned | minga_edit).
+    assert <<1::8, 12::8, "Recent files", 5::16, "None.", 0::16, 1::8, 1::8, 8::8, "recent-1",
+             4::16, "a.ex", 3::16, "lib", 7::16, "2 h ago", 1::8, "1", 0::8, 1::8, "x",
+             0x61AFEF::32, 1::8, 0::8, 0::8, 0x06::8, 0::16, 0::16, 0::8, 0::32, 0::16, 1::8, "M",
+             5::8, "Ln 12", 3::16, "lib", 4::16, "a.ex", 1::16, 2::8, "2h", 0::8, 0::16,
              rest::binary>> = rest
 
-    # Minga tasks (5): one task row (kind 5) carrying its state token name.
-    assert <<5::8, 5::8, "Tasks", 0::16, 1::8, 5::8, 6::8, "task-3", 3::16, "Fix", 9::16,
-             "Needs you", 0::16, 0::8, 0::8, 0::8, 0::32, 9::8, "needs_you">> = rest
+    # Recent chats section (id 7) with active_count 1, state needs_you (1), group active (1), flags 0x08 (is_scratch).
+    assert <<7::8, 12::8, "Recent chats", 9::16, "No chats.", 1::16, 1::8, 6::8, 6::8, "task-3",
+             3::16, "Fix", 9::16, "Needs you", 0::16, 0::8, 0::8, 0::8, 0::32, 4::8, 1::8, 1::8,
+             0x08::8, 0::16, 0::16, 0::8, 0::32, 0::16, 0::8, 0::8, 0::16, 0::16, 0::16, 2::8,
+             "2m", 7::8, "Scratch", 16::16, "Approval pending">> = rest
   end
 
   test "hidden state encodes a single visible=0 byte" do
@@ -88,5 +138,30 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
     assert cmd1 != nil
     assert cmd2 == nil
     assert cmd3 == <<@op_gui_empty_state, 1::16, 0::8>>
+  end
+
+  test "NewProjectModalEncoder encodes opcode 0xBD with len32 framing" do
+    modal = %NewProjectModal{
+      visible?: true,
+      is_existing_git?: false,
+      submitting?: false,
+      can_submit?: true,
+      title: "New project",
+      path_text: "~/code/pulse",
+      resolved_path: "~/code/pulse",
+      error: "",
+      status_text: "Creates ~/code/pulse",
+      create_hint: "",
+      submit_label: "Create project",
+      submit_key: "↩",
+      cancel_label: "Cancel",
+      cancel_key: "Esc",
+      steps: ["1. mkdir -p", "2. git init"]
+    }
+
+    {cmd, caches} = NewProjectModalEncoder.encode(modal, Caches.new())
+    assert <<@op_gui_new_project_modal, len::32, payload::binary-size(len)>> = cmd
+    assert <<1::8, 0::8, 0::8, 1::8, 11::16, "New project", _rest::binary>> = payload
+    assert {nil, _caches} = NewProjectModalEncoder.encode(modal, caches)
   end
 end

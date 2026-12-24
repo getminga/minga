@@ -5536,6 +5536,7 @@ mod shell {
     /// A visible project home focused on `focused_id` with one item `item_id`; every display string is `BAD`.
     fn home(focused_id: &[u8], item_id: &[u8]) -> Command {
         Command::GuiEmptyState(GuiEmptyState::Visible(EmptyStateHome {
+            version: 2,
             title: BAD.to_vec(),
             path: BAD.to_vec(),
             status: BAD.to_vec(),
@@ -5545,6 +5546,7 @@ mod shell {
                 section_id: SectionId::RecentFiles,
                 title: BAD.to_vec(),
                 empty: BAD.to_vec(),
+                active_count: 0,
                 items: vec![EmptyStateItem {
                     kind: ItemKind::RecentFile,
                     id: item_id.to_vec(),
@@ -5556,8 +5558,10 @@ mod shell {
                     icon: BAD.to_vec(),
                     icon_color: 0x112233,
                     state: BAD.to_vec(),
+                    ..EmptyStateItem::default()
                 }],
             }],
+            ..EmptyStateHome::default()
         }))
     }
 

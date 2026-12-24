@@ -230,7 +230,13 @@ defmodule Minga.Test.Storyboard.Session do
         empty: not initial_file?,
         file_path: if(initial_file?, do: file),
         project_root: if(place == :outside, do: nil, else: root),
-        home: home_opts(place, root, file_name, Keyword.get(opts, :no_projects, false)),
+        home:
+          home_opts(
+            place,
+            root,
+            file_name,
+            Keyword.get(opts, :no_projects, false)
+          ) ++ Keyword.get(opts, :home_overrides, []),
         width: Keyword.get(opts, :width, 120),
         height: Keyword.get(opts, :height, 36),
         rendering: Keyword.get(opts, :rendering, :disabled),
@@ -335,6 +341,7 @@ defmodule Minga.Test.Storyboard.Session do
     session = %{session | home_window: home_window(ctx)}
     session = seed_review_task(session, Keyword.get(opts, :review_task))
     session = seed_home_fixture(session, opts[:home_fixture])
+    session = maybe_open_new_project_modal(session, opts[:new_project_modal])
     install_minga_status(ctx, file, Keyword.get(opts, :minga))
 
     session =
@@ -1439,7 +1446,15 @@ defmodule Minga.Test.Storyboard.Session do
 
   @doc "Opens the project's file from the home with `1`, the way `edit.plain` is reached, and waits for its highlights."
   @spec open_file(t()) :: t()
-  def open_file(%__MODULE__{} = session), do: session |> press("1") |> settle()
+  def open_file(%__MODULE__{ctx: ctx} = session) do
+    session =
+      case EditorCase.editor_state(ctx).workspace.launchpad do
+        %{composer_focused?: true} -> press(session, "esc")
+        _other -> session
+      end
+
+    session |> press("1") |> settle()
+  end
 
   @spec seed_review(t(), [review_edit()], boolean() | nil) :: t()
   defp seed_review(session, [], _save?), do: session
@@ -1613,6 +1628,22 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp seed_home_fixture(session, :outside), do: seed_home_task(session)
   defp seed_home_fixture(session, _other), do: session
+
+  @spec maybe_open_new_project_modal(t(), boolean() | nil) :: t()
+  defp maybe_open_new_project_modal(%__MODULE__{ctx: ctx, root: root} = session, true) do
+    target = Path.join(root, "pulse-cli")
+
+    Call.replace_state(ctx.editor, fn state ->
+      state
+      |> MingaEditor.Commands.Project.execute(:project_new)
+      |> MingaEditor.Commands.Launchpad.new_project_modal_change(target)
+      |> MingaEditor.Renderer.render()
+    end)
+
+    session
+  end
+
+  defp maybe_open_new_project_modal(session, _other), do: session
 
   @spec seed_home_task(t()) :: t()
   defp seed_home_task(%{root: root, ctx: ctx} = session) do

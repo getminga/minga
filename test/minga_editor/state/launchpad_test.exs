@@ -19,8 +19,8 @@ defmodule MingaEditor.State.LaunchpadTest do
                "recent-2",
                "task-7",
                "action-project_find_file",
-               "action-agent_new_task",
                "action-toggle_file_tree",
+               "action-git_status",
                "action-project_switch"
              ]
     end
@@ -31,9 +31,9 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert Launchpad.item_ids(lp, []) == [
                "project-1",
                "project-2",
+               "action-project_new",
                "action-project_switch",
-               "action-find_file",
-               "action-project_add"
+               "action-find_file"
              ]
     end
 
@@ -62,7 +62,7 @@ defmodule MingaEditor.State.LaunchpadTest do
             {"task-session-0", {:conversation, "session-0"}},
             {"task-session-37", {:conversation, "session-37"}},
             {"action-project_find_file", {:command, :project_find_file}},
-            {"action-find_file", nil},
+            {"action-find_file", {:command, :find_file}},
             {"recent-0", nil},
             {"recent--1", nil},
             {"recent-9", nil},

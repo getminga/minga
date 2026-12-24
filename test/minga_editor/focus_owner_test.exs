@@ -32,7 +32,8 @@ defmodule MingaEditor.FocusOwnerTest do
     prompt: {:editor_view, :prompt},
     picker: {:picker_query, :picker},
     completion: {:editor_view, :completion},
-    command_completion: {:editor_view, :command_completion}
+    command_completion: {:editor_view, :command_completion},
+    new_project: {:editor_view, :prompt}
   }
   @scope_rows %{
     editor: :editor,
@@ -55,6 +56,7 @@ defmodule MingaEditor.FocusOwnerTest do
     Input.InlineEdit => :inline_edit,
     Input.InlineAsk => :inline_ask,
     Input.Prompt => :prompt,
+    Input.NewProjectModal => :prompt,
     Input.Picker => :picker,
     Input.Completion => :completion,
     Input.FileTreeHandler => :file_tree,
@@ -676,6 +678,10 @@ defmodule MingaEditor.FocusOwnerTest do
 
   defp activate_modal(ctx, :none, _path), do: editor_state(ctx)
   defp activate_modal(ctx, :prompt, _path), do: PromptUI.open(editor_state(ctx), ProjectAdd)
+
+  defp activate_modal(ctx, :new_project, _path),
+    do: MingaEditor.Commands.Project.execute(editor_state(ctx), :project_new)
+
   defp activate_modal(ctx, :picker, _path), do: PickerUI.open(editor_state(ctx), CommandSource)
 
   defp activate_modal(ctx, :conflict, path) do

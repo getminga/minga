@@ -17,10 +17,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
@@ -255,6 +257,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def receive_event(state, {:project_created, {:ok, canonical, true}}) do
     state
+    |> close_new_project_modal()
     |> register_and_activate_project(canonical)
     |> NoticeWorkflow.publish("Created project: #{Project.collapse_home(canonical)}")
     |> MingaEditor.schedule_render(16)
@@ -262,14 +265,39 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def receive_event(state, {:project_created, {:ok, canonical, false}}) do
     state
+    |> close_new_project_modal()
     |> register_and_activate_project(canonical)
     |> NoticeWorkflow.publish("Activated project: #{Project.collapse_home(canonical)}")
     |> MingaEditor.schedule_render(16)
   end
 
   def receive_event(state, {:project_created, {:error, reason}}) do
-    NoticeWorkflow.publish(state, format_error(reason))
+    message = format_error(reason)
+
+    case new_project_modal(state) do
+      %NewProjectPayload{} = payload ->
+        ModalWorkflow.transition(state, {:new_project, NewProjectPayload.fail(payload, message)})
+
+      nil ->
+        NoticeWorkflow.publish(state, message)
+    end
   end
+
+  @spec close_new_project_modal(EditorState.t()) :: EditorState.t()
+  defp close_new_project_modal(state) do
+    case new_project_modal(state) do
+      %NewProjectPayload{} -> ModalWorkflow.close(state)
+      nil -> state
+    end
+  end
+
+  @spec new_project_modal(EditorState.t()) :: NewProjectPayload.t() | nil
+  defp new_project_modal(%{
+         shell_runtime: %Runtime{state: %{modal: {:new_project, %NewProjectPayload{} = payload}}}
+       }),
+       do: payload
+
+  defp new_project_modal(_state), do: nil
 
   @doc """
   Creates a new project directory if missing (`mkdir_p` + `git init`), registers it in known projects, and activates it in the editor.
@@ -447,8 +475,20 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec start_task(EditorState.t(), (-> term()), String.t()) :: EditorState.t()
   defp start_task(state, work, failure_message) do
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
-      {:ok, _worker} -> state
-      {:error, _reason} -> NoticeWorkflow.publish(state, failure_message)
+      {:ok, _worker} ->
+        state
+
+      {:error, _reason} ->
+        case new_project_modal(state) do
+          %NewProjectPayload{} = payload ->
+            ModalWorkflow.transition(
+              state,
+              {:new_project, NewProjectPayload.fail(payload, failure_message)}
+            )
+
+          nil ->
+            NoticeWorkflow.publish(state, failure_message)
+        end
     end
   end
 

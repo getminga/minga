@@ -1,31 +1,77 @@
 defmodule Minga.RenderModel.UI.EmptyState do
   @moduledoc """
-  Semantic model for the project home, `*home*` (#4056), shown in the active window.
+  Semantic model for the project home, `*home*` (#4056, #6093), shown in the active window.
 
-  The header says where you are: `title` (the project or folder name, or "Minga" outside a project), `path` (home-relative), and `status`, one line with the branch and change count, or why there is no project. `note` is an optional muted second line. Sections follow in display order: recent files or recent projects, Minga's tasks, and the next actions. Chords are resolved from the live keymap by the builder, never hardcoded, so hints stay truthful to user overrides.
+  Carries Home Hub v3 state: where you are (`place`, `title`, `path`, `project_icon`, git state, `folder_note`, `needs_you_count`, `working_count`, `review_label`, `review_shortcut`), BEAM-owned prompt composer state (`composer_focused?`, `composer_text`, `composer_target_label`, `composer_is_scratch?`, `composer_placeholder`, `composer_focus_hint`), active model/provider summary (`model_label`, `thinking_label`, `provider_status`, `installing_label`), and sections (`:next`, `:projects`, `:recent`, `:recent_chats`, `:tasks`).
 
-  Frontends own the layout (a left-aligned resting view on both); this struct carries only content and focus. Activation semantics live on the BEAM: frontends echo `empty_state_activate` with an item id.
+  Every displayed shortcut is resolved exclusively by the BEAM from the active live keymap via `Minga.Keymap.ShortcutDisplay`. Frontends own layout and send semantic intents (`empty_state_activate`, `empty_state_composer_*`, `empty_state_pick_model`, `empty_state_review`).
   """
 
   alias Minga.RenderModel.UI.EmptyState.Item
   alias Minga.RenderModel.UI.EmptyState.Section
 
+  @typedoc "Where the home was opened."
+  @type place :: :outside | :project | :folder
+
+  @typedoc "Provider readiness shown by the Home composer."
+  @type provider_status :: :none | :connected | :installing
+
   @type t :: %__MODULE__{
           visible?: boolean(),
+          place: place(),
           focused_id: String.t() | nil,
           title: String.t(),
           path: String.t(),
+          project_icon: String.t(),
+          git_branch: String.t(),
+          git_changed_count: non_neg_integer(),
+          last_commit_age: String.t(),
+          folder_note: String.t(),
+          needs_you_count: non_neg_integer(),
+          working_count: non_neg_integer(),
+          review_label: String.t(),
+          review_shortcut: String.t(),
           status: String.t(),
           note: String.t(),
+          composer_focused?: boolean(),
+          composer_text: String.t(),
+          composer_target_label: String.t(),
+          composer_is_scratch?: boolean(),
+          composer_placeholder: String.t(),
+          composer_focus_hint: String.t(),
+          model_label: String.t(),
+          thinking_label: String.t(),
+          provider_status: provider_status(),
+          installing_label: String.t(),
           sections: [Section.t()]
         }
 
   defstruct visible?: false,
+            place: :outside,
             focused_id: nil,
             title: "",
             path: "",
+            project_icon: "",
+            git_branch: "",
+            git_changed_count: 0,
+            last_commit_age: "",
+            folder_note: "",
+            needs_you_count: 0,
+            working_count: 0,
+            review_label: "",
+            review_shortcut: "",
             status: "",
             note: "",
+            composer_focused?: false,
+            composer_text: "",
+            composer_target_label: "Scratch",
+            composer_is_scratch?: true,
+            composer_placeholder: "",
+            composer_focus_hint: "",
+            model_label: "",
+            thinking_label: "",
+            provider_status: :none,
+            installing_label: "",
             sections: []
 
   @doc "Returns every item across sections in display order."

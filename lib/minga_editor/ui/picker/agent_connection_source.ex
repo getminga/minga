@@ -54,8 +54,29 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
     end
   end
 
+  @doc "Opens the provider connection picker without requiring an active conversation (for `*home*` setup)."
+  @spec open_standalone(EditorState.t(), keyword()) :: EditorState.t()
+  def open_standalone(state, opts \\ []) do
+    draft = Keyword.get(opts, :draft, "")
+    MingaEditor.PickerUI.open(state, __MODULE__, %{mode: :standalone, draft: draft})
+  end
+
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
+  def async_fetch(%Context{picker_ui: %{context: %{mode: :standalone} = origin}}) do
+    connected = Credentials.snapshot()
+
+    items =
+      (Enum.map(
+         oauth_actions(Snapshot.oauth_ref(connected)),
+         &action_item(&1, "ChatGPT", origin)
+       ) ++
+         Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)))
+      |> Enum.reject(&match?(%Item{meta: %{intent: {:sign_out, _}}}, &1))
+
+    {:ok, items, %{}}
+  end
+
   def async_fetch(%Context{
         picker_ui: %{
           context: %{target: %ConnectionTarget{}, connected: %Snapshot{} = connected} = origin
@@ -97,6 +118,16 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
+  def on_select(
+        %Item{meta: %{standalone: true, draft: draft, intent: {:connect, method}}},
+        state
+      ) do
+    MingaEditor.Commands.AgentSession.start_conversation(state,
+      draft: draft,
+      follow_up: {:connect, method}
+    )
+  end
+
   def on_select(
         %Item{meta: %{target: target, intent: {:connect, method}}},
         state
@@ -295,6 +326,10 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   end
 
   @spec with_origin(Item.t(), map(), term()) :: Item.t()
+  defp with_origin(item, %{mode: :standalone} = origin, intent) do
+    %{item | meta: %{standalone: true, draft: Map.get(origin, :draft, ""), intent: intent}}
+  end
+
   defp with_origin(item, origin, intent) do
     %{item | meta: %{target: origin.target, intent: intent}}
   end

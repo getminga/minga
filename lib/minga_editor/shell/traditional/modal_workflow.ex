@@ -151,6 +151,9 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
          is_nil(pq) and Minga.Editing.mode(state) == :command and
            ModalOverlay.tag(previous) in [:none, :command_completion]
 
+  defp open_variant_admitted?(%{session: %{pending_quit: pq}}, previous, :new_project),
+    do: is_nil(pq) and ModalOverlay.tag(previous) in [:none, :new_project]
+
   @spec transition_admitted?(
           EditorState.t(),
           ModalOverlay.t(),
@@ -189,7 +192,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
          _modal,
          variant
        )
-       when variant in [:picker, :prompt],
+       when variant in [:picker, :prompt, :new_project],
        do: is_nil(pq) and ModalOverlay.tag(previous) in [:none, variant]
 
   defp transition_non_conflict_admitted?(state, previous, modal, :completion),

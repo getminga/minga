@@ -1,12 +1,12 @@
 defmodule MingaEditor.State.Launchpad do
   @moduledoc """
-  State for the project home, `*home*` (#4056): the resting view Minga opens on when there is nothing to restore.
+  State for the project home, `*home*` (#4056, #6093): the resting view Minga opens on when there is nothing to restore.
 
-  The home describes where you are. In a project it shows the project's name, path and git state, the files you opened recently in it, Minga's tasks and the next actions. In a folder without project markers it says so in one line and offers the file tree first. Outside any project it lists recent projects.
+  The home describes where you are (`:project`, `:folder`, or `:outside`), owns the prompt composer state (`composer_focused?`, `composer_text`), and holds snapshotted projects/files/git metadata. Vim launches in list navigation (`composer_focused?: false`; `i` focuses the composer). CUA launches with the composer focused (`composer_focused?: true`; `Tab` toggles focus and `Esc` blurs to the list).
 
   Filesystem, git and project data are snapshotted once when the home is entered, so the render builder stays pure and frame builds never touch the filesystem. Minga's tasks are live: callers pass the current task ids to the focus functions, and the builder reads them from the frame.
 
-  This module owns focus movement; activation semantics live in `MingaEditor.Commands.Launchpad` so both frontends behave identically.
+  This module owns focus movement and composer draft transitions; activation and submission semantics live in `MingaEditor.Commands.Launchpad` so both frontends behave identically.
   """
 
   alias Minga.Project.Detector
@@ -24,6 +24,30 @@ defmodule MingaEditor.State.Launchpad do
           changed: non_neg_integer()
         }
 
+  @typedoc "Optional override for a recent chat row (used by tests and Storyboard fixtures)."
+  @type chat_override :: %{
+          required(:id) => String.t(),
+          required(:label) => String.t(),
+          optional(:live_state) => :none | :needs_you | :working | :done,
+          optional(:group) => :none | :active | :earlier,
+          optional(:is_scratch?) => boolean(),
+          optional(:target_label) => String.t(),
+          optional(:recency_label) => String.t(),
+          optional(:snippet) => String.t()
+        }
+
+  @typedoc "Optional provider/model summary override (used by tests and Storyboard fixtures)."
+  @type home_overrides :: %{
+          optional(:provider_status) => :none | :connected | :installing,
+          optional(:model_label) => String.t(),
+          optional(:thinking_label) => String.t(),
+          optional(:installing_label) => String.t(),
+          optional(:review_count) => non_neg_integer(),
+          optional(:recent_chats) => [chat_override()],
+          optional(:file_meta) => %{optional(String.t()) => map()},
+          optional(:project_meta) => %{optional(String.t()) => map()}
+        }
+
   @type t :: %__MODULE__{
           place: place(),
           root: String.t() | nil,
@@ -36,8 +60,11 @@ defmodule MingaEditor.State.Launchpad do
           canonical_projects: %{String.t() => String.t()},
           project_visits: %{String.t() => non_neg_integer() | nil},
           focused_id: String.t() | nil,
+          composer_focused?: boolean(),
+          composer_text: String.t(),
           pending_g?: boolean(),
-          waiting: MapSet.t(String.t())
+          waiting: MapSet.t(String.t()),
+          overrides: home_overrides()
         }
 
   defstruct place: :outside,
@@ -51,19 +78,37 @@ defmodule MingaEditor.State.Launchpad do
             canonical_projects: %{},
             project_visits: %{},
             focused_id: nil,
+            composer_focused?: false,
+            composer_text: "",
             pending_g?: false,
-            waiting: MapSet.new()
+            waiting: MapSet.new(),
+            overrides: %{}
+
+  @known_home_actions [
+    :project_new,
+    :project_switch,
+    :project_add,
+    :find_file,
+    :project_find_file,
+    :toggle_file_tree,
+    :git_status,
+    :task_review,
+    :agent_session_history,
+    :agent_pick_model,
+    :agent_new_task
+  ]
 
   @doc """
   Builds the home by snapshotting project, git and recent data.
 
-  Options: `:project_root` (nil outside a project), `:project_server` and `:events_registry`. Tests can override every read: `:place`, `:recents` (paths relative to the root), `:recent_visits` (paths and visit times), `:projects` (roots) and `:git`.
+  Options: `:project_root` (nil outside a project), `:project_server`, `:events_registry`, `:editing_model` (`:vim` or `:cua`, defaulting `:composer_focused?` to `true` in CUA and `false` in Vim), `:composer_focused?`, and `:composer_text`. Tests and Storyboard can also override `:place`, `:recents`, `:recent_visits`, `:projects`, `:project_visits`, `:git`, `:provider_status`, `:model_label`, `:thinking_label`, `:installing_label`, `:review_count`, `:recent_chats`, `:file_meta`, and `:project_meta`.
   """
   @spec new(keyword()) :: t()
   def new(opts \\ []) do
     root = Keyword.get(opts, :project_root)
     place = Keyword.get_lazy(opts, :place, fn -> place_of(root) end)
     server = Keyword.get(opts, :project_server, Minga.Project)
+    editing_model = Keyword.get(opts, :editing_model, :vim)
 
     visits =
       Keyword.get_lazy(opts, :recent_visits, fn ->
@@ -79,6 +124,23 @@ defmodule MingaEditor.State.Launchpad do
 
     projects = Keyword.get_lazy(opts, :projects, fn -> Enum.map(project_visits, &elem(&1, 0)) end)
     projects = Enum.take(projects, @max_rows)
+
+    overrides =
+      opts
+      |> Keyword.take([
+        :provider_status,
+        :model_label,
+        :thinking_label,
+        :installing_label,
+        :review_count,
+        :recent_chats,
+        :file_meta,
+        :project_meta
+      ])
+      |> Map.new()
+
+    composer_focused? =
+      Keyword.get_lazy(opts, :composer_focused?, fn -> editing_model == :cua end)
 
     home = %__MODULE__{
       place: place,
@@ -97,29 +159,38 @@ defmodule MingaEditor.State.Launchpad do
       recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
       projects: projects,
-      canonical_projects: Map.new(projects, &{&1, canonical(&1)})
+      canonical_projects: Map.new(projects, &{&1, canonical(&1)}),
+      composer_focused?: composer_focused?,
+      composer_text: Keyword.get(opts, :composer_text, ""),
+      overrides: overrides
     }
 
-    %{home | focused_id: List.first(item_ids(home, []))}
+    default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, []))
+    %{home | focused_id: default_focus}
   end
 
   @doc """
-  Ordered focusable item ids: recent files or recent projects, then Minga's tasks, then the next actions.
-
-  In a folder that is not a project the file tree action comes first among the actions, because there is nothing recent to go back to.
+  Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions.
   """
   @spec item_ids(t(), [String.t()]) :: [String.t()]
   def item_ids(%__MODULE__{} = home, task_ids) do
-    rows(home) ++ task_ids ++ Enum.map(actions(home), &action_id/1)
+    rows(home) ++ chat_item_ids(home, task_ids) ++ Enum.map(actions(home), &action_id/1)
   end
+
+  @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
+  defp chat_item_ids(%__MODULE__{overrides: %{recent_chats: chats}}, _task_ids)
+       when is_list(chats),
+       do: Enum.map(chats, &task_id(&1.id))
+
+  defp chat_item_ids(%__MODULE__{}, task_ids), do: task_ids
 
   @doc "The next actions for this home, as `{command, label}` in display order."
   @spec actions(t()) :: [{atom(), String.t()}]
   def actions(%__MODULE__{place: :project}) do
     [
       {:project_find_file, "Find a file"},
-      {:agent_new_task, "New background agent"},
       {:toggle_file_tree, "File tree"},
+      {:git_status, "Git status"},
       {:project_switch, "Switch project"}
     ]
   end
@@ -128,18 +199,72 @@ defmodule MingaEditor.State.Launchpad do
     [
       {:toggle_file_tree, "File tree"},
       {:project_find_file, "Find a file"},
-      {:project_add, "Remember as a project"},
-      {:agent_new_task, "New background agent"}
+      {:project_add, "Add as project"}
     ]
   end
 
   def actions(%__MODULE__{place: :outside}) do
     [
+      {:project_new, "New project"},
       {:project_switch, "Switch project"},
-      {:find_file, "Find a file"},
-      {:project_add, "Add a project"}
+      {:find_file, "Find a file"}
     ]
   end
+
+  @doc "Focuses the prompt composer, clearing pending `gg` and active list focus."
+  @spec focus_composer(t()) :: t()
+  def focus_composer(%__MODULE__{} = home) do
+    %{home | composer_focused?: true, pending_g?: false}
+  end
+
+  @doc "Blurs the prompt composer back to list navigation, restoring a default focused row if none is set."
+  @spec blur_composer(t(), [String.t()]) :: t()
+  def blur_composer(%__MODULE__{} = home, task_ids \\ []) do
+    focused =
+      case home.focused_id do
+        id when is_binary(id) and id != "" -> id
+        _other -> List.first(item_ids(home, task_ids))
+      end
+
+    %{home | composer_focused?: false, focused_id: focused, pending_g?: false}
+  end
+
+  @doc "Toggles focus between the prompt composer and the list."
+  @spec toggle_composer_focus(t(), [String.t()]) :: t()
+  def toggle_composer_focus(%__MODULE__{composer_focused?: true} = home, task_ids),
+    do: blur_composer(home, task_ids)
+
+  def toggle_composer_focus(%__MODULE__{composer_focused?: false} = home, _task_ids),
+    do: focus_composer(home)
+
+  @doc "Replaces the prompt composer draft text."
+  @spec set_composer_text(t(), String.t()) :: t()
+  def set_composer_text(%__MODULE__{} = home, text) when is_binary(text),
+    do: %{home | composer_text: text}
+
+  @doc "Appends text to the prompt composer draft."
+  @spec append_composer_text(t(), String.t()) :: t()
+  def append_composer_text(%__MODULE__{composer_text: text} = home, addition)
+      when is_binary(addition),
+      do: %{home | composer_text: text <> addition}
+
+  @doc "Deletes the last grapheme from the prompt composer draft."
+  @spec delete_composer_grapheme(t()) :: t()
+  def delete_composer_grapheme(%__MODULE__{composer_text: ""} = home), do: home
+
+  def delete_composer_grapheme(%__MODULE__{composer_text: text} = home) do
+    next =
+      case String.graphemes(text) do
+        [] -> ""
+        graphemes -> graphemes |> Enum.drop(-1) |> Enum.join()
+      end
+
+    %{home | composer_text: next}
+  end
+
+  @doc "Clears the prompt composer draft text."
+  @spec clear_composer(t()) :: t()
+  def clear_composer(%__MODULE__{} = home), do: %{home | composer_text: ""}
 
   @doc "The item id for a next action."
   @spec action_id({atom(), String.t()} | atom()) :: String.t()
@@ -154,7 +279,7 @@ defmodule MingaEditor.State.Launchpad do
   @spec project_id(pos_integer()) :: String.t()
   def project_id(i) when is_integer(i) and i > 0, do: "project-#{i}"
 
-  @doc "The item id for a Minga task, by its exact conversation id."
+  @doc "The item id for a Minga task or recent chat, by its exact conversation id."
   @spec task_id(String.t()) :: String.t()
   def task_id(id) when is_binary(id), do: "task-" <> id
 
@@ -164,13 +289,93 @@ defmodule MingaEditor.State.Launchpad do
           | {:conversation, String.t()}
           | {:command, atom()}
 
-  @doc "Resolves the number key's recent file or recent project on this home."
-  @spec numbered_activation(t(), pos_integer()) :: activation() | nil
-  def numbered_activation(%__MODULE__{place: :outside} = home, number),
-    do: row_activation(home, :project, number)
+  @type ordered_chat :: {:override, chat_override()} | {:task, task()}
 
-  def numbered_activation(%__MODULE__{} = home, number),
-    do: row_activation(home, :recent, number)
+  @doc "Derives the Home composer's default provider status from installing count, provider module, and open conversations."
+  @spec provider_status(non_neg_integer(), module() | nil, non_neg_integer()) ::
+          :none | :connected | :installing
+  def provider_status(installing_count, _provider_module, _conversation_count)
+      when installing_count > 0,
+      do: :installing
+
+  def provider_status(_installing_count, nil, conversation_count) when conversation_count > 0,
+    do: :connected
+
+  def provider_status(_installing_count, nil, _conversation_count), do: :none
+
+  def provider_status(_installing_count, _provider_module, _conversation_count), do: :connected
+
+  @doc "Maps a live state atom to its `recent_chats` subgroup (`:active` for needs-you/working, `:earlier` otherwise)."
+  @spec chat_group(atom() | nil) :: :active | :earlier
+  def chat_group(state) when state in [:needs_you, :working], do: :active
+  def chat_group(_state), do: :earlier
+
+  @doc """
+  Orders Home's recent chats with `:active` rows ahead of `:earlier` rows, preserving order within each group.
+
+  Shared by `item_ids/2`, `numbered_activation/3`, and `EmptyStateBuilder` so jump keys, list focus order, and number activation always agree.
+  """
+  @spec order_chats(t(), [task()]) :: [ordered_chat()]
+  def order_chats(%__MODULE__{overrides: %{recent_chats: chats}}, _tasks)
+      when is_list(chats) do
+    {active, earlier} =
+      Enum.split_with(chats, fn chat ->
+        live_state = Map.get(chat, :live_state, :none)
+        Map.get(chat, :group, chat_group(live_state)) == :active
+      end)
+
+    Enum.map(active ++ earlier, &{:override, &1})
+  end
+
+  def order_chats(%__MODULE__{}, tasks) do
+    {active, earlier} =
+      Enum.split_with(tasks, fn {_id, entry, _root} ->
+        chat_group(MingaEditor.Agent.Tasks.Entry.state(entry)) == :active
+      end)
+
+    Enum.map(active ++ earlier, &{:task, &1})
+  end
+
+  @doc "The ordered item ids of the Home's recent chats (active before earlier)."
+  @spec ordered_chat_ids(t(), [task()]) :: [String.t()]
+  def ordered_chat_ids(%__MODULE__{} = home, tasks) do
+    Enum.map(order_chats(home, tasks), fn
+      {:override, chat} -> task_id(chat.id)
+      {:task, {id, _entry, _root}} -> task_id(id)
+    end)
+  end
+
+  @doc "Resolves the number key's recent file, recent project, or chat row on this home."
+  @spec numbered_activation(t(), pos_integer()) :: activation() | nil
+  @spec numbered_activation(t(), pos_integer(), [task()]) :: activation() | nil
+  def numbered_activation(home, number, tasks \\ [])
+
+  def numbered_activation(%__MODULE__{place: :outside, projects: projects} = home, number, tasks) do
+    if number <= length(projects) do
+      row_activation(home, :project, number)
+    else
+      chat_activation_at(home, tasks, number - length(projects))
+    end
+  end
+
+  def numbered_activation(%__MODULE__{recents: recents} = home, number, tasks) do
+    if number <= length(recents) do
+      row_activation(home, :recent, number)
+    else
+      chat_activation_at(home, tasks, number - length(recents))
+    end
+  end
+
+  @spec chat_activation_at(t(), [task()], pos_integer()) :: activation() | nil
+  defp chat_activation_at(%__MODULE__{} = home, tasks, index) when index > 0 do
+    case Enum.at(order_chats(home, tasks), index - 1) do
+      {:override, %{id: id}} when is_binary(id) -> {:conversation, id}
+      {:task, {id, _entry, _root}} when is_binary(id) -> {:conversation, id}
+      _other -> nil
+    end
+  end
+
+  defp chat_activation_at(%__MODULE__{}, _tasks, _index), do: nil
 
   @doc "Resolves a home item ID in the current snapshot without performing its action."
   @spec activation(t(), String.t()) :: activation() | nil
@@ -183,13 +388,27 @@ defmodule MingaEditor.State.Launchpad do
   def activation(%__MODULE__{}, "task-" <> id) when byte_size(id) > 0,
     do: {:conversation, id}
 
-  def activation(%__MODULE__{} = home, "action-" <> _ = id) do
-    Enum.find_value(actions(home), fn {command, _label} ->
-      if action_id(command) == id, do: {:command, command}
-    end)
+  def activation(%__MODULE__{}, "chat-" <> id) when byte_size(id) > 0,
+    do: {:conversation, id}
+
+  def activation(%__MODULE__{} = home, "action-" <> name = id) do
+    from_actions =
+      Enum.find_value(actions(home), fn {command, _label} ->
+        if action_id(command) == id, do: {:command, command}
+      end)
+
+    from_actions || known_action(name)
   end
 
   def activation(%__MODULE__{}, _id), do: nil
+
+  @spec known_action(String.t()) :: {:command, atom()} | nil
+  defp known_action(name) do
+    case Enum.find(@known_home_actions, &(Atom.to_string(&1) == name)) do
+      nil -> nil
+      command -> {:command, command}
+    end
+  end
 
   @spec resolve_row(t(), :recent | :project, String.t()) :: activation() | nil
   defp resolve_row(home, kind, idx) do
@@ -288,27 +507,36 @@ defmodule MingaEditor.State.Launchpad do
   def task_ids(tasks, conversations, home),
     do: tasks |> tasks(conversations, home) |> Enum.map(fn {id, _entry, _root} -> task_id(id) end)
 
-  @doc "Moves focus by one step or to an edge, over the rows and the current tasks."
+  @doc "Moves focus by one step or to an edge, over the primary rows, recent chats/tasks, and actions."
   @spec move_focus(t(), :next | :prev | :first | :last, [String.t()]) :: t()
   def move_focus(%__MODULE__{} = home, direction, task_ids) do
     ids = item_ids(home, task_ids)
-    current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
 
-    target =
-      case direction do
-        :next -> min(current + 1, length(ids) - 1)
-        :prev -> max(current - 1, 0)
-        :first -> 0
-        :last -> length(ids) - 1
-      end
+    case ids do
+      [] ->
+        home
 
-    %{home | focused_id: Enum.at(ids, target)}
+      _ ->
+        current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
+
+        target =
+          case direction do
+            :next -> min(current + 1, length(ids) - 1)
+            :prev -> max(current - 1, 0)
+            :first -> 0
+            :last -> length(ids) - 1
+          end
+
+        %{home | focused_id: Enum.at(ids, target), composer_focused?: false}
+    end
   end
 
   @doc "Sets focus to a specific item id when it exists."
   @spec focus(t(), String.t(), [String.t()]) :: t()
   def focus(%__MODULE__{} = home, id, task_ids) do
-    if id in item_ids(home, task_ids), do: %{home | focused_id: id}, else: home
+    if id in item_ids(home, task_ids),
+      do: %{home | focused_id: id, composer_focused?: false},
+      else: home
   end
 
   @doc """

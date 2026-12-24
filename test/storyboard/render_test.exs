@@ -318,7 +318,29 @@ defmodule Minga.Storyboard.RenderTest do
       manifest = dir |> Path.join("manifest.json") |> File.read!() |> JSON.decode!()
       assert length(manifest["scenarios"]) == length(@designed)
       assert "edit.whichkey.leader" in manifest["platform_dependent_scenarios"]
+      assert "start.empty.cua" in manifest["platform_dependent_scenarios"]
+      assert "start.open_dir.home.cua" in manifest["platform_dependent_scenarios"]
       assert_manifest_journeys(manifest, Registry.selection())
+    end
+  end
+
+  for scenario <- ["start.empty.cua", "start.open_dir.home.cua"] do
+    @tag scenario: scenario
+    @tag skip: Registry.skip_unselected(scenario)
+    test "#{scenario} emits ⌃ shortcuts and zero ⌘ glyphs on :gtk4" do
+      scenario = unquote(scenario)
+      assert scenario in Render.platform_dependent_scenarios()
+
+      gtk4_target = Enum.find(Render.targets(scenario), &(&1.frontend == :gtk4))
+      gtk4_session = Render.drive(scenario, gtk4_target)
+
+      try do
+        gtk4_packets = Session.packets(gtk4_session)
+        assert Enum.any?(gtk4_packets, &(:binary.match(&1, "⌃") != :nomatch))
+        assert Enum.all?(gtk4_packets, &(:binary.match(&1, "⌘") == :nomatch))
+      after
+        Session.stop(gtk4_session)
+      end
     end
   end
 

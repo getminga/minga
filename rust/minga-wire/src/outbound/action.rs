@@ -866,6 +866,21 @@ pub enum GuiAction {
     EmptyStateActivate {
         item_id: Vec<u8>,
     },
+    EmptyStateComposerFocus {
+        focused: bool,
+    },
+    EmptyStateComposerChange {
+        text: Vec<u8>,
+    },
+    EmptyStateComposerSubmit,
+    EmptyStateComposerInsertNewline,
+    EmptyStatePickModel,
+    EmptyStateReview,
+    NewProjectModalChange {
+        path_text: Vec<u8>,
+    },
+    NewProjectModalSubmit,
+    NewProjectModalCancel,
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
     ChatVisibleAnchor {
@@ -1099,6 +1114,19 @@ impl GuiAction {
             GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
             GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
+            GuiAction::EmptyStateComposerFocus { .. } => op::GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS,
+            GuiAction::EmptyStateComposerChange { .. } => {
+                op::GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE
+            }
+            GuiAction::EmptyStateComposerSubmit => op::GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT,
+            GuiAction::EmptyStateComposerInsertNewline => {
+                op::GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE
+            }
+            GuiAction::EmptyStatePickModel => op::GUI_ACTION_EMPTY_STATE_PICK_MODEL,
+            GuiAction::EmptyStateReview => op::GUI_ACTION_EMPTY_STATE_REVIEW,
+            GuiAction::NewProjectModalChange { .. } => op::GUI_ACTION_NEW_PROJECT_MODAL_CHANGE,
+            GuiAction::NewProjectModalSubmit => op::GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT,
+            GuiAction::NewProjectModalCancel => op::GUI_ACTION_NEW_PROJECT_MODAL_CANCEL,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
             GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
@@ -1293,6 +1321,17 @@ impl GuiAction {
             }
             GuiAction::SystemWillUnmount { path } => check!(write_string16(out, path)),
             GuiAction::EmptyStateActivate { item_id } => check!(write_string8(out, item_id)),
+            GuiAction::EmptyStateComposerFocus { focused } => push_flag(out, *focused),
+            GuiAction::EmptyStateComposerChange { text } => check!(write_string16(out, text)),
+            GuiAction::EmptyStateComposerSubmit
+            | GuiAction::EmptyStateComposerInsertNewline
+            | GuiAction::EmptyStatePickModel
+            | GuiAction::EmptyStateReview
+            | GuiAction::NewProjectModalSubmit
+            | GuiAction::NewProjectModalCancel => {}
+            GuiAction::NewProjectModalChange { path_text } => {
+                check!(write_string16(out, path_text));
+            }
             GuiAction::PickerQueryChanged {
                 generation,
                 edit_seq,

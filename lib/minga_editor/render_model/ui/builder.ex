@@ -11,6 +11,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.LineSpacingBuilder
   alias MingaEditor.RenderModel.UI.EditTimelineBuilder
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
+  alias MingaEditor.RenderModel.UI.NewProjectModalBuilder
   alias MingaEditor.RenderModel.UI.ExtensionOverlayBuilder
   alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderModel.UI.GitStatusBuilder
@@ -58,6 +59,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       subagent_peek: SubagentPeekBuilder.build(ctx),
       agent_help: AgentHelpBuilder.build(ctx),
       empty_state: EmptyStateBuilder.build(ctx),
+      new_project_modal: NewProjectModalBuilder.build(ctx),
       edit_timeline: EditTimelineBuilder.build(ctx),
       tasks_drawer: ctx.intent.frame.tasks_drawer || Minga.RenderModel.UI.TasksDrawer.hidden(),
       structured_lists: ctx.intent.frame.structured_lists,

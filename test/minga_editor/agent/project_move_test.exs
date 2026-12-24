@@ -19,7 +19,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.State.Conversations
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
-  alias MingaEditor.UI.Prompt.ProjectNew
 
   @moduletag :tmp_dir
 
@@ -86,15 +85,23 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert updated.workspace.file_tree.project_root == canonical
     end
 
-    test ":project_new opens ProjectNew prompt and creates the project asynchronously", %{
+    test ":project_new opens NewProject modal and creates the project asynchronously", %{
       tmp_dir: dir
     } do
       state = make_state(dir)
       opened = ProjectCommands.execute(state, :project_new)
-      assert {:prompt, %{prompt_ui: %{handler: ProjectNew}}} = opened.shell_runtime.state.modal
+
+      assert {:new_project, %MingaEditor.State.ModalOverlay.NewProject{}} =
+               opened.shell_runtime.state.modal
 
       new_path = Path.join(dir, "prompt-app")
-      done = opened |> then(&ProjectNew.on_submit(new_path, &1)) |> await_event()
+
+      done =
+        opened
+        |> MingaEditor.Commands.Launchpad.new_project_modal_change(new_path)
+        |> MingaEditor.Commands.Launchpad.new_project_modal_submit()
+        |> await_event()
+
       assert File.dir?(Path.join(new_path, ".git"))
       assert done.shell_runtime.state.notice.message =~ "Created project:"
     end

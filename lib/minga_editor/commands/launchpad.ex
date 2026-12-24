@@ -1,20 +1,25 @@
 defmodule MingaEditor.Commands.Launchpad do
   @moduledoc """
-  Commands and activation semantics for the project home, `*home*` (#4056).
+  Commands and activation semantics for the project home, `*home*` (#4056, #6093), and the window-level New project modal.
 
-  Both frontends funnel here: keys via `MingaEditor.Input.EmptyState` (`↩`, `1` to `9`) and clicks via the `empty_state_activate` gui_action, so activation behaviour cannot drift between them. `SPC p h` shows the home from anywhere, and `SPC q n` starts fresh instead of the restored session.
+  Both frontends funnel here: keys via `MingaEditor.Input.EmptyState` and `MingaEditor.Input.NewProjectModal`, and GUI actions via `GuiActionHandler`, so activation, composer submission, and New project modal behaviour cannot drift between them.
   """
 
   use MingaEditor.Commands.Provider
 
   alias Minga.Buffer
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Commands
+  alias MingaEditor.Commands.AgentSession
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionRestore
+  alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.Windows
   alias MingaEditor.WindowTree
 
@@ -76,20 +81,165 @@ defmodule MingaEditor.Commands.Launchpad do
 
   def activate(state, _item_id), do: state
 
-  @doc "Activates a numbered recent file or project without constructing a wire item ID."
+  @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
-    run_activation(state, Launchpad.numbered_activation(lp, number))
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, lp)
+    run_activation(state, Launchpad.numbered_activation(lp, number, tasks))
   end
 
   def activate_number(state, _number), do: state
 
+  @doc "Focuses the `*home*` prompt composer."
+  @spec focus_composer(state()) :: state()
+  def focus_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    put_home(state, Launchpad.focus_composer(home))
+  end
+
+  def focus_composer(state), do: state
+
+  @doc "Blurs the `*home*` prompt composer back to list navigation."
+  @spec blur_composer(state()) :: state()
+  def blur_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
+    ids = Launchpad.ordered_chat_ids(home, tasks)
+    put_home(state, Launchpad.blur_composer(home, ids))
+  end
+
+  def blur_composer(state), do: state
+
+  @doc "Toggles focus between the `*home*` prompt composer and list navigation."
+  @spec toggle_composer_focus(state()) :: state()
+  def toggle_composer_focus(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
+    ids = Launchpad.ordered_chat_ids(home, tasks)
+    put_home(state, Launchpad.toggle_composer_focus(home, ids))
+  end
+
+  def toggle_composer_focus(state), do: state
+
+  @doc "Replaces the `*home*` prompt composer draft text."
+  @spec change_composer(state(), String.t()) :: state()
+  def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
+      when is_binary(text) do
+    put_home(state, Launchpad.set_composer_text(home, text))
+  end
+
+  def change_composer(state, _text), do: state
+
+  @doc "Appends a newline to the `*home*` prompt composer draft text."
+  @spec insert_composer_newline(state()) :: state()
+  def insert_composer_newline(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    put_home(state, Launchpad.append_composer_text(home, "\n"))
+  end
+
+  def insert_composer_newline(state), do: state
+
+  @doc """
+  Submits the BEAM-owned `*home*` prompt composer draft.
+
+  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise starts a new conversation with `AgentSession.start_conversation/2` seeded with the draft text and enters the live chat.
+  """
+  @spec submit_composer(state()) :: state()
+  def submit_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    trimmed = String.trim(home.composer_text)
+
+    cond do
+      trimmed == "" ->
+        state
+
+      provider_status(state, home) == :none ->
+        open_provider_setup(state, home.composer_text)
+
+      true ->
+        draft = home.composer_text
+
+        state
+        |> put_home(Launchpad.clear_composer(home))
+        |> AgentSession.start_conversation(draft: draft)
+    end
+  end
+
+  def submit_composer(state), do: state
+
+  @doc "Handles the Home model selector click (`:agent_pick_model`, or provider setup when `:none`)."
+  @spec pick_model(state()) :: state()
+  def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    if provider_status(state, home) == :none do
+      open_provider_setup(state, home.composer_text)
+    else
+      case MingaEditor.Agent.ConnectionAction.origin(state) do
+        {:ok, _id, _snapshot} -> Commands.execute(state, :agent_pick_model)
+        {:error, :connection_unavailable} -> open_provider_setup(state, home.composer_text)
+      end
+    end
+  end
+
+  def pick_model(state), do: Commands.execute(state, :agent_pick_model)
+
+  @doc "Handles the Home `Review N files` button click."
+  @spec review(state()) :: state()
+  def review(state), do: Commands.execute(state, :task_review)
+
+  @doc "Updates `path_text` on the open window-level New project modal."
+  @spec new_project_modal_change(state(), String.t()) :: state()
+  def new_project_modal_change(
+        %{
+          shell_runtime: %Runtime{
+            state: %{modal: {:new_project, %NewProjectPayload{} = payload}}
+          }
+        } = state,
+        path_text
+      )
+      when is_binary(path_text) do
+    ModalWorkflow.transition(
+      state,
+      {:new_project, NewProjectPayload.update_path(payload, path_text)}
+    )
+  end
+
+  def new_project_modal_change(state, _path_text), do: state
+
+  @doc "Submits the open window-level New project modal via `ProjectMove.start_create_project/2`."
+  @spec new_project_modal_submit(state()) :: state()
+  def new_project_modal_submit(
+        %{
+          shell_runtime: %Runtime{
+            state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
+          }
+        } = state
+      ) do
+    updated = NewProjectPayload.update_path(payload, payload.path_text)
+
+    if updated.can_submit? do
+      state
+      |> ModalWorkflow.transition({:new_project, NewProjectPayload.submitting(updated)})
+      |> ProjectMove.start_create_project(updated.path_text)
+    else
+      ModalWorkflow.transition(state, {:new_project, updated})
+    end
+  end
+
+  def new_project_modal_submit(state), do: state
+
+  @doc "Cancels and closes the open window-level New project modal."
+  @spec new_project_modal_cancel(state()) :: state()
+  def new_project_modal_cancel(
+        %{
+          shell_runtime: %Runtime{
+            state: %{modal: {:new_project, %NewProjectPayload{}}}
+          }
+        } = state
+      ) do
+    ModalWorkflow.dismiss(state)
+  end
+
+  def new_project_modal_cancel(state), do: state
+
   @doc """
   Creates an `Untitled-N` buffer and enters insert mode.
 
-  The one-keystroke vim materialization (`i`/`a`/`o`/`O`) from the empty
-  state: buffer creation flips the window back to buffer content and clears
-  the launchpad through `MingaEditor.Session.State.activate_buffer/2`.
+  Available for explicit callers; `*home*` no longer binds `i`/`a`/`o`/`O` here (#6093).
   """
   @spec materialize_and_insert(state()) :: state()
   def materialize_and_insert(state) do
@@ -100,6 +250,36 @@ defmodule MingaEditor.Commands.Launchpad do
     else
       state
     end
+  end
+
+  # ── Private helpers ──────────────────────────────────────────────────
+
+  @spec provider_status(state(), Launchpad.t()) :: :none | :connected | :installing
+  defp provider_status(state, %Launchpad{overrides: overrides}) do
+    case Map.get(overrides, :provider_status) do
+      status when status in [:none, :connected, :installing] ->
+        status
+
+      _other ->
+        installing_count =
+          state.feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
+
+        Launchpad.provider_status(
+          installing_count,
+          state.agent_connection.agent_provider_module,
+          map_size(state.conversations)
+        )
+    end
+  end
+
+  @spec open_provider_setup(state(), String.t()) :: state()
+  defp open_provider_setup(state, draft) do
+    MingaEditor.UI.Picker.AgentConnectionSource.open_standalone(state, draft: draft)
+  end
+
+  @spec put_home(state(), Launchpad.t()) :: state()
+  defp put_home(state, home) do
+    %{state | workspace: MingaEditor.Session.State.set_launchpad(state.workspace, home)}
   end
 
   # The restored splits go first, keeping the focused window, so each file closes with its own tab.
@@ -133,7 +313,6 @@ defmodule MingaEditor.Commands.Launchpad do
       state
       |> BufferRegistry.buffer_inventory()
       |> Enum.reduce(nil, fn pid, first ->
-        # Retain the first clean file, but finish the ordered read pass before attempting a close.
         case observe_file(pid) do
           {:clean, _, _} = clean when is_nil(first) -> clean
           _other -> first
@@ -206,6 +385,12 @@ defmodule MingaEditor.Commands.Launchpad do
     prompt = MingaEditor.UI.Prompt.NewTask
     prompt.open(state, prompt.context(state, true))
   end
+
+  defp run_activation(state, {:command, :agent_pick_model}), do: pick_model(state)
+  defp run_activation(state, {:command, :task_review}), do: review(state)
+
+  defp run_activation(state, {:command, :git_status}),
+    do: MingaEditor.Shell.Traditional.SidebarWorkflow.toggle_git_status(state)
 
   defp run_activation(state, {:command, command}), do: Commands.execute(state, command)
   defp run_activation(state, nil), do: state

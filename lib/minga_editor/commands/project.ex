@@ -10,8 +10,10 @@ defmodule MingaEditor.Commands.Project do
   alias MingaEditor.PickerUI
   alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.UI.Picker.FileSource
   alias Minga.Mode
   alias Minga.Project
@@ -74,7 +76,7 @@ defmodule MingaEditor.Commands.Project do
   end
 
   def execute(state, :project_new) do
-    PromptUI.open(state, MingaEditor.UI.Prompt.ProjectNew, default: "")
+    ModalWorkflow.transition(state, {:new_project, NewProjectPayload.new()})
   end
 
   def execute(state, :project_remove) do

@@ -16,16 +16,129 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   @spec entries() :: [Entry.t()]
   def entries do
     [
+      Entry.built("start.new_project",
+        reach: "",
+        start: [place: :outside, new_project_modal: true],
+        recognize: &new_project_modal_open?/1,
+        click_reach: [],
+        checks: [
+          Check.new("window-level New project modal displays title and path", fn model ->
+            modal = model.ui.new_project_modal
+            assert modal.visible?
+            assert modal.title == "New project"
+            assert String.ends_with?(modal.path_text, "/pulse-cli")
+            assert modal.submit_label == "Create project"
+            assert modal.cancel_label == "Cancel"
+            assert modal.cancel_key == "Esc"
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.cua",
+        reach: "",
+        start: [place: :outside, editing_model: :cua, home_fixture: :outside],
+        recognize: fn model ->
+          cua_home?(model, :outside) and action_chord(model, "Switch project") == ""
+        end,
+        click_reach: [],
+        checks: [
+          Check.new("composer is focused on launch in CUA", fn model ->
+            assert model.ui.empty_state.composer_focused?
+            assert model.ui.empty_state.composer_focus_hint == ""
+            model
+          end),
+          Check.new("Switch project stays blank in CUA mode", fn model ->
+            actions = section(model, :next).items
+            assert Enum.find(actions, &(&1.label == "Switch project")).chord == ""
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.composer",
+        reach: "i",
+        start: [place: :outside, home_fixture: :outside],
+        recognize: fn model ->
+          cua_home?(model, :outside) and action_chord(model, "Switch project") != ""
+        end,
+        click_reach: {:pending, 6094},
+        checks: [
+          Check.new("Vim i focuses the composer", fn model ->
+            assert model.ui.empty_state.composer_focused?
+            assert model.ui.empty_state.composer_focus_hint == ""
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.fresh",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          home_overrides: [
+            provider_status: :installing,
+            installing_label: "Installing 2 extensions…"
+          ]
+        ],
+        recognize: fn model ->
+          home_view?(model, :outside) and model.ui.empty_state.provider_status == :installing
+        end,
+        click_reach: [],
+        checks: [
+          Check.new("fresh home shows calm empty-card copy and installing status", fn model ->
+            home = model.ui.empty_state
+            assert home.provider_status == :installing
+            assert home.installing_label == "Installing 2 extensions…"
+
+            assert_empty(
+              model,
+              :projects,
+              "No projects opened yet. Create or switch to a project above."
+            )
+
+            assert_empty(
+              model,
+              :recent_chats,
+              "No conversations yet. Type a prompt to start in Scratch."
+            )
+
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.no_provider",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          home_overrides: [provider_status: :none, model_label: "", thinking_label: ""]
+        ],
+        recognize: fn model ->
+          home_view?(model, :outside) and model.ui.empty_state.provider_status == :none
+        end,
+        click_reach: [],
+        checks: [
+          Check.new("no provider hides model label and shows connect placeholder", fn model ->
+            home = model.ui.empty_state
+            assert home.provider_status == :none
+            assert home.model_label == ""
+            assert home.composer_placeholder =~ "connects a provider"
+            model
+          end)
+        ]
+      ),
       Entry.built("start.empty",
         reach: "",
         # The recent project has a saved session, so opening it picks up where you left off.
         start: [place: :outside, restored: true, home_fixture: :outside],
-        recognize: &home_view?(&1, :outside),
+        recognize: fn model ->
+          home_view?(model, :outside) and not model.ui.empty_state.composer_focused? and
+            model.ui.empty_state.provider_status == :connected
+        end,
         click_reach: [],
         checks: [
           Check.new(
-            "the home says there is no project here",
-            &assert_header(&1, "Minga", "No project here.")
+            "the home shows Outside Home without 'No project here.'",
+            &assert_header(&1, "Minga", "")
           ),
           Check.new("recent projects are numbered from 1", &assert_numbered(&1, :projects)),
           Check.new("project rows name actual visit ages and associated work", fn model ->
@@ -36,20 +149,38 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           end),
           Check.new("the recent project is preselected", &assert_focused(&1, "project-1")),
           Check.new(
-            "the next actions are Switch project, Find a file and Add a project, with their keys",
+            "the next actions are New project, Switch project and Find a file, with their keys",
             &assert_actions(&1, [
+              {"SPC p n", "New project"},
               {"SPC p p", "Switch project"},
-              {"SPC f f", "Find a file"},
-              {"SPC p a", "Add a project"}
+              {"SPC f f", "Find a file"}
             ])
           ),
           Check.new("the modeline names the home", &assert_buffer_name/1)
         ]
       ),
+      Entry.built("start.open_dir.home.cua",
+        reach: "",
+        start: [home_fixture: true, editing_model: :cua],
+        recognize: &cua_home?(&1, :project),
+        click_reach: [],
+        checks: [
+          Check.new("Project Home in CUA focuses composer and blanks unbound actions", fn model ->
+            home = model.ui.empty_state
+            assert home.composer_focused?
+            actions = section(model, :next).items
+            assert Enum.find(actions, &(&1.label == "Git status")).chord == ""
+            assert Enum.find(actions, &(&1.label == "Switch project")).chord == ""
+            model
+          end)
+        ]
+      ),
       Entry.built("start.open_dir.home",
         reach: "",
         start: [home_fixture: true],
-        recognize: &home_view?(&1, :project),
+        recognize: fn model ->
+          home_view?(model, :project) and not model.ui.empty_state.composer_focused?
+        end,
         click_reach: [],
         checks: [
           Check.new("the home names the project and its path", &assert_names_root/1),
@@ -59,6 +190,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           ),
           Check.new("the repository and recent visit facts are present", fn model ->
             assert_status(model, ~r/^main · 1 changed · last commit 2 h ago$/)
+
+            assert section(model, :recent).title == "Recent files"
 
             assert Enum.all?(
                      section(model, :recent).items,
@@ -70,19 +203,28 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
 
             model
           end),
-          Check.new("the associated local task follows the recents", fn model ->
-            assert [%{label: "Update the project notes", state: :working}] =
-                     section(model, :tasks).items
+          Check.new("the associated local task sits in Recent chats", fn model ->
+            chats = section(model, :recent_chats)
 
-            assert Enum.map(model.ui.empty_state.sections, & &1.id) == [:recent, :tasks, :next]
+            assert [
+                     %{label: "Update the project notes", live_state: :working},
+                     %{label: "All sessions", kind: :action}
+                   ] = chats.items
+
+            assert Enum.map(model.ui.empty_state.sections, & &1.id) == [
+                     :next,
+                     :recent,
+                     :recent_chats
+                   ]
+
             model
           end),
           Check.new(
             "the next actions with their keys, the first one a file search",
             &assert_actions(&1, [
               {"SPC SPC", "Find a file"},
-              {"SPC a t", "New background agent"},
               {"SPC o p", "File tree"},
+              {"", "Git status"},
               {"SPC p p", "Switch project"}
             ])
           ),
@@ -116,36 +258,6 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         "start.open_dir.subdir",
         4056,
         "opening a subdirectory goes to the project root"
-      ),
-      Entry.pending(
-        "start.empty.cua",
-        6093,
-        "Outside Home with CUA keymap focusing the composer on launch"
-      ),
-      Entry.pending(
-        "start.empty.composer",
-        6093,
-        "Outside Home (Vim) with focused composer and inline legend"
-      ),
-      Entry.pending(
-        "start.empty.fresh",
-        6093,
-        "Outside Home with zero projects and zero chats"
-      ),
-      Entry.pending(
-        "start.empty.no_provider",
-        6093,
-        "Outside Home with no AI provider connected"
-      ),
-      Entry.pending(
-        "start.open_dir.home.cua",
-        6093,
-        "Project Home with CUA keymap on macOS and Linux"
-      ),
-      Entry.pending(
-        "start.new_project",
-        6093,
-        "window-level New project modal dialog overlay"
       ),
       Entry.pending(
         "start.onboarding.keys",
@@ -248,18 +360,32 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   defp quit_prompt?(%Model{minibuffer_prompt: "Quit Minga?" <> _}), do: true
   defp quit_prompt?(%Model{}), do: false
 
+  @spec new_project_modal_open?(Model.t()) :: boolean()
+  defp new_project_modal_open?(%Model{ui: %{new_project_modal: %{visible?: true}}}), do: true
+  defp new_project_modal_open?(%Model{}), do: false
+
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()
-  def home_view?(%Model{ui: %{empty_state: %{visible?: true} = home}} = model, place) do
-    place_of(home) == place and not Model.transient_open?(model)
+  def home_view?(%Model{ui: %{empty_state: %{visible?: true, place: place}}} = model, expected) do
+    place == expected and not new_project_modal_open?(model) and not Model.transient_open?(model)
   end
 
   def home_view?(%Model{}, _place), do: false
 
-  @spec place_of(Minga.RenderModel.UI.EmptyState.t()) :: :project | :folder | :outside
-  defp place_of(%{status: "No project here."}), do: :outside
-  defp place_of(%{status: "Not a project" <> _}), do: :folder
-  defp place_of(_home), do: :project
+  @spec cua_home?(Model.t(), :project | :folder | :outside) :: boolean()
+  defp cua_home?(%Model{ui: %{empty_state: %{composer_focused?: true}}} = model, place) do
+    home_view?(model, place)
+  end
+
+  defp cua_home?(%Model{}, _place), do: false
+
+  @spec action_chord(Model.t(), String.t()) :: String.t()
+  defp action_chord(%Model{} = model, label) do
+    case Enum.find(section(model, :next).items, &(&1.label == label)) do
+      %{chord: chord} -> chord
+      nil -> ""
+    end
+  end
 
   # The restored session is plain editing in a split, with the echo saying what came back.
   @spec restored?(Model.t()) :: boolean()

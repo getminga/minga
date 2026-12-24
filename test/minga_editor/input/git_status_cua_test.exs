@@ -8,7 +8,7 @@ defmodule MingaEditor.Input.GitStatusCUATest do
   alias MingaEditor.UI.Picker.CommandSource
   alias MingaEditor.UI.Picker.DirectorySource
   alias MingaEditor.UI.Picker.FileSource
-  alias MingaEditor.UI.Prompt.ProjectNew
+  alias MingaEditor.State.ModalOverlay.NewProject
 
   @ctrl 0x02
   @shift 0x01
@@ -32,7 +32,7 @@ defmodule MingaEditor.Input.GitStatusCUATest do
     assert length(new_buf.workspace.buffers.list) == length(state.workspace.buffers.list) + 1
 
     assert {:handled, new_proj} = GitStatus.handle_key(state, ?n, @ctrl + @shift)
-    assert {:prompt, %{prompt_ui: %{handler: ProjectNew}}} = new_proj.shell_runtime.state.modal
+    assert {:new_project, %NewProject{}} = new_proj.shell_runtime.state.modal
 
     assert {:handled, tree} = GitStatus.handle_key(state, ?b, @ctrl)
     assert tree != state

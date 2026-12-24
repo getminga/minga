@@ -53,6 +53,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   # The quit prompt rides beside them so the minibuffer can show it.
   @defaults [
     home_tasks: [],
+    home_installing_count: 0,
+    home_provider_status: nil,
+    home_model_label: "",
+    home_thinking_label: "",
+    home_review_count: 0,
     conversation_title: nil,
     minga_tasks: %{},
     task_titles: %{},
@@ -115,6 +120,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           gui_config_state: term(),
           presentation_target: MingaEditor.PresentationTarget.t() | nil,
           home_tasks: [MingaEditor.State.Launchpad.task()],
+          home_installing_count: non_neg_integer(),
+          home_provider_status: :none | :connected | :installing | nil,
+          home_model_label: String.t(),
+          home_thinking_label: String.t(),
+          home_review_count: non_neg_integer(),
           chat_enter_sends: boolean(),
           agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
@@ -191,6 +201,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       gui_config_state: state.appearance.gui_config_state,
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home_tasks(state),
+      home_installing_count: home_installing_count(state),
+      home_provider_status: home_provider_status(state),
+      home_model_label: home_model_label(state),
+      home_thinking_label: home_thinking_label(state),
+      home_review_count: home_review_count(state),
       conversation_title: conversation_title(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
@@ -270,6 +285,65 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   defp home_tasks(%EditorState{}), do: []
+
+  @spec home_installing_count(EditorState.t()) :: non_neg_integer()
+  defp home_installing_count(%EditorState{feedback: feedback}) do
+    feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
+  end
+
+  @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
+  defp home_provider_status(%EditorState{} = state) do
+    MingaEditor.State.Launchpad.provider_status(
+      home_installing_count(state),
+      state.agent_connection.agent_provider_module,
+      map_size(state.conversations)
+    )
+  end
+
+  @spec home_model_label(EditorState.t()) :: String.t()
+  defp home_model_label(%EditorState{} = state) do
+    case active_model_panel(state) do
+      %{model_name: name} when is_binary(name) and name != "" ->
+        MingaEditor.Agent.ModelChoices.short_name(name)
+
+      _other ->
+        ""
+    end
+  end
+
+  @spec home_thinking_label(EditorState.t()) :: String.t()
+  defp home_thinking_label(%EditorState{} = state) do
+    case active_model_panel(state) do
+      %{thinking_level: level} when is_binary(level) and level != "" ->
+        MingaEditor.Agent.ModelChoices.level_label(level)
+
+      _other ->
+        ""
+    end
+  end
+
+  @spec active_model_ui(EditorState.t()) :: MingaEditor.Agent.UIState.t() | nil
+  defp active_model_ui(%EditorState{last_conversation: id, conversations: convs})
+       when is_binary(id) do
+    case Map.get(convs, id) do
+      %{ui: ui} -> ui
+      _other -> nil
+    end
+  end
+
+  defp active_model_ui(%EditorState{}), do: nil
+
+  @spec active_model_panel(EditorState.t()) :: MingaEditor.Agent.UIState.Panel.t() | nil
+  defp active_model_panel(%EditorState{} = state) do
+    case active_model_ui(state) do
+      %{panel: panel} -> panel
+      _other -> nil
+    end
+  end
+
+  @spec home_review_count(EditorState.t()) :: non_neg_integer()
+  defp home_review_count(%EditorState{workspace: workspace}),
+    do: MingaEditor.Shell.Traditional.TaskReviewWorkflow.pending_file_count(workspace)
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
   defp tasks_drawer(state, focused?),

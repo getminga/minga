@@ -11,11 +11,13 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.InlineAsk
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.UI.Picker.AgentSessionSource
 
   @timeout_ms 15_000
+  @pending_connect_key :pending_connects
 
   @typedoc "Work a session start can carry until the session binds. `{:prompt, goal}` starts a task from the tasks drawer."
   @type work ::
@@ -25,6 +27,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
              [MingaAgent.DraftAttachment.text_snapshot()]}
           | {:task_prompt, String.t(), reference(), String.t(), WorkingFolder.launch_selection()}
           | {:mcp_session, String.t() | nil, String.t() | nil}
+          | {:connect, MingaAgent.Session.Connection.method()}
 
   @typedoc "An explicit copy of a legacy saved record, leaving the current conversation intact."
   @type import_request :: {:import, String.t()}
@@ -64,6 +67,28 @@ defmodule MingaEditor.Agent.SessionFollowUp do
   def run(state, _workspace_id, _session, nil), do: state
 
   def run(state, _workspace_id, _session, {:mcp_session, _label, _model}), do: state
+
+  def run(state, workspace_id, session, {:connect, method})
+      when is_pid(session) and node(session) == node() do
+    case Conversations.fetch(state, workspace_id) do
+      {:ok,
+       %Conversation{
+         session: ^session,
+         ui: %{
+           connection: %MingaAgent.Session.ConnectionSnapshot{
+             target: %{session: ^session, session_id: ^workspace_id} = target
+           }
+         }
+       }} ->
+        MingaEditor.Agent.ConnectionSetup.start(state, target, method)
+
+      {:ok, %Conversation{session: ^session}} ->
+        put_pending_connect(state, workspace_id, session, method)
+
+      _unavailable ->
+        state
+    end
+  end
 
   def run(state, workspace_id, session, {:seed, messages} = work)
       when is_pid(session) and node(session) == node(),
@@ -124,6 +149,102 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   def run(state, _workspace_id, session, work) when is_pid(session),
     do: NoticeWorkflow.publish(state, remote_message(work))
+
+  @doc "Returns the deferred `{session, method}` waiting for `workspace_id`'s connection snapshot, or nil."
+  @spec pending_connect(EditorState.t(), String.t()) ::
+          {pid(), MingaAgent.Session.Connection.method()} | nil
+  def pending_connect(%EditorState{} = state, workspace_id) when is_binary(workspace_id) do
+    state.workspace
+    |> SessionState.get_feature_state(:builtin, @pending_connect_key, %{})
+    |> Map.get(workspace_id)
+  end
+
+  @doc "Runs a deferred standalone `{:connect, method}` once the started session reports its connection target."
+  @spec run_pending_connect(
+          EditorState.t(),
+          pid(),
+          MingaAgent.Session.ConnectionTarget.t()
+        ) :: EditorState.t()
+  def run_pending_connect(
+        state,
+        session,
+        %MingaAgent.Session.ConnectionTarget{session: session, session_id: workspace_id} = target
+      )
+      when is_pid(session) and node(session) == node() do
+    case pop_pending_connect(state, workspace_id, session) do
+      {nil, next_state} ->
+        next_state
+
+      {method, next_state} ->
+        MingaEditor.Agent.ConnectionSetup.start(next_state, target, method)
+    end
+  end
+
+  def run_pending_connect(state, _session, _target), do: state
+
+  @spec put_pending_connect(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          MingaAgent.Session.Connection.method()
+        ) :: EditorState.t()
+  defp put_pending_connect(state, workspace_id, session, method) do
+    pending =
+      SessionState.get_feature_state(
+        state.workspace,
+        :builtin,
+        @pending_connect_key,
+        %{}
+      )
+
+    workspace =
+      SessionState.put_feature_state(
+        state.workspace,
+        :builtin,
+        @pending_connect_key,
+        Map.put(pending, workspace_id, {session, method})
+      )
+
+    %{state | workspace: workspace}
+  end
+
+  @spec pop_pending_connect(EditorState.t(), String.t(), pid()) ::
+          {MingaAgent.Session.Connection.method() | nil, EditorState.t()}
+  defp pop_pending_connect(state, workspace_id, session) do
+    pending =
+      SessionState.get_feature_state(
+        state.workspace,
+        :builtin,
+        @pending_connect_key,
+        %{}
+      )
+
+    case Map.get(pending, workspace_id) do
+      {^session, method} ->
+        remaining = Map.delete(pending, workspace_id)
+
+        workspace =
+          if remaining == %{} do
+            SessionState.drop_feature_state(
+              state.workspace,
+              :builtin,
+              @pending_connect_key
+            )
+          else
+            SessionState.put_feature_state(
+              state.workspace,
+              :builtin,
+              @pending_connect_key,
+              remaining
+            )
+          end
+
+        {method, %{state | workspace: workspace}}
+
+      _other ->
+        {nil, state}
+    end
+  end
 
   @doc "Handles a follow-up reply or request monitor without intercepting unrelated messages."
   @spec response(EditorState.t(), term()) :: {:handled, EditorState.t()} | :unrelated

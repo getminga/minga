@@ -89,6 +89,83 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).workspace.buffers.list == []
   end
 
+  test "Vim i focuses the Home composer instead of creating an Untitled buffer, and CUA launches focused",
+       ctx do
+    editor = open_home(ctx)
+    refute editor_state(editor).workspace.launchpad.composer_focused?
+
+    send_keys_sync(editor, "i")
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.buffers.list == []
+    assert editor_state(editor).workspace.launchpad.composer_focused?
+
+    send_keys_sync(editor, "Hello 123 jk")
+    assert editor_state(editor).workspace.launchpad.composer_text == "Hello 123 jk"
+
+    send_keys_sync(editor, "<Esc>")
+    refute editor_state(editor).workspace.launchpad.composer_focused?
+
+    cua_editor = open_home(ctx, editing_model: :cua)
+    assert editor_state(cua_editor).workspace.launchpad.composer_focused?
+  end
+
+  test "composer submit ignores empty text, preserves draft on :none provider, and starts chat when connected",
+       ctx do
+    no_prov =
+      open_home(ctx, agent_provider_module: nil, home: [place: :outside, provider_status: :none])
+
+    send_keys_sync(no_prov, "i   <CR>")
+    assert showing_home?(no_prov)
+
+    send(no_prov.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}})
+    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
+    assert showing_home?(no_prov)
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+             editor_state(no_prov).shell_runtime.state.modal
+
+    send_keys_sync(no_prov, "<Esc>")
+    assert editor_state(no_prov).shell_runtime.state.modal == :none
+
+    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+             editor_state(no_prov).shell_runtime.state.modal
+
+    assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
+
+    connected = open_home(ctx)
+
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft prompt"}}}
+    )
+
+    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_insert_newline}})
+    assert editor_state(connected).workspace.launchpad.composer_text == "Draft prompt\n"
+
+    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    refute showing_home?(connected)
+    assert is_binary(Conversations.focused_id(editor_state(connected)))
+  end
+
+  test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "<Space>pn")
+
+    assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
+    assert payload.path_text == ""
+
+    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert broad.error != ""
+    refute broad.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_cancel}})
+    assert editor_state(editor).shell_runtime.state.modal == :none
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 
@@ -333,6 +410,118 @@ defmodule MingaEditor.ProjectHomeTest do
              Path.join(ctx.root, "lib/a.ex")
 
     assert [_editor] = file_tab_ids(editor)
+  end
+
+  test "standalone AgentConnectionSource omits sign_out and forwards the chosen connect method",
+       ctx do
+    editor =
+      open_home(ctx,
+        agent_provider_module: nil,
+        agent_session_manager: self(),
+        home: [place: :outside, provider_status: :none]
+      )
+
+    picker_ctx = MingaEditor.UI.Picker.Context.from_editor_state(editor_state(editor))
+
+    {:ok, items, _meta} =
+      MingaEditor.UI.Picker.AgentConnectionSource.async_fetch(%{
+        picker_ctx
+        | picker_ui: %{picker_ctx.picker_ui | context: %{mode: :standalone, draft: "Keep me"}}
+      })
+
+    refute Enum.any?(items, &match?(%{meta: %{intent: {:sign_out, _}}}, &1))
+
+    item = Enum.find(items, &match?(%{meta: %{intent: {:connect, :oauth_browser}}}, &1))
+    assert item != nil
+
+    Call.replace_state(
+      editor.editor,
+      &MingaEditor.UI.Picker.AgentConnectionSource.on_select(item, &1)
+    )
+
+    assert_receive {:"$gen_call", from, {:start_session, opts}}
+    id = Keyword.fetch!(opts, :session_id)
+
+    test_pid = self()
+
+    session =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:"$gen_call", from, msg} ->
+               send(test_pid, {:session_call, msg})
+               GenServer.reply(from, {:error, :cancelled})
+           end
+         end},
+        id: :standalone_connect_test
+      )
+
+    GenServer.reply(from, {:ok, id, session})
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.SessionFollowUp.pending_connect(st, id) == {session, :oauth_browser}
+    end)
+
+    snapshot = %MingaAgent.Session.ConnectionSnapshot{
+      target: MingaAgent.Session.ConnectionTarget.new(session, id, nil, make_ref()),
+      credential_readiness: :unconfigured,
+      model_selection: nil,
+      provider_phase: :idle,
+      operation: :idle,
+      problem: nil
+    }
+
+    send(editor.editor, {:agent_event, session, {:connection_changed, snapshot}})
+
+    assert_receive {:session_call, {:begin_connection, _target, :oauth_browser, _owner, _sub}}
+    assert MingaEditor.State.Conversations.focused_id(editor_state(editor)) == id
+  end
+
+  test "number jump opens a live task chat row on Home", ctx do
+    {editor, session} = start_task_and_return_home(ctx)
+    send(editor.editor, {:agent_event, session, {:title_changed, "Live task"}})
+    assert [%{jump_key: "2", label: "Live task"}] = home_task_rows(editor_state(editor))
+
+    send_keys_sync(editor, "2")
+
+    refute showing_home?(editor)
+    state = editor_state(editor)
+    assert Conversations.focused_id(state) == state.last_conversation
+    assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
+  end
+
+  test "activating action-git_status on Project Home invokes SidebarWorkflow.toggle_git_status",
+       ctx do
+    editor = open_home(ctx)
+    table = MingaEditor.Extension.Sidebar.table_for(editor_state(editor))
+    source = {:extension, table}
+    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+
+    on_exit(fn ->
+      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
+      Minga.Extension.CodeLease.complete_unload(token)
+    end)
+
+    assert :ok = MingaEditor.Extension.Sidebar.register_git_status(table, source)
+    git_id = MingaEditor.Extension.Sidebar.Entry.git_status_id()
+    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+    )
+
+    _ = editor_state(editor)
+    assert MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+    )
+
+    _ = editor_state(editor)
+    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
   end
 
   test "a task started from the home returns to the home and its row opens it again", ctx do
@@ -689,7 +878,10 @@ defmodule MingaEditor.ProjectHomeTest do
       |> MingaEditor.Frontend.Emit.Context.from_editor_state()
       |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
 
-    Enum.flat_map(model.sections, &if(&1.id == :tasks, do: &1.items, else: []))
+    Enum.flat_map(model.sections, fn
+      %{id: :recent_chats, items: items} -> Enum.filter(items, &(&1.kind == :recent_chat))
+      _other -> []
+    end)
   end
 
   for which <- [:highlighted, :other] do

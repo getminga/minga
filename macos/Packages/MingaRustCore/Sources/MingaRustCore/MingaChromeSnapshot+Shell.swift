@@ -85,23 +85,82 @@ extension MingaChromeSnapshot {
                     kind: row.kind, id: MingaText.string(row.id), label: MingaText.display(row.label),
                     detail: MingaText.display(row.detail), meta: MingaText.display(row.meta),
                     jumpKey: MingaText.display(row.jump_key), chord: MingaText.display(row.chord),
-                    icon: MingaText.display(row.icon), iconColor: row.icon_color, state: MingaText.display(row.state)
+                    icon: MingaText.display(row.icon), iconColor: row.icon_color, iconKind: row.icon_kind,
+                    state: MingaText.display(row.state), stateCode: row.state_code, group: row.group,
+                    flags: row.flags, needsYouCount: row.needs_you_count, workingCount: row.working_count,
+                    branch: MingaText.display(row.branch), changedCount: row.changed_count,
+                    openFilesCount: row.open_files_count, gitStatus: MingaText.display(row.git_status),
+                    lineHint: MingaText.display(row.line_hint), dirPath: MingaText.display(row.dir_path),
+                    filename: MingaText.display(row.filename), errorCount: row.error_count,
+                    recencyLabel: MingaText.display(row.recency_label), targetLabel: MingaText.display(row.target_label),
+                    snippet: MingaText.display(row.snippet)
                 )
             }
             return MingaEmptyStateSection(
                 sectionID: section.section_id, title: MingaText.display(section.title),
-                empty: MingaText.display(section.empty), items: items
+                empty: MingaText.display(section.empty), activeCount: section.active_count, items: items
             )
         }
         return MingaEmptyState(
-            title: MingaText.display(raw.title), path: MingaText.display(raw.path), status: MingaText.display(raw.status),
-            note: MingaText.display(raw.note), focusedID: MingaText.string(raw.focused_id), sections: sections
+            version: raw.version, place: raw.place,
+            title: MingaText.display(raw.title), path: MingaText.display(raw.path),
+            projectIcon: MingaText.display(raw.project_icon), gitBranch: MingaText.display(raw.git_branch),
+            gitChangedCount: raw.git_changed_count, lastCommitAge: MingaText.display(raw.last_commit_age),
+            folderNote: MingaText.display(raw.folder_note), needsYouCount: raw.needs_you_count,
+            workingCount: raw.working_count, reviewLabel: MingaText.display(raw.review_label),
+            reviewShortcut: MingaText.display(raw.review_shortcut),
+            status: MingaText.display(raw.status), note: MingaText.display(raw.note),
+            focusedID: MingaText.string(raw.focused_id),
+            composerFocused: raw.composer_focused != 0, composerText: MingaText.display(raw.composer_text),
+            composerTargetLabel: MingaText.display(raw.composer_target_label),
+            composerIsScratch: raw.composer_is_scratch != 0,
+            composerPlaceholder: MingaText.display(raw.composer_placeholder),
+            composerFocusHint: MingaText.display(raw.composer_focus_hint),
+            modelLabel: MingaText.display(raw.model_label),
+            thinkingLabel: MingaText.display(raw.thinking_label),
+            providerStatus: raw.provider_status,
+            installingLabel: MingaText.display(raw.installing_label),
+            sections: sections
         )
     }
 
     /// Whether this snapshot holds the very empty state `previous` holds, hidden or not.
     public func hasSameEmptyState(as previous: MingaChromeSnapshot?) -> Bool {
         minga_chrome_snapshot_same_empty_state(handle, previous?.handle)
+    }
+
+    // MARK: New project modal (0xBD)
+
+    /// The visible window-level New project modal, or `nil` while hidden or not sent since the last keyframe.
+    public var newProjectModal: MingaNewProjectModal? {
+        var raw = CMingaMacosCore.MingaNewProjectModal()
+        guard minga_chrome_snapshot_new_project_modal(handle, &raw) else { return nil }
+        let steps: [String] = (0..<raw.step_count).compactMap { index in
+            var step = CMingaMacosCore.MingaBytes()
+            guard minga_chrome_snapshot_new_project_modal_step(handle, index, &step) else { return nil }
+            return MingaText.display(step)
+        }
+        return MingaNewProjectModal(
+            isExistingGit: raw.is_existing_git != 0,
+            submitting: raw.submitting != 0,
+            canSubmit: raw.can_submit != 0,
+            title: MingaText.display(raw.title),
+            pathText: MingaText.display(raw.path_text),
+            resolvedPath: MingaText.display(raw.resolved_path),
+            error: MingaText.display(raw.error),
+            statusText: MingaText.display(raw.status_text),
+            createHint: MingaText.display(raw.create_hint),
+            submitLabel: MingaText.display(raw.submit_label),
+            submitKey: MingaText.display(raw.submit_key),
+            cancelLabel: MingaText.display(raw.cancel_label),
+            cancelKey: MingaText.display(raw.cancel_key),
+            steps: steps
+        )
+    }
+
+    /// Whether this snapshot holds the very New project modal `previous` holds, hidden or not.
+    public func hasSameNewProjectModal(as previous: MingaChromeSnapshot?) -> Bool {
+        minga_chrome_snapshot_same_new_project_modal(handle, previous?.handle)
     }
 
     // MARK: Config state
@@ -230,11 +289,32 @@ public struct MingaEditTimelineFile: Sendable, Equatable {
 
 /// The visible project home.
 public struct MingaEmptyState: Sendable, Equatable {
+    public let version: UInt8
+    public let place: UInt8
     public let title: String
     public let path: String
+    public let projectIcon: String
+    public let gitBranch: String
+    public let gitChangedCount: UInt32
+    public let lastCommitAge: String
+    public let folderNote: String
+    public let needsYouCount: UInt16
+    public let workingCount: UInt16
+    public let reviewLabel: String
+    public let reviewShortcut: String
     public let status: String
     public let note: String
     public let focusedID: String
+    public let composerFocused: Bool
+    public let composerText: String
+    public let composerTargetLabel: String
+    public let composerIsScratch: Bool
+    public let composerPlaceholder: String
+    public let composerFocusHint: String
+    public let modelLabel: String
+    public let thinkingLabel: String
+    public let providerStatus: UInt8
+    public let installingLabel: String
     public let sections: [MingaEmptyStateSection]
 }
 
@@ -243,6 +323,7 @@ public struct MingaEmptyStateSection: Sendable, Equatable {
     public let sectionID: UInt8
     public let title: String
     public let empty: String
+    public let activeCount: UInt16
     public let items: [MingaEmptyStateItem]
 }
 
@@ -257,7 +338,42 @@ public struct MingaEmptyStateItem: Sendable, Equatable {
     public let chord: String
     public let icon: String
     public let iconColor: UInt32
+    public let iconKind: UInt8
     public let state: String
+    public let stateCode: UInt8
+    public let group: UInt8
+    public let flags: UInt8
+    public let needsYouCount: UInt16
+    public let workingCount: UInt16
+    public let branch: String
+    public let changedCount: UInt32
+    public let openFilesCount: UInt16
+    public let gitStatus: String
+    public let lineHint: String
+    public let dirPath: String
+    public let filename: String
+    public let errorCount: UInt16
+    public let recencyLabel: String
+    public let targetLabel: String
+    public let snippet: String
+}
+
+/// The window-level New project modal (`gui_new_project_modal`, 0xBD).
+public struct MingaNewProjectModal: Sendable, Equatable {
+    public let isExistingGit: Bool
+    public let submitting: Bool
+    public let canSubmit: Bool
+    public let title: String
+    public let pathText: String
+    public let resolvedPath: String
+    public let error: String
+    public let statusText: String
+    public let createHint: String
+    public let submitLabel: String
+    public let submitKey: String
+    public let cancelLabel: String
+    public let cancelKey: String
+    public let steps: [String]
 }
 
 /// The settings panel's state.

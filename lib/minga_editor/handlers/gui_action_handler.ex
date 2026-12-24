@@ -700,6 +700,36 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     Commands.Launchpad.activate(state, item_id)
   end
 
+  defp dispatch_action(state, {:empty_state_composer_focus, true}),
+    do: Commands.Launchpad.focus_composer(state)
+
+  defp dispatch_action(state, {:empty_state_composer_focus, false}),
+    do: Commands.Launchpad.blur_composer(state)
+
+  defp dispatch_action(state, {:empty_state_composer_change, text}),
+    do: Commands.Launchpad.change_composer(state, text)
+
+  defp dispatch_action(state, :empty_state_composer_submit),
+    do: Commands.Launchpad.submit_composer(state)
+
+  defp dispatch_action(state, :empty_state_composer_insert_newline),
+    do: Commands.Launchpad.insert_composer_newline(state)
+
+  defp dispatch_action(state, :empty_state_pick_model),
+    do: Commands.Launchpad.pick_model(state)
+
+  defp dispatch_action(state, :empty_state_review),
+    do: Commands.Launchpad.review(state)
+
+  defp dispatch_action(state, {:new_project_modal_change, path_text}),
+    do: Commands.Launchpad.new_project_modal_change(state, path_text)
+
+  defp dispatch_action(state, :new_project_modal_submit),
+    do: Commands.Launchpad.new_project_modal_submit(state)
+
+  defp dispatch_action(state, :new_project_modal_cancel),
+    do: Commands.Launchpad.new_project_modal_cancel(state)
+
   defp dispatch_action(state, %Target{intent: intent} = target) do
     with_target(state, target, fn resolved ->
       apply_semantic_target(state, target, intent, resolved)
