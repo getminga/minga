@@ -23,7 +23,7 @@
 {"action":"click","target":"window/button:Send"}
 {"action":"waitFrame","quietMs":1500}
 {"action":"capture","name":"sent"}
-{"action":"key","keys":"<Esc><Esc><Space>aqq"}
+{"action":"key","keys":"<Esc><Esc><Space>mq"}
 {"action":"waitFrame","quietMs":500}
 {"action":"capture","name":"queue"}
 {"action":"key","keys":"q"}

@@ -414,14 +414,21 @@ defmodule MingaEditor.Input.ScopedEditorAgentTest do
       assert cycled.workspace.windows.active == 1
     end
 
-    test "SPC m t r and SPC m t o resolve and execute from an agent chat pane", %{state: state} do
+    test "SPC m resolves agent mode-local bindings instead of filetype test fallback", %{
+      state: state
+    } do
       assert state.workspace.buffers.active == nil
+      assert state.workspace.keymap_scope == :agent
 
-      after_rerun = walk_keys(state, [{?\s, 0}, {?m, 0}, {?t, 0}, {?r, 0}])
-      assert after_rerun.shell_runtime.state.notice.message == "No previous test command"
+      after_rename = walk_keys(state, [{?\s, 0}, {?m, 0}, {?r, 0}])
 
-      after_output = walk_keys(state, [{?\s, 0}, {?m, 0}, {?t, 0}, {?o, 0}])
-      assert after_output.shell_runtime.state.notice.message == "No test output"
+      assert after_rename.shell_runtime.state.notice.message ==
+               "Open a saved local agent to rename it."
+
+      after_archive = walk_keys(state, [{?\s, 0}, {?m, 0}, {?a, 0}])
+
+      assert after_archive.shell_runtime.state.notice.message ==
+               "Open a saved local agent to change its archive status."
     end
 
     test "opening *test* special buffer from an agent chat pane shows it in a visible ordinary window",

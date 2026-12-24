@@ -653,7 +653,7 @@ defmodule MingaEditor.Journeys.AgentOpenTest do
     assert %{visible?: true, lifecycle: :conversation, prompt: "Remote draft"} =
              await_conversation(ctx, prompt: "Remote draft")
 
-    send_keys_sync(ctx, "<SPC>aqq")
+    send_keys_sync(ctx, "<SPC>mq")
     state = editor_state(ctx)
     assert FocusOwner.derive(state).surface == :queue
     assert QueueSurface.visible?(state.workspace.agent_ui.queue)
