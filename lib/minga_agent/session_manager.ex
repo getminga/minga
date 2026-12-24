@@ -975,7 +975,7 @@ defmodule MingaAgent.SessionManager do
       |> Keyword.update(
         :provider_opts,
         state.background_provider_opts,
-        &Keyword.merge(&1, state.background_provider_opts)
+        &Keyword.merge(state.background_provider_opts, &1)
       )
 
     case start_managed_session(state, session_opts) do

@@ -980,6 +980,37 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.execute(mock_state(session: session), "/trust revoke 5")
     end
 
+    test "/trust list ignores project-local rules in a scratch workspace", %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch")
+      File.mkdir_p!(scratch_dir)
+      File.chmod!(scratch_dir, 0o700)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["echo"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      {:ok, _} = MingaAgent.ProjectRules.add(scratch_dir, [rule])
+
+      scratch_session =
+        start_session(dir, provider_opts: [working_folder: {:scratch, scratch_dir}])
+
+      :ok = Session.set_tool_trust(scratch_session, "write_file", :turn)
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: scratch_session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(scratch_session),
+                 do: text
+               )
+
+      assert listing =~ "1. write_file (turn)"
+      refute listing =~ "always, this project"
+      refute listing =~ "echo"
+    end
+
     test "/trust revoke removes one trusted tool", %{tmp_dir: dir} do
       session = start_session(dir)
       :ok = Session.set_tool_trust(session, "shell", :session)
