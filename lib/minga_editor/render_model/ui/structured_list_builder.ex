@@ -11,6 +11,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Observatory.Data, as: ObservatoryData
   alias MingaEditor.Quickfix
+  alias MingaEditor.RenderModel.UI.ObservatoryBuilder
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
@@ -431,7 +432,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         snapshot = node.snapshot
         is_supervisor = snapshot.process_class == :supervisor
         expanded? = is_supervisor and not MapSet.member?(obs.collapsed_pids, node.pid)
-        short_name = short_observatory_name(observatory_name(snapshot))
+        short_name = short_observatory_name(ObservatoryBuilder.node_name(snapshot))
 
         flags =
           StructuredList.row_actionable()
@@ -501,15 +502,6 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
       %Sample{value: val}
     end)
   end
-
-  @spec observatory_name(map()) :: String.t()
-  defp observatory_name(%{registered_name: name}) when is_atom(name) and not is_nil(name),
-    do: inspect(name)
-
-  defp observatory_name(%{current_function: {module, function, arity}}),
-    do: "#{inspect(module)}.#{function}/#{arity}"
-
-  defp observatory_name(_snapshot), do: "unnamed"
 
   @spec short_observatory_name(String.t()) :: String.t()
   defp short_observatory_name(name), do: String.replace_prefix(name, "Elixir.", "")
