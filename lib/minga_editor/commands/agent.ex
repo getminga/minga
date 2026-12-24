@@ -2606,10 +2606,6 @@ defmodule MingaEditor.Commands.Agent do
       | workspace: MingaEditor.Session.State.scroll_agent_chat_window(state.workspace, delta)
     }
 
-  @doc "Chooses a folder-blocked step in the current conversation."
-  @spec choose_folder_recovery(state()) :: state()
-  def choose_folder_recovery(state), do: MingaEditor.Agent.FolderRecovery.choose_step(state)
-
   # Commands callable from any keymap scope. This includes:
   # - Toggle/lifecycle/session management (invoked from editor scope leader keys)
   # - Input commands used in the side panel (AgentPanel resolves from the
@@ -2621,7 +2617,6 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_new_session, "New agent", :new_full_agent_session},
     {:agent_next_conversation, "Next agent", :next_conversation},
     {:agent_prev_conversation, "Previous agent", :previous_conversation},
-    {:agent_folder_recovery, "New agent in folder…", :choose_folder_recovery},
     {:agent_start_session_picker, "Pick where agent runs", :start_session_picker},
     {:agent_cycle_thinking, "Cycle AI thinking level", :cycle_thinking_level},
     {:agent_thinking_off, "Set AI thinking level to off", :set_thinking_off},
