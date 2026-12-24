@@ -1363,18 +1363,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          state,
          owner,
          {_session, record} = destination,
-         {record, _, sequence} = target,
+         {record, request, _sequence} = pressed,
          kind,
          content,
          {source, raw, marker} = press
        ) do
+    {^record, ^request, sequence} =
+      target = current_turn(state, pressed, DraftSave.next_input(save, request))
+
     ref = make_ref()
     token = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
     shown = Enum.map(save.attachments, &DraftAttachment.identity/1)
 
     with false <- nil in shown,
          {:ok, revision, pending} <-
-           DraftSave.begin_queue(save, ref, marker, {sequence, token, kind}, raw) do
+           DraftSave.begin_queue(save, ref, marker, {sequence, token, kind, request}, raw) do
       operation =
         {:queue, target, kind, {revision, token, shown, source}, content}
 
@@ -1430,15 +1433,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       {:run, {:queue, target, kind, content, press}, released} ->
         ui
         |> UIState.project_draft_save(released)
-        |> capture_queue(
-          state,
-          owner,
-          destination,
-          current_turn(state, target, DraftSave.next_input(released)),
-          kind,
-          content,
-          press
-        )
+        |> capture_queue(state, owner, destination, target, kind, content, press)
         |> stop_line_on_failure()
         |> keep_outcome(outcome)
 
@@ -1528,7 +1523,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          replacement
        ) do
     case DraftSave.rebind_queue(save, origin, replacement) do
-      {:ok, ref, previous, {sequence, token, _kind}, rebound} ->
+      {:ok, ref, previous, {sequence, token, _kind, _request}, rebound} ->
         op = {:reconcile_queue, sequence, token, previous}
 
         case request(state, {replacement, record}, {owner, ref}, op) do
@@ -2054,7 +2049,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   defp apply_result(
          ui,
          %DraftSave{
-           request: {:queueing, ref, previous, _, initial, {sequence, token, kind}},
+           request: {:queueing, ref, previous, _, initial, {sequence, token, kind, _request}},
            buffer: buffer
          } = save,
          owner,

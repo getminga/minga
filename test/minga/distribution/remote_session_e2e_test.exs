@@ -263,7 +263,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       first = attach_editor(record, session, token)
       assert :ok = SessionClient.drive(first, {:prompt, "Hold the active turn"})
 
-      assert {:ok, {^record, _, sequence} = target} =
+      assert {:ok, {^record, request_id, sequence} = target} =
                :erpc.call(server, Session, :queue_target, [session, record])
 
       text = "Retain one queued instruction"
@@ -296,7 +296,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
                  save,
                  original,
                  marker,
-                 {sequence, submission, :follow_up},
+                 {sequence, submission, :follow_up, request_id},
                  text
                )
 

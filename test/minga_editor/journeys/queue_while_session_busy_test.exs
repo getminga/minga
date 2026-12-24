@@ -277,6 +277,60 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
     assert Enum.map(summaries, & &1.preview) == ["first", "second!"]
   end
 
+  test "a direct follow-up press succeeds even while agent.queue_target still holds the previous sequence",
+       %{editor_ctx: ctx, session: session} do
+    :ok = Session.send_prompt(session, "start")
+    await_working(ctx)
+    {_session, record} = editor_state(ctx).workspace.agent_ui.draft_save.target
+
+    {^session, stale_target} =
+      TraditionalState.agent(editor_state(ctx).shell_runtime.state).queue_target
+
+    send_keys_sync(ctx, "first follow-up")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(
+      ctx,
+      fn state ->
+        match?({:ok, [_]}, Session.queued_input_summaries(session, record)) and
+          prompt(ctx) == "" and
+          state.workspace.agent_ui.draft_save.held_presses == [] and
+          match?({:ready, _, _}, state.workspace.agent_ui.draft_save.request)
+      end,
+      observe: [session],
+      message: "expected first follow-up to be confirmed"
+    )
+
+    # Simulate the async queue_target broadcast arriving after the direct draft confirmation.
+    Call.replace_state(ctx.editor, fn state ->
+      agent = TraditionalState.agent(state.shell_runtime.state)
+      updated = %{agent | queue_target: {session, stale_target}}
+      shell = TraditionalState.replace_agent(state.shell_runtime.state, updated)
+
+      %{
+        state
+        | shell_runtime:
+            MingaEditor.Shell.Runtime.install_traditional_state(state.shell_runtime, shell)
+      }
+    end)
+
+    send_keys_sync(ctx, "second follow-up")
+    send_key_sync(ctx, 13, 0)
+
+    wait_until(
+      ctx,
+      fn _state ->
+        match?({:ok, [_, _]}, Session.queued_input_summaries(session, record)) and
+          prompt(ctx) == ""
+      end,
+      observe: [session],
+      message: "expected second follow-up to succeed despite stale agent.queue_target"
+    )
+
+    {:ok, summaries} = Session.queued_input_summaries(session, record)
+    assert Enum.map(summaries, & &1.preview) == ["first follow-up", "second follow-up"]
+  end
+
   defp await_session(ctx) do
     state =
       wait_until(

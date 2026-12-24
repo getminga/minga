@@ -29,6 +29,38 @@ defmodule Minga.Test.HandledObserverTest do
     end
   end
 
+  describe "await_any/3" do
+    test "fails at its deadline with the caller's message even under periodic ticks" do
+      server = start_server(:waiting, :waiting)
+
+      ticker =
+        spawn_link(fn ->
+          Stream.repeatedly(fn ->
+            send(server, {:handle, :tick})
+
+            receive do
+              :stop -> exit(:normal)
+            after
+              5 -> :ok
+            end
+          end)
+          |> Enum.each(fn _ -> :ok end)
+        end)
+
+      on_exit(fn -> send(ticker, :stop) end)
+
+      error =
+        assert_raise ExUnit.AssertionError, fn ->
+          HandledObserver.await_any([server], fn -> false end,
+            timeout: 50,
+            message: "still waiting after ticks"
+          )
+        end
+
+      assert error.message == "still waiting after ticks"
+    end
+  end
+
   # A process that speaks the `:sys` protocol a GenServer does. After it answers a state read it handles one
   # message, leaving `next` as its state, and reports it through the installed hooks before the reader resumes.
   # `on_install` lists states the server passes through, handling one message for each, right after a hook is

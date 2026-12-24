@@ -59,18 +59,22 @@ defmodule Minga.Test.HandledObserver do
 
   The hook is installed before the current state is read, so a change that lands between the two is still seen. The read sends a marker from inside the server: reports that arrive before it describe states the read already covers and are discarded, and reports after it are kept, so a message handled just after the read still wakes the wait. `fun` returns `nil` or `false` for a state that does not match yet, and must not depend on anything but the state.
 
+  `opts` takes `:timeout` in milliseconds (defaulting to ExUnit's `:assert_receive_timeout`) and `:message`, the failure message if the deadline expires before `fun` matches.
+
   Requests the calling process makes itself are not reported, so `fun` may call the server without waking the wait.
   """
-  @spec await(GenServer.server(), (term() -> result)) :: result when result: term()
-  def await(server, fun) when is_function(fun, 1) do
+  @spec await(GenServer.server(), (term() -> result), keyword()) :: result when result: term()
+  def await(server, fun, opts \\ []) when is_function(fun, 1) do
     ref = make_ref()
     id = install(server, {__MODULE__, ref})
+    deadline = deadline(opts)
+    message = Keyword.get(opts, :message, "no handled message satisfied the condition")
 
     try do
       state = read_state(server, ref)
 
       case fun.(state) do
-        empty when empty in [nil, false] -> await_handled(ref, fun)
+        empty when empty in [nil, false] -> await_handled(ref, fun, deadline, message)
         result -> result
       end
     after
@@ -82,7 +86,7 @@ defmodule Minga.Test.HandledObserver do
   @doc """
   Returns the first truthy result of `check`, running it again each time one of `servers` finishes handling a message.
 
-  Use it when the condition reads more than one process: list every process whose handled messages can change the answer. The hooks are installed before the first check, so a change that lands during the check runs it again. `opts` takes `:message`, the failure message if no change ever satisfies `check`: a string, or a zero-arity function called only on failure so it can describe the state the wait gave up on.
+  Use it when the condition reads more than one process: list every process whose handled messages can change the answer. The hooks are installed before the first check, so a change that lands during the check runs it again. `opts` takes `:timeout` in milliseconds (defaulting to ExUnit's `:assert_receive_timeout`) and `:message`, the failure message if no change ever satisfies `check`: a string, or a zero-arity function called only on failure so it can describe the state the wait gave up on.
 
   Requests the calling process makes itself are not reported, so `check` may call the servers without waking the wait.
   """
@@ -91,10 +95,11 @@ defmodule Minga.Test.HandledObserver do
     ref = make_ref()
     hooks = Enum.map(Enum.uniq(servers), &{&1, install(&1, {__MODULE__, ref})})
     message = Keyword.get(opts, :message, "no handled message satisfied the condition")
+    deadline = deadline(opts)
 
     try do
       flush(__MODULE__, ref)
-      await_check(ref, check, message)
+      await_check(ref, check, message, deadline)
     after
       Enum.each(hooks, fn {server, id} -> remove(server, id) end)
       flush(__MODULE__, ref)
@@ -169,34 +174,64 @@ defmodule Minga.Test.HandledObserver do
     :reported
   end
 
-  @spec await_handled(reference(), (term() -> result)) :: result when result: term()
-  defp await_handled(ref, fun) do
-    assert_receive {__MODULE__, ^ref, _message, state}
+  @spec await_handled(
+          reference(),
+          (term() -> result),
+          integer(),
+          String.t() | (-> String.t())
+        ) :: result
+        when result: term()
+  defp await_handled(ref, fun, deadline, message) do
+    remaining = remaining_timeout(deadline)
 
-    case fun.(state) do
-      empty when empty in [nil, false] -> await_handled(ref, fun)
-      result -> result
+    if remaining == 0 do
+      flunk(failure_message(message))
+    else
+      receive do
+        {__MODULE__, ^ref, _message, state} ->
+          case fun.(state) do
+            empty when empty in [nil, false] -> await_handled(ref, fun, deadline, message)
+            result -> result
+          end
+      after
+        remaining -> flunk(failure_message(message))
+      end
     end
   end
 
-  @spec await_check(reference(), (-> result), String.t() | (-> String.t())) :: result
+  @spec await_check(reference(), (-> result), String.t() | (-> String.t()), integer()) :: result
         when result: term()
-  defp await_check(ref, check, message) do
+  defp await_check(ref, check, message, deadline) do
     case check.() do
       empty when empty in [nil, false] ->
-        receive do
-          {__MODULE__, ^ref, _message, _state} -> :ok
-        after
-          assert_receive_timeout() -> flunk(failure_message(message))
-        end
+        remaining = remaining_timeout(deadline)
 
-        flush(__MODULE__, ref)
-        await_check(ref, check, message)
+        if remaining == 0 do
+          flunk(failure_message(message))
+        else
+          receive do
+            {__MODULE__, ^ref, _message, _state} -> :ok
+          after
+            remaining -> flunk(failure_message(message))
+          end
+
+          flush(__MODULE__, ref)
+          await_check(ref, check, message, deadline)
+        end
 
       result ->
         result
     end
   end
+
+  @spec deadline(keyword()) :: integer()
+  defp deadline(opts),
+    do:
+      System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, assert_receive_timeout())
+
+  @spec remaining_timeout(integer()) :: non_neg_integer()
+  defp remaining_timeout(deadline),
+    do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   @spec failure_message(String.t() | (-> String.t())) :: String.t()
   defp failure_message(message) when is_function(message, 0), do: message.()

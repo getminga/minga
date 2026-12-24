@@ -731,8 +731,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                        25
 
         send(editor, {:minga_input, {:key_press, ?i, 0}})
-        assert :insert = GenServer.call(editor, :api_mode, 1_000)
-        state = :sys.get_state(editor, 1_000)
+        assert :insert = Call.call(editor, :api_mode)
+        state = Call.state(editor)
         assert %{status: :stopped} = AgentSession.editor_snapshot(session)
 
         assert {:error, "Not sent: the editor is rejecting this task's changes."} =
