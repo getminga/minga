@@ -1740,6 +1740,155 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(nested_target)
       refute File.exists?(parent_missing)
       assert File.dir?(dir)
+
+      # Also verify refresh failure fails closed without leaving an orphaned directory.
+      orphan_target = Path.join(dir, "refresh-fail-target")
+
+      assert {:error, {:unreviewed_edits, "mid-create-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, orphan_target},
+                 false,
+                 session_id: session_id,
+                 review_context: initial_context,
+                 refresh_review_context: fn -> {:error, :refresh_failed} end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(orphan_target)
+    end
+
+    test "does not delete target directory or moved files if finalize_scratch_after_move fails after change_working_folder succeeds",
+         %{tmp_dir: dir} do
+      session_id = "session-post-commit-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "notes.ex")
+      File.write!(scratch_file, "defmodule Notes do end\n")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target_dir = Path.join(dir, "post-commit-target")
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # After target_dir is created and before finalize_scratch_after_move runs,
+      # create a colliding file and a non-colliding file inside target_dir.
+      refresh_fn = fn ->
+        if File.dir?(target_dir) do
+          File.write!(Path.join(target_dir, "notes.ex"), "existing target file\n")
+          File.write!(Path.join(target_dir, "already_there.ex"), "keep me\n")
+        end
+
+        clean_context
+      end
+
+      assert {:error, {:collision, colliding}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, target_dir},
+                 true,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: refresh_fn
+               )
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+      assert colliding == Path.join(canon_target, "notes.ex")
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(canon_target)
+      assert File.read!(Path.join(canon_target, "already_there.ex")) == "keep me\n"
+      assert File.read!(scratch_file) == "defmodule Notes do end\n"
+    end
+
+    test "never deletes a pre-existing directory or concurrently added file on late refusal", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-preexisting-dir-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "preexisting-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      late_file = Path.join(canon_source, "late.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :preexisting_buf)
+
+      :ok =
+        BufferProcess.apply_edit(
+          late_buf,
+          0,
+          0,
+          0,
+          0,
+          "pending ",
+          EditSource.minga(session_id, "late-call")
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Case 1: Target directory appeared with a file before create_missing_dirs ran.
+      raced_dir = Path.join(dir, "raced-existing-dir")
+      File.mkdir_p!(raced_dir)
+      precious = Path.join(raced_dir, "user_work.txt")
+      File.write!(precious, "precious\n")
+
+      assert {:error, {:unreviewed_edits, "preexisting-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, raced_dir},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn -> %{clean_context | buffers: [late_buf]} end
+               )
+
+      assert File.dir?(raced_dir)
+      assert File.read!(precious) == "precious\n"
+
+      # Case 2: Target directory was created by this call, then an unrelated file appeared in it before refusal.
+      nonempty_new_dir = Path.join(dir, "concurrent-file-dir")
+      concurrent_file = Path.join(nonempty_new_dir, "unrelated.txt")
+
+      assert {:error, {:unreviewed_edits, "preexisting-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, nonempty_new_dir},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   File.write!(concurrent_file, "do not delete\n")
+                   %{clean_context | buffers: [late_buf]}
+                 end
+               )
+
+      assert File.dir?(nonempty_new_dir)
+      assert File.read!(concurrent_file) == "do not delete\n"
     end
   end
 

@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   alias Minga.Buffer
   alias Minga.Buffer.TaskReject
+  alias Minga.Core.FileIdentity
   alias Minga.Project
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
@@ -414,7 +415,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  Checks turn activity and task-scoped review state before creating directories and re-checks with a refreshed editor review snapshot right before calling `Session.change_working_folder/2`. If this call created a new directory and the final commit check or folder change refuses, removes only the directory hierarchy created by this call. Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files so a refusal or failure leaves scratch files completely intact.
+  Checks turn activity and task-scoped review state before creating directories and re-checks with a refreshed editor review snapshot before calling `Session.change_working_folder/2`. Missing directories are created with `File.mkdir/1` and only empty directories created by this call (verified by `FileIdentity`) are removed with `File.rmdir/1` if a check or folder change refuses before commit. Always calls `Session.change_working_folder/2` BEFORE moving or deleting scratch files, and never cleans up the target directory once `Session.change_working_folder/2` succeeds.
   """
   @spec execute_move_io(
           pid(),
@@ -426,17 +427,9 @@ defmodule MingaEditor.Agent.ProjectMove do
   def execute_move_io(session, source, target, move_files?, opts \\ []) do
     with :ok <- ensure_move_eligible_for_commit(session, source, opts),
          :ok <- preflight_scratch_collision(source, target, move_files?),
-         missing_dirs <- missing_create_dirs(target),
-         {:ok, canonical, created?} <- ensure_project_dir(target) do
-      commit_prepared_dir(
-        session,
-        source,
-        canonical,
-        created?,
-        missing_dirs,
-        move_files?,
-        opts
-      )
+         {:ok, canonical, created?} <-
+           prepare_target_and_commit(session, source, target, opts) do
+      finalize_after_commit(source, canonical, created?, move_files?)
     end
   end
 
@@ -447,15 +440,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   def ensure_project_dir({:existing, canonical}), do: {:ok, canonical, false}
 
   def ensure_project_dir({:create, path}) do
-    with :ok <- mkdir_p(path),
-         :ok <- git_init(path) do
-      canonical =
-        case Root.canonical_path(path) do
-          {:ok, resolved} -> resolved
-          {:error, _reason} -> path
-        end
+    with {:ok, created_dirs} <- create_missing_dirs(path) do
+      case git_init(path) do
+        :ok ->
+          {:ok, resolve_canonical_dir(path), created_dirs != []}
 
-      {:ok, canonical, true}
+        {:error, _reason} = error ->
+          cleanup_created_dirs(created_dirs)
+          error
+      end
     end
   end
 
@@ -576,7 +569,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     editor = self()
     target_path = elem(target, 1)
     review_context = capture_review_context(state, session_id)
-    refresh_review_context = editor_refresh_fn(editor, session_id, review_context)
+    refresh_review_context = editor_refresh_fn(editor, session_id)
 
     work = fn ->
       result =
@@ -592,15 +585,17 @@ defmodule MingaEditor.Agent.ProjectMove do
     start_task(state, work, "Could not start move to project.")
   end
 
-  @spec editor_refresh_fn(pid(), String.t(), review_context()) ::
-          (-> review_context()) | nil
-  defp editor_refresh_fn(editor, session_id, fallback) do
+  @spec editor_refresh_fn(pid(), String.t()) ::
+          (-> {:ok, review_context()} | {:error, :no_session | :refresh_failed}) | nil
+  defp editor_refresh_fn(editor, session_id) do
     if match?({MingaEditor, :init, 1}, Process.get(:"$initial_call")) do
       fn ->
         try do
-          GenServer.call(editor, {:project_move_review_context, session_id})
+          {:ok, GenServer.call(editor, {:project_move_review_context, session_id})}
         catch
-          :exit, _reason -> fallback
+          :exit, :noproc -> {:error, :no_session}
+          :exit, {:noproc, _reason} -> {:error, :no_session}
+          :exit, _reason -> {:error, :refresh_failed}
         end
       end
     end
@@ -737,20 +732,23 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec task_has_pending_inventory?(String.t(), WorkingFolder.t(), review_context()) :: boolean()
   defp task_has_pending_inventory?(session_id, source, review_context) do
-    targets = review_context.buffers ++ source_index_files(source, review_context.acquire_opts)
+    opts = [
+      events_registry: review_context.events_registry,
+      acquire_opts: review_context.acquire_opts
+    ]
 
-    if targets == [] do
-      false
-    else
-      opts = [
-        events_registry: review_context.events_registry,
-        acquire_opts: review_context.acquire_opts
-      ]
+    # Check open buffers before scanning persisted swap records so a buffer that saves and closes
+    # right before its open check returns :noproc is still found in the subsequent swap scan.
+    scope_blocks?(session_id, review_context.buffers, opts) or
+      scope_blocks?(session_id, source_index_files(source, review_context.acquire_opts), opts)
+  end
 
-      scope = TaskReject.scope({:minga, session_id}, targets, opts)
+  @spec scope_blocks?(String.t(), [TaskReject.target()], [TaskReject.option()]) :: boolean()
+  defp scope_blocks?(_session_id, [], _opts), do: false
 
-      scope.changes > 0 or Enum.any?(scope.entries, &unavailable_entry_blocks?/1)
-    end
+  defp scope_blocks?(session_id, targets, opts) do
+    scope = TaskReject.scope({:minga, session_id}, targets, opts)
+    scope.changes > 0 or Enum.any?(scope.entries, &unavailable_entry_blocks?/1)
   end
 
   @spec unavailable_entry_blocks?(TaskReject.entry()) :: boolean()
@@ -810,66 +808,216 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec commit_prepared_dir(
+  @typep created_dir :: {String.t(), FileIdentity.t() | nil}
+
+  @spec prepare_target_and_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp prepare_target_and_commit(session, source, {:existing, canonical}, opts) do
+    new_folder = WorkingFolder.at(canonical)
+
+    with :ok <- ensure_movable_destination(new_folder),
+         {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
+         :ok <- call_change_working_folder(session, new_folder) do
+      {:ok, canonical, false}
+    end
+  end
+
+  defp prepare_target_and_commit(session, source, {:create, path}, opts) do
+    dot_git_existed? = File.exists?(Path.join(path, ".git"))
+
+    with {:ok, created_dirs} <- create_missing_dirs(path),
+         {:ok, canonical, git_initialized?} <-
+           initialize_created_target(session, source, path, created_dirs, dot_git_existed?, opts) do
+      commit_created_target(
+        session,
+        source,
+        canonical,
+        path,
+        created_dirs,
+        git_initialized?,
+        opts
+      )
+    end
+  end
+
+  @spec initialize_created_target(
           pid(),
           WorkingFolder.t(),
           String.t(),
-          boolean(),
-          [String.t()],
+          [created_dir()],
           boolean(),
           keyword()
-        ) :: execute_result()
-  defp commit_prepared_dir(session, source, canonical, created?, missing_dirs, move_files?, opts) do
-    new_folder = WorkingFolder.at(canonical)
-    refreshed_opts = refresh_opts(opts)
-
-    with :ok <- ensure_movable_destination(new_folder),
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp initialize_created_target(session, source, path, created_dirs, dot_git_existed?, opts) do
+    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
          :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
-         :ok <- call_change_working_folder(session, new_folder),
-         :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
-      {:ok, canonical, created?, move_files?}
+         :ok <- git_init(path) do
+      {:ok, resolve_canonical_dir(path), not dot_git_existed?}
     else
       {:error, _reason} = error ->
-        if created? and missing_dirs != [], do: cleanup_created_dirs(canonical, missing_dirs)
+        cleanup_created_dirs(created_dirs)
         error
     end
   end
 
-  @spec refresh_opts(keyword()) :: keyword()
-  defp refresh_opts(opts) do
-    case Keyword.get(opts, :refresh_review_context) do
-      fun when is_function(fun, 0) -> Keyword.put(opts, :review_context, fun.())
-      _none -> opts
+  @spec commit_created_target(
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          String.t(),
+          [created_dir()],
+          boolean(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp commit_created_target(
+         session,
+         source,
+         canonical,
+         path,
+         created_dirs,
+         git_initialized?,
+         opts
+       ) do
+    new_folder = WorkingFolder.at(canonical)
+
+    with :ok <- ensure_movable_destination(new_folder),
+         {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <- ensure_move_eligible_for_commit(session, source, refreshed_opts),
+         :ok <- call_change_working_folder(session, new_folder) do
+      {:ok, canonical, created_dirs != []}
+    else
+      {:error, _reason} = error ->
+        if git_initialized?, do: cleanup_initialized_git(path, created_dirs)
+        cleanup_created_dirs(created_dirs)
+        error
     end
   end
 
-  @spec missing_create_dirs(WorkingFolder.move_target()) :: [String.t()]
-  defp missing_create_dirs({:existing, _canonical}), do: []
-  defp missing_create_dirs({:create, path}), do: collect_missing_dirs(path, [])
+  @spec finalize_after_commit(WorkingFolder.t(), String.t(), boolean(), boolean()) ::
+          execute_result()
+  defp finalize_after_commit(source, canonical, created?, move_files?) do
+    with :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
+      {:ok, canonical, created?, move_files?}
+    end
+  end
 
-  @spec collect_missing_dirs(String.t(), [String.t()]) :: [String.t()]
-  defp collect_missing_dirs(path, acc) do
+  @spec resolve_canonical_dir(String.t()) :: String.t()
+  defp resolve_canonical_dir(path) do
+    case Root.canonical_path(path) do
+      {:ok, resolved} -> resolved
+      {:error, _reason} -> path
+    end
+  end
+
+  @spec refresh_opts(keyword(), WorkingFolder.t()) ::
+          {:ok, keyword()} | {:error, move_error()}
+  defp refresh_opts(opts, source) do
+    case Keyword.get(opts, :refresh_review_context) do
+      fun when is_function(fun, 0) ->
+        case fun.() do
+          {:ok, %{} = context} -> {:ok, Keyword.put(opts, :review_context, context)}
+          %{} = context -> {:ok, Keyword.put(opts, :review_context, context)}
+          {:error, :no_session} -> {:error, :no_session}
+          {:error, :refresh_failed} -> {:error, {:unreviewed_edits, project_label(source)}}
+        end
+
+      _none ->
+        {:ok, opts}
+    end
+  end
+
+  @spec create_missing_dirs(String.t()) :: {:ok, [created_dir()]} | {:error, move_error()}
+  defp create_missing_dirs(path) do
+    with {:ok, dirs_to_create} <- missing_dirs_top_down(path, []) do
+      mkdir_chain(dirs_to_create, [])
+    end
+  end
+
+  @spec missing_dirs_top_down(String.t(), [String.t()]) ::
+          {:ok, [String.t()]} | {:error, move_error()}
+  defp missing_dirs_top_down(path, acc) do
     case File.lstat(path) do
-      {:ok, _stat} ->
-        Enum.reverse(acc)
+      {:ok, %File.Stat{type: :directory}} ->
+        {:ok, acc}
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        if File.dir?(path), do: {:ok, acc}, else: {:error, {:mkdir_failed, path, :enotdir}}
+
+      {:ok, _other_stat} ->
+        {:error, {:mkdir_failed, path, :eexist}}
 
       {:error, :enoent} ->
         parent = Path.dirname(path)
 
-        if parent == path,
-          do: Enum.reverse([path | acc]),
-          else: collect_missing_dirs(parent, [path | acc])
+        if parent == path do
+          {:error, {:mkdir_failed, path, :enoent}}
+        else
+          missing_dirs_top_down(parent, [path | acc])
+        end
 
-      {:error, _reason} ->
-        Enum.reverse(acc)
+      {:error, reason} ->
+        {:error, {:mkdir_failed, path, reason}}
     end
   end
 
-  @spec cleanup_created_dirs(String.t(), [String.t()]) :: :ok
-  defp cleanup_created_dirs(canonical, [_leaf | parents]) do
-    _ = File.rm_rf(canonical)
-    Enum.each(parents, &File.rmdir/1)
+  @spec mkdir_chain([String.t()], [created_dir()]) ::
+          {:ok, [created_dir()]} | {:error, move_error()}
+  defp mkdir_chain([], created_dirs), do: {:ok, created_dirs}
+
+  defp mkdir_chain([dir | rest], created_dirs) do
+    case File.mkdir(dir) do
+      :ok ->
+        mkdir_chain(rest, [{dir, dir_identity(dir)} | created_dirs])
+
+      {:error, :eexist} ->
+        if File.dir?(dir) do
+          mkdir_chain(rest, created_dirs)
+        else
+          cleanup_created_dirs(created_dirs)
+          {:error, {:mkdir_failed, dir, :eexist}}
+        end
+
+      {:error, reason} ->
+        cleanup_created_dirs(created_dirs)
+        {:error, {:mkdir_failed, dir, reason}}
+    end
+  end
+
+  @spec dir_identity(String.t()) :: FileIdentity.t() | nil
+  defp dir_identity(dir) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory} = stat} -> FileIdentity.from_stat(stat)
+      _other -> nil
+    end
+  end
+
+  @spec cleanup_initialized_git(String.t(), [created_dir()]) :: :ok
+  defp cleanup_initialized_git(path, created_dirs) do
+    case List.keyfind(created_dirs, path, 0) do
+      {^path, expected_identity} when is_tuple(expected_identity) ->
+        if dir_identity(path) == expected_identity do
+          _ = File.rm_rf(Path.join(path, ".git"))
+        end
+
+      _not_created_by_us ->
+        :ok
+    end
+
     :ok
+  end
+
+  @spec cleanup_created_dirs([created_dir()]) :: :ok
+  defp cleanup_created_dirs(created_dirs) do
+    Enum.each(created_dirs, fn {dir, expected_identity} ->
+      if expected_identity != nil and dir_identity(dir) == expected_identity do
+        _ = File.rmdir(dir)
+      end
+    end)
   end
 
   @spec prepared_origin_current?(EditorState.t(), String.t(), pid(), origin()) :: boolean()
@@ -1087,14 +1235,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     case File.ls(dir) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
-    end
-  end
-
-  @spec mkdir_p(String.t()) :: :ok | {:error, move_error()}
-  defp mkdir_p(path) do
-    case File.mkdir_p(path) do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:mkdir_failed, path, reason}}
     end
   end
 
