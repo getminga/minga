@@ -225,11 +225,12 @@ fn find_key_controller(widget: &impl IsA<gtk::Widget>) -> gtk::EventControllerKe
         if let Some(ctrl) = controllers
             .item(idx)
             .and_then(|o| o.downcast::<gtk::EventControllerKey>().ok())
+            && ctrl.propagation_phase() == gtk::PropagationPhase::Capture
         {
             return ctrl;
         }
     }
-    panic!("widget has no EventControllerKey");
+    panic!("widget has no Capture EventControllerKey");
 }
 
 fn child() {
@@ -254,7 +255,7 @@ fn child() {
         true
     });
 
-    let editor = Rc::new(EditorSurface::new(sink.clone()));
+    let editor = EditorSurface::new(sink.clone());
     let panel = Rc::new(Panel::new(SurfaceKind::EmptyState, sink.clone()));
     let picker = Rc::new(Picker::new(sink.clone()));
     let modal = Rc::new(NewProjectModal::new(sink.clone()));
