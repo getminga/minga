@@ -654,6 +654,39 @@ defmodule MingaAgent.SessionStoreTest do
       assert bytes == %{2 => jpeg}
     end
 
+    test "image capture stores and reads images larger than the 64 KB append limit", %{
+      tmp_dir: dir
+    } do
+      id = "large-image-draft"
+      runtime = start_artifact_runtime(Path.join(dir, "artifacts"))
+      opts = [artifact_runtime: runtime]
+      {:ok, store} = ArtifactStores.ensure_record(id, runtime)
+      draft = draft_snapshot("Screenshot ")
+      large_png = <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A>> <> :binary.copy("a", 150_000)
+
+      images = [
+        %{
+          object_id: 1,
+          number: 1,
+          name: "/Users/me/screenshot.png",
+          media_type: "image/png",
+          bytes: large_png
+        }
+      ]
+
+      assert {:ok, 1, {:images, [{1, image}]}} =
+               SessionStore.attach_images(id, 0, draft, images, dir, opts)
+
+      assert image.byte_size == byte_size(large_png)
+      assert {:ok, 0} = ArtifactStore.cleanup_unreferenced(store)
+
+      assert {:ok, live, bytes} =
+               SessionStore.resolve_draft_images(id, DraftImages.marker(1), dir, opts)
+
+      assert live.images == %{1 => image}
+      assert bytes == %{1 => large_png}
+    end
+
     test "attached admission consumes the draft only once when directory sync is interrupted", %{
       tmp_dir: dir
     } do

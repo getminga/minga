@@ -15,6 +15,7 @@ defmodule MingaAgent.DraftAttachment do
   alias ReqLLM.Message.ContentPart
 
   @max_bytes 32_768
+  @append_bytes 65_536
   @media_type "text/plain"
   @max_batch_entries 128
   @max_batch_bytes 1_048_576
@@ -220,8 +221,8 @@ defmodule MingaAgent.DraftAttachment do
 
   @spec write_capture(GenServer.server(), Capture.t(), binary(), tuple()) ::
           {:ok, Reference.t()} | {:error, term()}
-  defp write_capture(store, capture, text, key) do
-    with {:ok, _progress} <- ArtifactStore.append(store, capture, text),
+  defp write_capture(store, capture, bytes, key) do
+    with :ok <- append_bytes(store, capture, bytes, 0),
          {:ok, %Stored{capture: :complete, reference: reference}} <-
            ArtifactStore.finish(store, capture, :complete) do
       {:ok, reference}
@@ -237,6 +238,20 @@ defmodule MingaAgent.DraftAttachment do
       {:error, _reason} = error ->
         _cancel = ArtifactStore.cancel(store, capture)
         error
+    end
+  end
+
+  @spec append_bytes(GenServer.server(), Capture.t(), binary(), non_neg_integer()) ::
+          :ok | {:error, term()}
+  defp append_bytes(_store, _capture, bytes, offset) when offset == byte_size(bytes), do: :ok
+
+  defp append_bytes(store, capture, bytes, offset) do
+    count = min(@append_bytes, byte_size(bytes) - offset)
+    chunk = binary_part(bytes, offset, count)
+
+    case ArtifactStore.append(store, capture, chunk) do
+      {:ok, _progress} -> append_bytes(store, capture, bytes, offset + count)
+      {:error, _reason} = error -> error
     end
   end
 

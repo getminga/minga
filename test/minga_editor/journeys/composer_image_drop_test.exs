@@ -98,6 +98,25 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "hello world"
     end
 
+    test "on the transcript, a screenshot larger than the 64 KB append limit attaches", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      shot = write_png(dir, "Screenshot 2026-12-20 at 14.34.32.png", :binary.copy(<<1>>, 150_000))
+
+      drop(ctx, 11, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      assert prompt(ctx) == DraftImages.marker(id) <> " "
+
+      assert drop_results(ctx) == [
+               {11, :attached, "Attached Screenshot 2026-12-20 at 14.34.32.png as Image 1"}
+             ]
+
+      assert_logged(:info, "Attached #{shot} as Image 1 · PNG · 146 KB")
+    end
+
     test "on the transcript, the images go at the composer's cursor and Normal mode stays", %{
       editor_ctx: ctx,
       dir: dir
