@@ -1561,7 +1561,12 @@ struct FocusReplayWindowTests {
 
         // 5. Tab to Skip: Return forwards to BEAM (Finish) instead of cancelling/skipping.
         // fontSizeDecrease -> fontSizeField(1) -> fontSizeIncrease(2) -> copy(3) -> back(4) -> next(5) -> step(keys)(6) -> step(appearance)(7) -> skip(8)
-        for _ in 0..<8 {
+        for tabIndex in 0..<8 {
+            if tabIndex == 1 {
+                try await waitUntil("fontSizeField became first responder before tabbing out") {
+                    window.firstResponder is NSTextView
+                }
+            }
             if let fieldEditor = window.firstResponder as? NSTextView,
                let event = NSEvent.keyEvent(
                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -1580,8 +1585,128 @@ struct FocusReplayWindowTests {
         try await waitUntil("Return on Skip forwarded; returns=\(returnCount())") {
             returnCount() == 3
         }
+        // Tabbing through untouched fontSizeField must NOT undo the pending 14 -> 15 adjustments.
+        #expect(fontSizeActions() == [14, 15])
         #expect(!actions.snapshot().contains(.onboardingSkip))
         #expect(!actions.snapshot().contains(.onboardingCancel))
+
+        // Space on Skip confirms focus actually landed on Skip.
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("Space on Skip triggered skip/cancel; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.onboardingSkip) || actions.snapshot().contains(.onboardingCancel)
+        }
+    }
+
+    @Test("Onboarding orders mixed direct and relative theme/size selections without BEAM echo")
+    func onboardingMixedDirectAndRelativeMovesWithoutEcho() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_mixed_direct_relative")
+        defer { application.close() }
+        let actions = RecordedOutboundActions()
+        let context = try FocusReplayWindowContext(onOutboundAction: { action in
+            actions.append(action)
+        })
+        defer { context.close() }
+        let window = context.window
+        let host = context.host
+        let editor = context.editor
+        let gui = context.gui
+
+        try await context.waitUntilAttached()
+
+        let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
+        let initial = try #require(steps.first?["payload_base64"] as? String)
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
+        context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
+        editor.focusPolicy.firstFrameDidRender()
+        _ = editor.focusPolicy.requestPresentationFocus()
+        _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
+                             application: application, observation: "initial editor focus")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
+            stepIndex: 1,
+            theme: "catppuccin_frappe",
+            fontSize: 13
+        ))
+
+        func sendKey(keyCode: UInt16, chars: String) {
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: keyCode
+            ) {
+                if let fieldEditor = window.firstResponder as? NSTextView {
+                    fieldEditor.keyDown(with: event)
+                } else {
+                    editor.keyDown(with: event)
+                }
+            }
+        }
+
+        func themeActions() -> [String] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetTheme(let id) = $0 { return id }
+                return nil
+            }
+        }
+
+        func fontSizeActions() -> [UInt8] {
+            actions.snapshot().compactMap {
+                if case .onboardingSetFontSize(let size) = $0 { return size }
+                return nil
+            }
+        }
+
+        func findField(in view: NSView, identifier: String) -> NSTextField? {
+            if let field = view as? NSTextField, field.accessibilityIdentifier() == identifier {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findField(in: subview, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        try await waitUntil("onboarding mounted") {
+            actions.snapshot().contains {
+                if case .onboardingSetAvailableFonts = $0 { return true }
+                return false
+            }
+        }
+
+        // 1. Frappé -> j (Latte) -> Tab to Frappé -> Space (Frappé) -> j (Latte, NOT AstroDark).
+        sendKey(keyCode: 38, chars: "j")
+        sendKey(keyCode: 48, chars: "\t") // theme 0 (Frappé)
+        sendKey(keyCode: 49, chars: " ")  // direct select Frappé
+        sendKey(keyCode: 38, chars: "j")  // relative move from Frappé -> Latte
+        try await waitUntil("mixed theme direct+relative; themes=\(themeActions())") {
+            themeActions() == ["catppuccin_latte", "catppuccin_frappe", "catppuccin_latte"]
+        }
+
+        // 2. Consecutive Space activations on `+` stepper button without echo increment 13 -> 14 -> 15 and update field text.
+        // theme 1 (Latte) -> theme 2(1) -> ligatures(2) -> fontPicker(3) -> fontSizeDecrease(4) -> fontSizeField(5) -> fontSizeIncrease(6)
+        for _ in 0..<6 {
+            sendKey(keyCode: 48, chars: "\t")
+            try await Task.sleep(for: .milliseconds(15))
+            host.layoutSubtreeIfNeeded()
+        }
+        sendKey(keyCode: 49, chars: " ")
+        sendKey(keyCode: 49, chars: " ")
+        try await waitUntil("consecutive + stepper increments without echo; sizes=\(fontSizeActions())") {
+            guard fontSizeActions() == [14, 15],
+                  let field = findField(in: host, identifier: "onboarding.fontSize") else { return false }
+            return field.stringValue == "15"
+        }
     }
 
     enum NarrowSwitcherCase: CaseIterable, Sendable {

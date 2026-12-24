@@ -187,10 +187,14 @@ public struct OnboardingView: View {
             }
         }
         .onAppear {
+            keyboard.reconcilePendingMoves(appearance: state.appearance)
             handleVisibilityChange(state.visible)
         }
         .onChange(of: state.visible) { _, isVisible in
             handleVisibilityChange(isVisible)
+        }
+        .onChange(of: state.appearance) { _, appearance in
+            keyboard.reconcilePendingMoves(appearance: appearance)
         }
         .onChange(of: activeStepID) { _, _ in
             keyboard.focusedControl = nil
@@ -261,6 +265,7 @@ final class OnboardingKeyboardController {
     var focusedControl: Control?
     var fontSizeFocusRequestID: Int = 0
     var customFontFocusRequestID: Int = 0
+    var pendingFontSize: Int?
 
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
@@ -299,13 +304,28 @@ final class OnboardingKeyboardController {
     func sync(state: OnboardingState, sendAction: ViewActionHandler<OnboardingView.Action>?) {
         self.state = state
         self.sendAction = sendAction
-        if let appearance = state.appearance {
-            pendingMoves.reconcile(appearance: appearance)
-        }
+    }
+
+    func reconcilePendingMoves(appearance: OnboardingAppearanceSection?) {
+        guard let appearance else { return }
+        pendingMoves.reconcile(appearance: appearance)
+        syncPendingFontSize()
     }
 
     func resetPendingMoves() {
         pendingMoves = PendingMoves()
+        pendingFontSize = nil
+    }
+
+    func effectiveFontSize(for appearance: OnboardingAppearanceSection) -> Int {
+        pendingFontSize ?? Int(appearance.fontSize)
+    }
+
+    private func syncPendingFontSize() {
+        let next = pendingMoves.fontSizes.last
+        if pendingFontSize != next {
+            pendingFontSize = next
+        }
     }
 
     func register(on policy: (any EditorFocusControlling)?, accessibilityTarget: AnyObject? = nil) {
@@ -315,7 +335,7 @@ final class OnboardingKeyboardController {
     }
 
     func unregister(from policy: (any EditorFocusControlling)?) {
-        pendingMoves = PendingMoves()
+        resetPendingMoves()
         policy?.unregisterModalKeyHandler(handlerID)
     }
 
@@ -339,11 +359,12 @@ final class OnboardingKeyboardController {
             }
             controls.append(.ligatures)
             controls.append(.fontPicker)
-            if Int(appearance.fontSize) > OnboardingView.minFontSize {
+            let effectiveSize = effectiveFontSize(for: appearance)
+            if effectiveSize > OnboardingView.minFontSize {
                 controls.append(.fontSizeDecrease)
             }
             controls.append(.fontSizeField)
-            if Int(appearance.fontSize) < OnboardingView.maxFontSize {
+            if effectiveSize < OnboardingView.maxFontSize {
                 controls.append(.fontSizeIncrease)
             }
             if appearance.customFontSelected {
@@ -453,7 +474,7 @@ final class OnboardingKeyboardController {
             sendAction?(.setEditingModel(id))
             return true
         case .theme(let id):
-            sendAction?(.setTheme(id))
+            selectTheme(id, appearance: appearance)
             return true
         case .ligatures:
             sendAction?(.setFontLigatures(!appearance.fontLigatures))
@@ -489,11 +510,35 @@ final class OnboardingKeyboardController {
         }
     }
 
-    private func stepFontSize(appearance: OnboardingAppearanceSection, delta: Int) {
-        pendingMoves.reconcile(appearance: appearance)
-        let base = pendingMoves.fontSizes.last ?? Int(appearance.fontSize)
+    func selectTheme(_ id: String, appearance: OnboardingAppearanceSection) {
+        pendingMoves.reconcile(appearance: state?.appearance ?? appearance)
+        pendingMoves.themes.append(id)
+        sendAction?(.setTheme(id))
+    }
+
+    func selectFontFamily(_ family: String, appearance: OnboardingAppearanceSection) {
+        pendingMoves.reconcile(appearance: state?.appearance ?? appearance)
+        pendingMoves.fonts.append(family)
+        sendAction?(.setFontFamily(family))
+    }
+
+    func selectFontSize(_ size: Int, appearance: OnboardingAppearanceSection) {
+        pendingMoves.reconcile(appearance: state?.appearance ?? appearance)
+        let clamped = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, size))
+        pendingMoves.fontSizes.append(clamped)
+        syncPendingFontSize()
+        sendAction?(.setFontSize(UInt8(clamped)))
+    }
+
+    func stepFontSize(appearance: OnboardingAppearanceSection, delta: Int) {
+        let currentAppearance = state?.appearance ?? appearance
+        pendingMoves.reconcile(appearance: currentAppearance)
+        let base = pendingMoves.fontSizes.last ?? Int(currentAppearance.fontSize)
         let next = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, base + delta))
-        pendingMoves.fontSizes.append(next)
+        if next != base {
+            pendingMoves.fontSizes.append(next)
+            syncPendingFontSize()
+        }
         sendAction?(.setFontSize(UInt8(next)))
     }
 
@@ -512,7 +557,10 @@ final class OnboardingKeyboardController {
         sendAction?(.setTheme(id))
     }
 
-    func selectCustomFont() {
+    func selectCustomFont(appearance: OnboardingAppearanceSection? = nil) {
+        if let currentAppearance = state?.appearance ?? appearance {
+            pendingMoves.reconcile(appearance: currentAppearance)
+        }
         pendingMoves.fonts.append("")
         sendAction?(.setFontFamily(""))
         sendAction?(.customFontFocus(true))
@@ -537,7 +585,7 @@ final class OnboardingKeyboardController {
         let next = (current + delta + entries.count) % entries.count
         let family = entries[next]
         if family.isEmpty {
-            selectCustomFont()
+            selectCustomFont(appearance: appearance)
         } else {
             pendingMoves.fonts.append(family)
             sendAction?(.setFontFamily(family))
@@ -1184,7 +1232,7 @@ private struct OnboardingAppearanceStepView: View {
         let swatches = ThemeColors.onboardingSwatches(for: option.id)
 
         return Button {
-            sendAction?(.setTheme(option.id))
+            keyboard.selectTheme(option.id, appearance: appearance)
         } label: {
             HStack(spacing: Spacing.lg) {
                 OnboardingRadioDot(selected: option.selected)
@@ -1271,6 +1319,7 @@ struct OnboardingFontCard: View {
     @Environment(\.themeColors) private var theme
     @State private var customFontDraft: String = ""
     @State private var fontSizeDraft: String = ""
+    @State private var fontSizeDraftDirty: Bool = false
     @State private var isCustomFontEditing: Bool = false
     @State private var isFontSizeEditing: Bool = false
     @State private var menuAnchor = OnboardingFontMenuBox()
@@ -1292,7 +1341,8 @@ struct OnboardingFontCard: View {
         )
         .onAppear {
             customFontDraft = appearance.customFontText
-            fontSizeDraft = "\(appearance.fontSize)"
+            fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+            fontSizeDraftDirty = false
             keyboard.openFontMenu = { [menuAnchor] in
                 menuAnchor.popUp()
             }
@@ -1305,9 +1355,16 @@ struct OnboardingFontCard: View {
                 customFontDraft = newValue
             }
         }
-        .onChange(of: appearance.fontSize) { _, newSize in
+        .onChange(of: appearance.fontSize) { _, _ in
             if !isFontSizeEditing {
-                fontSizeDraft = "\(newSize)"
+                fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                fontSizeDraftDirty = false
+            }
+        }
+        .onChange(of: keyboard.pendingFontSize) { _, _ in
+            if !isFontSizeEditing {
+                fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                fontSizeDraftDirty = false
             }
         }
         .anatomyPart("onboarding.fontCard")
@@ -1435,8 +1492,8 @@ struct OnboardingFontCard: View {
                 title: fontOptionLabel(option),
                 selected: option.selected,
                 isDivider: false
-            ) { [sendAction] in
-                sendAction?(.setFontFamily(option.name))
+            ) { [keyboard, appearance] in
+                keyboard.selectFontFamily(option.name, appearance: appearance)
             }
         }
         items.append(OnboardingFontMenuItem(title: "", selected: false, isDivider: true, action: {}))
@@ -1444,8 +1501,8 @@ struct OnboardingFontCard: View {
             title: "Custom font…",
             selected: appearance.customFontSelected,
             isDivider: false
-        ) { [keyboard] in
-            keyboard.selectCustomFont()
+        ) { [keyboard, appearance] in
+            keyboard.selectCustomFont(appearance: appearance)
         })
         return items
     }
@@ -1469,15 +1526,16 @@ struct OnboardingFontCard: View {
     }
 
     private var fontSizeStepper: some View {
-        let canDecrease = Int(appearance.fontSize) > OnboardingView.minFontSize
-        let canIncrease = Int(appearance.fontSize) < OnboardingView.maxFontSize
+        let effectiveSize = keyboard.effectiveFontSize(for: appearance)
+        let canDecrease = effectiveSize > OnboardingView.minFontSize
+        let canIncrease = effectiveSize < OnboardingView.maxFontSize
 
         return HStack(spacing: 0) {
             Button {
-                let next = max(OnboardingView.minFontSize, Int(appearance.fontSize) - 1)
-                fontSizeDraft = "\(next)"
+                keyboard.stepFontSize(appearance: appearance, delta: -1)
+                fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                fontSizeDraftDirty = false
                 isFontSizeEditing = false
-                sendAction?(.setFontSize(UInt8(next)))
             } label: {
                 Text(verbatim: "−")
                     .font(Typography.font(.emphasis, weight: .medium))
@@ -1512,22 +1570,36 @@ struct OnboardingFontCard: View {
                         isFontSizeEditing = editing
                         if editing {
                             keyboard.focusedControl = .fontSizeField
-                        } else {
-                            commitFontSizeDraft(forceSend: false)
+                            if !fontSizeDraftDirty {
+                                fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                            }
+                        } else if fontSizeDraftDirty {
+                            commitFontSizeDraft()
+                            fontSizeDraftDirty = false
                         }
                     },
+                    onTextChange: { _ in
+                        fontSizeDraftDirty = true
+                    },
                     onSubmit: {
-                        commitFontSizeDraft(forceSend: true)
+                        if fontSizeDraftDirty {
+                            commitFontSizeDraft()
+                            fontSizeDraftDirty = false
+                        }
                         isFontSizeEditing = false
                         keyboard.focusedControl = nil
                     },
                     onCancel: {
-                        fontSizeDraft = "\(appearance.fontSize)"
+                        fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                        fontSizeDraftDirty = false
                         isFontSizeEditing = false
                         keyboard.focusedControl = nil
                     },
                     onTab: { backward in
-                        commitFontSizeDraft(forceSend: true)
+                        if fontSizeDraftDirty {
+                            commitFontSizeDraft()
+                            fontSizeDraftDirty = false
+                        }
                         isFontSizeEditing = false
                         keyboard.advanceFocus(backward: backward)
                     }
@@ -1549,10 +1621,10 @@ struct OnboardingFontCard: View {
                 .frame(width: Spacing.pixel, height: OnboardingMetrics.segmentedHeight)
 
             Button {
-                let next = min(OnboardingView.maxFontSize, Int(appearance.fontSize) + 1)
-                fontSizeDraft = "\(next)"
+                keyboard.stepFontSize(appearance: appearance, delta: 1)
+                fontSizeDraft = "\(keyboard.effectiveFontSize(for: appearance))"
+                fontSizeDraftDirty = false
                 isFontSizeEditing = false
-                sendAction?(.setFontSize(UInt8(next)))
             } label: {
                 Text(verbatim: "+")
                     .font(Typography.font(.emphasis, weight: .medium))
@@ -1577,16 +1649,17 @@ struct OnboardingFontCard: View {
         .anatomyPart("onboarding.fontStepper")
     }
 
-    private func commitFontSizeDraft(forceSend: Bool) {
+    private func commitFontSizeDraft() {
+        let effective = keyboard.effectiveFontSize(for: appearance)
         let trimmed = fontSizeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsed = Int(trimmed) else {
-            fontSizeDraft = "\(appearance.fontSize)"
+            fontSizeDraft = "\(effective)"
             return
         }
         let clamped = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, parsed))
         fontSizeDraft = "\(clamped)"
-        if forceSend || clamped != Int(appearance.fontSize) {
-            sendAction?(.setFontSize(UInt8(clamped)))
+        if clamped != effective {
+            keyboard.selectFontSize(clamped, appearance: appearance)
         }
     }
 
