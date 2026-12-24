@@ -183,6 +183,39 @@ fn find_entry_by_class(root: &gtk::Widget, class: &str) -> gtk::Entry {
         .unwrap_or_else(|| panic!("missing entry with class `{class}`"))
 }
 
+fn find_dropdown(root: &gtk::Widget) -> gtk::DropDown {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::DropDown>().ok())
+        .next()
+        .expect("missing font DropDown")
+}
+
+fn dropdown_labels(dropdown: &gtk::DropDown) -> Vec<String> {
+    let list = dropdown
+        .model()
+        .expect("dropdown has model")
+        .downcast::<gtk::StringList>()
+        .expect("dropdown model is StringList");
+    let mut labels = Vec::new();
+    let mut idx = 0u32;
+    while let Some(item) = list.string(idx) {
+        labels.push(item.to_string());
+        idx += 1;
+    }
+    labels
+}
+
+fn selected_dropdown_label(dropdown: &gtk::DropDown) -> String {
+    dropdown
+        .selected_item()
+        .expect("dropdown has selected item")
+        .downcast::<gtk::StringObject>()
+        .expect("selected item is StringObject")
+        .string()
+        .to_string()
+}
+
 fn base_steps(keys_completed: u8) -> Vec<OnboardingStep> {
     vec![
         OnboardingStep {
@@ -582,11 +615,142 @@ fn child() {
         "header subtitle must show again at >= 840 px"
     );
 
-    // Verify dropdown exists.
+    // Verify dropdown exists and validate font selection reconciliation scenarios (#6138).
+    let dropdown = find_dropdown(&root);
+
+    // 5. Snapshot whose installed fonts do not include the configured default ("Menlo") must not silently select index 0.
+    let mut missing_default =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    missing_default.font_family = b"Menlo".to_vec();
+    missing_default.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        5,
+        &frappe.roles,
+        build_payload(1, b"", missing_default),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(
+        dropdown.selected(),
+        2,
+        "missing configured default must select Custom font… instead of index 0"
+    );
+    assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
+    assert!(custom_entry.is_visible());
+
+    // Selecting the first real font from Custom font… must emit OnboardingSetFontFamily.
+    sent_actions.borrow_mut().clear();
+    dropdown.set_selected(0);
+    flush_events();
     assert!(
-        all_widgets(&root)
-            .into_iter()
-            .any(|w| w.is::<gtk::DropDown>()),
-        "font dropdown must be rendered on Step 2"
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingSetFontFamily {
+                font_family: b"DejaVu Sans Mono".to_vec()
+            }),
+        "selecting first available font must emit OnboardingSetFontFamily"
+    );
+
+    // 6. Reconciled first-run Linux snapshot selects the available font and marks no unbundled font as Bundled.
+    let mut reconciled_first_run =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    reconciled_first_run.font_family = b"DejaVu Sans Mono".to_vec();
+    reconciled_first_run.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        6,
+        &frappe.roles,
+        build_payload(1, b"", reconciled_first_run),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "DejaVu Sans Mono");
+    let labels = dropdown_labels(&dropdown);
+    assert_eq!(
+        labels,
+        vec!["DejaVu Sans Mono", "JetBrains Mono", "Custom font…"]
+    );
+    assert!(
+        labels.iter().all(|l| !l.contains("(Bundled)")),
+        "non-bundled fonts must never carry (Bundled)"
+    );
+    assert!(!custom_entry.is_visible());
+
+    // 7. Reopened custom unavailable font shows Custom font…, the typed name, and the fallback status.
+    let mut reopened_custom = sample_appearance(
+        13,
+        1,
+        1,
+        b"My Missing Mono",
+        OnboardingCustomFontStatus::NotFound,
+        not_found_msg,
+    );
+    reopened_custom.font_family = b"My Missing Mono".to_vec();
+    reopened_custom.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        7,
+        &frappe.roles,
+        build_payload(1, b"", reopened_custom),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 2);
+    assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
+    assert!(custom_entry.is_visible());
+    assert_eq!(custom_entry.text().as_str(), "My Missing Mono");
+    assert!(
+        visible_labels(&root).iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Font not found on this machine")),
+        "reopened custom unavailable font must display fallback status"
     );
 }

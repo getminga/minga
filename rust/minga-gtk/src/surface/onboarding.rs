@@ -196,6 +196,13 @@ pub fn effective_preview_font_family(appearance: &OnboardingAppearanceSection) -
         let trimmed = family.trim();
         if trimmed.is_empty() {
             "monospace".to_owned()
+        } else if !appearance.font_options.is_empty()
+            && !appearance
+                .font_options
+                .iter()
+                .any(|opt| decode_utf8(&opt.name).trim().eq_ignore_ascii_case(trimmed))
+        {
+            "monospace".to_owned()
         } else {
             trimmed.to_owned()
         }
@@ -233,13 +240,26 @@ pub fn font_dropdown_items(appearance: &OnboardingAppearanceSection) -> (Vec<Str
     if appearance.custom_font_selected != 0 {
         return (labels, custom_index, true);
     }
+    let family = decode_utf8(&appearance.font_family);
+    let trimmed = family.trim();
     let selected_index = appearance
         .font_options
         .iter()
         .position(|opt| opt.selected != 0)
+        .or_else(|| {
+            if trimmed.is_empty() {
+                None
+            } else {
+                appearance
+                    .font_options
+                    .iter()
+                    .position(|opt| decode_utf8(&opt.name).trim().eq_ignore_ascii_case(trimmed))
+            }
+        })
         .map(|idx| idx as u32)
-        .unwrap_or(0);
-    (labels, selected_index, false)
+        .unwrap_or(custom_index);
+    let custom_mode = !appearance.font_options.is_empty() && selected_index == custom_index;
+    (labels, selected_index, custom_mode)
 }
 
 fn format_font_option_label(opt: &OnboardingFontOption) -> String {
@@ -1388,9 +1408,7 @@ impl OnboardingInner {
                 filtered
             }
         };
-        if !families.is_empty() {
-            self.sink.action(set_available_fonts_action(&families));
-        }
+        self.sink.action(set_available_fonts_action(&families));
     }
 
     fn connect_signals(
@@ -2844,6 +2862,75 @@ mod tests {
         let (_, custom_idx, is_custom) = font_dropdown_items(&appearance);
         assert_eq!(custom_idx, 2);
         assert!(is_custom);
+    }
+
+    #[test]
+    fn font_dropdown_and_preview_fall_back_when_configured_default_is_not_installed() {
+        let appearance = OnboardingAppearanceSection {
+            font_family: b"Menlo".to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: b"DejaVu Sans Mono".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (labels, idx, custom) = font_dropdown_items(&appearance);
+        assert_eq!(
+            labels,
+            vec!["DejaVu Sans Mono", "Fira Code", CUSTOM_FONT_LABEL]
+        );
+        assert_eq!(idx, 2);
+        assert!(custom);
+        assert_eq!(effective_preview_font_family(&appearance), "monospace");
+
+        let empty_inventory = OnboardingAppearanceSection {
+            font_family: b"Menlo".to_vec(),
+            font_options: Vec::new(),
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (empty_labels, empty_idx, empty_custom) = font_dropdown_items(&empty_inventory);
+        assert_eq!(empty_labels, vec![CUSTOM_FONT_LABEL]);
+        assert_eq!(empty_idx, 0);
+        assert!(!empty_custom);
+
+        let matching_by_name = OnboardingAppearanceSection {
+            font_family: b"fira code".to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: b"DejaVu Sans Mono".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, matched_idx, matched_custom) = font_dropdown_items(&matching_by_name);
+        assert_eq!(matched_idx, 1);
+        assert!(!matched_custom);
+        assert_eq!(
+            effective_preview_font_family(&matching_by_name),
+            "fira code"
+        );
     }
 
     #[test]

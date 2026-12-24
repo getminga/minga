@@ -173,6 +173,169 @@ defmodule MingaEditor.OnboardingTest do
       assert Enum.all?(model.appearance.theme_options, &(not &1.selected?))
     end
 
+    test "first-run on Linux without Menlo reconciles to a real available font so dropdown, preview, and saved config agree" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      assert Options.get(opts, :font_family) == "Menlo"
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+
+      st = OnboardingCommands.set_available_fonts(st, ["DejaVu Sans Mono", "Fira Code"])
+      onb = current_onboarding(st)
+
+      assert onb.font_family == "DejaVu Sans Mono"
+      refute onb.custom_font_selected?
+      assert Onboarding.effective_font_family(onb) == "DejaVu Sans Mono"
+      assert Onboarding.persisted_font_family(onb) == "DejaVu Sans Mono"
+      assert Options.get(opts, :font_family) == "DejaVu Sans Mono"
+
+      model = OnboardingBuilder.build_model(onb, nil, :gtk4)
+      assert model.appearance.font_family == "DejaVu Sans Mono"
+
+      assert Enum.map(model.appearance.font_options, &{&1.name, &1.bundled?, &1.selected?}) == [
+               {"DejaVu Sans Mono", false, true},
+               {"Fira Code", false, false}
+             ]
+
+      assert Enum.any?(model.config_preview_lines, fn line ->
+               Enum.map_join(line.tokens, & &1.text) =~ ~s(set :font_family, "DejaVu Sans Mono")
+             end)
+
+      st = OnboardingCommands.finish(st, writer_server: writer)
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ ~s(set :font_family, "DejaVu Sans Mono")
+    end
+
+    test "first-run with pre-populated available_fonts and zero-font fallback both match preview and saved setting" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_with_fonts =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: Path.join(tmp_dir(), "config.exs"),
+          gui_settings_path: Path.join(tmp_dir(), "gui_settings.exs"),
+          available_fonts: ["Liberation Mono", "Noto Sans Mono"]
+        )
+
+      onb_fonts = current_onboarding(st_with_fonts)
+      assert onb_fonts.font_family == "Liberation Mono"
+      assert Options.get(opts, :font_family) == "Liberation Mono"
+
+      {:ok, _} = Options.set(opts, :font_family, "Menlo")
+
+      st_with_menlo =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: Path.join(tmp_dir(), "config.exs"),
+          gui_settings_path: Path.join(tmp_dir(), "gui_settings.exs"),
+          available_fonts: ["Fira Code", "Menlo"]
+        )
+
+      assert current_onboarding(st_with_menlo).font_family == "Menlo"
+
+      {:ok, _} = Options.set(opts, :font_family, "Menlo")
+
+      st_empty =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: Path.join(tmp_dir(), "config.exs"),
+          gui_settings_path: Path.join(tmp_dir(), "gui_settings.exs")
+        )
+        |> OnboardingCommands.set_available_fonts([])
+
+      onb_empty = current_onboarding(st_empty)
+      assert onb_empty.font_family == "monospace"
+      assert Onboarding.effective_font_family(onb_empty) == "monospace"
+      assert Onboarding.persisted_font_family(onb_empty) == "monospace"
+    end
+
+    test "marks no coding font bundled when the distribution does not ship it" do
+      assert Onboarding.bundled_fonts() == []
+
+      ctx = start_editor("")
+
+      st =
+        open_setup(state(ctx))
+        |> OnboardingCommands.set_available_fonts(["Fira Code", "JetBrains Mono"])
+
+      options = Onboarding.font_options(current_onboarding(st))
+
+      assert Enum.map(options, &{&1.name, &1.bundled?, &1.installed?}) == [
+               {"Fira Code", false, true},
+               {"JetBrains Mono", false, true}
+             ]
+    end
+
+    test "custom unavailable font shows fallback status and reopening :setup represents the same choice" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_available_fonts(["DejaVu Sans Mono", "Fira Code"])
+        |> OnboardingCommands.set_font_family("")
+        |> OnboardingCommands.set_custom_font_change("My Missing Mono")
+
+      onb = current_onboarding(st)
+      assert onb.custom_font_selected?
+      assert onb.custom_font_text == "My Missing Mono"
+      assert onb.custom_font_status == :not_found
+      assert Onboarding.effective_font_family(onb) == "monospace"
+      assert Onboarding.persisted_font_family(onb) == "My Missing Mono"
+
+      st = OnboardingCommands.finish(st, writer_server: writer)
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ ~s(set :font_family, "My Missing Mono")
+      assert Options.get(opts, :font_family) == "My Missing Mono"
+
+      reopened =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_available_fonts(["DejaVu Sans Mono", "Fira Code"])
+
+      reopened_onb = current_onboarding(reopened)
+      assert reopened_onb.custom_font_selected?
+      assert reopened_onb.custom_font_text == "My Missing Mono"
+      assert reopened_onb.custom_font_status == :not_found
+      assert Onboarding.effective_font_family(reopened_onb) == "monospace"
+      assert Onboarding.persisted_font_family(reopened_onb) == "My Missing Mono"
+      assert Options.get(opts, :font_family) == "monospace"
+
+      model = OnboardingBuilder.build_model(reopened_onb, nil, :gtk4)
+      assert model.appearance.custom_font_selected?
+      assert model.appearance.custom_font_text == "My Missing Mono"
+      assert model.appearance.custom_font_status == :not_found
+
+      assert model.appearance.custom_font_status_text ==
+               "Font not found on this machine; previewing fallback"
+    end
+
     test ":setup cancel restores pre-wizard options and leaves disk untouched" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
