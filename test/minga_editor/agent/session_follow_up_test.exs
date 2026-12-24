@@ -65,9 +65,8 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert Session.session_id(first_session) == first
     assert {:user, "second conversation"} in Session.messages(second_session)
 
-    assert length(
+    assert [_, _] =
              MingaAgent.SessionManager.list_sessions(second_open.agent_connection.session_manager)
-           ) == 2
   end
 
   test "a draft-only choice opens that record without submitting it" do
@@ -287,6 +286,91 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
                "stopped before the prompt was sent"
 
       assert PromptBuffer.prompt_text(reported.workspace.agent_ui) == "Keep exited draft"
+    end
+
+    test "a remote session {:home_prompt, draft} restores the draft and reports why", %{
+      state: state
+    } do
+      remote_node = "remote@127.0.0.1"
+
+      remote_pid =
+        :erlang.binary_to_term(
+          <<131, 88, 119, byte_size(remote_node), remote_node::binary, 1::32, 0::32, 1::32>>
+        )
+
+      id = unique_id("remote-home")
+      entry = Conversation.new(id, UIState.new())
+
+      state =
+        state
+        |> Conversations.open(entry)
+        |> Conversations.open_in_split(id)
+
+      updated =
+        MingaEditor.Agent.SessionFollowUp.run(
+          state,
+          id,
+          remote_pid,
+          {:home_prompt, "Remote draft"}
+        )
+
+      assert PromptBuffer.prompt_text(updated.workspace.agent_ui) == "Remote draft"
+
+      assert updated.shell_runtime.state.notice.message ==
+               "A prompt can be sent only in a local Agent session."
+    end
+
+    test "an error reply to {:home_prompt, draft} restores the draft once and does not duplicate transcript error messages",
+         %{state: state} do
+      test_pid = self()
+
+      opened =
+        AgentSession.start_conversation(state,
+          session_start_hook_enabled?: false,
+          follow_up: {:home_prompt, "Draft once"}
+        )
+
+      _provider = assert_provider_held()
+      bound = AgentSessionStart.settle(opened)
+      id = Conversations.focused_id(bound)
+
+      # Replace the session follow-up target with a stand-in that replies {:error, :provider_not_ready}
+      # without emitting a duplicate add_system_message call.
+      stand_in =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               {:"$gen_call", from, {:send_prompt, "Draft once"}} ->
+                 GenServer.reply(from, {:error, :provider_not_ready})
+
+                 receive do
+                   msg -> send(test_pid, {:unexpected_session_msg, msg})
+                 after
+                   50 -> :ok
+                 end
+             end
+           end},
+          id: :home_prompt_error_stand_in
+        )
+
+      [token] = Map.keys(bound.agent_connection.session_follow_ups)
+      follow_up = Map.fetch!(bound.agent_connection.session_follow_ups, token)
+      request = Session.request_send_prompt(stand_in, "Draft once")
+
+      cleaned =
+        MingaEditor.State.track_agent_session_follow_up(bound, %{
+          follow_up
+          | session: stand_in,
+            request: request
+        })
+
+      settled = settle_through_editor(cleaned)
+
+      assert {:ok, conv} = Conversations.fetch(settled, id)
+      assert PromptBuffer.prompt_text(conv.ui) == "Draft once"
+      assert settled.shell_runtime.state.notice.message =~ "Could not send prompt"
+      refute_receive {:unexpected_session_msg, {:add_system_message, _, _}}
     end
   end
 

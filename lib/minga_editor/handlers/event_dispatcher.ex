@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Remote
   alias MingaEditor.State.Conversation.RemoteSession
   alias MingaEditor.UI.Picker.AgentModelSource
@@ -169,6 +170,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> EditorState.record_inference_route_status(event)
       |> AgentModelSource.route_status_changed()
+      |> Launchpad.refresh_readiness()
 
     if next.agent_connection.route_usage == state.agent_connection.route_usage and
          is_nil(next.workspace.launchpad),
@@ -186,6 +188,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> AgentModelSource.route_status_changed()
       |> MingaEditor.Commands.AgentSubStates.provider_choices_changed()
+      |> Launchpad.refresh_readiness()
 
     if next == state and is_nil(next.workspace.launchpad),
       do: state,
@@ -203,7 +206,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   def dispatch(state, :agent_shared_model_discovery_changed, _payload, _msg) do
-    next = AgentModelSource.shared_discovery_changed(state)
+    next =
+      state
+      |> AgentModelSource.shared_discovery_changed()
+      |> Launchpad.refresh_readiness()
 
     if next == state and is_nil(next.workspace.launchpad),
       do: state,
@@ -280,7 +286,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       if option_source_matches?(source, state.interaction.options_server) and
            name in [:agent_model, :agent_thinking_level, :agent_provider] and
            not is_nil(state.workspace.launchpad) do
-        MingaEditor.schedule_render(state, 16)
+        state
+        |> Launchpad.refresh_readiness()
+        |> MingaEditor.schedule_render(16)
       else
         state
       end

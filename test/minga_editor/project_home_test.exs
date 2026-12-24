@@ -2017,6 +2017,231 @@ defmodule MingaEditor.ProjectHomeTest do
 
       assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
                "Preserve on start failure"
+
+      # Retrying a failed Home start does not duplicate the restored draft.
+      Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
+      assert_receive {:"$gen_call", retry_from, {:start_session, _opts}}
+      GenServer.reply(retry_from, {:error, :start_rejected_again})
+
+      wait_until(editor, fn st ->
+        match?({:failed, _failure}, st.workspace.agent_ui.chat_lifecycle)
+      end)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+               "Preserve on start failure"
+    end
+
+    test "FrameIntent returns nil Home fields off Home and reads cached readiness on Home without disk I/O",
+         ctx do
+      off_home =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> MingaEditor.RenderPipeline.FrameIntent.from_editor_state()
+
+      assert off_home.home_provider_status == nil
+      assert off_home.home_model_label == ""
+      assert off_home.home_thinking_label == ""
+
+      reads = :atomics.new(1, [])
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{},
+              credentials_reader: fn _path ->
+                :atomics.add(reads, 1, 1)
+                {:ok, %{}}
+              end
+            ],
+            model_resolver_opts: [
+              inference_routes: :"frame_intent_routes_#{System.unique_integer([:positive])}",
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      state = editor_state(editor)
+      reads_after_open = :atomics.get(reads, 1)
+
+      intent = MingaEditor.RenderPipeline.FrameIntent.from_editor_state(state)
+      assert intent.home_provider_status == :none
+      assert :atomics.get(reads, 1) == reads_after_open
+    end
+
+    test "removing credentials after picking a Native model on Home drops readiness to :none and retains the draft",
+         ctx do
+      config_dir = Minga.Test.TempDir.create!()
+      File.mkdir_p!(Path.join(config_dir, "minga"))
+
+      credential_opts = [
+        config_dir: config_dir,
+        env: %{},
+        oauth_path: Path.join(config_dir, "oauth.json")
+      ]
+
+      :ok = MingaAgent.Credentials.store("openai", "fixture-key", credential_opts)
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: credential_opts,
+            model_resolver_opts: [
+              backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+              credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :file}, nil),
+              models: [native_test_model("gpt-file", "GPT File", [])],
+              providers: [
+                %{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}
+              ]
+            ]
+          ]
+        )
+
+      # Click model selector and choose the Native model; Home shows :connected.
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+
+      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx, _i, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT File"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
+      )
+
+      assert editor_state(editor).shell_runtime.state.modal == :none
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+
+      # Remove credentials and notify the editor; Home drops back to :none and blocks submit.
+      File.rm!(Path.join([config_dir, "minga", "credentials.json"]))
+      send(editor.editor, {:minga_event, :agent_shared_model_discovery_changed, %{}})
+
+      wait_until(editor, fn st ->
+        home_empty_state(st).provider_status == :none
+      end)
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      assert editor_state(editor).workspace.launchpad.composer_text == "Keep me"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+
+    test "picking a Native model on Home launches Native even when :agent_provider is an extension, and colliding catalog specs stay on Native",
+         ctx do
+      test_pid = self()
+      ext_id = "ext-colliding-#{System.unique_integer([:positive])}"
+      ext_source = {:extension, String.to_atom(ext_id)}
+
+      assert :ok =
+               MingaAgent.ProviderRegistry.register(
+                 id: ext_id,
+                 source: ext_source,
+                 module: Minga.Test.ScriptedProvider,
+                 display_name: "Colliding Extension"
+               )
+
+      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
+
+      resolver_opts = [
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
+        models: [native_test_model("gpt-native", "GPT Native", [])],
+        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+      ]
+
+      editor =
+        open_home(ctx,
+          options_server: options,
+          agent_provider_module: nil,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts: resolver_opts,
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn model, _messages, _opts ->
+              send(test_pid, {:native_llm_called, model.id})
+              stream_text_reply("Native reply")
+            end
+          ]
+        )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+
+      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+      {native_idx, _i, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT Native"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, native_idx}}}
+      )
+
+      assert editor_state(editor).shell_runtime.state.modal == :none
+      assert home_empty_state(editor_state(editor)).model_label == "GPT Native"
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Native"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      assert_receive {:native_llm_called, "gpt-native"}
+
+      # A non-ms2 Native catalog spec whose provider prefix collides with an extension ID is not misrouted.
+      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, :auto)
+      {:ok, _} = Minga.Config.Options.set(options, :agent_model, "#{ext_id}:model-one")
+
+      colliding =
+        open_home(ctx,
+          options_server: options,
+          agent_provider_module: nil,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts: resolver_opts
+          ]
+        )
+
+      assert home_empty_state(editor_state(colliding)).provider_status == :connected
+
+      send(
+        colliding.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Catalog"}}}
+      )
+
+      send(colliding.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
+      refute Keyword.get(start_opts, :provider_id) == ext_id
     end
 
     test "retains draft and shows the reason when the started session rejects the prompt", ctx do

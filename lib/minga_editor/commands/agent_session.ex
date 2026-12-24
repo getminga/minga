@@ -68,7 +68,10 @@ defmodule MingaEditor.Commands.AgentSession do
         Keyword.get(opts, :follow_up)
       )
 
-    entry = Conversation.new(id, initial_background_ui(state, opts))
+    entry =
+      id
+      |> Conversation.new(initial_background_ui(state, opts))
+      |> Conversation.set_provider_id(Keyword.get(opts, :provider_id))
 
     state =
       state
@@ -299,11 +302,21 @@ defmodule MingaEditor.Commands.AgentSession do
     update_workspace_ui(state, id, fn ui ->
       ui = PromptBuffer.ensure(ui)
       current = PromptBuffer.prompt_text(ui)
-      text = if String.trim(current) == "", do: draft, else: draft <> "\n\n" <> current
 
-      ui
-      |> PromptBuffer.set_prompt_text(text)
-      |> UIState.record_prompt_edit()
+      cond do
+        current == draft or String.starts_with?(current, draft <> "\n\n") ->
+          ui
+
+        String.trim(current) == "" ->
+          ui
+          |> PromptBuffer.set_prompt_text(draft)
+          |> UIState.record_prompt_edit()
+
+        true ->
+          ui
+          |> PromptBuffer.set_prompt_text(draft <> "\n\n" <> current)
+          |> UIState.record_prompt_edit()
+      end
     end)
   end
 
@@ -339,10 +352,17 @@ defmodule MingaEditor.Commands.AgentSession do
   # connection reports the model the session resolved.
   @spec do_start_agent_session(state(), String.t(), StartRequest.t()) :: state()
   defp do_start_agent_session(state, id, %StartRequest{} = request) when is_binary(id) do
-    with {:ok, %Conversation{session: nil, remote_session: nil, ui: ui, launch_folder: selection}} <-
+    with {:ok,
+          %Conversation{
+            session: nil,
+            remote_session: nil,
+            ui: ui,
+            launch_folder: selection,
+            provider_id: provider_id
+          }} <-
            Conversations.fetch(state, id),
          {:ok, folder} <- WorkingFolder.validate_launch(selection) do
-      start_in_folder(state, id, ui, folder, selection, request)
+      start_in_folder(state, id, ui, folder, selection, request, provider_id)
     else
       :folder_changed ->
         workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
@@ -358,19 +378,34 @@ defmodule MingaEditor.Commands.AgentSession do
           UIState.t(),
           WorkingFolder.t(),
           WorkingFolder.launch_selection(),
-          StartRequest.t()
+          StartRequest.t(),
+          String.t() | nil
         ) ::
           state()
-  defp start_in_folder(state, id, ui, folder, selection, request) do
+  defp start_in_folder(state, id, ui, folder, selection, request, provider_id) do
     view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
-      panel = resolve_start_panel(ui.panel, state.interaction.options_server, request.follow_up)
+      panel =
+        resolve_start_panel(
+          ui.panel,
+          state.interaction.options_server,
+          request.follow_up,
+          provider_id
+        )
+
       state = update_workspace_ui(state, id, &UIState.replace_panel(&1, panel))
 
       opts =
         state
-        |> session_start_opts(panel, view, folder, request.hooks?, request.recover?)
+        |> session_start_opts(
+          panel,
+          view,
+          folder,
+          request.hooks?,
+          request.recover?,
+          provider_id
+        )
         |> Keyword.put(:session_id, id)
         |> Keyword.put(:launch_folder, selection)
         |> put_conversation_title(request.follow_up)
@@ -403,31 +438,37 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp manage_task_conversation(opts, _state, _id, _view), do: opts
 
-  @spec resolve_start_panel(Panel.t(), Minga.Config.Options.server(), SessionStart.follow_up()) ::
+  @spec resolve_start_panel(
+          Panel.t(),
+          Minga.Config.Options.server(),
+          SessionStart.follow_up(),
+          String.t() | nil
+        ) ::
           Panel.t()
-  defp resolve_start_panel(panel, _options_server, {:mcp_session, _label, explicit_model})
+  defp resolve_start_panel(
+         panel,
+         _options_server,
+         {:mcp_session, _label, explicit_model},
+         _provider_id
+       )
        when is_binary(explicit_model) and explicit_model != "" do
     panel
   end
 
-  defp resolve_start_panel(panel, options_server, _follow_up) do
-    if registered_extension_provider?(panel.provider_name) do
+  defp resolve_start_panel(panel, options_server, _follow_up, provider_id) do
+    if explicit_extension_provider_id?(provider_id) do
       panel
     else
       Panel.ensure_configured_model(panel, options_server)
     end
   end
 
-  @spec registered_extension_provider?(String.t()) :: boolean()
-  defp registered_extension_provider?(provider_name)
-       when is_binary(provider_name) and provider_name not in ["", "native"] do
-    GenServer.whereis(MingaAgent.ProviderRegistry) != nil and
-      match?({:ok, _}, MingaAgent.ProviderRegistry.lookup(provider_name))
-  catch
-    :exit, _reason -> false
-  end
+  @spec explicit_extension_provider_id?(String.t() | nil) :: boolean()
+  defp explicit_extension_provider_id?(provider_id)
+       when is_binary(provider_id) and provider_id not in ["", "native"],
+       do: true
 
-  defp registered_extension_provider?(_provider_name), do: false
+  defp explicit_extension_provider_id?(_provider_id), do: false
 
   @spec put_conversation_title(keyword(), SessionStart.follow_up()) :: keyword()
   defp put_conversation_title(opts, {:prompt, goal, _task}),
@@ -507,10 +548,26 @@ defmodule MingaEditor.Commands.AgentSession do
           ProjectView.t() | nil,
           WorkingFolder.t(),
           boolean(),
-          boolean()
+          boolean(),
+          String.t() | nil
         ) ::
           keyword()
-  defp session_start_opts(state, panel, project_view, working_folder, hooks?, recover?) do
+  defp session_start_opts(
+         state,
+         panel,
+         project_view,
+         working_folder,
+         hooks?,
+         recover?,
+         provider_id
+       ) do
+    effective_provider_id =
+      resolve_effective_provider_id(
+        provider_id,
+        state.interaction.options_server,
+        state.agent_connection.agent_provider_module
+      )
+
     [
       thinking_level: panel.thinking_level,
       options_server: state.interaction.options_server,
@@ -521,22 +578,50 @@ defmodule MingaEditor.Commands.AgentSession do
       recover_interrupted_work?: recover?,
       provider_opts: provider_opts(state, panel, project_view, working_folder)
     ]
-    |> maybe_put_provider_id(panel, state.agent_connection.agent_provider_module)
-    |> maybe_put_provider_module(state.agent_connection.agent_provider_module)
+    |> maybe_put_provider_id(effective_provider_id)
+    |> maybe_put_provider_module(
+      state.agent_connection.agent_provider_module,
+      effective_provider_id
+    )
   end
 
-  @spec maybe_put_provider_id(keyword(), Panel.t(), module() | nil) :: keyword()
-  defp maybe_put_provider_id(opts, panel, module)
+  @spec resolve_effective_provider_id(
+          String.t() | nil,
+          Minga.Config.Options.server(),
+          module() | nil
+        ) :: String.t() | nil
+  defp resolve_effective_provider_id(provider_id, options_server, module)
        when module in [nil, MingaAgent.Providers.Native] do
-    if not String.starts_with?(panel.model_name, "ms2_") and
-         registered_extension_provider?(panel.provider_name) do
-      Keyword.put(opts, :provider_id, panel.provider_name)
+    if is_binary(provider_id) and provider_id != "" do
+      provider_id
     else
-      opts
+      configured_extension_provider_id(options_server)
     end
   end
 
-  defp maybe_put_provider_id(opts, _panel, _module), do: opts
+  defp resolve_effective_provider_id(_provider_id, _options_server, _module), do: nil
+
+  @spec configured_extension_provider_id(Minga.Config.Options.server()) :: String.t() | nil
+  defp configured_extension_provider_id(options_server) do
+    case Minga.Config.Options.get(options_server, :agent_provider) do
+      provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+        provider_id
+
+      _other ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec maybe_put_provider_id(keyword(), String.t() | nil) :: keyword()
+  defp maybe_put_provider_id(opts, provider_id)
+       when is_binary(provider_id) and provider_id != "",
+       do: Keyword.put(opts, :provider_id, provider_id)
+
+  defp maybe_put_provider_id(opts, _provider_id), do: opts
 
   @doc "Connects the local GUI to an existing remote agent session."
   @spec connect_remote_session(
@@ -913,12 +998,16 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp put_session_project_root(opts, nil), do: opts
 
-  @spec maybe_put_provider_module(keyword(), module() | nil) :: keyword()
-  defp maybe_put_provider_module(opts, provider_module)
+  @spec maybe_put_provider_module(keyword(), module() | nil, String.t() | nil) :: keyword()
+  defp maybe_put_provider_module(opts, MingaAgent.Providers.Native, provider_id)
+       when is_binary(provider_id) and provider_id not in ["", "native"],
+       do: opts
+
+  defp maybe_put_provider_module(opts, provider_module, _provider_id)
        when is_atom(provider_module) and not is_nil(provider_module),
        do: Keyword.put(opts, :provider, provider_module)
 
-  defp maybe_put_provider_module(opts, _provider_module), do: opts
+  defp maybe_put_provider_module(opts, _provider_module, _provider_id), do: opts
 
   @spec project_view_from_root(String.t() | nil, StartRequest.t()) :: ProjectView.t() | nil
   defp project_view_from_root(nil, _request), do: nil

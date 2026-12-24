@@ -128,6 +128,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     |> AgentRetainedOutputSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> QueueWorkflow.refresh(session_pid)
+    |> MingaEditor.State.Launchpad.refresh_readiness()
     |> MingaEditor.schedule_render(16)
   end
 
@@ -170,6 +171,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
       UIState.project_credential_readiness(state.workspace.agent_ui, readiness)
     )
     |> AgentLifecycle.restyle_transcript()
+    |> MingaEditor.State.Launchpad.refresh_readiness()
     |> MingaEditor.schedule_render(16)
   end
 

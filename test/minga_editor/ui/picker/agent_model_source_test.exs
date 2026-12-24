@@ -1693,6 +1693,32 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
              :none
   end
 
+  test "home mode ignores :loading route refreshes and unrelated session discovery updates" do
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+
+    base =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      |> then(&%{&1 | effect_scheduler: scheduler})
+      |> EditorState.enter_empty_state()
+
+    loading_state = AgentModelSource.open_home(base)
+
+    assert {:picker, %{picker_ui: %{load_status: :loading}}} =
+             loading_state.shell_runtime.state.modal
+
+    # While :loading, route_status_changed does not restart or clobber the Home picker.
+    assert AgentModelSource.route_status_changed(loading_state) == loading_state
+
+    # Settle to :loaded, then confirm an unrelated background session pid is ignored.
+    settled_state =
+      PickerUI.update_picker(loading_state, &%{&1 | load_status: :loaded})
+
+    unrelated_session = spawn(fn -> :ok end)
+    assert AgentModelSource.discovery_changed(settled_state, unrelated_session) == settled_state
+  end
+
   defp editor_state(
          %ConnectionSnapshot{target: %{session: session, session_id: id}} = connection,
          model_name,

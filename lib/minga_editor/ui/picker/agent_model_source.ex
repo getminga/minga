@@ -108,9 +108,13 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
         state
 
       {:ok, %{mode: :home} = origin, _settled} ->
-        state
-        |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
-        |> PickerUI.refresh_items()
+        if isolated_home_origin?(origin) do
+          state
+        else
+          state
+          |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
+          |> PickerUI.refresh_items()
+        end
 
       _other ->
         state
@@ -193,13 +197,16 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       {:parent, %{remote_revision: _revision}} ->
         state
 
+      {:ok, %{mode: :home}, :loading} ->
+        state
+
       {:ok, %{target: %{session: owner}} = origin, :loading}
       when session == :all or session == owner ->
         PickerUI.update_picker(state, fn picker ->
           refresh_origin(picker, origin, session, changed_rows(origin, session))
         end)
 
-      {:ok, %{mode: :home}, _settled} ->
+      {:ok, %{mode: :home}, _settled} when session == :all ->
         state
         |> PickerUI.update_picker(
           &PickerState.put_context(&1, %{origin_of(state) | rows: :current})
@@ -232,6 +239,14 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp changed_rows(_origin, :all), do: :route_changed
   defp changed_rows(%{rows: :route_changed}, _session), do: :route_changed
   defp changed_rows(_origin, _session), do: :discovery_changed
+
+  @spec isolated_home_origin?(map()) :: boolean()
+  defp isolated_home_origin?(origin) do
+    provider_opts = Map.get(origin, :provider_opts, [])
+
+    Keyword.has_key?(provider_opts, :credential_opts) or
+      Keyword.has_key?(provider_opts, :model_resolver_opts)
+  end
 
   @spec refresh_origin(PickerState.t(), map(), pid() | :all, row_status()) :: PickerState.t()
   defp refresh_origin(ps, origin, session, status) do

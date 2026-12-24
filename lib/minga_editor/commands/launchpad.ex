@@ -163,7 +163,9 @@ defmodule MingaEditor.Commands.Launchpad do
   Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise clears Home's draft, starts a new conversation with the chosen Home model, and submits the prompt once the started session binds.
   """
   @spec submit_composer(state()) :: state()
-  def submit_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+  def submit_composer(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    state = Launchpad.refresh_readiness(state)
+    home = state.workspace.launchpad
     trimmed = String.trim(home.composer_text)
 
     cond do
@@ -188,7 +190,9 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Records the explicit model or provider choice selected on `*home*`."
   @spec select_model(state(), Launchpad.model_choice() | nil) :: state()
   def select_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state, choice) do
-    put_home(state, Launchpad.select_model(home, choice))
+    state
+    |> put_home(Launchpad.select_model(home, choice))
+    |> Launchpad.refresh_readiness()
   end
 
   def select_model(state, _choice), do: state
@@ -198,7 +202,7 @@ defmodule MingaEditor.Commands.Launchpad do
   def selected_model_opts(%{workspace: %{launchpad: %Launchpad{model_choice: choice}}}) do
     case choice do
       %MingaAgent.ModelSelection{} = selection ->
-        [model: selection]
+        [model: selection, provider_id: "native"]
 
       {:provider, provider_id, _label} ->
         [provider_id: provider_id, model_name: provider_id]
@@ -215,7 +219,10 @@ defmodule MingaEditor.Commands.Launchpad do
 
   @doc "Handles the Home model selector click (`AgentModelSource`, or provider setup when `:none`)."
   @spec pick_model(state()) :: state()
-  def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+  def pick_model(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    state = Launchpad.refresh_readiness(state)
+    home = state.workspace.launchpad
+
     if provider_status(state, home) == :none do
       open_provider_setup(state, home.composer_text)
     else

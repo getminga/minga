@@ -153,6 +153,12 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     state |> TaskWorkflow.start_failed(work, message) |> NoticeWorkflow.publish(message)
   end
 
+  def run(state, workspace_id, session, {:home_prompt, draft} = work) when is_pid(session) do
+    state
+    |> MingaEditor.Commands.AgentSession.restore_home_draft(workspace_id, draft)
+    |> NoticeWorkflow.publish(remote_message(work))
+  end
+
   def run(state, _workspace_id, session, work) when is_pid(session),
     do: NoticeWorkflow.publish(state, remote_message(work))
 
@@ -646,7 +652,6 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
     state
     |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
-    |> report_in_session(follow_up.session, message)
     |> NoticeWorkflow.publish(message)
   end
 

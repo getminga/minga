@@ -15,6 +15,7 @@ defmodule MingaEditor.State.Conversation do
           remote_session: RemoteSession.t() | nil,
           remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           ui: UIState.t(),
+          provider_id: String.t() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
@@ -27,6 +28,7 @@ defmodule MingaEditor.State.Conversation do
     :session,
     :remote_session,
     :remote_driver,
+    :provider_id,
     :project_root,
     opened_order: 0,
     status: :idle,
@@ -55,6 +57,11 @@ defmodule MingaEditor.State.Conversation do
   def in_project(%__MODULE__{project_root: root} = conversation, root), do: conversation
 
   def in_project(%__MODULE__{} = conversation, root), do: %{conversation | project_root: root}
+
+  @doc "Records the explicit provider ID requested when starting this conversation."
+  @spec set_provider_id(t(), String.t() | nil) :: t()
+  def set_provider_id(%__MODULE__{} = conversation, provider_id),
+    do: %{conversation | provider_id: provider_id}
 
   @spec attach(t(), pid()) :: t()
   def attach(%__MODULE__{} = conversation, session) when is_pid(session),

@@ -860,6 +860,7 @@ defmodule MingaEditor.State do
 
     %{state | shell_runtime: runtime, workspace: workspace}
     |> prune_buffer_identities()
+    |> MingaEditor.State.Launchpad.refresh_readiness()
   end
 
   @doc "Marks the home's recent projects that have unsaved text waiting, when the home shows (startup recovery)."
@@ -888,10 +889,18 @@ defmodule MingaEditor.State do
         tab_bar = tab_bar |> TabBar.update_context(current_id, context) |> TabBar.step_aside()
         runtime = install_tab_bar(state.shell_runtime, tab_bar)
         workspace = SessionState.enter_home(state.workspace, home_opts(state))
-        %{state | shell_runtime: runtime, workspace: workspace}
+
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | shell_runtime: runtime,
+            workspace: workspace
+        })
 
       _no_active_tab ->
-        %{state | workspace: SessionState.enter_home(state.workspace, home_opts(state))}
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | workspace: SessionState.enter_home(state.workspace, home_opts(state))
+        })
     end
   end
 

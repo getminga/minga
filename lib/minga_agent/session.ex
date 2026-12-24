@@ -15825,9 +15825,9 @@ defmodule MingaAgent.Session do
   @spec resolve_provider(keyword()) :: ProviderResolver.resolved()
   defp resolve_provider(opts) do
     case Keyword.fetch(opts, :provider) do
-      {:ok, module} when is_atom(module) ->
+      {:ok, module} when is_atom(module) and not is_nil(module) ->
         %ProviderResolver.Resolved{
-          id: Keyword.get(opts, :provider_id, "explicit"),
+          id: Keyword.get(opts, :provider_id) || "explicit",
           source: Keyword.get(opts, :provider_source, :config),
           module: module,
           name: "explicit",

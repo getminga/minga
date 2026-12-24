@@ -164,6 +164,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       end
 
     installing_count = home_installing_count(state)
+    {provider_status, model_label, thinking_label} = home_summary(state)
 
     %{
       editing_model: editing_model,
@@ -171,9 +172,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       keymap_server: state.interaction.keymap_server,
       tasks: home_tasks(state),
       installing_count: installing_count,
-      provider_status: home_provider_status(state),
-      model_label: home_model_label(state),
-      thinking_label: home_thinking_label(state),
+      provider_status: provider_status || :none,
+      model_label: model_label,
+      thinking_label: thinking_label,
       review_count: home_review_count(state)
     }
   end
@@ -204,6 +205,9 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     focus_owner = MingaEditor.FocusOwner.derive(state)
     tasks_drawer = tasks_drawer(state, focus_owner.surface == :tasks)
     home = home_facts(state)
+
+    home_provider_status =
+      if state.workspace.launchpad, do: home.provider_status, else: nil
 
     %__MODULE__{
       port_manager: state.frontend.port_manager,
@@ -242,7 +246,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
       home_tasks: home.tasks,
       home_installing_count: home.installing_count,
-      home_provider_status: home.provider_status,
+      home_provider_status: home_provider_status,
       home_model_label: home.model_label,
       home_thinking_label: home.thinking_label,
       home_review_count: home.review_count,
@@ -331,19 +335,14 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
   end
 
-  @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
-  defp home_provider_status(%EditorState{} = state) do
-    MingaEditor.State.Launchpad.provider_status(state)
-  end
+  @spec home_summary(EditorState.t()) ::
+          {:none | :connected | :installing | nil, String.t(), String.t()}
+  defp home_summary(%EditorState{workspace: %{launchpad: nil}}), do: {nil, "", ""}
 
-  @spec home_model_label(EditorState.t()) :: String.t()
-  defp home_model_label(%EditorState{} = state) do
-    state |> MingaEditor.State.Launchpad.model_summary() |> elem(0)
-  end
-
-  @spec home_thinking_label(EditorState.t()) :: String.t()
-  defp home_thinking_label(%EditorState{} = state) do
-    state |> MingaEditor.State.Launchpad.model_summary() |> elem(1)
+  defp home_summary(
+         %EditorState{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state
+       ) do
+    MingaEditor.State.Launchpad.home_summary(state, home)
   end
 
   @spec home_review_count(EditorState.t()) :: non_neg_integer()
