@@ -183,6 +183,70 @@ class RuleTest(unittest.TestCase):
             findings = audit.run_audit(out, ["macos"])
         self.assertEqual([(f["part"], f["rule"]) for f in findings], [("modeline", "part located")])
 
+    def test_home_narrow_pane_in_wide_window_uses_stacked_rules(self):
+        # 1440 pt window holding a 700 pt Home pane (e.g. beside a sidebar and split): stacked card height < 420 passes.
+        parts = [
+            part("home.pane", 240, 30, 700, 870),
+            part("home.composer", 264, 123, 652, 97),
+            part("home.primaryCard", 264, 234, 652, 196),
+            part("home.chatsCard", 264, 444, 652, 181),
+        ]
+        audit.home(self.audit, FRAME, parts, mac=True)
+        self.assertEqual(self.audit.findings, [])
+
+    def test_home_narrow_pane_in_wide_window_flags_unstacked_side_by_side_layout(self):
+        parts = [
+            part("home.pane", 240, 30, 700, 870),
+            part("home.composer", 264, 123, 360, 97),
+            part("home.chatsCard", 644, 123, 272, 181),
+        ]
+        audit.home(self.audit, FRAME, parts, mac=True)
+        self.assertEqual(self.rules(), {("home.chatsCard", "stacked below")})
+
+    def test_home_wide_pane_in_same_wide_window_requires_two_column_min_height_and_gap(self):
+        # Same 1440 pt window, now with a 900 pt Home pane (>= 840): two-column checks apply.
+        wide_passing = [
+            part("home.pane", 240, 30, 900, 870),
+            part("home.composer", 264, 123, 485, 97),
+            part("home.chatsCard", 769, 123, 347, 420),
+        ]
+        audit.home(self.audit, FRAME, wide_passing, mac=True)
+        self.assertEqual(self.audit.findings, [])
+
+        wide_short = [
+            part("home.pane", 240, 30, 900, 870),
+            part("home.composer", 264, 123, 485, 97),
+            part("home.chatsCard", 769, 123, 347, 181),
+        ]
+        audit.home(self.audit, FRAME, wide_short, mac=True)
+        self.assertEqual(self.rules(), {("home.chatsCard", "min height")})
+
+        wide_wrong_gap = [
+            part("home.pane", 240, 30, 900, 870),
+            part("home.composer", 264, 123, 485, 97),
+            part("home.chatsCard", 785, 123, 347, 420),
+        ]
+        self.audit.findings.clear()
+        audit.home(self.audit, FRAME, wide_wrong_gap, mac=True)
+        self.assertEqual(self.rules(), {("home.chatsCard", "column gap")})
+
+    def test_home_infers_pane_width_from_cards_when_pane_part_absent(self):
+        # Without home.pane in a 1440 pt window, stacked cards narrower than 840 pt still use stacked rules.
+        stacked_without_pane = [
+            part("home.composer", 264, 123, 652, 97),
+            part("home.chatsCard", 264, 234, 652, 181),
+        ]
+        audit.home(self.audit, FRAME, stacked_without_pane, mac=True)
+        self.assertEqual(self.audit.findings, [])
+
+        # Two-column cards in the same 1440 pt window without home.pane still get the min height check.
+        two_col_without_pane = [
+            part("home.composer", 264, 123, 485, 97),
+            part("home.chatsCard", 769, 123, 347, 181),
+        ]
+        audit.home(self.audit, FRAME, two_col_without_pane, mac=True)
+        self.assertEqual(self.rules(), {("home.chatsCard", "min height")})
+
 
 class ExceptionTest(unittest.TestCase):
     FINDING = {**FRAME, "part": "whichKey.entry", "rule": "entry pitch"}

@@ -92,7 +92,9 @@ class Scale:
         self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
         home_block = re.search(r"enum HomeMetrics \{(.*?)\n\}", swift, re.S).group(1)
         self.home_max_width = _spacing_expr(self.points, home_block, "maxWidth")
+        self.home_column_gap = _spacing_expr(self.points, home_block, "columnGap")
         self.home_collapse_width = _spacing_expr(self.points, home_block, "collapseWidth")
+        self.home_outer_padding_h = _spacing_expr(self.points, home_block, "outerPaddingH")
         self.home_card_header_height = _spacing_expr(self.points, home_block, "cardHeaderHeight")
         self.home_card_footer_height = _spacing_expr(self.points, home_block, "cardFooterHeight")
         self.home_chats_min_height = _spacing_expr(self.points, home_block, "chatsMinHeight")
@@ -493,18 +495,62 @@ def pane_headers(audit, frame, parts, mac):
                 audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
 
 
+def _home_pane_width(frame, parts, scale):
+    """Width of the Home pane in points: reported `home.pane` extent, else inferred from Home cards, else window width."""
+    panes = [p for p in by_part(parts, "home.pane") if not p.get("missing")]
+    if panes:
+        return panes[0]["frame"][2]
+
+    left_cards = [
+        p for p in by_part(parts, "home.composer") + by_part(parts, "home.primaryCard")
+        if not p.get("missing")
+    ]
+    chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
+    if left_cards and chats_cards:
+        left = left_cards[0]["frame"]
+        chats = chats_cards[0]["frame"]
+        if chats[0] >= left[0] + left[2] - MAC_TOLERANCE and chats[1] < left[1] + left[3] - MAC_TOLERANCE:
+            content_width = (chats[0] + chats[2]) - left[0]
+            return content_width + 2 * scale.home_outer_padding_h
+        if chats[1] >= left[1] + left[3] - MAC_TOLERANCE:
+            content_width = max(left[2], chats[2])
+            return content_width + 2 * scale.home_outer_padding_h
+
+    return int(str(frame["size"]).split("x")[0])
+
+
 def home(audit, frame, parts, mac):
     """Home (*home*) and window-level New project dialog metrics (docs/design/anatomy.md)."""
     if not mac:
         return
     scale = audit.scale
+    left_cards = [
+        p for p in by_part(parts, "home.composer") + by_part(parts, "home.primaryCard")
+        if not p.get("missing")
+    ]
     chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
-    pane_width = int(str(frame["size"]).split("x")[0])
+    pane_width = _home_pane_width(frame, parts, scale)
     if pane_width >= scale.home_collapse_width:
         for card in chats_cards:
             _, _, _, ch = card["frame"]
             if ch + MAC_TOLERANCE < scale.home_chats_min_height:
                 audit.flag(frame, "home.chatsCard", "min height", f">= {scale.home_chats_min_height}", ch)
+            if left_cards:
+                left = left_cards[0]["frame"]
+                audit.check(
+                    frame,
+                    "home.chatsCard",
+                    "column gap",
+                    scale.home_column_gap,
+                    card["frame"][0] - (left[0] + left[2]),
+                    MAC_TOLERANCE,
+                )
+    else:
+        for card in chats_cards:
+            if left_cards:
+                bottom_y = max(p["frame"][1] + p["frame"][3] for p in left_cards)
+                if card["frame"][1] + MAC_TOLERANCE < bottom_y:
+                    audit.flag(frame, "home.chatsCard", "stacked below", f">= {bottom_y}", card["frame"][1])
     for footer in [p for p in by_part(parts, "home.chatsFooter") if not p.get("missing")]:
         fx, fy, fw, fh = footer["frame"]
         audit.check(frame, "home.chatsFooter", "footer height", scale.home_card_footer_height, fh, MAC_TOLERANCE)
