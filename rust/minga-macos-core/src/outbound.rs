@@ -753,7 +753,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel, 192 empty_state, 193 new_project_modal, 194 onboarding), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
+        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 4 observatory, 5 edit_timeline, 7 extension_sidebar, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel, 192 empty_state, 193 new_project_modal, 194 onboarding), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
         op::GUI_ACTION_SURFACE_ACTION => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -787,6 +787,17 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     (b"select", 0) => return None,
                     _ => {}
                 },
+                4 => match (action_id.as_slice(), row_id) {
+                    (b"close", r) if r != 0 => return None,
+                    (b"inspect" | b"toggle" | b"visit", 0) => return None,
+                    _ => {}
+                },
+                5 => match (action_id.as_slice(), row_id) {
+                    (b"browse_files", r) if r != 0 => return None,
+                    (b"visit" | b"review_file" | b"navigate", 0) => return None,
+                    _ => {}
+                },
+                7 => {}
                 128..=131 => match (action_id.as_slice(), row_id) {
                     (b"open" | b"actions" | b"focus" | b"copy" | b"close", r) if r != 0 => {
                         return None;

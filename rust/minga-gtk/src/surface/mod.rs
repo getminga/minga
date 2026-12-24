@@ -65,6 +65,8 @@ pub enum Placement {
     Editor,
     /// A bottom drawer split between the editor panes and the modeline.
     Drawer,
+    /// A compact horizontal strip placed above bottom drawers.
+    Strip,
     /// The bar along the bottom of the window.
     Bottom,
     /// Over the editor, anchored as given.
@@ -91,7 +93,8 @@ impl SurfacePlacement for SurfaceKind {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
             K::EmptyState => over(A::Fill, A::Fill),
-            K::Settings | K::EditTimeline => over(A::Center, A::Center),
+            K::Settings => over(A::Center, A::Center),
+            K::EditTimeline => Placement::Strip,
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),

@@ -1657,6 +1657,7 @@ fn layout(
         .vexpand(true)
         .build();
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut strips = Vec::new();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
@@ -1672,6 +1673,7 @@ fn layout(
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Strip => strips.push(widget),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
             Placement::Over { halign, valign } => {
@@ -1698,6 +1700,9 @@ fn layout(
         }
     }
     split_box.append(&panes);
+    for widget in strips {
+        split_box.append(&widget);
+    }
     let drawers_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)

@@ -51,23 +51,28 @@ struct SidebarContainerViewTests {
         let gitStatus = sidebarItem(id: "git_status", displayName: "Git Status", kind: "git_status")
         let observatory = sidebarItem(id: "observatory", displayName: "BEAM Observatory", kind: "observatory")
 
-        let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, item: fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
-        let gitStatusHeader = NativeSidebarHeader(input: guiState.shellInput, item: gitStatus, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
-        let observatoryHeader = NativeSidebarHeader(input: guiState.shellInput, item: observatory, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        let gitStatusHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        guiState.observatoryListState.update(Wire.StructuredList(
+            surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1, focused: true, flags: [], status: .ready, statusLabel: "0",
+            selectedID: 0, currentID: 0, title: "BEAM Observatory", hints: [], empty: nil
+        ))
+        let observatorySlot = ActiveSidebarSlot.structuredList(guiState.observatoryListState)
+        let observatoryHeader = NativeSidebarHeader(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
 
         #expect(try fileTreeHeader.inspect().findAll(FileTreeHeaderView.self).count == 1)
         #expect(try gitStatusHeader.inspect().findAll(GitStatusHeaderView.self).count == 1)
         let observatoryHeaderText = try observatoryHeader.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(observatoryHeaderText.contains("BEAM Observatory"))
-        #expect(observatoryHeaderText.contains("0 processes"))
 
-        let fileTreeBody = NativeSidebarBody(input: guiState.shellInput, item: fileTree, sendAction: nil, frameProbe: nil)
-        let gitStatusBody = NativeSidebarBody(input: guiState.shellInput, item: gitStatus, sendAction: nil, frameProbe: nil)
-        let observatoryBody = NativeSidebarBody(input: guiState.shellInput, item: observatory, sendAction: nil, frameProbe: nil)
+        let fileTreeBody = NativeSidebarBody(input: guiState.shellInput, slot: .fileTree, sendAction: nil, frameProbe: nil)
+        let gitStatusBody = NativeSidebarBody(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, frameProbe: nil)
+        let observatoryBody = NativeSidebarBody(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, frameProbe: nil)
 
         #expect(try fileTreeBody.inspect().findAll(FileTreeView.self).count == 1)
         #expect(try gitStatusBody.inspect().findAll(GitStatusView.self).count == 1)
-        #expect(try observatoryBody.inspect().findAll(ObservatoryView.self).count == 1)
+        #expect(try observatoryBody.inspect().findAll(StructuredListView.self).count == 1)
     }
 
     @Test("Observatory preferred width expands initial and maximum sidebar width")
@@ -104,37 +109,62 @@ struct SidebarContainerViewTests {
         _ = try handle.gesture(DragGesture.self)
     }
 
-    @Test("Unknown visible sidebar renders generic fallback")
-    @MainActor func unknownSidebarFallback() throws {
+    @Test("Extension sidebar renders through StructuredListView instead of a fallback")
+    @MainActor func extensionSidebarRendersStructuredList() throws {
         let guiState = GUIState()
-        let item = Wire.SidebarMetadata(id: "custom", displayName: "Custom Tools", semanticKind: "custom_sidebar", icon: "sparkles", order: 40, visible: true, focused: true, preferredWidth: 30, badgeCount: nil)
-        guiState.sidebarHostState.update(activeId: "custom", sidebars: [item])
-        let active = try #require(guiState.sidebarHostState.activeSidebar)
-        let sut = SidebarContainer(input: guiState.shellInput, activeSidebar: active, sendAction: nil, sidebarWidth: .constant(240))
+        let extList = Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 9,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Custom Tools",
+            hints: [],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Check status")]
+        )
+        guiState.extensionSidebarsState.update([(list: extList, rows: StructuredListState.Rows(extList.rows))])
+        let slot = try #require(guiState.shellInput.activeSidebarSlot)
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: slot, sendAction: nil, sidebarWidth: .constant(240))
             .environment(\.themeColors, ThemeColors())
         let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
-        #expect(strings.contains("Unsupported sidebar"))
-        #expect(strings.contains("The native frontend does not have an adapter for \"custom_sidebar\"."))
+        #expect(strings.contains("Custom Tools"))
+        #expect(!strings.contains("Unsupported sidebar"))
     }
 
-    @Test("Switching to an unknown kind replaces the previous supported composition")
-    @MainActor func unknownSidebarReplacesSupportedBody() throws {
+    @Test("Switching to an extension sidebar replaces the file tree body")
+    @MainActor func extensionSidebarReplacesFileTreeBody() throws {
         let guiState = GUIState()
-        let fileTree = sidebarItem(id: "file_tree", displayName: "File Tree", kind: "file_tree")
-        let custom = sidebarItem(id: "custom", displayName: "Custom Tools", kind: "custom_sidebar")
+        let extState = StructuredListState(surface: .extensionSidebar)
+        extState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 77,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 5,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Custom Tools",
+            hints: [],
+            empty: nil
+        ))
 
-        let supported = NativeSidebarBody(input: guiState.shellInput, item: fileTree, sendAction: nil, frameProbe: nil)
+        let supported = NativeSidebarBody(input: guiState.shellInput, slot: .fileTree, sendAction: nil, frameProbe: nil)
         #expect(try supported.inspect().findAll(FileTreeView.self).count == 1)
 
-        let fallback = NativeSidebarBody(input: guiState.shellInput, item: custom, sendAction: nil, frameProbe: nil)
+        let extBody = NativeSidebarBody(input: guiState.shellInput, slot: .structuredList(extState), sendAction: nil, frameProbe: nil)
             .environment(\.themeColors, ThemeColors())
-        let fallbackBody = try fallback.inspect()
-        let strings = fallbackBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let inspected = try extBody.inspect()
 
-        #expect(fallbackBody.findAll(FileTreeView.self).isEmpty)
-        #expect(strings.contains("Unsupported sidebar"))
-        #expect(strings.contains("The native frontend does not have an adapter for \"custom_sidebar\"."))
+        #expect(inspected.findAll(FileTreeView.self).isEmpty)
+        #expect(try inspected.findAll(StructuredListView.self).count == 1)
     }
 
     @MainActor private func sidebarItem(id: String, displayName: String, kind: String) -> SidebarItem {
@@ -916,21 +946,36 @@ struct ObservatoryViewTests {
 
     @Test("Header and process rows render readable labels and metrics")
     @MainActor func headerAndRowsRenderMetrics() throws {
-        let state = ObservatoryState()
-        state.update(visible: true, rawNodes: [
-            Wire.ObservatoryNode(pid: "<0.100.0>", parentPid: "", name: "Elixir.Minga.Application", processClass: 0, depth: 0, memory: 184_320, messageQueueLen: 0, reductions: 91_204, sparkline: [0.1, 0.2]),
-            Wire.ObservatoryNode(pid: "<0.101.0>", parentPid: "<0.100.0>", name: "Elixir.MingaEditor", processClass: 5, depth: 1, memory: 214_016, messageQueueLen: 3, reductions: 182_394, sparkline: [0.2, 0.4])
-        ])
+        let state = StructuredListState(surface: .observatory)
+        let inspectAction = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1,
+            focused: true,
+            flags: [],
+            status: .ready,
+            statusLabel: "2",
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            subtitle: "389.0 KB",
+            hints: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, parentID: 0, depth: 0, glyph: .supervisor, tone: .success, flags: [.actionable, .expandable, .expanded], title: "Minga.Application", subtitle: "Supervisor · <0.100.0>", badge: "180.0 KB", samples: [0.1, 0.2], actions: [inspectAction]),
+                Wire.StructuredListRow(id: 2, parentID: 1, depth: 1, glyph: .worker, tone: .warning, flags: [.actionable], title: "MingaEditor", subtitle: "Worker · <0.101.0>", badge: "209.0 KB", samples: [0.2, 0.4], actions: [inspectAction]),
+            ]
+        ))
 
-        let sut = ObservatoryView(state: state, sendAction: nil)
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 600)
             .environment(\.themeColors, ThemeColors())
         let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
-        #expect(strings.contains("BEAM Observatory"))
         #expect(strings.contains("2"))
         #expect(strings.contains("389.0 KB"))
         #expect(strings.contains("Minga.Application"))
-        #expect(strings.contains("supervisor · <0.100.0>"))
+        #expect(strings.contains("Supervisor · <0.100.0>"))
         #expect(strings.contains("180.0 KB"))
     }
 }

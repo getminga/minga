@@ -144,3 +144,48 @@ public final class StructuredListState {
     public func row(id: UInt64) -> Wire.StructuredListRow? { rows.row(id: id) }
     public func clampedAnchor(_ id: UInt64) -> UInt64? { rows.clampedAnchor(id) }
 }
+
+/// Observable collection of multi-instance structured list surfaces (e.g., `extension_sidebar`).
+@Observable
+public final class StructuredListCollectionState {
+    public let surface: Wire.StructuredListSurface
+    private var statesByInstance: [UInt64: StructuredListState] = [:]
+    public private(set) var orderedStates: [StructuredListState] = []
+
+    public init(surface: Wire.StructuredListSurface) {
+        self.surface = surface
+    }
+
+    /// Replaces the visible instances, reusing `StructuredListState` objects per `instanceID`.
+    public func update(_ entries: [(list: Wire.StructuredList, rows: StructuredListState.Rows?)]) {
+        var nextByID: [UInt64: StructuredListState] = [:]
+        var nextOrder: [StructuredListState] = []
+        nextOrder.reserveCapacity(entries.count)
+        for entry in entries where entry.list.offer != 0 {
+            let state = statesByInstance[entry.list.instanceID] ?? StructuredListState(surface: surface)
+            if let rows = entry.rows {
+                state.update(entry.list, rows: rows)
+            } else {
+                state.update(entry.list, rows: nil)
+            }
+            nextByID[entry.list.instanceID] = state
+            nextOrder.append(state)
+        }
+        statesByInstance = nextByID
+        orderedStates = nextOrder
+    }
+
+    /// Hides and clears every visible instance.
+    public func hideAll() {
+        for state in orderedStates {
+            state.hide()
+        }
+        statesByInstance.removeAll()
+        orderedStates.removeAll()
+    }
+
+    /// Returns the preferred active instance (focused first, then first visible).
+    public var activeState: StructuredListState? {
+        orderedStates.first(where: { $0.list.focused }) ?? orderedStates.first
+    }
+}

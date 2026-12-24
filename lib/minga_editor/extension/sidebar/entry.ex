@@ -36,6 +36,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
           input_handler: module() | nil,
           action_handler: action_handler(),
           badge_count: non_neg_integer() | nil,
+          offer: pos_integer(),
           snapshot: Snapshot.t()
         }
 
@@ -54,6 +55,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
             input_handler: nil,
             action_handler: nil,
             badge_count: nil,
+            offer: 1,
             snapshot: Snapshot.new()
 
   @git_status_id "git_status"
@@ -80,7 +82,8 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
       semantic_kind: @git_status_id,
       input_handler: MingaEditor.Input.GitStatus,
       icon: "point.3.filled.connected.trianglepath.dotted",
-      badge_count: 0
+      badge_count: 0,
+      offer: System.unique_integer([:monotonic, :positive])
     }
   end
 
@@ -90,10 +93,18 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
     %{entry | visible?: visible?, badge_count: badge_count, focused?: visible? and focused?}
   end
 
-  @doc "Updates the cached snapshot."
+  @doc "Updates the cached snapshot, keeping `offer` unchanged when only selection/focus changed or content is identical."
   @spec publish_snapshot(t(), Snapshot.t()) :: t()
-  def publish_snapshot(%__MODULE__{} = entry, %Snapshot{} = snapshot),
-    do: %{entry | snapshot: snapshot}
+  def publish_snapshot(%__MODULE__{} = entry, %Snapshot{} = snapshot) do
+    offer =
+      if entry.snapshot.structural_fingerprint == snapshot.structural_fingerprint do
+        entry.offer
+      else
+        System.unique_integer([:monotonic, :positive])
+      end
+
+    %{entry | snapshot: snapshot, offer: offer}
+  end
 
   @doc "Updates visibility."
   @spec set_visible(t(), boolean()) :: t()

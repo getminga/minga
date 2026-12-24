@@ -13,7 +13,6 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.ConfigStateEncoder
   alias Minga.Frontend.Adapter.GUI.MenuBarEncoder
   alias Minga.Frontend.Adapter.GUI.CursorAnimationEncoder
-  alias Minga.Frontend.Adapter.GUI.EditTimelineEncoder
   alias Minga.Frontend.Adapter.GUI.StructuredListEncoder
   alias Minga.Frontend.Adapter.GUI.TaskReviewEncoder
   alias Minga.Frontend.Adapter.GUI.TasksDrawerEncoder
@@ -31,9 +30,7 @@ defmodule Minga.Frontend.Adapter.GUI do
   alias Minga.Frontend.Adapter.GUI.PickerEncoder
   alias Minga.Frontend.Adapter.GUI.PopoverCardEncoder
   alias Minga.Frontend.Adapter.GUI.NotificationsEncoder
-  alias Minga.Frontend.Adapter.GUI.ObservatoryEncoder
   alias Minga.Frontend.Adapter.GUI.SearchStateEncoder
-  alias Minga.Frontend.Adapter.GUI.SidebarsEncoder
   alias Minga.Frontend.Adapter.GUI.SplitSeparatorsEncoder
   alias Minga.Frontend.Adapter.GUI.StatusBarEncoder
   alias Minga.Frontend.Adapter.GUI.ThemeEncoder
@@ -54,8 +51,6 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:search_state, SearchStateEncoder},
     {:git_status, GitStatusEncoder},
     {:status_bar, StatusBarEncoder},
-    {:observatory, ObservatoryEncoder},
-    {:sidebars, SidebarsEncoder},
     {:file_tree, FileTreeEncoder},
     {:picker, PickerEncoder},
     {:act_menu, ActMenuEncoder},
@@ -72,7 +67,6 @@ defmodule Minga.Frontend.Adapter.GUI do
     {:agent_chat, AgentTranscriptEncoder},
     {:subagent_peek, SubagentPeekEncoder},
     {:subagent_peek, SubagentPeekTranscriptEncoder},
-    {:edit_timeline, EditTimelineEncoder},
     {:tasks_drawer, TasksDrawerEncoder},
     {:structured_lists, StructuredListEncoder},
     {:task_review, TaskReviewEncoder},

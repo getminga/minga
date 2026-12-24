@@ -97,12 +97,27 @@ extension PreviewRegistry {
 
     static func migrationTimelineFilesPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let state = EditTimelineState(visible: true, files: [
-            .init(path: "Sources/Chrome.swift", entryCount: 3, linesAdded: 18, linesRemoved: 7, reviewStatus: 1),
-            .init(path: "Tests/ChromeTests.swift", entryCount: 2, linesAdded: 24, linesRemoved: 0, reviewStatus: 0)
-        ], generation: 1)
+        let state = StructuredListState(surface: .editTimeline)
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 1,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .accent, flags: [.actionable, .titleTruncateHead], title: "Sources/Chrome.swift", subtitle: "Review", meta: "3 +18/-7"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable, .titleTruncateHead], title: "Tests/ChromeTests.swift", subtitle: "Review", meta: "2 +24/-0"),
+            ]
+        ))
         return VStack(spacing: 0) {
-            EditTimelineView(state: state, sendAction: { _ in })
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 24)
             Spacer(minLength: 0)
         }
         .background(theme.editorBg)
@@ -111,13 +126,25 @@ extension PreviewRegistry {
 
     static func migrationTimelineTrackPreview() -> some View {
         let theme = PreviewFixtures.theme()
-        let state = EditTimelineState(visible: true, viewingIndex: 1, entries: [
-            .init(entryID: "read", index: 0, toolName: "read_file", timestampDelta: 0),
-            .init(entryID: "edit", index: 1, toolName: "edit_file", timestampDelta: 10),
-            .init(entryID: "review", index: 2, toolName: "review", timestampDelta: 20)
-        ], generation: 1)
+        let state = StructuredListState(surface: .editTimeline)
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 1,
+            focused: false,
+            flags: [],
+            status: .empty,
+            selectedID: 0,
+            currentID: 0,
+            title: "Edit Timeline",
+            subtitle: "No changed files",
+            hints: [],
+            controls: [Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)],
+            empty: nil,
+            rows: []
+        ))
         return VStack(spacing: 0) {
-            EditTimelineView(state: state, sendAction: { _ in })
+            StructuredListView(state: state, sendAction: { _ in }, availableHeight: 24)
             Spacer(minLength: 0)
         }
         .background(theme.editorBg)

@@ -4,11 +4,19 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   alias Minga.Extension.InstallJob
   alias Minga.RenderModel.UI.{EmptyList, OutputDrawer, StructuredList}
   alias Minga.RenderModel.UI.EmptyList.Action
-  alias Minga.RenderModel.UI.StructuredList.{Control, Hint}
+  alias Minga.RenderModel.UI.StructuredList.{Control, Hint, Row, Sample}
+  alias Minga.SystemObserver.TreeNode
+  alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.Observatory.Data, as: ObservatoryData
   alias MingaEditor.Quickfix
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawer, as: DiagnosticsOffer
   alias MingaEditor.Shell.Traditional.InstallOutputDrawer
+  alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.QuickfixDrawer
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Window.Content
 
   # Surface flags (`docs/protocol_schema.toml`, `gui_structured_list`).
   @flag_requires_focus_for_hit_testing 0x01
@@ -55,6 +63,21 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
     label: "close",
     action_id: "close",
     accessibility_label: "Close install output"
+  }
+
+  @observatory_close %Hint{
+    key: "q",
+    label: "close",
+    action_id: "close",
+    accessibility_label: "Close BEAM Observatory"
+  }
+
+  @edit_timeline_browse %Control{
+    kind: :toolbar,
+    label: "All Changes",
+    action_id: "browse_files",
+    accessibility_label: "Search all Agent changed files",
+    tone: :accent
   }
 
   @doc "Builds the Diagnostics structured list, passing resident rows through untouched until encoding."
@@ -331,6 +354,401 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   defp quickfix_title(%Quickfix{origin: origin} = list),
     do: "Quickfix #{Quickfix.size(list)} · from #{origin}"
+
+  @doc "Builds the BEAM Observatory structured list (`surface_id = :observatory`, `placement = :sidebar`)."
+  @spec build_observatory(term(), boolean()) :: StructuredList.t()
+  def build_observatory(%TraditionalState{} = shell_state, focused?) do
+    obs = TraditionalState.observatory(shell_state)
+
+    if ObservatoryState.visible?(obs) do
+      build_visible_observatory(obs, focused?)
+    else
+      StructuredList.hidden(:observatory, :sidebar)
+    end
+  end
+
+  def build_observatory(_shell_state, _focused?),
+    do: StructuredList.hidden(:observatory, :sidebar)
+
+  @spec build_visible_observatory(ObservatoryState.t(), boolean()) :: StructuredList.t()
+  defp build_visible_observatory(%ObservatoryState{data: nil} = obs, focused?) do
+    offer = max(ObservatoryState.offer_id(obs), 1)
+
+    %StructuredList{
+      surface_id: :observatory,
+      instance_id: 0,
+      placement: :sidebar,
+      offer: offer,
+      focused?: focused?,
+      status: :loading,
+      status_label: "Collecting processes...",
+      title: "BEAM Observatory",
+      hints: [@observatory_close],
+      rows: []
+    }
+  end
+
+  defp build_visible_observatory(
+         %ObservatoryState{data: %ObservatoryData{} = data} = obs,
+         focused?
+       ) do
+    offer = max(ObservatoryState.offer_id(obs), 1)
+    all_nodes = TreeNode.flatten(data.tree)
+    total_count = length(all_nodes)
+    total_memory = Enum.reduce(all_nodes, 0, &(&1.snapshot.memory + &2))
+    visible_nodes = ObservatoryData.visible_nodes(data, obs.collapsed_pids)
+
+    {rows, selected_id} = project_observatory_rows(visible_nodes, data.samples, obs)
+
+    %StructuredList{
+      surface_id: :observatory,
+      instance_id: 0,
+      placement: :sidebar,
+      offer: offer,
+      focused?: focused?,
+      status: :ready,
+      status_label: Integer.to_string(total_count),
+      selected_id: selected_id,
+      title: "BEAM Observatory",
+      subtitle: format_bytes(total_memory),
+      hints: [@observatory_close],
+      rows: rows
+    }
+  end
+
+  @spec project_observatory_rows(
+          [TreeNode.t()],
+          [Minga.SystemObserver.process_tree_snapshot()],
+          ObservatoryState.t()
+        ) :: {[Row.t()], non_neg_integer()}
+  defp project_observatory_rows(nodes, samples, obs) do
+    indexed = Enum.with_index(nodes, 1)
+    pid_to_id = Map.new(indexed, fn {node, id} -> {node.pid, id} end)
+    selected_id = Map.get(pid_to_id, obs.selected_pid, 0)
+
+    rows =
+      Enum.map(indexed, fn {node, id} ->
+        snapshot = node.snapshot
+        is_supervisor = snapshot.process_class == :supervisor
+        expanded? = is_supervisor and not MapSet.member?(obs.collapsed_pids, node.pid)
+        short_name = short_observatory_name(observatory_name(snapshot))
+
+        flags =
+          StructuredList.row_actionable()
+          |> maybe_flag(is_supervisor, StructuredList.row_expandable())
+          |> maybe_flag(expanded?, StructuredList.row_expanded())
+
+        %Row{
+          id: id,
+          parent_id: Map.get(pid_to_id, snapshot.parent_pid, 0),
+          depth: min(node.depth, 255),
+          glyph: observatory_glyph(snapshot.process_class),
+          tone: observatory_tone(snapshot.message_queue_len),
+          flags: flags,
+          title: short_name,
+          subtitle: "#{process_class_label(snapshot.process_class)} · #{inspect(node.pid)}",
+          badge: format_bytes(snapshot.memory),
+          samples: observatory_samples(samples, node.pid),
+          actions: [
+            %Control{
+              kind: :row_action,
+              label: "info.circle",
+              action_id: "inspect",
+              accessibility_label: "Inspect #{short_name}"
+            }
+          ]
+        }
+      end)
+
+    {rows, selected_id}
+  end
+
+  @spec observatory_glyph(atom()) :: StructuredList.glyph()
+  defp observatory_glyph(class)
+       when class in [:supervisor, :buffer, :agent_session, :lsp, :service, :worker],
+       do: class
+
+  defp observatory_glyph(_class), do: :worker
+
+  @spec observatory_tone(non_neg_integer()) :: StructuredList.tone()
+  defp observatory_tone(0), do: :success
+  defp observatory_tone(len) when len <= 10, do: :warning
+  defp observatory_tone(_len), do: :error
+
+  @spec process_class_label(atom()) :: String.t()
+  defp process_class_label(:supervisor), do: "Supervisor"
+  defp process_class_label(:buffer), do: "Buffer"
+  defp process_class_label(:agent_session), do: "Agent"
+  defp process_class_label(:lsp), do: "LSP"
+  defp process_class_label(:service), do: "Service"
+  defp process_class_label(:worker), do: "Worker"
+  defp process_class_label(_class), do: "Process"
+
+  @spec observatory_samples([Minga.SystemObserver.process_tree_snapshot()], pid()) :: [Sample.t()]
+  defp observatory_samples(samples, pid) do
+    samples
+    |> Enum.take(-30)
+    |> Enum.map(fn %{processes: processes} ->
+      val =
+        case Map.get(processes, pid) do
+          %{message_queue_len: len} when len > 0 ->
+            round(min(len / 10.0, 1.0) * 65_535.0)
+
+          _ ->
+            0
+        end
+
+      %Sample{value: val}
+    end)
+  end
+
+  @spec observatory_name(map()) :: String.t()
+  defp observatory_name(%{registered_name: name}) when is_atom(name) and not is_nil(name),
+    do: inspect(name)
+
+  defp observatory_name(%{current_function: {module, function, arity}}),
+    do: "#{inspect(module)}.#{function}/#{arity}"
+
+  defp observatory_name(_snapshot), do: "unnamed"
+
+  @spec short_observatory_name(String.t()) :: String.t()
+  defp short_observatory_name(name), do: String.replace_prefix(name, "Elixir.", "")
+
+  @spec format_bytes(non_neg_integer()) :: String.t()
+  defp format_bytes(bytes) when bytes >= 1_048_576,
+    do: "#{Float.round(bytes / 1_048_576.0, 1)} MB"
+
+  defp format_bytes(bytes) when bytes >= 1024, do: "#{Float.round(bytes / 1024.0, 1)} KB"
+  defp format_bytes(bytes), do: "#{bytes} B"
+
+  @doc "Builds the Edit Timeline structured list (`surface_id = :edit_timeline`, `placement = :strip`)."
+  @spec build_edit_timeline(Context.t()) :: StructuredList.t()
+  def build_edit_timeline(%Context{} = ctx) do
+    case active_edit_timeline(ctx) do
+      %EditTimeline{} = timeline ->
+        if timeline_mounted?(ctx) do
+          build_visible_edit_timeline(ctx, timeline)
+        else
+          StructuredList.hidden(:edit_timeline, :strip)
+        end
+
+      nil ->
+        StructuredList.hidden(:edit_timeline, :strip)
+    end
+  end
+
+  @spec active_edit_timeline(Context.t()) :: EditTimeline.t() | nil
+  defp active_edit_timeline(%Context{
+         workspace: %{
+           agent_ui: %{
+             edit_timeline: %EditTimeline{entries: entries, recovered_files: recovered} = timeline
+           }
+         }
+       })
+       when map_size(entries) > 0 or map_size(recovered) > 0,
+       do: timeline
+
+  defp active_edit_timeline(_ctx), do: nil
+
+  @spec timeline_mounted?(Context.t()) :: boolean()
+  defp timeline_mounted?(%Context{windows: windows}) do
+    case Map.get(windows.map, windows.active) do
+      %{content: content} -> Content.agent_chat?(content)
+      _ -> false
+    end
+  end
+
+  @spec build_visible_edit_timeline(Context.t(), EditTimeline.t()) :: StructuredList.t()
+  defp build_visible_edit_timeline(ctx, timeline) do
+    offer = max(timeline.generation, 1)
+    summaries = EditTimeline.file_summaries(timeline)
+
+    selected_path =
+      case ctx.workspace.review_source do
+        {_id, _buffer, path, _offer, _index, _total} when is_binary(path) -> path
+        _ -> nil
+      end
+
+    if summaries != [] do
+      {rows, current_id} = project_timeline_files(summaries, selected_path)
+
+      %StructuredList{
+        surface_id: :edit_timeline,
+        instance_id: 0,
+        placement: :strip,
+        offer: offer,
+        status: :ready,
+        current_id: current_id,
+        title: "Edit Timeline",
+        controls: [@edit_timeline_browse],
+        rows: rows
+      }
+    else
+      %StructuredList{
+        surface_id: :edit_timeline,
+        instance_id: 0,
+        placement: :strip,
+        offer: offer,
+        status: :empty,
+        subtitle: "No changed files",
+        title: "Edit Timeline",
+        controls: [@edit_timeline_browse],
+        rows: []
+      }
+    end
+  end
+
+  @spec project_timeline_files([EditTimeline.file_summary()], String.t() | nil) ::
+          {[Row.t()], non_neg_integer()}
+  defp project_timeline_files(summaries, selected_path) do
+    flags = Bitwise.bor(StructuredList.row_actionable(), 0x02)
+
+    {rows, current_id} =
+      summaries
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], 0}, fn {summary, id}, {acc, cur} ->
+        reviewing? = not is_nil(selected_path) and summary.path == selected_path
+        next_cur = if reviewing?, do: id, else: cur
+
+        meta =
+          case summary.review_status do
+            :counts_unavailable ->
+              "#{summary.entry_count} edits"
+
+            _ ->
+              "#{summary.entry_count} +#{summary.lines_added}/-#{summary.lines_removed}"
+          end
+
+        row = %Row{
+          id: id,
+          flags: flags,
+          tone: if(reviewing?, do: :accent, else: :muted),
+          title: summary.path,
+          subtitle: "Review",
+          meta: meta
+        }
+
+        {[row | acc], next_cur}
+      end)
+
+    {Enum.reverse(rows), current_id}
+  end
+
+  @doc "Builds structured list models for all visible extension sidebars (`surface_id = :extension_sidebar`)."
+  @spec build_extension_sidebars(Context.t()) :: [StructuredList.t()]
+  def build_extension_sidebars(%Context{} = ctx) do
+    ctx
+    |> Sidebar.table_for()
+    |> Sidebar.all()
+    |> Enum.filter(fn entry ->
+      entry.visible? and entry.id not in ["file_tree", "git_status", "observatory"]
+    end)
+    |> Enum.map(&project_extension_sidebar/1)
+  end
+
+  @spec project_extension_sidebar(Sidebar.entry()) :: StructuredList.t()
+  defp project_extension_sidebar(entry) do
+    snapshot = entry.snapshot
+    {rows, selected_id, current_id} = project_sidebar_rows(snapshot)
+
+    status_label =
+      if entry.badge_count && entry.badge_count > 0,
+        do: Integer.to_string(entry.badge_count),
+        else: ""
+
+    %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: StructuredList.extension_sidebar_instance_id(entry.id),
+      placement: :sidebar,
+      offer: max(entry.offer, 1),
+      focused?: entry.focused?,
+      status: snapshot.status,
+      status_label: status_label,
+      selected_id: selected_id,
+      current_id: current_id,
+      title: entry.display_name,
+      subtitle: entry.description,
+      footer_caption: snapshot.message || "",
+      hints: [
+        %Hint{
+          key: "q",
+          label: "close",
+          action_id: "close",
+          accessibility_label: "Close #{entry.display_name}"
+        }
+      ],
+      rows: rows
+    }
+  end
+
+  @spec project_sidebar_rows(MingaEditor.Extension.Sidebar.Snapshot.t()) ::
+          {[Row.t()], non_neg_integer(), non_neg_integer()}
+  defp project_sidebar_rows(snapshot) do
+    {rows, selected_id, current_id} =
+      snapshot.rows
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], 0, 0}, fn {raw, id}, {acc, sel, cur} ->
+        raw_id = Map.get(raw, :id)
+
+        is_selected =
+          Map.get(raw, :selected?, false) or
+            (not is_nil(snapshot.selected_id) and raw_id == snapshot.selected_id)
+
+        is_active =
+          Map.get(raw, :active?, false) or
+            (not is_nil(snapshot.active_id) and raw_id == snapshot.active_id)
+
+        {glyph, tone} = sidebar_git_glyph_and_tone(Map.get(raw, :git_status))
+
+        row = %Row{
+          id: id,
+          depth: min(Map.get(raw, :indent, 0), 255),
+          glyph: glyph,
+          tone: tone,
+          flags: StructuredList.row_actionable(),
+          icon: Map.get(raw, :icon) || "",
+          title: Map.get(raw, :text, ""),
+          badge: sidebar_row_badge(raw)
+        }
+
+        {[row | acc], if(sel == 0 and is_selected, do: id, else: sel),
+         if(cur == 0 and is_active, do: id, else: cur)}
+      end)
+
+    {Enum.reverse(rows), selected_id, current_id}
+  end
+
+  @spec sidebar_row_badge(map()) :: String.t()
+  defp sidebar_row_badge(raw) do
+    case Map.get(raw, :badge) do
+      badge when is_binary(badge) and badge != "" ->
+        badge
+
+      _ ->
+        case Map.get(raw, :diagnostic_count, 0) do
+          n when is_integer(n) and n > 0 -> Integer.to_string(n)
+          _ -> ""
+        end
+    end
+  end
+
+  @spec sidebar_git_glyph_and_tone(atom() | String.t() | nil) ::
+          {StructuredList.glyph(), StructuredList.tone()}
+  defp sidebar_git_glyph_and_tone(:modified), do: {:git_modified, :warning}
+  defp sidebar_git_glyph_and_tone("modified"), do: {:git_modified, :warning}
+  defp sidebar_git_glyph_and_tone(:added), do: {:git_added, :success}
+  defp sidebar_git_glyph_and_tone("added"), do: {:git_added, :success}
+  defp sidebar_git_glyph_and_tone(:deleted), do: {:git_deleted, :error}
+  defp sidebar_git_glyph_and_tone("deleted"), do: {:git_deleted, :error}
+  defp sidebar_git_glyph_and_tone(:renamed), do: {:git_renamed, :info}
+  defp sidebar_git_glyph_and_tone("renamed"), do: {:git_renamed, :info}
+  defp sidebar_git_glyph_and_tone(:copied), do: {:git_copied, :info}
+  defp sidebar_git_glyph_and_tone("copied"), do: {:git_copied, :info}
+  defp sidebar_git_glyph_and_tone(:untracked), do: {:git_untracked, :muted}
+  defp sidebar_git_glyph_and_tone("untracked"), do: {:git_untracked, :muted}
+  defp sidebar_git_glyph_and_tone(:conflicted), do: {:git_conflicted, :error}
+  defp sidebar_git_glyph_and_tone("conflicted"), do: {:git_conflicted, :error}
+  defp sidebar_git_glyph_and_tone(_), do: {:none, :none}
 
   @spec row_id(non_neg_integer() | nil) :: pos_integer() | nil
   defp row_id(nil), do: nil

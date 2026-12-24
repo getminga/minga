@@ -1,15 +1,29 @@
-//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels, and settings. Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`); the remaining panels show fallbacks while the BEAM says they are open.
+//! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels, and settings.
+//!
+//! Observatory and Extension Sidebars render through `SidebarStructuredListView` (`gui_structured_list`, `0xBB`), falling back to `Placeholder` only while legacy `gui_git_status` is open (until #6057). Edit Timeline renders as a compact horizontal strip through `EditTimelineStripView` (`gui_structured_list`, `0xBB`). Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`).
 //!
 //! `gui_config_state` carries the settings panel's data but never opens it, so the settings fallback shows only once a settings surface exists to open. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
 
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
+use gtk::pango;
+use gtk::prelude::*;
 use gtk4 as gtk;
+use minga_frontend_core::StructuredListChrome;
+use minga_wire::generated::enums::{
+    StructuredListControlKind, StructuredListStatus, StructuredListSurface, StructuredListTone,
+};
+use minga_wire::outbound::GuiAction;
 
+use super::drawers::StructuredListDrawer;
 use super::fallback::Placeholder;
 use super::home::HomeSurface;
 use super::popover_card::ExtensionPanelCardsView;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
+use crate::editor::columns::checked_text;
 
 /// The surfaces this module owns.
 pub const KINDS: [SurfaceKind; 5] = [
@@ -20,8 +34,392 @@ pub const KINDS: [SurfaceKind; 5] = [
     SurfaceKind::Settings,
 ];
 
+const OBSERVATORY_WIDTH_PX: i32 = 416;
+const EXTENSION_SIDEBAR_WIDTH_PX: i32 = 280;
+const TIMELINE_STRIP_HEIGHT_PX: i32 = 28;
+const TIMELINE_PILL_MAX_CHARS: i32 = 40;
+
+fn safe_text(bytes: &[u8]) -> String {
+    let text = checked_text(bytes);
+    if text.contains('\0') {
+        text.replace('\0', "\u{FFFD}")
+    } else {
+        text.into_owned()
+    }
+}
+
+struct SidebarStructuredListView {
+    sink: IntentSink,
+    root: gtk::Box,
+    observatory: Rc<StructuredListDrawer>,
+    extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
+    fallback: Placeholder,
+}
+
+impl SidebarStructuredListView {
+    fn new(sink: IntentSink) -> Self {
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .width_request(EXTENSION_SIDEBAR_WIDTH_PX)
+            .vexpand(true)
+            .visible(false)
+            .can_target(false)
+            .css_classes(["minga-structured-list-sidebar"])
+            .build();
+        let observatory = Rc::new(StructuredListDrawer::new_sidebar(
+            StructuredListSurface::Observatory,
+            sink.clone(),
+        ));
+        let fallback = Placeholder::new(SurfaceKind::Sidebar);
+        root.append(&observatory.root_widget());
+        root.append(&fallback.widget());
+
+        Self {
+            sink,
+            root,
+            observatory,
+            extensions: RefCell::new(HashMap::new()),
+            fallback,
+        }
+    }
+
+    fn kind(&self) -> SurfaceKind {
+        SurfaceKind::Sidebar
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        let obs = model
+            .chrome
+            .structured_list(StructuredListSurface::Observatory)
+            .filter(|list| list.visible());
+        let visible_exts: Vec<&StructuredListChrome> = model
+            .chrome
+            .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+            .filter(|list| list.visible())
+            .collect();
+
+        let live_ids: HashSet<u64> = visible_exts
+            .iter()
+            .map(|list| list.drawer.instance_id)
+            .collect();
+        {
+            let mut exts = self.extensions.borrow_mut();
+            exts.retain(|id, drawer| {
+                if live_ids.contains(id) {
+                    true
+                } else {
+                    self.root.remove(&drawer.root_widget());
+                    false
+                }
+            });
+            for list in &visible_exts {
+                let id = list.drawer.instance_id;
+                exts.entry(id).or_insert_with(|| {
+                    let drawer = Rc::new(StructuredListDrawer::new_sidebar(
+                        StructuredListSurface::ExtensionSidebar,
+                        self.sink.clone(),
+                    ));
+                    self.root.append(&drawer.root_widget());
+                    drawer
+                });
+            }
+        }
+
+        let focused_ext = visible_exts
+            .iter()
+            .copied()
+            .find(|list| list.drawer.focused != 0);
+        let obs_focused = obs.is_some_and(|list| list.drawer.focused != 0);
+        let legacy_git_open = model
+            .chrome
+            .git_status()
+            .is_some_and(|status| status.visible());
+
+        let show_ext = if let Some(ext) = focused_ext {
+            Some(ext)
+        } else if obs_focused {
+            None
+        } else {
+            visible_exts.first().copied()
+        };
+        let show_obs = show_ext.is_none() && obs.is_some();
+        let show_legacy_git = show_ext.is_none() && !show_obs && legacy_git_open;
+
+        let active_ext_id = show_ext.map(|list| list.drawer.instance_id);
+        {
+            let exts = self.extensions.borrow();
+            for list in &visible_exts {
+                let id = list.drawer.instance_id;
+                if let Some(drawer) = exts.get(&id) {
+                    if Some(id) == active_ext_id {
+                        drawer.present_chrome(Some(list));
+                    } else {
+                        drawer.present_chrome(None);
+                    }
+                }
+            }
+        }
+
+        if show_obs {
+            self.root.set_width_request(OBSERVATORY_WIDTH_PX);
+            self.observatory.present_chrome(obs);
+        } else {
+            self.root.set_width_request(EXTENSION_SIDEBAR_WIDTH_PX);
+            self.observatory.present_chrome(None);
+        }
+
+        if show_legacy_git {
+            self.fallback.present(model);
+        } else {
+            self.fallback.widget().set_visible(false);
+        }
+
+        let any_visible = show_ext.is_some() || show_obs || show_legacy_git;
+        self.root.set_can_target(any_visible);
+        self.root.set_visible(any_visible);
+    }
+}
+
+struct EditTimelineStripView {
+    sink: IntentSink,
+    root: gtk::Box,
+    toolbar_box: gtk::Box,
+    scroller: gtk::ScrolledWindow,
+    pills_box: gtk::Box,
+    empty_label: gtk::Label,
+    offer: Rc<Cell<u64>>,
+    current: RefCell<Option<Arc<StructuredListChrome>>>,
+}
+
+impl EditTimelineStripView {
+    fn new(sink: IntentSink) -> Self {
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .hexpand(true)
+            .height_request(TIMELINE_STRIP_HEIGHT_PX)
+            .visible(false)
+            .can_target(false)
+            .css_classes(["minga-structured-list-strip"])
+            .build();
+        root.set_accessible_role(gtk::AccessibleRole::Region);
+        root.update_property(&[gtk::accessible::Property::Label("Edit Timeline")]);
+
+        let toolbar_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let pills_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hexpand(true)
+            .visible(false)
+            .child(&pills_box)
+            .build();
+
+        let empty_label = gtk::Label::builder()
+            .label("No changed files")
+            .xalign(0.0)
+            .hexpand(true)
+            .visible(false)
+            .css_classes(["minga-structured-list-row-subtitle"])
+            .build();
+
+        root.append(&toolbar_box);
+        root.append(&scroller);
+        root.append(&empty_label);
+
+        Self {
+            sink,
+            root,
+            toolbar_box,
+            scroller,
+            pills_box,
+            empty_label,
+            offer: Rc::new(Cell::new(0)),
+            current: RefCell::new(None),
+        }
+    }
+
+    fn kind(&self) -> SurfaceKind {
+        SurfaceKind::EditTimeline
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    fn clear_box(container: &gtk::Box) {
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+    }
+
+    fn present(&self, model: Presented<'_>) {
+        let next = model
+            .chrome
+            .structured_list(StructuredListSurface::EditTimeline)
+            .filter(|list| list.visible());
+
+        let Some(next) = next else {
+            self.offer.set(0);
+            *self.current.borrow_mut() = None;
+            Self::clear_box(&self.toolbar_box);
+            Self::clear_box(&self.pills_box);
+            self.root.set_can_target(false);
+            self.root.set_visible(false);
+            return;
+        };
+
+        let unchanged = self
+            .current
+            .borrow()
+            .as_deref()
+            .is_some_and(|prev| prev.drawer == next.drawer && prev.same_rows(next));
+        if unchanged {
+            return;
+        }
+
+        let offer = next.drawer.offer;
+        self.offer.set(offer);
+        *self.current.borrow_mut() = Some(Arc::new(next.clone()));
+
+        Self::clear_box(&self.toolbar_box);
+        for control in &next.drawer.controls {
+            if control.kind != StructuredListControlKind::Toolbar {
+                continue;
+            }
+            let label = safe_text(&control.label);
+            let a11y = if control.accessibility_label.is_empty() {
+                label.clone()
+            } else {
+                safe_text(&control.accessibility_label)
+            };
+            let btn = gtk::Button::builder()
+                .label(&label)
+                .valign(gtk::Align::Center)
+                .focus_on_click(false)
+                .tooltip_text(&a11y)
+                .css_classes(["minga-structured-list-pill"])
+                .build();
+            btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+            let sink = self.sink.clone();
+            let current_offer = Rc::clone(&self.offer);
+            let action_id = control.action_id.clone();
+            btn.connect_clicked(move |_| {
+                if current_offer.get() == offer && offer != 0 {
+                    sink.action(GuiAction::SurfaceAction {
+                        surface_id: StructuredListSurface::EditTimeline as u8,
+                        offer,
+                        action_id: action_id.clone(),
+                        row_id: 0,
+                    });
+                }
+            });
+            self.toolbar_box.append(&btn);
+        }
+
+        Self::clear_box(&self.pills_box);
+        if next.rows.is_empty() || next.drawer.status == StructuredListStatus::Empty {
+            let empty_text = if next.drawer.subtitle.is_empty() {
+                "No changed files".to_string()
+            } else {
+                safe_text(&next.drawer.subtitle)
+            };
+            self.empty_label.set_label(&empty_text);
+            self.scroller.set_visible(false);
+            self.empty_label.set_visible(true);
+        } else {
+            self.empty_label.set_visible(false);
+            self.scroller.set_visible(true);
+            for row in &next.rows {
+                let row_id = row.id;
+                let path = safe_text(&row.title);
+                let subtitle = safe_text(&row.subtitle);
+                let meta = safe_text(&row.meta);
+                let content = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(6)
+                    .build();
+                let dot = gtk::Label::builder().label("●").build();
+                dot.set_accessible_role(gtk::AccessibleRole::Presentation);
+                let dot_class = match row.tone {
+                    StructuredListTone::Accent => "minga-structured-list-tone-accent",
+                    _ => "minga-structured-list-tone-muted",
+                };
+                dot.add_css_class(dot_class);
+                content.append(&dot);
+                if !subtitle.is_empty() {
+                    let sub_lbl = gtk::Label::builder()
+                        .label(&subtitle)
+                        .css_classes(["minga-structured-list-accent"])
+                        .build();
+                    content.append(&sub_lbl);
+                }
+                let path_lbl = gtk::Label::builder()
+                    .label(&path)
+                    .ellipsize(pango::EllipsizeMode::Middle)
+                    .max_width_chars(TIMELINE_PILL_MAX_CHARS)
+                    .css_classes(["minga-structured-list-row-title"])
+                    .build();
+                content.append(&path_lbl);
+                if !meta.is_empty() {
+                    let meta_lbl = gtk::Label::builder()
+                        .label(&meta)
+                        .css_classes(["minga-structured-list-meta"])
+                        .build();
+                    content.append(&meta_lbl);
+                }
+                let btn = gtk::Button::builder()
+                    .child(&content)
+                    .valign(gtk::Align::Center)
+                    .focus_on_click(false)
+                    .tooltip_text(format!("Review cumulative changes in {path}"))
+                    .css_classes(["minga-structured-list-strip-pill"])
+                    .build();
+                let a11y = if meta.is_empty() {
+                    format!("Review {path}")
+                } else {
+                    format!("Review {path}, {meta}")
+                };
+                btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+                let sink = self.sink.clone();
+                let current_offer = Rc::clone(&self.offer);
+                btn.connect_clicked(move |_| {
+                    if current_offer.get() == offer && offer != 0 {
+                        sink.action(GuiAction::SurfaceAction {
+                            surface_id: StructuredListSurface::EditTimeline as u8,
+                            offer,
+                            action_id: b"review_file".to_vec(),
+                            row_id,
+                        });
+                    }
+                });
+                self.pills_box.append(&btn);
+            }
+        }
+
+        self.root.set_can_target(true);
+        self.root.set_visible(true);
+    }
+}
+
 enum PanelInner {
     Home(HomeSurface),
+    Sidebar(SidebarStructuredListView),
+    EditTimeline(EditTimelineStripView),
     ExtensionCards(ExtensionPanelCardsView),
     Placeholder(Placeholder),
 }
@@ -36,6 +434,8 @@ impl Panel {
         debug_assert!(KINDS.contains(&kind));
         let inner = match kind {
             SurfaceKind::EmptyState => PanelInner::Home(HomeSurface::new(sink)),
+            SurfaceKind::Sidebar => PanelInner::Sidebar(SidebarStructuredListView::new(sink)),
+            SurfaceKind::EditTimeline => PanelInner::EditTimeline(EditTimelineStripView::new(sink)),
             SurfaceKind::Extension => {
                 PanelInner::ExtensionCards(ExtensionPanelCardsView::new(sink))
             }
@@ -70,6 +470,8 @@ impl Panel {
     pub fn mount_on_overlay(&self, overlay: &gtk::Overlay) {
         match &self.inner {
             PanelInner::Home(home) => overlay.add_overlay(&home.widget()),
+            PanelInner::Sidebar(view) => overlay.add_overlay(&view.widget()),
+            PanelInner::EditTimeline(view) => overlay.add_overlay(&view.widget()),
             PanelInner::ExtensionCards(view) => view.mount_on_overlay(overlay),
             PanelInner::Placeholder(placeholder) => overlay.add_overlay(&placeholder.widget()),
         }
@@ -79,6 +481,8 @@ impl Panel {
     pub fn overlay_widgets(&self) -> Vec<gtk::Widget> {
         match &self.inner {
             PanelInner::Home(home) => vec![home.widget()],
+            PanelInner::Sidebar(view) => vec![view.widget()],
+            PanelInner::EditTimeline(view) => vec![view.widget()],
             PanelInner::ExtensionCards(view) => view.overlay_widgets().into(),
             PanelInner::Placeholder(placeholder) => vec![placeholder.widget()],
         }
@@ -89,6 +493,8 @@ impl Surface for Panel {
     fn kind(&self) -> SurfaceKind {
         match &self.inner {
             PanelInner::Home(home) => home.kind(),
+            PanelInner::Sidebar(view) => view.kind(),
+            PanelInner::EditTimeline(view) => view.kind(),
             PanelInner::ExtensionCards(view) => view.kind(),
             PanelInner::Placeholder(placeholder) => placeholder.kind(),
         }
@@ -97,6 +503,8 @@ impl Surface for Panel {
     fn widget(&self) -> gtk::Widget {
         match &self.inner {
             PanelInner::Home(home) => home.widget(),
+            PanelInner::Sidebar(view) => view.widget(),
+            PanelInner::EditTimeline(view) => view.widget(),
             PanelInner::ExtensionCards(view) => view.widget(),
             PanelInner::Placeholder(placeholder) => placeholder.widget(),
         }
@@ -105,6 +513,8 @@ impl Surface for Panel {
     fn present(&self, model: Presented<'_>) {
         match &self.inner {
             PanelInner::Home(home) => home.present(model),
+            PanelInner::Sidebar(view) => view.present(model),
+            PanelInner::EditTimeline(view) => view.present(model),
             PanelInner::ExtensionCards(view) => view.present(model),
             PanelInner::Placeholder(placeholder) => placeholder.present(model),
         }

@@ -54,6 +54,41 @@ defmodule MingaEditor.Input.ObservatoryTest do
     end
   end
 
+  describe "handle_surface_action/4" do
+    test "toggles supervisor expansion, hides descendants from row numbering, and rejects stale offers" do
+      child_pid = spawn(fn -> Process.sleep(:infinity) end)
+      sup_pid = self()
+      on_exit(fn -> Process.exit(child_pid, :kill) end)
+
+      child = %TreeNode{pid: child_pid, snapshot: snapshot(:worker), children: [], depth: 1}
+      tree = %TreeNode{pid: sup_pid, snapshot: snapshot(:supervisor), children: [child], depth: 0}
+      table = :"observatory_test_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
+
+      state =
+        %{
+          base_state()
+          | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+        }
+        |> SidebarWorkflow.open_observatory(nil)
+        |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
+
+      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      assert {:ok, %TreeNode{pid: ^sup_pid}} = Observatory.resolve_row(state, offer, 1)
+      assert {:ok, %TreeNode{pid: ^child_pid}} = Observatory.resolve_row(state, offer, 2)
+
+      collapsed = Observatory.handle_surface_action(state, offer, "toggle", 1)
+      new_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(collapsed))
+      assert new_offer > offer
+      assert Observatory.resolve_row(collapsed, offer, 1) == :stale
+      assert Observatory.resolve_row(collapsed, new_offer, 2) == :stale
+      assert {:ok, %TreeNode{pid: ^sup_pid}} = Observatory.resolve_row(collapsed, new_offer, 1)
+
+      closed = Observatory.handle_surface_action(collapsed, new_offer, "close", 0)
+      refute SidebarWorkflow.observatory_visible?(closed)
+    end
+  end
+
   defp base_state do
     %EditorState{
       frontend: %MingaEditor.State.Frontend{port_manager: self()},

@@ -179,4 +179,94 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
              {"q", "close", "Close Quickfix"}
            ]
   end
+
+  test "build_observatory projects visible loading and collapsed tree states" do
+    alias Minga.SystemObserver.{ProcessSnapshot, TreeNode}
+    alias MingaEditor.Observatory.Data, as: ObservatoryData
+    alias MingaEditor.Shell.Traditional.{Observatory, Sidebars}
+    alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+
+    hidden = StructuredListBuilder.build_observatory(%TraditionalState{}, false)
+    assert hidden.surface_id == :observatory
+    assert hidden.placement == :sidebar
+    assert hidden.offer == 0
+
+    loading_shell = %TraditionalState{
+      sidebars: Sidebars.open_observatory(%Sidebars{}, nil)
+    }
+
+    loading = StructuredListBuilder.build_observatory(loading_shell, true)
+    assert loading.offer > 0
+    assert loading.status == :loading
+    assert loading.focused? == true
+
+    child_pid = spawn(fn -> :ok end)
+    sup_pid = self()
+
+    child = %TreeNode{
+      pid: child_pid,
+      depth: 1,
+      children: [],
+      snapshot: %ProcessSnapshot{
+        memory: 2048,
+        message_queue_len: 5,
+        reductions: 10,
+        current_function: nil,
+        registered_name: :child_worker,
+        parent_pid: sup_pid,
+        child_type: :worker,
+        process_class: :worker
+      }
+    }
+
+    tree = %TreeNode{
+      pid: sup_pid,
+      depth: 0,
+      children: [child],
+      snapshot: %ProcessSnapshot{
+        memory: 1024,
+        message_queue_len: 0,
+        reductions: 10,
+        current_function: nil,
+        registered_name: :root_sup,
+        parent_pid: nil,
+        child_type: :supervisor,
+        process_class: :supervisor
+      }
+    }
+
+    obs =
+      %Observatory{}
+      |> Observatory.open(nil)
+      |> Observatory.replace_data(ObservatoryData.visible(tree, []))
+
+    populated =
+      StructuredListBuilder.build_observatory(
+        %TraditionalState{sidebars: %Sidebars{observatory: obs}},
+        true
+      )
+
+    assert populated.status == :ready
+    assert populated.status_label == "2"
+    assert length(populated.rows) == 2
+    assert [sup_row, child_row] = populated.rows
+    assert sup_row.glyph == :supervisor
+    assert sup_row.tone == :success
+    assert Bitwise.band(sup_row.flags, StructuredList.row_expandable()) != 0
+    assert Bitwise.band(sup_row.flags, StructuredList.row_expanded()) != 0
+    assert child_row.parent_id == sup_row.id
+    assert child_row.depth == 1
+    assert child_row.tone == :warning
+
+    collapsed_obs = Observatory.toggle_expand(obs, sup_pid)
+
+    collapsed =
+      StructuredListBuilder.build_observatory(
+        %TraditionalState{sidebars: %Sidebars{observatory: collapsed_obs}},
+        true
+      )
+
+    assert length(collapsed.rows) == 1
+    assert Bitwise.band(hd(collapsed.rows).flags, StructuredList.row_expanded()) == 0
+  end
 end

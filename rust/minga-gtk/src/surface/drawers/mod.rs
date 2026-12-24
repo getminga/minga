@@ -58,6 +58,13 @@ const ROW_TITLE_TRUNCATE_HEAD: u8 = 0x02;
 const ROW_TINTED: u8 = 0x04;
 const ROW_EDGE_MARK: u8 = 0x08;
 const ROW_ACTIONABLE: u8 = 0x10;
+const ROW_EXPANDABLE: u8 = 0x20;
+const ROW_EXPANDED: u8 = 0x40;
+const ROW_SECTION_HEADER: u8 = 0x80;
+
+const TREE_INDENT_PX: i32 = 14;
+const SPARKLINE_WIDTH_PX: i32 = 36;
+const SPARKLINE_HEIGHT_PX: i32 = 14;
 
 // Control flags (`docs/protocol_schema.toml`, `structured_list_control`).
 const CONTROL_ACTIVE: u8 = 0x01;
@@ -227,14 +234,20 @@ impl RowViewState {
 
 struct RowWidgets {
     outer: gtk::Box,
+    main_row: gtk::Box,
+    chevron: gtk::Button,
     button: gtk::Button,
     lead: gtk::Label,
     title: gtk::Label,
     subtitle: gtk::Label,
     spacer: gtk::Box,
+    sparkline: gtk::DrawingArea,
+    sparkline_data: Rc<RefCell<Vec<u16>>>,
     badge: gtk::Label,
     meta: gtk::Label,
     visit_button: gtk::Button,
+    actions_box: gtk::Box,
+    last_row_actions: RefCell<Vec<StructuredListControl>>,
     trace_button: gtk::Button,
     trace_label: gtk::Label,
     bound: RefCell<Option<ListRow>>,
@@ -270,6 +283,73 @@ impl RowWidgets {
         let spacer = gtk::Box::builder().hexpand(true).build();
         spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
 
+        let sparkline_data: Rc<RefCell<Vec<u16>>> = Rc::new(RefCell::new(Vec::new()));
+        let sparkline = gtk::DrawingArea::builder()
+            .content_width(SPARKLINE_WIDTH_PX)
+            .content_height(SPARKLINE_HEIGHT_PX)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .css_classes(["minga-structured-list-sparkline"])
+            .build();
+        sparkline.set_accessible_role(gtk::AccessibleRole::Presentation);
+        let draw_data = Rc::clone(&sparkline_data);
+        sparkline.set_draw_func(move |widget, cr, width, height| {
+            let samples = draw_data.borrow();
+            if samples.is_empty() || width <= 0 || height <= 0 {
+                return;
+            }
+            let color = widget.color();
+            let w = f64::from(width);
+            let h = f64::from(height);
+            let count = samples.len();
+            let step = if count > 1 {
+                w / f64::from((count - 1) as u32)
+            } else {
+                w
+            };
+            cr.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                0.2,
+            );
+            cr.move_to(0.0, h);
+            for (idx, sample) in samples.iter().enumerate() {
+                let x = if count > 1 {
+                    step * f64::from(idx as u32)
+                } else {
+                    w
+                };
+                let y = h - (f64::from(*sample) / 65_535.0).clamp(0.0, 1.0) * (h - 2.0) - 1.0;
+                cr.line_to(x, y);
+            }
+            cr.line_to(w, h);
+            cr.close_path();
+            let _ = cr.fill();
+
+            cr.set_source_rgba(
+                f64::from(color.red()),
+                f64::from(color.green()),
+                f64::from(color.blue()),
+                f64::from(color.alpha()),
+            );
+            cr.set_line_width(1.25);
+            for (idx, sample) in samples.iter().enumerate() {
+                let x = if count > 1 {
+                    step * f64::from(idx as u32)
+                } else {
+                    w / 2.0
+                };
+                let y = h - (f64::from(*sample) / 65_535.0).clamp(0.0, 1.0) * (h - 2.0) - 1.0;
+                if idx == 0 {
+                    cr.move_to(x, y);
+                } else {
+                    cr.line_to(x, y);
+                }
+            }
+            let _ = cr.stroke();
+        });
+
         let badge = gtk::Label::builder()
             .css_classes(["minga-structured-list-badge"])
             .build();
@@ -283,8 +363,18 @@ impl RowWidgets {
         line.append(&title);
         line.append(&subtitle);
         line.append(&spacer);
+        line.append(&sparkline);
         line.append(&badge);
         line.append(&meta);
+
+        let chevron = gtk::Button::builder()
+            .label("▾")
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes(["minga-structured-list-chevron"])
+            .build();
+        chevron.update_property(&[gtk::accessible::Property::Label("Toggle section")]);
 
         let button = gtk::Button::builder()
             .child(&line)
@@ -304,12 +394,21 @@ impl RowWidgets {
             .build();
         visit_button.update_property(&[gtk::accessible::Property::Label("Open location")]);
 
+        let actions_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+
         let main_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .hexpand(true)
             .build();
+        main_row.append(&chevron);
         main_row.append(&button);
         main_row.append(&visit_button);
+        main_row.append(&actions_box);
 
         let trace_label = gtk::Label::builder()
             .xalign(0.0)
@@ -332,14 +431,20 @@ impl RowWidgets {
         let bound: RefCell<Option<ListRow>> = RefCell::new(None);
         Self {
             outer,
+            main_row,
+            chevron,
             button,
             lead,
             title,
             subtitle,
             spacer,
+            sparkline,
+            sparkline_data,
             badge,
             meta,
             visit_button,
+            actions_box,
+            last_row_actions: RefCell::new(Vec::new()),
             trace_button,
             trace_label,
             bound,
@@ -369,6 +474,14 @@ impl RowWidgets {
         let s = Rc::clone(&slot);
         let a = Rc::clone(actions);
         connect_button(
+            &self.chevron,
+            move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
+            move |offer, row_id| a.send_for_offer(offer, b"toggle".to_vec(), row_id),
+        );
+
+        let s = Rc::clone(&slot);
+        let a = Rc::clone(actions);
+        connect_button(
             &self.visit_button,
             move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
             move |offer, row_id| a.send_for_offer(offer, b"visit".to_vec(), row_id),
@@ -383,9 +496,20 @@ impl RowWidgets {
         );
     }
 
-    fn bind(&self, entry: &ListRow, state: RowViewState) {
+    fn bind(&self, entry: &ListRow, state: RowViewState, actions: &Rc<Actions>) {
         let row = &entry.row;
         *self.bound.borrow_mut() = Some(entry.clone());
+
+        self.main_row
+            .set_margin_start(i32::from(row.depth) * TREE_INDENT_PX);
+        let is_expandable = row.flags & ROW_EXPANDABLE != 0;
+        let is_expanded = row.flags & ROW_EXPANDED != 0;
+        self.chevron.set_visible(is_expandable);
+        if is_expandable {
+            self.chevron.set_label(if is_expanded { "▾" } else { "▸" });
+            self.chevron
+                .update_state(&[gtk::accessible::State::Expanded(Some(is_expanded))]);
+        }
 
         let raw_title = safe_text(&row.title);
         if state.is_install_output {
@@ -426,10 +550,66 @@ impl RowWidgets {
             self.spacer.set_visible(true);
         }
 
+        if row.samples.is_empty() {
+            self.sparkline_data.borrow_mut().clear();
+            self.sparkline.set_visible(false);
+        } else {
+            *self.sparkline_data.borrow_mut() = row.samples.iter().map(|s| s.value).collect();
+            set_tone_class(&self.sparkline, row.tone);
+            self.sparkline.set_visible(true);
+            self.sparkline.queue_draw();
+        }
+
+        let actions_changed = *self.last_row_actions.borrow() != row.actions;
+        if actions_changed {
+            while let Some(child) = self.actions_box.first_child() {
+                self.actions_box.remove(&child);
+            }
+            for control in &row.actions {
+                if control.kind != StructuredListControlKind::RowAction {
+                    continue;
+                }
+                let btn_label = if control.label == b"info.circle" {
+                    Cow::Borrowed("ⓘ")
+                } else {
+                    safe_text(&control.label)
+                };
+                let a11y = if control.accessibility_label.is_empty() {
+                    btn_label.clone().into_owned()
+                } else {
+                    safe_text(&control.accessibility_label).into_owned()
+                };
+                let btn = gtk::Button::builder()
+                    .label(btn_label.as_ref())
+                    .valign(gtk::Align::Center)
+                    .focus_on_click(false)
+                    .tooltip_text(&a11y)
+                    .css_classes(["minga-structured-list-row-action"])
+                    .build();
+                btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+                let offer = entry.offer;
+                let row_id = row.id;
+                let action_id = control.action_id.clone();
+                let a = Rc::clone(actions);
+                btn.connect_clicked(move |_| {
+                    a.send_for_offer(offer, action_id.clone(), row_id);
+                });
+                self.actions_box.append(&btn);
+            }
+            *self.last_row_actions.borrow_mut() = row.actions.clone();
+        }
+        self.actions_box
+            .set_visible(!row.actions.is_empty() && !state.is_output);
+
         toggle_class(
             &self.title,
             "minga-structured-list-accent",
             row.flags & ROW_TITLE_ACCENT != 0,
+        );
+        toggle_class(
+            &self.outer,
+            "minga-structured-list-section-header",
+            row.flags & ROW_SECTION_HEADER != 0,
         );
 
         if state.is_output {
@@ -525,13 +705,28 @@ impl RowWidgets {
         toggle_class(&self.outer, "minga-structured-list-failing", failing);
         toggle_class(&self.button, "minga-structured-list-failing", failing);
         toggle_class(&self.button, "minga-structured-list-current", current);
-        self.button.set_sensitive(state.allows_hits);
+        let is_section = row.flags & ROW_SECTION_HEADER != 0;
+        let interactive = state.allows_hits && !is_section;
+        self.button.set_sensitive(interactive);
+        self.chevron.set_sensitive(state.allows_hits);
         self.visit_button.set_sensitive(state.allows_hits);
         self.trace_button.set_sensitive(state.allows_hits);
+        if is_section {
+            self.button
+                .set_accessible_role(gtk::AccessibleRole::Heading);
+        } else {
+            self.button.set_accessible_role(gtk::AccessibleRole::Button);
+        }
         self.button
             .update_state(&[gtk::accessible::State::Selected(Some(
                 state.selected_id == Some(row.id),
             ))]);
+        if row.flags & ROW_EXPANDABLE != 0 {
+            self.button
+                .update_state(&[gtk::accessible::State::Expanded(Some(
+                    row.flags & ROW_EXPANDED != 0,
+                ))]);
+        }
 
         let a11y_label = row_accessible_label(row, current);
         self.button
@@ -561,6 +756,13 @@ impl RowWidgets {
             self.lead.add_css_class(tone_class(row.tone));
             self.lead.set_width_chars(-1);
             self.lead.set_label(glyph_text);
+            self.lead.set_visible(true);
+        } else if !row.icon.is_empty() {
+            self.lead.remove_css_class("minga-structured-list-arrow");
+            self.lead.add_css_class("minga-structured-list-icon");
+            self.lead.add_css_class(tone_class(row.tone));
+            self.lead.set_width_chars(-1);
+            self.lead.set_label(safe_text(&row.icon).as_ref());
             self.lead.set_visible(true);
         } else {
             self.lead.remove_css_class("minga-structured-list-arrow");
@@ -658,10 +860,26 @@ impl StructuredListDrawer {
             SurfaceKind::InstallOutputDrawer => StructuredListSurface::InstallOutput,
             _ => StructuredListSurface::Diagnostics,
         };
+        Self::new_for_surface(kind, surface, sink, false)
+    }
+
+    /// Builds a structured list view hosted inside the leading sidebar slot.
+    pub fn new_sidebar(surface: StructuredListSurface, sink: IntentSink) -> Self {
+        Self::new_for_surface(SurfaceKind::Sidebar, surface, sink, true)
+    }
+
+    fn new_for_surface(
+        kind: SurfaceKind,
+        surface: StructuredListSurface,
+        sink: IntentSink,
+        sidebar_mode: bool,
+    ) -> Self {
         let list_label = match surface {
             StructuredListSurface::Quickfix => "Quickfix rows",
             StructuredListSurface::Output => "Output messages",
             StructuredListSurface::InstallOutput => "Install output lines",
+            StructuredListSurface::Observatory => "BEAM Observatory processes",
+            StructuredListSurface::ExtensionSidebar => "Extension sidebar rows",
             _ => "Diagnostics rows",
         };
         let actions = Rc::new(Actions {
@@ -749,6 +967,7 @@ impl StructuredListDrawer {
         let bind_realized = Rc::clone(&realized);
         let bind_realized_widgets = Rc::clone(&realized_widgets);
         let bind_state = Rc::clone(&view_state);
+        let bind_actions = Rc::clone(&actions);
         factory.connect_bind(move |_, object| {
             let item = object
                 .downcast_ref::<gtk::ListItem>()
@@ -761,7 +980,7 @@ impl StructuredListDrawer {
             let row_id = entry.row.id;
             if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
                 *slot.borrow_mut() = Some(entry.clone());
-                row_widgets.bind(&entry, bind_state.get());
+                row_widgets.bind(&entry, bind_state.get(), &bind_actions);
                 bind_realized.borrow_mut().insert(row_id, key);
                 let widget: &gtk::Widget = row_widgets.outer.upcast_ref();
                 bind_realized_widgets
@@ -900,6 +1119,11 @@ impl StructuredListDrawer {
 
         let frame = DrawerFrame::new(&overlay);
         frame.set_hexpand(true);
+        frame.set_vexpand(sidebar_mode);
+        frame.set_sidebar_mode(sidebar_mode);
+        if sidebar_mode {
+            frame.add_css_class("minga-structured-list-sidebar");
+        }
         frame.set_visible(false);
         frame::wire_resize(&frame, &divider, &actions);
 
@@ -982,6 +1206,16 @@ impl StructuredListDrawer {
     /// The height of the editor column, which the drawer takes its share of.
     pub fn set_available_height(&self, height: i32) {
         self.frame.set_available_height(height);
+    }
+
+    /// Presents an already-selected `StructuredListChrome` (used by sidebar hosts).
+    pub fn present_chrome(&self, next: Option<&StructuredListChrome>) {
+        self.present_drawer(next);
+    }
+
+    /// Returns the underlying root widget.
+    pub fn root_widget(&self) -> gtk::Widget {
+        self.frame.clone().upcast()
     }
 
     fn present_drawer(&self, next: Option<&StructuredListChrome>) {
@@ -1441,6 +1675,14 @@ pub fn row_accessible_label(row: &StructuredListRow, current: bool) -> String {
             parts.push(meta);
         }
     }
+    if !row.samples.is_empty() {
+        let peak = row.samples.iter().map(|s| s.value).max().unwrap_or(0);
+        let pct = ((u32::from(peak) * 100) / 65_535).min(100);
+        parts.push(Cow::Owned(format!("peak {pct}%")));
+    }
+    if row.depth > 0 {
+        parts.push(Cow::Owned(format!("depth {}", row.depth)));
+    }
     if current {
         parts.push(Cow::Borrowed("current"));
     }
@@ -1458,21 +1700,20 @@ fn severity_word(glyph: StructuredListGlyph) -> Option<&'static str> {
         StructuredListGlyph::Working => Some("Working"),
         StructuredListGlyph::Done => Some("Done"),
         StructuredListGlyph::Failed => Some("Failed"),
-        StructuredListGlyph::None
-        | StructuredListGlyph::CurrentArrow
-        | StructuredListGlyph::Supervisor
-        | StructuredListGlyph::Buffer
-        | StructuredListGlyph::AgentSession
-        | StructuredListGlyph::Lsp
-        | StructuredListGlyph::Service
-        | StructuredListGlyph::Worker
-        | StructuredListGlyph::GitModified
-        | StructuredListGlyph::GitAdded
-        | StructuredListGlyph::GitDeleted
-        | StructuredListGlyph::GitRenamed
-        | StructuredListGlyph::GitCopied
-        | StructuredListGlyph::GitUntracked
-        | StructuredListGlyph::GitConflicted => None,
+        StructuredListGlyph::Supervisor => Some("Supervisor"),
+        StructuredListGlyph::Buffer => Some("Buffer"),
+        StructuredListGlyph::AgentSession => Some("Agent"),
+        StructuredListGlyph::Lsp => Some("LSP"),
+        StructuredListGlyph::Service => Some("Service"),
+        StructuredListGlyph::Worker => Some("Worker"),
+        StructuredListGlyph::GitModified => Some("Modified"),
+        StructuredListGlyph::GitAdded => Some("Added"),
+        StructuredListGlyph::GitDeleted => Some("Deleted"),
+        StructuredListGlyph::GitRenamed => Some("Renamed"),
+        StructuredListGlyph::GitCopied => Some("Copied"),
+        StructuredListGlyph::GitUntracked => Some("Untracked"),
+        StructuredListGlyph::GitConflicted => Some("Conflicted"),
+        StructuredListGlyph::None | StructuredListGlyph::CurrentArrow => None,
     }
 }
 
@@ -1724,21 +1965,20 @@ fn glyph_mark(glyph: StructuredListGlyph) -> Option<&'static str> {
         StructuredListGlyph::Working => Some("◐"),
         StructuredListGlyph::Done => Some("●"),
         StructuredListGlyph::Failed => Some("×"),
-        StructuredListGlyph::None
-        | StructuredListGlyph::CurrentArrow
-        | StructuredListGlyph::Supervisor
-        | StructuredListGlyph::Buffer
-        | StructuredListGlyph::AgentSession
-        | StructuredListGlyph::Lsp
-        | StructuredListGlyph::Service
-        | StructuredListGlyph::Worker
-        | StructuredListGlyph::GitModified
-        | StructuredListGlyph::GitAdded
-        | StructuredListGlyph::GitDeleted
-        | StructuredListGlyph::GitRenamed
-        | StructuredListGlyph::GitCopied
-        | StructuredListGlyph::GitUntracked
-        | StructuredListGlyph::GitConflicted => None,
+        StructuredListGlyph::Supervisor => Some("⊞"),
+        StructuredListGlyph::Buffer => Some("▤"),
+        StructuredListGlyph::AgentSession => Some("✦"),
+        StructuredListGlyph::Lsp => Some("λ"),
+        StructuredListGlyph::Service => Some("⚙"),
+        StructuredListGlyph::Worker => Some("◇"),
+        StructuredListGlyph::GitModified => Some("M"),
+        StructuredListGlyph::GitAdded => Some("A"),
+        StructuredListGlyph::GitDeleted => Some("D"),
+        StructuredListGlyph::GitRenamed => Some("R"),
+        StructuredListGlyph::GitCopied => Some("C"),
+        StructuredListGlyph::GitUntracked => Some("?"),
+        StructuredListGlyph::GitConflicted => Some("!"),
+        StructuredListGlyph::None | StructuredListGlyph::CurrentArrow => None,
     }
 }
 

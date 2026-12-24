@@ -133,4 +133,14 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   @spec inspect_observatory(t(), MingaEditor.Observatory.Inspection.t() | nil) :: t()
   def inspect_observatory(%__MODULE__{} = sidebars, inspection),
     do: %{sidebars | observatory: Observatory.inspect(sidebars.observatory, inspection)}
+
+  @doc "Toggles expansion for an Observatory supervisor node."
+  @spec toggle_observatory_node(t(), pid()) :: t()
+  def toggle_observatory_node(%__MODULE__{} = sidebars, pid) when is_pid(pid),
+    do: %{sidebars | observatory: Observatory.toggle_expand(sidebars.observatory, pid)}
+
+  @doc "Selects an Observatory process node without changing its offer."
+  @spec select_observatory_node(t(), pid()) :: t()
+  def select_observatory_node(%__MODULE__{} = sidebars, pid) when is_pid(pid),
+    do: %{sidebars | observatory: Observatory.select_process(sidebars.observatory, pid)}
 end

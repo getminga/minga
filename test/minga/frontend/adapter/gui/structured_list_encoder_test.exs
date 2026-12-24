@@ -358,6 +358,38 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
     assert decode_rows(qf_rows) == [{1, 0, 1, 0x03, "a.ex:1"}]
   end
 
+  test "emits hide command and removes cache entry when an extension_sidebar disappears" do
+    id_a = StructuredList.extension_sidebar_instance_id("ext_a")
+    id_b = StructuredList.extension_sidebar_instance_id("ext_b")
+
+    ext_a = %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: id_a,
+      placement: :sidebar,
+      offer: 101,
+      title: "Ext A",
+      rows: [%Row{id: 1, title: "row a"}]
+    }
+
+    ext_b = %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: id_b,
+      placement: :sidebar,
+      offer: 102,
+      title: "Ext B",
+      rows: [%Row{id: 1, title: "row b"}]
+    }
+
+    {[_, _], caches} = StructuredListEncoder.encode([ext_a, ext_b], Caches.new())
+    assert Map.has_key?(caches.last_structured_lists, {:extension_sidebar, id_a})
+    assert Map.has_key?(caches.last_structured_lists, {:extension_sidebar, id_b})
+
+    {[hide_cmd], next_caches} = StructuredListEncoder.encode([ext_b], caches)
+    assert <<7, ^id_a::64, 1, 0::64, _rest::binary>> = decode_envelope(hide_cmd)
+    refute Map.has_key?(next_caches.last_structured_lists, {:extension_sidebar, id_a})
+    assert Map.has_key?(next_caches.last_structured_lists, {:extension_sidebar, id_b})
+  end
+
   test "materializes resident tuple sources only when replace_rows is set" do
     diag_tuple = {
       {1, {0, 4}, :error, "boom", "expert"},

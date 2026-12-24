@@ -298,6 +298,16 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   def inspect_observatory(%EditorState{} = state, inspection),
     do: update(state, &TraditionalState.inspect_observatory(&1, inspection))
 
+  @doc "Toggles expansion for an Observatory supervisor node."
+  @spec toggle_observatory_node(state(), pid()) :: state()
+  def toggle_observatory_node(%EditorState{} = state, pid) when is_pid(pid),
+    do: update(state, &TraditionalState.toggle_observatory_node(&1, pid))
+
+  @doc "Selects an Observatory process node without changing its offer."
+  @spec select_observatory_node(state(), pid()) :: state()
+  def select_observatory_node(%EditorState{} = state, pid) when is_pid(pid),
+    do: update(state, &TraditionalState.select_observatory_node(&1, pid))
+
   @doc "Expires a matching refresh token and returns whether collection should start."
   @spec expire_observatory_refresh(state(), reference()) :: {:collect | :stale, state()}
   def expire_observatory_refresh(%EditorState{} = state, token) do

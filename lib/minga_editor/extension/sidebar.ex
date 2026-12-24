@@ -175,6 +175,17 @@ defmodule MingaEditor.Extension.Sidebar do
   def get(id), do: get(@table, id)
   def get(table, id), do: lookup(table, id)
 
+  @doc "Finds the visible extension sidebar matching `offer` (excluding built-in reserved sidebars)."
+  @spec find_by_offer(table(), pos_integer()) :: entry() | nil
+  def find_by_offer(table, offer) when is_integer(offer) and offer > 0 do
+    table
+    |> visible()
+    |> Enum.find(fn entry ->
+      entry.offer == offer and
+        entry.id not in ["file_tree", @git_status_id, "observatory"]
+    end)
+  end
+
   @doc "Returns all registered sidebars ordered by priority and id."
   @spec all() :: [entry()]
   @spec all(table()) :: [entry()]
@@ -439,6 +450,7 @@ defmodule MingaEditor.Extension.Sidebar do
          input_handler: Map.get(attrs, :input_handler),
          action_handler: Map.get(attrs, :action_handler),
          badge_count: Map.get(attrs, :badge_count),
+         offer: System.unique_integer([:monotonic, :positive]),
          snapshot: normalize_snapshot(Map.get(attrs, :snapshot, Snapshot.new()))
        }}
     end

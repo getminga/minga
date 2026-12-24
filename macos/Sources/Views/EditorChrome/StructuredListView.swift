@@ -27,6 +27,16 @@ public struct StructuredListView: View {
 
     public var body: some View {
         let list = state.list
+        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+            sidebarBody(list)
+        } else if list.placement == Wire.StructuredListPlacement.strip.rawValue {
+            stripBody(list)
+        } else {
+            drawerBody(list)
+        }
+    }
+
+    private func drawerBody(_ list: Wire.StructuredList) -> some View {
         let allowsHits = !list.flags.contains(.requiresFocusForHitTesting) || list.focused
         let isResizable = list.flags.contains(.resizable) && (10...60).contains(list.heightPercent)
         let targetHeight = isResizable
@@ -36,7 +46,7 @@ public struct StructuredListView: View {
             ? Self.clamp(targetHeight - resizeTranslation, available: availableHeight)
             : targetHeight
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if isResizable {
                 resizeHandle(list, height: targetHeight)
             } else {
@@ -78,6 +88,283 @@ public struct StructuredListView: View {
         .modifier(OptionalTextSelectionDisabled(disabled: list.surface == .installOutput))
         .accessibilityLabel(list.surface == .installOutput ? "\(list.title) install output" : list.title)
         .modifier(OptionalAccessibilityIdentifier(id: list.surface == .output ? "output-drawer" : nil))
+    }
+
+    // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
+
+    private func sidebarBody(_ list: Wire.StructuredList) -> some View {
+        VStack(spacing: 0) {
+            if !list.subtitle.isEmpty || !list.statusLabel.isEmpty {
+                HStack(spacing: Spacing.sm) {
+                    if !list.subtitle.isEmpty {
+                        Label(list.subtitle, systemImage: list.surface == .observatory ? "memorychip" : "sidebar.left")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.treeMutedFg)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Spacing.sm)
+                    if !list.statusLabel.isEmpty {
+                        Text(list.statusLabel)
+                            .font(Typography.font(.body, weight: .medium).monospacedDigit())
+                            .foregroundStyle(theme.treeMutedFg)
+                            .padding(.horizontal, Spacing.sm)
+                            .padding(.vertical, Spacing.pixel)
+                            .background(theme.treeFg.opacity(0.06), in: Capsule())
+                    }
+                }
+                .padding(.horizontal, Spacing.lg)
+                .padding(.vertical, Spacing.sm)
+                .background(theme.treeFg.opacity(0.045))
+            }
+
+            if list.status == .loading && state.rows.isEmpty {
+                Text(list.statusLabel.isEmpty ? "Loading..." : list.statusLabel)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.treeMutedFg)
+                    .padding(Spacing.lg)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Spacing.hairline) {
+                        ForEach(state.rows.refs) { ref in
+                            sidebarRow(state.rows[ref.index], list: list)
+                                .id(ref.id)
+                        }
+                    }
+                    .padding(.vertical, Spacing.sm)
+                    .modernOverlayScrollbars()
+                }
+                .focusable(false)
+                .focusEffectDisabled()
+            }
+
+            if !list.footerCaption.isEmpty {
+                Text(list.footerCaption)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.treeMutedFg)
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.vertical, Spacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.treeBg)
+        .focusable(false)
+        .focusEffectDisabled()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(list.title)
+    }
+
+    private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
+        let isSelected = row.id == list.selectedID && list.selectedID != 0
+        let isExpandable = row.flags.contains(.expandable)
+        let isExpanded = row.flags.contains(.expanded)
+        let isSection = row.flags.contains(.sectionHeader)
+        let statusColor = toneColor(row.tone)
+        let iconName = glyphSymbol(row.glyph) ?? (row.icon.isEmpty ? nil : row.icon)
+
+        return HStack(spacing: Spacing.sm) {
+            if isExpandable {
+                Button {
+                    emit(actionID: "toggle", rowID: row.id, from: list)
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(Typography.font(.caption, weight: .semibold))
+                        .foregroundStyle(theme.treeMutedFg)
+                        .frame(width: 14, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .focusEffectDisabled()
+                .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
+            } else if list.surface == .observatory {
+                Color.clear.frame(width: 14).allowsHitTesting(false)
+            }
+
+            Button {
+                emit(actionID: "visit", rowID: row.id, from: list)
+            } label: {
+                HStack(spacing: Spacing.xs) {
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(list.surface == .observatory ? observatoryGlyphColor(row.glyph) : statusColor)
+                            .frame(width: 16)
+                            .accessibilityHidden(true)
+                    }
+
+                    VStack(alignment: .leading, spacing: Spacing.hairline) {
+                        HStack(spacing: Spacing.xs) {
+                            if list.surface == .observatory {
+                                Circle()
+                                    .fill(statusColor)
+                                    .frame(width: 6, height: 6)
+                            }
+                            Text(row.title)
+                                .font(Typography.font(isSection ? .small : .emphasis, weight: isSection ? .semibold : .medium))
+                                .lineLimit(1)
+                                .foregroundStyle(isSection ? theme.treeMutedFg : theme.treeFg)
+                        }
+                        if !row.subtitle.isEmpty {
+                            Text(row.subtitle)
+                                .font(Typography.font(.body).monospacedDigit())
+                                .lineLimit(1)
+                                .foregroundStyle(theme.treeMutedFg)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !row.badge.isEmpty {
+                        Text(row.badge)
+                            .font(Typography.font(.body).monospacedDigit())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(theme.treeMutedFg)
+                            .padding(.horizontal, Spacing.xs)
+                            .padding(.vertical, Spacing.pixel)
+                            .background(theme.treeSelectionBg.opacity(0.35), in: RoundedRectangle(cornerRadius: Radius.sm))
+                    }
+
+                    if !row.samples.isEmpty {
+                        SparklineView(data: row.samples, color: statusColor)
+                            .frame(width: 32, height: 14)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isSection)
+            .focusable(false)
+            .focusEffectDisabled()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            ForEach(Array(row.actions.enumerated()), id: \.offset) { _, control in
+                if control.kind == .rowAction {
+                    Button {
+                        emit(actionID: control.actionID, rowID: row.id, from: list)
+                    } label: {
+                        Image(systemName: control.label.isEmpty ? "info.circle" : control.label)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.treeMutedFg)
+                            .frame(width: 20, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .focusEffectDisabled()
+                    .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                }
+            }
+        }
+        .padding(.leading, CGFloat(row.depth) * Spacing.lg + Spacing.lg)
+        .padding(.trailing, Spacing.lg)
+        .padding(.vertical, Spacing.sm)
+        .background(isSelected ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+    }
+
+    private func observatoryGlyphColor(_ glyph: Wire.StructuredListGlyph) -> Color {
+        switch glyph {
+        case .supervisor: theme.treeDirFg
+        case .buffer: theme.gutterInfoFg
+        case .agentSession: theme.accent
+        case .lsp: theme.gitModifiedFg
+        case .service: theme.treeSecondaryFg
+        default: theme.treeMutedFg
+        }
+    }
+
+    // MARK: - Strip placement (`edit_timeline`)
+
+    private func stripBody(_ list: Wire.StructuredList) -> some View {
+        let stripHeight: CGFloat = 24
+        let fileControlWidth: CGFloat = 320
+        let summaryWidth: CGFloat = 100
+        let toolbar = list.controls.filter { $0.kind == .toolbar }
+
+        return HStack(spacing: 0) {
+            ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                Button(control.label) {
+                    emit(actionID: control.actionID, rowID: 0, from: list)
+                }
+                .buttonStyle(.plain)
+                .font(Typography.font(.small, weight: .semibold))
+                .foregroundStyle(theme.accent)
+                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                .padding(.horizontal, Spacing.md)
+                .disabled(sendAction == nil || list.offer == 0)
+                .help(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+            }
+
+            if !state.rows.isEmpty && list.status != .empty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Spacing.md) {
+                        ForEach(state.rows.refs) { ref in
+                            let row = state.rows[ref.index]
+                            let dotColor: Color = row.tone == .accent ? theme.accent : theme.editorFg.opacity(0.35)
+                            Button {
+                                emit(actionID: "review_file", rowID: row.id, from: list)
+                            } label: {
+                                HStack(spacing: Spacing.sm) {
+                                    Circle()
+                                        .fill(dotColor)
+                                        .frame(width: 6, height: 6)
+                                    if !row.subtitle.isEmpty {
+                                        Text(row.subtitle)
+                                            .font(Typography.font(.small, weight: .semibold))
+                                            .foregroundStyle(theme.accent)
+                                            .fixedSize()
+                                    }
+                                    Text(row.title)
+                                        .font(Typography.font(.small, weight: .medium))
+                                        .foregroundStyle(theme.editorFg)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !row.meta.isEmpty {
+                                        Text(row.meta)
+                                            .font(Typography.font(.caption, design: .monospaced))
+                                            .foregroundStyle(theme.editorFg.opacity(0.65))
+                                            .lineLimit(1)
+                                            .frame(width: summaryWidth, alignment: .trailing)
+                                    }
+                                }
+                                .padding(.horizontal, Spacing.md)
+                                .padding(.vertical, Spacing.xs)
+                                .containerRelativeFrame(.horizontal) { length, _ in
+                                    min(fileControlWidth, max(0, length - 2 * Spacing.md))
+                                }
+                                .frame(height: stripHeight)
+                                .background(theme.editorFg.opacity(0.08))
+                                .clipShape(.rect(cornerRadius: Radius.sm))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(sendAction == nil || list.offer == 0)
+                            .accessibilityLabel("Review \(row.title)")
+                            .accessibilityValue(row.meta)
+                            .help("Review cumulative changes in \(row.title)")
+                        }
+                    }
+                    .padding(.horizontal, Spacing.md)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: stripHeight)
+                .background(theme.editorBg.opacity(0.95))
+            } else {
+                Text(list.subtitle.isEmpty ? "No changed files" : list.subtitle)
+                    .font(Typography.font(.small))
+                    .foregroundStyle(theme.editorFg.opacity(0.65))
+                    .padding(.horizontal, Spacing.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: stripHeight)
+                    .background(theme.editorBg.opacity(0.95))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(list.title)
     }
 
     public static func height(percent: UInt8, available: CGFloat) -> CGFloat {
@@ -560,7 +847,19 @@ public struct StructuredListView: View {
         case .waiting: "clock"
         case .working: "arrow.triangle.2.circlepath"
         case .done: "checkmark.circle.fill"
-        default: nil
+        case .supervisor: "square.stack.3d.up"
+        case .buffer: "doc.text"
+        case .agentSession: "sparkles"
+        case .lsp: "curlybraces"
+        case .service: "gearshape"
+        case .worker: "circle.hexagongrid"
+        case .gitModified: "pencil.circle.fill"
+        case .gitAdded: "plus.circle.fill"
+        case .gitDeleted: "minus.circle.fill"
+        case .gitRenamed: "arrow.right.circle.fill"
+        case .gitCopied: "doc.on.doc"
+        case .gitUntracked: "questionmark.circle"
+        case .gitConflicted: "exclamationmark.circle.fill"
         }
     }
 
