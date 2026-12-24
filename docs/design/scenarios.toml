@@ -1802,7 +1802,6 @@ status = "designed"
 boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation" },
-  { key = "↩ after asking to list files (no working folder)", click = "Send (no working folder)", to = "minga.conversation.folder_recovery" },
   { key = "esc esc SPC m q", click = "Queue", to = "minga.queue" },
   { key = "esc esc SPC m m", click = "mode pill › Agent › Pick model (macOS: also the menu bar)", to = "minga.model_picker" },
   { key = "esc esc SPC m t", click = "mode pill › Agent › Thinking level (macOS: also the menu bar)", to = "minga.thinking_picker" },
@@ -2602,20 +2601,6 @@ exits = [
 notes = "A real Native turn holds its model request, and the thinking level changes to high while it runs. The model pill still names the model and thinking level in use, and \"Next request: thinking high\" appears below them at the composer's foot (macOS) or after the thinking level on the summary row (terminal). The line goes when the change applies at the next model request. A model switch made during the turn shows the same line with the new model's name. The conversation board does not draw the line yet; it follows the rule in surfaces.md."
 
 [[scenario]]
-id = "minga.conversation.folder_recovery"
-journey = "minga"
-title = "Conversation tool step stopped without a working folder"
-surfaces = ["split:conversation", "composer"]
-states = ["stopped"]
-frontends = ["macos"]
-status = "designed"
-boards = { macos = "V41Talk.dc.html" }
-exits = [
-  { key = "esc esc", click = "close split", to = "edit.plain" },
-]
-notes = "The collapsed row names the missing folder and offers New agent in folder… without a warning banner. The command is also available from the command palette as agent_folder_recovery."
-
-[[scenario]]
 id = "minga.queue.empty"
 journey = "minga"
 title = "Queue with nothing queued"
@@ -2816,6 +2801,17 @@ frontends = ["macos", "tui"]
 status = "removed"
 exits = []
 notes = "Job moves to the modeline Minga segment."
+
+[[scenario]]
+id = "minga.conversation.folder_recovery"
+journey = "minga"
+title = "Conversation tool step stopped without a working folder (retired)"
+surfaces = ["split:conversation", "composer"]
+states = []
+frontends = ["macos"]
+status = "removed"
+exits = []
+notes = "Retired in #6123. New conversations without a project start in an isolated scratch workspace and move in place with SPC m p (:agent_move_to_project); restored read-only chats keep their folder refusal without offering to start a replacement chat."
 
 # ---- terminal --------------------------------------------------------------
 

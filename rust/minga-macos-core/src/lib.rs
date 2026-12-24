@@ -1827,8 +1827,7 @@ mod ffi_tests {
             StructuredListGlyph, StructuredListPlacement, StructuredListSurface, StructuredListTone,
         };
         use minga_wire::generated::messages::{
-            EmptyList, EmptyListAction, GuiOutputDrawer, GuiStructuredList, OutputDrawerRow,
-            StructuredListHint, StructuredListRow,
+            EmptyList, EmptyListAction, GuiStructuredList, StructuredListHint, StructuredListRow,
         };
         use minga_wire::{Command, encode_command};
 
@@ -1838,39 +1837,6 @@ mod ffi_tests {
                 encode_command(command, &mut out).unwrap();
             }
             out
-        }
-        fn output(replace: bool, first_retained_id: u32, ids: &[u32]) -> Command {
-            Command::GuiOutputDrawer(GuiOutputDrawer {
-                offer: 41,
-                stream_instance: 7,
-                focused: 1,
-                title: b"Messages".to_vec(),
-                level_mask: 14,
-                subsystem_mask: 255,
-                query: b"q".to_vec(),
-                selected_id: 3,
-                follow: 0,
-                height_percent: 30,
-                replace_rows: u8::from(replace),
-                first_retained_id,
-                rows: ids
-                    .iter()
-                    .map(|&id| OutputDrawerRow {
-                        id,
-                        level: 3,
-                        subsystem: 5,
-                        ts_secs: 3661,
-                        has_source: 1,
-                        text: format!("m{id}").into_bytes(),
-                    })
-                    .collect(),
-                anchor_id: 3,
-                resume_generation: 2,
-                scroll_sequence: 4,
-                level_label: b"Errors".to_vec(),
-                subsystem_label: b"LSP".to_vec(),
-                filters_changed: 1,
-            })
         }
         let hint = StructuredListHint {
             key: b"q".to_vec(),
@@ -1934,24 +1900,20 @@ mod ffi_tests {
                 }],
                 ..GuiStructuredList::default()
             }),
-            output(true, 1, &[1, 3]),
         ]));
         frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
 
-        // A delta that prunes row 1 and appends row 4, and moves the diagnostics selection without new rows.
+        // A delta that moves the diagnostics selection without new rows.
         let mut delta = vec![opcodes::BEGIN_FRAME];
         write_u32(&mut delta, 2);
         write_u32(&mut delta, 1);
         write_u32(&mut delta, 1);
-        delta.extend(encoded(&[
-            Command::GuiStructuredList(GuiStructuredList {
-                surface_id: StructuredListSurface::Diagnostics,
-                offer: 5,
-                selected_id: 0,
-                ..GuiStructuredList::default()
-            }),
-            output(false, 2, &[3, 4]),
-        ]));
+        delta.extend(encoded(&[Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::Diagnostics,
+            offer: 5,
+            selected_id: 0,
+            ..GuiStructuredList::default()
+        })]));
         delta.push(opcodes::COMMIT_FRAME);
         write_u32(&mut delta, 2);
         write_u32(&mut delta, 0);
@@ -1964,10 +1926,6 @@ mod ffi_tests {
                 empty,
                 0,
                 &mut MingaStructuredList::default()
-            ));
-            assert!(!minga_chrome_snapshot_output_drawer(
-                empty,
-                &mut MingaOutputDrawer::default()
             ));
             let mut status = MingaFeedStatus::default();
             let mut snapshots = Vec::new();
@@ -2111,67 +2069,6 @@ mod ffi_tests {
                 (b"lib/a.ex:3".to_vec(), b"found".to_vec())
             );
 
-            let mut drawer = MingaOutputDrawer::default();
-            assert!(minga_chrome_snapshot_output_drawer(second, &mut drawer));
-            assert_eq!(
-                (
-                    (
-                        drawer.offer,
-                        drawer.stream_instance,
-                        drawer.focused,
-                        text(drawer.title),
-                        drawer.level_mask,
-                        drawer.subsystem_mask,
-                        text(drawer.query),
-                        drawer.selected_id,
-                        drawer.follow,
-                    ),
-                    (
-                        drawer.height_percent,
-                        drawer.first_retained_id,
-                        drawer.row_count,
-                        drawer.anchor_id,
-                        drawer.resume_generation,
-                        drawer.scroll_sequence,
-                        text(drawer.level_label),
-                        text(drawer.subsystem_label),
-                        drawer.filters_changed
-                    )
-                ),
-                (
-                    (41, 7, 1, b"Messages".to_vec(), 14, 255, b"q".to_vec(), 3, 0),
-                    (30, 2, 2, 3, 2, 4, b"Errors".to_vec(), b"LSP".to_vec(), 1)
-                )
-            );
-            let mut message = MingaOutputDrawerRow::default();
-            assert!(minga_chrome_snapshot_output_drawer_row(
-                second,
-                1,
-                &mut message
-            ));
-            assert_eq!(
-                (
-                    message.id,
-                    message.level,
-                    message.subsystem,
-                    message.ts_secs,
-                    message.has_source,
-                    text(message.text)
-                ),
-                (4, 3, 5, 3661, 1, b"m4".to_vec())
-            );
-            assert!(!minga_chrome_snapshot_output_drawer_row(
-                second,
-                2,
-                &mut message
-            ));
-
-            for same in [
-                minga_chrome_snapshot_same_output_drawer,
-                minga_chrome_snapshot_same_output_drawer_rows,
-            ] {
-                assert!(same(second, second) && !same(second, empty));
-            }
             for surface_id in [0u8, 1u8] {
                 assert!(
                     minga_chrome_snapshot_same_structured_list(second, second, surface_id)
@@ -2184,8 +2081,7 @@ mod ffi_tests {
                         )
                 );
             }
-            assert!(minga_chrome_snapshot_same_output_drawer(empty, ptr::null()));
-            // The metadata update keeps the diagnostics rows; the delta changed the output rows; quickfix was not sent.
+            // The metadata update keeps the diagnostics rows; quickfix was not sent.
             assert!(!minga_chrome_snapshot_same_structured_list(
                 second, first, 0
             ));
@@ -2193,9 +2089,6 @@ mod ffi_tests {
                 second, first, 0
             ));
             assert!(minga_chrome_snapshot_same_structured_list(second, first, 1));
-            assert!(!minga_chrome_snapshot_same_output_drawer_rows(
-                second, first
-            ));
 
             minga_chrome_snapshot_free(first);
             minga_chrome_snapshot_free(second);
@@ -2434,203 +2327,6 @@ mod ffi_tests {
             assert_eq!(text(cell), b"cell0");
 
             minga_chrome_snapshot_free(snap);
-        }
-    }
-
-    #[test]
-    fn ffi_install_output_drawer_accessors_borrow_from_the_snapshot() {
-        use minga_wire::generated::enums::{InstallOutputAction, InstallStage};
-        use minga_wire::generated::messages::{
-            GuiInstallOutputDrawer, InstallOutputHint, InstallOutputLine,
-        };
-        use minga_wire::{Command, encode_command};
-
-        fn drawer(replace: bool, first_retained_id: u32, selected_id: u32, ids: &[u32]) -> Vec<u8> {
-            let mut out = Vec::new();
-            encode_command(
-                &Command::GuiInstallOutputDrawer(GuiInstallOutputDrawer {
-                    offer: 7,
-                    focused: 1,
-                    name: b"minga_org".to_vec(),
-                    stage: InstallStage::Failed,
-                    stage_label: b"Failed".to_vec(),
-                    caption: b"install output".to_vec(),
-                    hints: vec![
-                        InstallOutputHint {
-                            action: InstallOutputAction::Retry,
-                            key: b"r".to_vec(),
-                            label: b"retry".to_vec(),
-                        },
-                        InstallOutputHint {
-                            action: InstallOutputAction::Close,
-                            key: b"q".to_vec(),
-                            label: b"close".to_vec(),
-                        },
-                    ],
-                    follow: 0,
-                    selected_id,
-                    marked_id: 2,
-                    replace_lines: u8::from(replace),
-                    first_retained_id,
-                    lines: ids
-                        .iter()
-                        .map(|&id| InstallOutputLine {
-                            id,
-                            // Installer output that is not UTF-8 is held as sent.
-                            text: [b"l".as_slice(), &[0xFF], id.to_string().as_bytes()].concat(),
-                        })
-                        .collect(),
-                }),
-                &mut out,
-            )
-            .unwrap();
-            out
-        }
-
-        let keyframe = build_valid_keyframe();
-        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
-        frame.extend(drawer(true, 1, 2, &[1, 2]));
-        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
-        // A header update that moves the selection, then an append that prunes line 1 and adds line 3.
-        let deltas: Vec<Vec<u8>> = [
-            (2, drawer(false, 1, 1, &[])),
-            (3, drawer(false, 2, 1, &[3])),
-        ]
-        .into_iter()
-        .map(|(seq, command)| {
-            let mut delta = vec![opcodes::BEGIN_FRAME];
-            write_u32(&mut delta, seq);
-            write_u32(&mut delta, seq - 1);
-            write_u32(&mut delta, 1);
-            delta.extend(command);
-            delta.push(opcodes::COMMIT_FRAME);
-            write_u32(&mut delta, seq);
-            write_u32(&mut delta, 0);
-            delta
-        })
-        .collect();
-
-        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
-        unsafe {
-            let handle = minga_core_new();
-            let empty = minga_core_chrome_snapshot(handle);
-            assert!(!minga_chrome_snapshot_install_output_drawer(
-                empty,
-                &mut MingaInstallOutputDrawer::default()
-            ));
-            let mut status = MingaFeedStatus::default();
-            let mut snapshots = Vec::new();
-            for bytes in [&frame, &deltas[0], &deltas[1]] {
-                let packet = packet4(bytes);
-                assert!(minga_core_feed_bytes(
-                    handle,
-                    packet.as_ptr(),
-                    packet.len(),
-                    &mut status
-                ));
-                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
-                snapshots.push(minga_core_chrome_snapshot(handle));
-            }
-            let (first, selected, appended) = (snapshots[0], snapshots[1], snapshots[2]);
-            minga_core_free(handle);
-
-            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
-
-            let mut header = MingaInstallOutputDrawer::default();
-            assert!(minga_chrome_snapshot_install_output_drawer(
-                first,
-                &mut header
-            ));
-            assert_eq!(
-                (
-                    (
-                        header.offer,
-                        header.focused,
-                        text(header.name),
-                        header.stage,
-                        text(header.stage_label),
-                        text(header.caption),
-                    ),
-                    (
-                        header.hint_count,
-                        header.follow,
-                        header.selected_id,
-                        header.marked_id,
-                        header.first_retained_id,
-                        header.line_count
-                    )
-                ),
-                (
-                    (
-                        7,
-                        1,
-                        b"minga_org".to_vec(),
-                        5,
-                        b"Failed".to_vec(),
-                        b"install output".to_vec()
-                    ),
-                    (2, 0, 2, 2, 1, 2)
-                )
-            );
-            let mut hint = MingaInstallOutputHint::default();
-            assert!(minga_chrome_snapshot_install_output_drawer_hint(
-                first, 1, &mut hint
-            ));
-            assert_eq!(
-                (hint.action, text(hint.key), text(hint.label)),
-                (0, b"q".to_vec(), b"close".to_vec())
-            );
-            assert!(!minga_chrome_snapshot_install_output_drawer_hint(
-                first, 2, &mut hint
-            ));
-
-            assert!(minga_chrome_snapshot_install_output_drawer(
-                appended,
-                &mut header
-            ));
-            assert_eq!(
-                (
-                    header.selected_id,
-                    header.first_retained_id,
-                    header.line_count
-                ),
-                (1, 2, 2)
-            );
-            let mut line = MingaInstallOutputLine::default();
-            assert!(minga_chrome_snapshot_install_output_drawer_line(
-                appended, 1, &mut line
-            ));
-            assert_eq!((line.id, text(line.text)), (3, b"l\xFF3".to_vec()));
-            assert!(!minga_chrome_snapshot_install_output_drawer_line(
-                appended, 2, &mut line
-            ));
-
-            assert!(minga_chrome_snapshot_same_install_output_drawer(
-                empty,
-                ptr::null()
-            ));
-            assert!(minga_chrome_snapshot_same_install_output_drawer_lines(
-                empty,
-                ptr::null()
-            ));
-            assert!(!minga_chrome_snapshot_same_install_output_drawer(
-                first, empty
-            ));
-            // The header update keeps the very lines; the append renews them.
-            assert!(!minga_chrome_snapshot_same_install_output_drawer(
-                selected, first
-            ));
-            assert!(minga_chrome_snapshot_same_install_output_drawer_lines(
-                selected, first
-            ));
-            assert!(!minga_chrome_snapshot_same_install_output_drawer_lines(
-                appended, selected
-            ));
-
-            minga_chrome_snapshot_free(first);
-            minga_chrome_snapshot_free(selected);
-            minga_chrome_snapshot_free(appended);
-            minga_chrome_snapshot_free(empty);
         }
     }
 

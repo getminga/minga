@@ -1,0 +1,3089 @@
+//! `Servus.` onboarding wizard overlay (`gui_onboarding`, `0xBE`; `Chrome_Onboarding_Core.dc.html`; `docs/design/anatomy.md`).
+//!
+//! Mounted directly on the shell's root `gtk::Overlay` above panes, drawers, and modeline so it owns the full window while visible. Renders the pinned three-zone shell (header + step bar, scrollable `7:5` body collapsing below `840 px`, pinned footer) for Slice 1's two registered steps (`keys` and `appearance`), ready for Slices 2 through 4 to plug in Steps 3, 4, and 5.
+//!
+//! Uses Linux `⌃` CUA chords from the BEAM with zero macOS command glyphs, omits the macOS font zoom hint when `font_zoom_hint` is empty, discovers filtered Pango/Fontconfig monospace families (`0xA2`), keeps editable font-size typing local until `↩` or blur (`0x9F`), renders `retry.ex` with the bundled `Symbols Nerd Font Mono` face and explicit ligature-off CSS, and emits outbound `0x94..0xA2` actions with zero local config file writing.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::pango::prelude::FontFamilyExt;
+use gtk::prelude::*;
+use gtk::{cairo, gdk, glib, pango};
+use gtk4 as gtk;
+use minga_model::design_tokens::ColorRole;
+use minga_wire::generated::enums::{
+    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingTone, OnboardingTwistKind,
+};
+use minga_wire::generated::messages::{
+    GuiOnboarding, OnboardingAppearanceSection, OnboardingConfigPreviewLine,
+    OnboardingEditingModelOption, OnboardingFontOption, OnboardingHeader, OnboardingKeysSection,
+    OnboardingNav, OnboardingStep, OnboardingThemeOption,
+};
+use minga_wire::outbound::GuiAction;
+
+use super::home::{ShortcutSegment, build_orbit_mark, shortcut_segments};
+use super::which_key::is_light_rgb;
+use crate::shell::chrome::Chrome;
+use crate::shell::intents::IntentSink;
+use crate::style::roles::{RoleColors, bundled_themes};
+use crate::style::{metrics, motion};
+
+/// Bundled Nerd Font face registered at startup by `crate::symbols_font::register_font`.
+pub const SYMBOLS_NERD_FONT_FAMILY: &str = "Symbols Nerd Font Mono";
+
+/// Minimum allowed onboarding font size in points.
+pub const MIN_FONT_SIZE: u8 = metrics::onboarding::MIN_FONT_SIZE;
+
+/// Maximum allowed onboarding font size in points.
+pub const MAX_FONT_SIZE: u8 = metrics::onboarding::MAX_FONT_SIZE;
+
+/// Label shown at the end of the font picker dropdown to enter custom-font mode.
+pub const CUSTOM_FONT_LABEL: &str = "Custom font…";
+
+/// Instrument Serif italic family registered at startup by `crate::wordmark::register_font`.
+const WORDMARK_FAMILY: &str = "Instrument Serif";
+
+/// Nerd Font Elixir file glyph rendered with `Symbols Nerd Font Mono`.
+const ELIXIR_ICON_GLYPH: &str = "\u{e62d}";
+
+/// Nerd Font generic icon glyph rendered inside the bundled font note.
+const NERD_FONT_NOTE_GLYPH: &str = "\u{f031}";
+
+/// Synthetic aliases excluded from discovered monospace font choices.
+const SYNTHETIC_ALIASES: &[&str] = &[
+    "monospace",
+    "fixed",
+    "mono",
+    "sans-serif",
+    "serif",
+    "ui-monospace",
+    "system-ui",
+];
+
+/// Symbol-only or emoji families excluded from discovered coding font choices.
+const SYMBOL_FONT_EXCLUSIONS: &[&str] = &[
+    "symbols nerd font mono",
+    "symbols nerd font",
+    "noto color emoji",
+    "noto emoji",
+    "twitter color emoji",
+    "apple color emoji",
+    "symbola",
+    "font awesome",
+    "weather icons",
+    "codicon",
+];
+
+/// Layout mode for the onboarding two-column body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingLayoutMode {
+    TwoColumn,
+    Stacked,
+}
+
+/// Returns true when the pane width is narrower than `840 px` and collapses to a single column.
+pub fn is_collapsed(pane_width: i32) -> bool {
+    pane_width > 0 && pane_width < metrics::onboarding::COLLAPSE_WIDTH_PX as i32
+}
+
+/// Returns the layout mode for `pane_width`.
+pub fn layout_mode_for_width(pane_width: i32) -> OnboardingLayoutMode {
+    if is_collapsed(pane_width) {
+        OnboardingLayoutMode::Stacked
+    } else {
+        OnboardingLayoutMode::TwoColumn
+    }
+}
+
+/// Returns the opacity ladder value (`1.0` current, `0.76` completed, `0.36` future) for a step card.
+pub fn step_opacity(step_index: usize, active_index: usize, completed: bool) -> f64 {
+    if step_index == active_index {
+        metrics::onboarding::STEP_OPACITY_CURRENT
+    } else if completed {
+        metrics::onboarding::STEP_OPACITY_COMPLETED
+    } else {
+        metrics::onboarding::STEP_OPACITY_FUTURE
+    }
+}
+
+/// Returns the resting opacity (`1.0` selected, `0.72` unselected) for a Step 1 choice card.
+pub fn choice_opacity(selected: bool) -> f64 {
+    if selected {
+        1.0
+    } else {
+        metrics::onboarding::CHOICE_OPACITY_UNSELECTED
+    }
+}
+
+/// Returns true when the family name is a synthetic alias or symbol-only font that should not appear in the editor font dropdown.
+pub fn is_excluded_font_family(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if SYNTHETIC_ALIASES.contains(&lower.as_str()) {
+        return true;
+    }
+    if SYMBOL_FONT_EXCLUSIONS.contains(&lower.as_str()) {
+        return true;
+    }
+    lower.starts_with("symbols nerd font")
+}
+
+/// Filters `(family_name, is_monospace)` pairs from Pango/Fontconfig, keeping real monospace coding fonts, deduplicated case-insensitively and sorted case-insensitively.
+pub fn filter_monospace_families<'a>(
+    families: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (raw_name, is_mono) in families {
+        if !is_mono {
+            continue;
+        }
+        let trimmed = raw_name.trim();
+        if is_excluded_font_family(trimmed) {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !seen.contains(&lower) {
+            seen.push(lower);
+            out.push(trimmed.to_owned());
+        }
+    }
+    out.sort_by_key(|a| a.to_ascii_lowercase());
+    out
+}
+
+/// Encodes discovered font family names as newline-delimited UTF-8 for `0xA2`.
+pub fn encode_available_fonts(families: &[String]) -> Vec<u8> {
+    families.join("\n").into_bytes()
+}
+
+/// Clamps a signed font size into the valid `6..=72` point range.
+pub fn clamp_font_size(size: i32) -> u8 {
+    size.clamp(i32::from(MIN_FONT_SIZE), i32::from(MAX_FONT_SIZE)) as u8
+}
+
+/// Parses user-typed integer text from the editable font-size field and clamps it to `6..=72`.
+pub fn parse_font_size_input(text: &str) -> Option<u8> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = trimmed.parse::<i32>().ok()?;
+    Some(clamp_font_size(parsed))
+}
+
+/// Returns true only when the BEAM supplied a non-empty font zoom hint (macOS sets it; Linux omits it).
+pub fn should_show_zoom_hint(hint: &[u8]) -> bool {
+    !hint.is_empty()
+}
+
+/// Returns the effective font family used to render live previews on Step 2.
+pub fn effective_preview_font_family(appearance: &OnboardingAppearanceSection) -> String {
+    if appearance.custom_font_selected != 0 {
+        let custom = decode_utf8(&appearance.custom_font_text);
+        let trimmed = custom.trim();
+        if appearance.custom_font_status == OnboardingCustomFontStatus::Found && !trimmed.is_empty()
+        {
+            return trimmed.to_owned();
+        }
+        return "monospace".to_owned();
+    }
+
+    if let Some(selected_opt) = appearance.font_options.iter().find(|opt| opt.selected != 0) {
+        let selected_name = decode_utf8(&selected_opt.name);
+        let selected_trimmed = selected_name.trim();
+        if !selected_trimmed.is_empty() {
+            return selected_trimmed.to_owned();
+        }
+    }
+
+    let family = decode_utf8(&appearance.font_family);
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return "monospace".to_owned();
+    }
+    if appearance.font_options.is_empty() {
+        return trimmed.to_owned();
+    }
+    let lower = trimmed.to_lowercase();
+    appearance
+        .font_options
+        .iter()
+        .find(|opt| decode_utf8(&opt.name).trim().to_lowercase() == lower)
+        .map(|opt| decode_utf8(&opt.name).trim().to_owned())
+        .unwrap_or_else(|| "monospace".to_owned())
+}
+
+/// Builds the Pango font-family fallback list pairing the active coding font with bundled `Symbols Nerd Font Mono`.
+pub fn code_font_family_list(effective_family: &str) -> String {
+    let trimmed = effective_family.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("monospace") {
+        format!("{SYMBOLS_NERD_FONT_FAMILY}, monospace")
+    } else {
+        format!("{trimmed}, {SYMBOLS_NERD_FONT_FAMILY}, monospace")
+    }
+}
+
+/// Returns the CSS class that explicitly enables or disables OpenType ligatures.
+pub fn ligature_css_class(enabled: bool) -> &'static str {
+    if enabled {
+        "minga-onboarding-ligatures-on"
+    } else {
+        "minga-onboarding-ligatures-off"
+    }
+}
+
+/// Builds the dropdown labels (`font_options` plus trailing `Custom font…`), active index, and whether custom mode is selected.
+pub fn font_dropdown_items(appearance: &OnboardingAppearanceSection) -> (Vec<String>, u32, bool) {
+    let mut labels: Vec<String> = appearance
+        .font_options
+        .iter()
+        .map(format_font_option_label)
+        .collect();
+    let custom_index = labels.len() as u32;
+    labels.push(CUSTOM_FONT_LABEL.to_owned());
+    if appearance.custom_font_selected != 0 {
+        return (labels, custom_index, true);
+    }
+    let family = decode_utf8(&appearance.font_family);
+    let trimmed = family.trim();
+    let selected_index = appearance
+        .font_options
+        .iter()
+        .position(|opt| opt.selected != 0)
+        .or_else(|| {
+            if trimmed.is_empty() {
+                None
+            } else {
+                let lower = trimmed.to_lowercase();
+                appearance
+                    .font_options
+                    .iter()
+                    .position(|opt| decode_utf8(&opt.name).trim().to_lowercase() == lower)
+            }
+        })
+        .map(|idx| idx as u32)
+        .unwrap_or(custom_index);
+    let custom_mode = !appearance.font_options.is_empty() && selected_index == custom_index;
+    (labels, selected_index, custom_mode)
+}
+
+fn format_font_option_label(opt: &OnboardingFontOption) -> String {
+    let name = decode_utf8(&opt.name);
+    if opt.bundled != 0 && opt.installed == 0 {
+        format!("{name} (Bundled)")
+    } else {
+        name
+    }
+}
+
+/// Maps every `OnboardingTone` variant to a stylesheet role class.
+pub fn tone_css_class(tone: OnboardingTone) -> &'static str {
+    match tone {
+        OnboardingTone::None => "minga-onboarding-tone-none",
+        OnboardingTone::Accent => "minga-onboarding-tone-accent",
+        OnboardingTone::Muted => "minga-onboarding-tone-muted",
+        OnboardingTone::Error => "minga-onboarding-tone-error",
+        OnboardingTone::Warning => "minga-onboarding-tone-warning",
+        OnboardingTone::Info => "minga-onboarding-tone-info",
+        OnboardingTone::Hint => "minga-onboarding-tone-hint",
+        OnboardingTone::Done => "minga-onboarding-tone-done",
+        OnboardingTone::Minga => "minga-onboarding-tone-minga",
+        OnboardingTone::SyntaxKeyword => "minga-onboarding-tone-keyword",
+        OnboardingTone::SyntaxFunction => "minga-onboarding-tone-function",
+        OnboardingTone::SyntaxType => "minga-onboarding-tone-type",
+        OnboardingTone::SyntaxString => "minga-onboarding-tone-string",
+        OnboardingTone::SyntaxNumber => "minga-onboarding-tone-number",
+        OnboardingTone::SyntaxComment => "minga-onboarding-tone-comment",
+        OnboardingTone::SyntaxOperator => "minga-onboarding-tone-operator",
+        OnboardingTone::SyntaxConstant => "minga-onboarding-tone-constant",
+        OnboardingTone::SyntaxVariable => "minga-onboarding-tone-variable",
+        OnboardingTone::SyntaxPunctuation => "minga-onboarding-tone-punctuation",
+        OnboardingTone::SyntaxAttribute => "minga-onboarding-tone-attribute",
+        OnboardingTone::SyntaxModule => "minga-onboarding-tone-module",
+    }
+}
+
+/// Returns true when animations should play (`gtk-enable-animations` is on).
+pub fn animations_enabled() -> bool {
+    !motion::reduce_motion()
+}
+
+/// Builds an orbit indicator mark that becomes a static ring when `gtk-enable-animations` is false (reusable by Slices 2 through 4).
+pub fn build_orbit_indicator(size: i32) -> gtk::DrawingArea {
+    build_orbit_mark(size, "minga-onboarding-twist-color")
+}
+
+/// Chooses `OnboardingSkip` for first-run skip labels or `OnboardingCancel` for `:setup` cancel labels.
+pub fn dismiss_action(skip_label: &[u8]) -> GuiAction {
+    let label = decode_utf8(skip_label);
+    if label.to_ascii_lowercase().starts_with("skip") {
+        GuiAction::OnboardingSkip
+    } else {
+        GuiAction::OnboardingCancel
+    }
+}
+
+/// Outbound `0x94`: jump directly to a registered step.
+pub fn select_step_action(step_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingSelectStep {
+        step_id: step_id.into(),
+    }
+}
+
+/// Outbound `0x95`: advance to the next step.
+pub fn next_action() -> GuiAction {
+    GuiAction::OnboardingNext
+}
+
+/// Outbound `0x96`: return to the previous step.
+pub fn back_action() -> GuiAction {
+    GuiAction::OnboardingBack
+}
+
+/// Outbound `0x97`: finish onboarding and persist config.
+pub fn finish_action() -> GuiAction {
+    GuiAction::OnboardingFinish
+}
+
+/// Outbound `0x98`: skip first-run onboarding with defaults.
+pub fn skip_action() -> GuiAction {
+    GuiAction::OnboardingSkip
+}
+
+/// Outbound `0x99`: cancel `:setup` and roll back preview changes.
+pub fn cancel_action() -> GuiAction {
+    GuiAction::OnboardingCancel
+}
+
+/// Outbound `0x9A`: select editing model (`0` = Vim, `1` = CUA).
+pub fn set_editing_model_action(model: OnboardingEditingModel) -> GuiAction {
+    GuiAction::OnboardingSetEditingModel {
+        editing_model: model.to_wire(),
+    }
+}
+
+/// Outbound `0x9B`: select a theme by atom id string.
+pub fn set_theme_action(theme_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingSetTheme {
+        theme_id: theme_id.into(),
+    }
+}
+
+/// Outbound `0x9C`: select a font family (or empty slice to enter `Custom font…` mode).
+pub fn set_font_family_action(font_family: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingSetFontFamily {
+        font_family: font_family.into(),
+    }
+}
+
+/// Outbound `0x9D`: report custom font entry focus change.
+pub fn custom_font_focus_action(focused: bool) -> GuiAction {
+    GuiAction::OnboardingCustomFontFocus { focused }
+}
+
+/// Outbound `0x9E`: report custom font entry text change.
+pub fn custom_font_change_action(text: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingCustomFontChange { text: text.into() }
+}
+
+/// Outbound `0x9F`: commit a clamped font size (`6..=72`).
+pub fn set_font_size_action(font_size: i32) -> GuiAction {
+    GuiAction::OnboardingSetFontSize {
+        font_size: clamp_font_size(font_size),
+    }
+}
+
+/// Outbound `0xA0`: toggle OpenType ligatures.
+pub fn set_font_ligatures_action(enabled: bool) -> GuiAction {
+    GuiAction::OnboardingSetFontLigatures { enabled }
+}
+
+/// Outbound `0xA1`: copy the generated `config.exs` preview.
+pub fn copy_config_preview_action() -> GuiAction {
+    GuiAction::OnboardingCopyConfigPreview
+}
+
+/// Outbound `0xA2`: send newline-delimited discovered monospace families.
+pub fn set_available_fonts_action(families: &[String]) -> GuiAction {
+    GuiAction::OnboardingSetAvailableFonts {
+        families: encode_available_fonts(families),
+    }
+}
+
+fn decode_utf8(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn is_final_step(onboarding: &GuiOnboarding) -> bool {
+    !onboarding.steps.is_empty() && usize::from(onboarding.step_index) + 1 >= onboarding.steps.len()
+}
+
+fn active_step_id(onboarding: &GuiOnboarding) -> String {
+    onboarding
+        .steps
+        .get(usize::from(onboarding.step_index))
+        .map(|s| decode_utf8(&s.id))
+        .unwrap_or_default()
+}
+
+fn config_preview_plain_text(lines: &[OnboardingConfigPreviewLine]) -> String {
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        for token in &line.tokens {
+            out.push_str(&decode_utf8(&token.text));
+        }
+    }
+    out
+}
+
+fn build_serif_label(text: &str, px: u32, css_class: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .label(text)
+        .single_line_mode(true)
+        .css_classes([css_class])
+        .build();
+    let mut font = pango::FontDescription::new();
+    font.set_family(&format!("{WORDMARK_FAMILY},serif"));
+    font.set_style(pango::Style::Italic);
+    font.set_absolute_size(f64::from(px) * f64::from(pango::SCALE));
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrFontDesc::new(&font));
+    label.set_attributes(Some(&attrs));
+    label
+}
+
+fn apply_code_font(label: &gtk::Label, family_list: &str, font_size_pt: u8) {
+    let mut font = pango::FontDescription::new();
+    font.set_family(family_list);
+    font.set_absolute_size(f64::from(font_size_pt) * f64::from(pango::SCALE));
+    let attrs = pango::AttrList::new();
+    attrs.insert(pango::AttrFontDesc::new(&font));
+    label.set_attributes(Some(&attrs));
+}
+
+fn build_shortcut_box(chord: &str, role_class: &str) -> gtk::Box {
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(0)
+        .valign(gtk::Align::Center)
+        .build();
+    for seg in shortcut_segments(chord) {
+        match seg {
+            ShortcutSegment::ModifierGlyphs(glyphs) => {
+                let cluster = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::onboarding::MODIFIER_GAP_PX as i32)
+                    .valign(gtk::Align::Center)
+                    .build();
+                for ch in glyphs {
+                    let lbl = gtk::Label::builder()
+                        .label(ch.to_string())
+                        .single_line_mode(true)
+                        .css_classes([role_class, "minga-onboarding-mod-glyph"])
+                        .build();
+                    cluster.append(&lbl);
+                }
+                container.append(&cluster);
+            }
+            ShortcutSegment::Mono(text) => {
+                let lbl = gtk::Label::builder()
+                    .label(&text)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-key"])
+                    .build();
+                if role_class != "minga-onboarding-key" {
+                    lbl.add_css_class(role_class);
+                }
+                container.append(&lbl);
+            }
+        }
+    }
+    container
+}
+
+fn build_step_check_icon() -> gtk::DrawingArea {
+    let size = metrics::onboarding::STEP_BADGE_SIZE_PX as i32;
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-onboarding-done-color"])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let c = widget.color();
+        cr.set_source_rgba(
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        cr.set_line_width(1.7);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        let fw = f64::from(w);
+        let fh = f64::from(h);
+        cr.move_to(fw * 0.28, fh * 0.52);
+        cr.line_to(fw * 0.44, fh * 0.68);
+        cr.line_to(fw * 0.74, fh * 0.34);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+fn build_twist_gutter(kind: OnboardingTwistKind) -> gtk::DrawingArea {
+    let width = metrics::onboarding::TWIST_GUTTER_WIDTH_PX as i32;
+    let area = gtk::DrawingArea::builder()
+        .content_width(width)
+        .content_height(18)
+        .valign(gtk::Align::Fill)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-onboarding-twist-color"])
+        .build();
+    area.set_draw_func(move |widget, cr, w, h| {
+        if kind == OnboardingTwistKind::None {
+            return;
+        }
+        let c = widget.color();
+        let (r, g, b, a) = (
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        let cx = f64::from(w) / 2.0;
+        let fh = f64::from(h);
+        let y_top = match kind {
+            OnboardingTwistKind::Head | OnboardingTwistKind::Single => 3.0,
+            _ => 0.0,
+        };
+        let y_bot = match kind {
+            OnboardingTwistKind::Last | OnboardingTwistKind::Single => (fh - 3.0).max(y_top),
+            _ => fh,
+        };
+        cr.set_line_width(2.0);
+        cr.set_line_cap(cairo::LineCap::Round);
+        // Shade strand
+        cr.set_source_rgba(r, g, b, a * 0.32);
+        cr.move_to(cx + 1.5, y_top);
+        cr.line_to(cx + 1.5, y_bot);
+        let _ = cr.stroke();
+        // Primary strand
+        cr.set_source_rgba(r, g, b, a);
+        cr.move_to(cx - 1.5, y_top);
+        cr.line_to(cx - 1.5, y_bot);
+        let _ = cr.stroke();
+    });
+    area
+}
+
+fn theme_swatch_roles(theme_id: &str) -> RoleColors {
+    bundled_themes()
+        .ok()
+        .and_then(|list| list.into_iter().find(|t| t.id == theme_id))
+        .map(|t| t.roles)
+        .unwrap_or_default()
+}
+
+fn build_theme_swatch(theme_id: &str) -> gtk::DrawingArea {
+    let roles = theme_swatch_roles(theme_id);
+    let area = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .content_height(metrics::onboarding::SWATCH_HEIGHT_PX as i32)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-onboarding-swatch-frame"])
+        .build();
+    area.set_draw_func(move |_, cr, w, h| {
+        let fw = f64::from(w);
+        let fh = f64::from(h);
+        let surface = roles.get(ColorRole::Surface);
+        let bar = roles.get(ColorRole::SurfaceBar);
+        let border = roles.get(ColorRole::Border);
+        let minga = roles.get(ColorRole::Minga);
+        let focus = roles.get(ColorRole::Focus);
+        let done = roles.get(ColorRole::Done);
+        let text = roles.get(ColorRole::Text);
+
+        let set_rgb = |rgb: crate::style::roles::Rgb| {
+            cr.set_source_rgb(
+                f64::from(rgb.0) / 255.0,
+                f64::from(rgb.1) / 255.0,
+                f64::from(rgb.2) / 255.0,
+            );
+        };
+
+        // Editor canvas background
+        set_rgb(surface);
+        cr.rectangle(0.0, 0.0, fw, fh);
+        let _ = cr.fill();
+
+        // Top mini bar strip
+        let bar_h = 10.0;
+        set_rgb(bar);
+        cr.rectangle(0.0, 0.0, fw, bar_h);
+        let _ = cr.fill();
+
+        // Left sidebar strip
+        let side_w = (fw * 0.22).max(12.0);
+        set_rgb(bar);
+        cr.rectangle(0.0, bar_h, side_w, fh - bar_h);
+        let _ = cr.fill();
+
+        // Subtle divider hairline
+        cr.set_source_rgba(
+            f64::from(border.0) / 255.0,
+            f64::from(border.1) / 255.0,
+            f64::from(border.2) / 255.0,
+            0.35,
+        );
+        cr.set_line_width(1.0);
+        cr.move_to(side_w, bar_h);
+        cr.line_to(side_w, fh);
+        let _ = cr.stroke();
+
+        // Mini code bars using semantic role colors from bundled_theme_roles.tsv
+        let x0 = side_w + 8.0;
+        set_rgb(minga);
+        cr.rectangle(x0, 17.0, (fw - x0 - 10.0).max(8.0) * 0.35, 3.0);
+        let _ = cr.fill();
+
+        set_rgb(focus);
+        cr.rectangle(x0, 24.0, (fw - x0 - 10.0).max(8.0) * 0.62, 3.0);
+        let _ = cr.fill();
+
+        set_rgb(done);
+        cr.rectangle(x0, 31.0, (fw - x0 - 10.0).max(8.0) * 0.48, 3.0);
+        let _ = cr.fill();
+
+        set_rgb(text);
+        cr.rectangle(4.0, 18.0, (side_w - 8.0).max(4.0), 2.5);
+        let _ = cr.fill();
+    });
+    area
+}
+
+fn build_code_lines_box(
+    lines: &[OnboardingConfigPreviewLine],
+    family_list: &str,
+    font_size_pt: u8,
+    ligatures_enabled: bool,
+    dim_inactive: bool,
+) -> gtk::Box {
+    let box_el = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .build();
+    let lig_class = ligature_css_class(ligatures_enabled);
+    for line in lines {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        if dim_inactive && line.is_active_step == 0 {
+            row.add_css_class("minga-onboarding-code-row-inactive");
+        }
+        row.append(&build_twist_gutter(line.twist_kind));
+        let num = gtk::Label::builder()
+            .label(line.line_number.to_string())
+            .xalign(1.0)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-line-num"])
+            .build();
+        row.append(&num);
+
+        let tokens_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .hexpand(true)
+            .build();
+        for tok in &line.tokens {
+            let lbl = gtk::Label::builder()
+                .label(decode_utf8(&tok.text))
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes([tone_css_class(tok.tone), lig_class])
+                .build();
+            apply_code_font(&lbl, family_list, font_size_pt);
+            tokens_box.append(&lbl);
+        }
+        row.append(&tokens_box);
+        box_el.append(&row);
+    }
+    box_el
+}
+
+/// Window-level `Servus.` onboarding wizard overlay.
+pub struct OnboardingSurface {
+    inner: Rc<OnboardingInner>,
+}
+
+struct OnboardingInner {
+    sink: IntentSink,
+    root: gtk::Overlay,
+    // Top pinned zone
+    error_banner: gtk::Box,
+    error_label: gtk::Label,
+    header_subtitle: gtk::Label,
+    skip_btn: gtk::Button,
+    skip_box: gtk::Box,
+    step_bar: gtk::Box,
+    // Middle scrollable zone
+    keys_grid: gtk::Grid,
+    keys_left: gtk::Box,
+    keys_right: gtk::Box,
+    appearance_grid: gtk::Grid,
+    appearance_left: gtk::Box,
+    appearance_right: gtk::Box,
+    fallback_step_box: gtk::Box,
+    // Persistent Appearance controls (never recreated across frames so focus/IME stay intact)
+    theme_row: gtk::Box,
+    font_subtitle_box: gtk::Box,
+    ligatures_btn: gtk::Button,
+    font_dropdown: gtk::DropDown,
+    font_size_minus: gtk::Button,
+    font_size_entry: gtk::Entry,
+    font_size_plus: gtk::Button,
+    custom_font_row: gtk::Box,
+    custom_font_entry: gtk::Entry,
+    custom_font_status_label: gtk::Label,
+    sample_card_host: gtk::Box,
+    config_card_host: gtk::Box,
+    // Bottom pinned zone
+    footer_hints: gtk::Box,
+    back_btn: gtk::Button,
+    back_box: gtk::Box,
+    next_btn: gtk::Button,
+    next_box: gtk::Box,
+    // State guards
+    pane_width: Cell<i32>,
+    collapsed: Cell<bool>,
+    applying_focus: Cell<bool>,
+    applying_custom_text: Cell<bool>,
+    applying_font_size: Cell<bool>,
+    applying_fonts: Cell<bool>,
+    last_font_labels: RefCell<Vec<String>>,
+    last_font_values: RefCell<Vec<String>>,
+    last_font_size: Cell<u8>,
+    last_ligatures: Cell<bool>,
+    discovered_fonts: RefCell<Option<Vec<String>>>,
+    last_payload: RefCell<Option<GuiOnboarding>>,
+}
+
+impl OnboardingSurface {
+    /// Builds the onboarding wizard overlay once.
+    pub fn new(sink: IntentSink) -> OnboardingSurface {
+        let root = gtk::Overlay::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .focusable(true)
+            .css_classes(["minga-onboarding-root"])
+            .visible(false)
+            .build();
+        root.update_property(&[
+            gtk::accessible::Property::Label("Servus. Minga setup"),
+            gtk::accessible::Property::Modal(true),
+        ]);
+
+        let shell_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+
+        // ── Zone 1: Pinned Header & Step Bar ───────────────────────────────
+        let header_outer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-header"])
+            .build();
+        let header_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .build();
+
+        let error_banner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-error-banner"])
+            .visible(false)
+            .build();
+        let error_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        error_banner.append(&error_label);
+        header_inner.append(&error_banner);
+
+        let title_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::LG as i32)
+            .valign(gtk::Align::End)
+            .build();
+        let wordmark = build_serif_label(
+            "minga",
+            metrics::onboarding::WORDMARK_SIZE_PX,
+            "minga-onboarding-wordmark",
+        );
+        let greeting = build_serif_label(
+            "Servus.",
+            metrics::onboarding::GREETING_SIZE_PX,
+            "minga-onboarding-greeting",
+        );
+        let header_subtitle = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-subtitle"])
+            .build();
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        let skip_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-skip-btn"])
+            .valign(gtk::Align::Center)
+            .build();
+        let skip_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        skip_btn.set_child(Some(&skip_box));
+
+        title_row.append(&wordmark);
+        title_row.append(&greeting);
+        title_row.append(&header_subtitle);
+        title_row.append(&spacer);
+        title_row.append(&skip_btn);
+        header_inner.append(&title_row);
+
+        let step_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .homogeneous(true)
+            .hexpand(true)
+            .build();
+        header_inner.append(&step_bar);
+        header_outer.append(&header_inner);
+
+        // ── Zone 2: Scrollable Body ────────────────────────────────────────
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_width(false)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let body_outer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-body-pad"])
+            .build();
+        let body_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .spacing(metrics::spacing::LG as i32)
+            .build();
+
+        // Step 1: Keys 12-column grid (7:5 wide with margin gap, 12-col stacked below 840 px), matching `home.rs`.
+        let keys_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let keys_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .hexpand(true)
+            .build();
+        let keys_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
+            .build();
+        place_two_columns(&keys_grid, &keys_left, &keys_right, false, false);
+
+        // Step 2: Appearance 12-column grid (persistent interactive controls inside `appearance_left`)
+        let appearance_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let appearance_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .hexpand(true)
+            .build();
+        let appearance_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
+            .build();
+
+        let app_heading = gtk::Label::builder()
+            .label("Choose your theme and editor font")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-heading"])
+            .build();
+        let app_lead = gtk::Label::builder()
+            .label("Every color maps to a semantic role, and font choices pull from monospace families installed on your machine.")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-lead"])
+            .build();
+        let app_head_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        app_head_box.append(&app_heading);
+        app_head_box.append(&app_lead);
+        appearance_left.append(&app_head_box);
+
+        let theme_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .homogeneous(true)
+            .hexpand(true)
+            .build();
+        appearance_left.append(&theme_row);
+
+        // Persistent Editor font card
+        let font_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-card"])
+            .build();
+        let font_card_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-card-header"])
+            .build();
+        let font_title_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        let font_card_title = gtk::Label::builder()
+            .label("Editor font")
+            .xalign(0.0)
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-card-title"])
+            .build();
+        let font_subtitle_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .build();
+        font_title_box.append(&font_card_title);
+        font_title_box.append(&font_subtitle_box);
+
+        let ligatures_btn = gtk::Button::builder()
+            .label("Ligatures")
+            .css_classes(["minga-onboarding-compact-toggle"])
+            .valign(gtk::Align::Center)
+            .build();
+        ligatures_btn.update_property(&[gtk::accessible::Property::Label("Font ligatures")]);
+
+        font_card_hdr.append(&font_title_box);
+        font_card_hdr.append(&ligatures_btn);
+        font_card.append(&font_card_hdr);
+
+        let font_card_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .css_classes(["minga-onboarding-card-body"])
+            .build();
+        let font_controls_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .build();
+        let font_dropdown = gtk::DropDown::from_strings(&[CUSTOM_FONT_LABEL]);
+        font_dropdown.set_hexpand(true);
+        font_dropdown.add_css_class("minga-onboarding-font-dropdown");
+        font_dropdown.update_property(&[gtk::accessible::Property::Label("Editor font family")]);
+
+        let stepper = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-stepper"])
+            .build();
+        let font_size_minus = gtk::Button::builder()
+            .label("−")
+            .css_classes(["minga-onboarding-stepper-btn"])
+            .build();
+        font_size_minus.update_property(&[gtk::accessible::Property::Label("Decrease font size")]);
+        let font_size_entry = gtk::Entry::builder()
+            .xalign(0.5)
+            .width_chars(metrics::onboarding::STEPPER_VALUE_WIDTH_CHARS)
+            .max_length(3)
+            .input_purpose(gtk::InputPurpose::Digits)
+            .css_classes(["minga-onboarding-stepper-entry"])
+            .build();
+        font_size_entry.update_property(&[gtk::accessible::Property::Label("Font size in points")]);
+        let font_size_unit = gtk::Label::builder()
+            .label("pt")
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-stepper-unit"])
+            .build();
+        let font_size_plus = gtk::Button::builder()
+            .label("+")
+            .css_classes(["minga-onboarding-stepper-btn"])
+            .build();
+        font_size_plus.update_property(&[gtk::accessible::Property::Label("Increase font size")]);
+        stepper.append(&font_size_minus);
+        stepper.append(&font_size_entry);
+        stepper.append(&font_size_unit);
+        stepper.append(&font_size_plus);
+
+        font_controls_row.append(&font_dropdown);
+        font_controls_row.append(&stepper);
+        font_card_body.append(&font_controls_row);
+
+        let custom_font_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .visible(false)
+            .build();
+        let custom_font_entry = gtk::Entry::builder()
+            .placeholder_text("Enter installed font family name")
+            .css_classes(["minga-onboarding-custom-entry"])
+            .build();
+        custom_font_entry
+            .update_property(&[gtk::accessible::Property::Label("Custom font family name")]);
+        let custom_font_status_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-custom-status"])
+            .visible(false)
+            .build();
+        custom_font_row.append(&custom_font_entry);
+        custom_font_row.append(&custom_font_status_label);
+        font_card_body.append(&custom_font_row);
+        font_card.append(&font_card_body);
+        appearance_left.append(&font_card);
+
+        let sample_card_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        let config_card_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        appearance_right.append(&sample_card_host);
+        appearance_right.append(&config_card_host);
+
+        place_two_columns(
+            &appearance_grid,
+            &appearance_left,
+            &appearance_right,
+            false,
+            false,
+        );
+
+        let fallback_step_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .visible(false)
+            .build();
+
+        body_inner.append(&keys_grid);
+        body_inner.append(&appearance_grid);
+        body_inner.append(&fallback_step_box);
+        body_outer.append(&body_inner);
+        scroller.set_child(Some(&body_outer));
+
+        // ── Zone 3: Pinned Footer ──────────────────────────────────────────
+        let footer_outer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-footer"])
+            .build();
+        let footer_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::LG as i32)
+            .halign(gtk::Align::Fill)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let footer_hints = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(14)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        let footer_btns = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let back_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-btn-secondary"])
+            .visible(false)
+            .build();
+        let back_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        back_btn.set_child(Some(&back_box));
+        let next_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-btn-primary"])
+            .build();
+        let next_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        next_btn.set_child(Some(&next_box));
+        footer_btns.append(&back_btn);
+        footer_btns.append(&next_btn);
+        footer_inner.append(&footer_hints);
+        footer_inner.append(&footer_btns);
+        footer_outer.append(&footer_inner);
+
+        shell_col.append(&header_outer);
+        shell_col.append(&scroller);
+        shell_col.append(&footer_outer);
+        root.set_child(Some(&shell_col));
+
+        // Non-targeting sizer tracks actual pane width to enforce `1080 px` cap and `< 840 px` collapse.
+        let sizer = gtk::DrawingArea::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .focusable(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        root.add_overlay(&sizer);
+
+        let inner = Rc::new(OnboardingInner {
+            sink,
+            root,
+            error_banner,
+            error_label,
+            header_subtitle,
+            skip_btn,
+            skip_box,
+            step_bar,
+            keys_grid,
+            keys_left,
+            keys_right,
+            appearance_grid,
+            appearance_left,
+            appearance_right,
+            fallback_step_box,
+            theme_row,
+            font_subtitle_box,
+            ligatures_btn,
+            font_dropdown,
+            font_size_minus,
+            font_size_entry,
+            font_size_plus,
+            custom_font_row,
+            custom_font_entry,
+            custom_font_status_label,
+            sample_card_host,
+            config_card_host,
+            footer_hints,
+            back_btn,
+            back_box,
+            next_btn,
+            next_box,
+            pane_width: Cell::new(0),
+            collapsed: Cell::new(false),
+            applying_focus: Cell::new(false),
+            applying_custom_text: Cell::new(false),
+            applying_font_size: Cell::new(false),
+            applying_fonts: Cell::new(false),
+            last_font_labels: RefCell::new(Vec::new()),
+            last_font_values: RefCell::new(Vec::new()),
+            last_font_size: Cell::new(13),
+            last_ligatures: Cell::new(true),
+            discovered_fonts: RefCell::new(None),
+            last_payload: RefCell::new(None),
+        });
+
+        inner.connect_signals(&header_inner, &body_inner, &footer_inner, &sizer);
+        OnboardingSurface { inner }
+    }
+
+    /// Root overlay widget mounted at window level above panes, drawers, and modeline.
+    pub fn widget(&self) -> gtk::Widget {
+        self.inner.root.clone().upcast()
+    }
+
+    /// Returns true while the onboarding wizard is visible and owns keyboard input.
+    pub fn owns_input(&self) -> bool {
+        self.inner.root.is_visible()
+    }
+
+    /// Returns true while onboarding is visible and GTK focus currently sits inside the wizard or an open dropdown popover owned by it.
+    pub fn focus_inside(&self) -> bool {
+        self.inner.focus_inside()
+    }
+
+    /// Handles a window-level key press while onboarding is open so no keys leak behind it.
+    /// Returns `None` when hidden.
+    pub fn route_key_press(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        self.inner.route_key_press(keyval, state)
+    }
+
+    /// Updates onboarding visibility and content from the latest published `Chrome`.
+    pub fn present(&self, chrome: &Chrome) {
+        let is_light = chrome
+            .theme()
+            .color(ColorRole::Surface.slot())
+            .is_some_and(is_light_rgb);
+        if is_light {
+            self.inner.root.add_css_class("minga-light-theme");
+        } else {
+            self.inner.root.remove_css_class("minga-light-theme");
+        }
+
+        let Some(onboarding) = chrome.onboarding() else {
+            self.inner.hide();
+            return;
+        };
+        if onboarding.visible == 0 {
+            self.inner.hide();
+            return;
+        }
+        let was_visible = self.inner.root.is_visible();
+        if !was_visible {
+            self.inner.root.set_visible(true);
+            self.inner.send_discovered_fonts();
+        }
+        let changed = self.inner.last_payload.borrow().as_ref() != Some(onboarding);
+        if changed {
+            self.inner.render(onboarding);
+            *self.inner.last_payload.borrow_mut() = Some(onboarding.clone());
+        }
+        if !was_visible && onboarding.appearance.custom_font_focused == 0 && !self.focus_inside() {
+            self.inner.applying_focus.set(true);
+            self.inner.root.grab_focus();
+            self.inner.applying_focus.set(false);
+        }
+    }
+}
+
+fn entry_has_focus(entry: &gtk::Entry) -> bool {
+    entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
+}
+
+fn set_entry_text_preserving_end(entry: &gtk::Entry, text: &str) {
+    EditableExt::set_text(entry, text);
+    EditableExt::set_position(entry, text.chars().count() as i32);
+}
+
+fn place_two_columns(
+    grid: &gtk::Grid,
+    left: &gtk::Box,
+    right: &gtk::Box,
+    collapsed: bool,
+    reattach: bool,
+) {
+    if reattach {
+        grid.remove(left);
+        grid.remove(right);
+    }
+    let left_fr = metrics::onboarding::COLUMN_LEFT_FR;
+    let right_fr = metrics::onboarding::COLUMN_RIGHT_FR;
+    let total_fr = left_fr + right_fr;
+    if collapsed {
+        left.set_margin_end(0);
+        right.set_margin_start(0);
+        grid.attach(left, 0, 0, total_fr, 1);
+        grid.attach(right, 0, 1, total_fr, 1);
+    } else {
+        let half_gap_l = (metrics::onboarding::COLUMN_GAP_PX / 2) as i32;
+        let half_gap_r = (metrics::onboarding::COLUMN_GAP_PX as i32) - half_gap_l;
+        left.set_margin_end(half_gap_l);
+        right.set_margin_start(half_gap_r);
+        grid.attach(left, 0, 0, left_fr, 1);
+        grid.attach(right, left_fr, 0, right_fr, 1);
+    }
+}
+
+fn horizontal_code_scroller(child: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .hexpand(true)
+        .build();
+    scroller.set_child(Some(child));
+    scroller
+}
+
+impl OnboardingInner {
+    fn hide(&self) {
+        if self.root.is_visible() {
+            self.release_entry_focus();
+            self.root.set_visible(false);
+        }
+        self.last_payload.borrow_mut().take();
+    }
+
+    fn dropdown_popover_open(&self) -> bool {
+        let mut child = self.font_dropdown.first_child();
+        while let Some(widget) = child {
+            if widget.is::<gtk::Popover>() && widget.is_visible() {
+                return true;
+            }
+            child = widget.next_sibling();
+        }
+        self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
+            w.is::<gtk::Popover>()
+                || w.is::<gtk::ListView>()
+                || w.is::<gtk::ListBase>()
+                || w.ancestor(gtk::Popover::static_type()).is_some()
+                || w.ancestor(gtk::ListView::static_type()).is_some()
+                || w.ancestor(gtk::ListBase::static_type()).is_some()
+        })
+    }
+
+    fn focus_inside(&self) -> bool {
+        if !self.root.is_visible() {
+            return false;
+        }
+        if self.dropdown_popover_open() {
+            return true;
+        }
+        let root_widget: gtk::Widget = self.root.clone().upcast();
+        self.root
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w == root_widget || w.is_ancestor(&self.root))
+    }
+
+    fn release_entry_focus(&self) {
+        if (entry_has_focus(&self.custom_font_entry) || entry_has_focus(&self.font_size_entry))
+            && let Some(root) = self.root.root()
+        {
+            self.applying_focus.set(true);
+            root.set_focus(None::<&gtk::Widget>);
+            self.applying_focus.set(false);
+        }
+    }
+
+    fn send_discovered_fonts(&self) {
+        let families = {
+            let mut cached = self.discovered_fonts.borrow_mut();
+            if let Some(existing) = cached.as_ref() {
+                existing.clone()
+            } else {
+                let raw: Vec<(String, bool)> = self
+                    .root
+                    .pango_context()
+                    .list_families()
+                    .into_iter()
+                    .map(|f| (f.name().to_string(), f.is_monospace()))
+                    .collect();
+                let filtered = filter_monospace_families(raw.iter().map(|(n, m)| (n.as_str(), *m)));
+                *cached = Some(filtered.clone());
+                filtered
+            }
+        };
+        self.sink.action(set_available_fonts_action(&families));
+    }
+
+    fn connect_signals(
+        self: &Rc<Self>,
+        header_inner: &gtk::Box,
+        body_inner: &gtk::Box,
+        footer_inner: &gtk::Box,
+        sizer: &gtk::DrawingArea,
+    ) {
+        // Track pane width for 1080 px max width, 7:5 column split, and < 840 px collapse.
+        let weak = Rc::downgrade(self);
+        let h_in = header_inner.clone();
+        let b_in = body_inner.clone();
+        let f_in = footer_inner.clone();
+        sizer.connect_resize(move |_, width, _| {
+            if let Some(inner) = weak.upgrade()
+                && width > 0
+            {
+                inner.apply_width(width, &h_in, &b_in, &f_in);
+            }
+        });
+
+        // Bubble-phase key handling on root so entries, buttons, and open dropdown popovers handle their own keys first, while unhandled keys never leak behind the wizard.
+        let key_ctrl = gtk::EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
+        let weak = Rc::downgrade(self);
+        key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
+            let Some(inner) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            inner
+                .route_key_press(keyval, state)
+                .unwrap_or(glib::Propagation::Proceed)
+        });
+        self.root.add_controller(key_ctrl);
+
+        // Skip / Cancel button
+        let weak = Rc::downgrade(self);
+        self.skip_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && let Some(payload) = inner.last_payload.borrow().as_ref()
+            {
+                inner.sink.action(dismiss_action(&payload.nav.skip_label));
+            }
+        });
+
+        // Back button
+        let weak = Rc::downgrade(self);
+        self.back_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(back_action());
+            }
+        });
+
+        // Next / Finish button
+        let weak = Rc::downgrade(self);
+        self.next_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let is_final = inner
+                    .last_payload
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(is_final_step);
+                if is_final {
+                    inner.sink.action(finish_action());
+                } else {
+                    inner.sink.action(next_action());
+                }
+            }
+        });
+
+        // Ligatures toggle
+        let weak = Rc::downgrade(self);
+        self.ligatures_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(set_font_ligatures_action(!inner.last_ligatures.get()));
+            }
+        });
+
+        // Font dropdown selection
+        let weak = Rc::downgrade(self);
+        self.font_dropdown.connect_selected_notify(move |dd| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.applying_fonts.get() {
+                return;
+            }
+            let idx = dd.selected() as usize;
+            let values = inner.last_font_values.borrow();
+            if let Some(name) = values.get(idx) {
+                inner
+                    .sink
+                    .action(set_font_family_action(name.as_bytes().to_vec()));
+            } else {
+                inner.sink.action(set_font_family_action(Vec::new()));
+            }
+        });
+
+        // Font size stepper minus / plus
+        let weak = Rc::downgrade(self);
+        self.font_size_minus.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let next = i32::from(inner.last_font_size.get()) - 1;
+                inner.sink.action(set_font_size_action(next));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.font_size_plus.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let next = i32::from(inner.last_font_size.get()) + 1;
+                inner.sink.action(set_font_size_action(next));
+            }
+        });
+
+        // Font size editable entry: typing stays local; Return or blur commits clamped `0x9F`.
+        let weak = Rc::downgrade(self);
+        self.font_size_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.commit_font_size_entry();
+                inner.release_entry_focus();
+            }
+        });
+        let size_focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        size_focus.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_focus.get()
+                && !inner.applying_font_size.get()
+            {
+                inner.commit_font_size_entry();
+            }
+        });
+        self.font_size_entry.add_controller(size_focus);
+
+        // Custom font entry: live edits -> 0x9E, Return blurs/commits, focus/blur -> 0x9D.
+        let weak = Rc::downgrade(self);
+        self.custom_font_entry.connect_changed(move |entry| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.applying_custom_text.get() {
+                return;
+            }
+            inner
+                .sink
+                .action(custom_font_change_action(entry.text().as_bytes().to_vec()));
+        });
+        let weak = Rc::downgrade(self);
+        self.custom_font_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(custom_font_focus_action(false));
+                inner.release_entry_focus();
+            }
+        });
+        let custom_focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        custom_focus.connect_enter(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_focus.get()
+            {
+                inner.sink.action(custom_font_focus_action(true));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        custom_focus.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_focus.get()
+            {
+                inner.sink.action(custom_font_focus_action(false));
+            }
+        });
+        self.custom_font_entry.add_controller(custom_focus);
+    }
+
+    fn commit_font_size_entry(&self) {
+        let text = self.font_size_entry.text();
+        if let Some(clamped) = parse_font_size_input(text.as_str()) {
+            self.applying_font_size.set(true);
+            set_entry_text_preserving_end(&self.font_size_entry, &clamped.to_string());
+            self.applying_font_size.set(false);
+            if clamped != self.last_font_size.get() {
+                self.sink.action(set_font_size_action(i32::from(clamped)));
+            }
+        } else {
+            self.applying_font_size.set(true);
+            set_entry_text_preserving_end(
+                &self.font_size_entry,
+                &self.last_font_size.get().to_string(),
+            );
+            self.applying_font_size.set(false);
+        }
+    }
+
+    fn apply_width(
+        &self,
+        width: i32,
+        header_inner: &gtk::Box,
+        body_inner: &gtk::Box,
+        footer_inner: &gtk::Box,
+    ) {
+        self.pane_width.set(width);
+        let pad = 2 * metrics::spacing::XXL as i32;
+        let max_w = metrics::onboarding::MAX_WIDTH_PX as i32;
+        let side = ((width - pad - max_w).max(0)) / 2;
+        for inner in [header_inner, body_inner, footer_inner] {
+            if inner.margin_start() != side {
+                inner.set_margin_start(side);
+            }
+            if inner.margin_end() != side {
+                inner.set_margin_end(side);
+            }
+        }
+
+        let collapsed = is_collapsed(width);
+        let prev = self.collapsed.replace(collapsed);
+        let show_sub = !collapsed && !self.header_subtitle.label().is_empty();
+        if self.header_subtitle.is_visible() != show_sub {
+            self.header_subtitle.set_visible(show_sub);
+        }
+
+        if prev != collapsed {
+            place_two_columns(
+                &self.keys_grid,
+                &self.keys_left,
+                &self.keys_right,
+                collapsed,
+                true,
+            );
+            place_two_columns(
+                &self.appearance_grid,
+                &self.appearance_left,
+                &self.appearance_right,
+                collapsed,
+                true,
+            );
+        }
+    }
+
+    fn route_key_press(
+        &self,
+        keyval: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        if !self.root.is_visible() {
+            return None;
+        }
+        // Let GTK handle navigation, Return selection, and Escape dismissal inside an open font dropdown popover.
+        if self.dropdown_popover_open() {
+            return Some(glib::Propagation::Proceed);
+        }
+        // Strict text-input focus isolation for Custom font… entry.
+        if entry_has_focus(&self.custom_font_entry) {
+            if keyval == gdk::Key::Escape || matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+            {
+                self.sink.action(custom_font_focus_action(false));
+                self.release_entry_focus();
+                return Some(glib::Propagation::Stop);
+            }
+            return Some(glib::Propagation::Proceed);
+        }
+        // Strict text-input focus isolation for editable font-size entry.
+        if entry_has_focus(&self.font_size_entry) {
+            if keyval == gdk::Key::Escape {
+                self.applying_font_size.set(true);
+                set_entry_text_preserving_end(
+                    &self.font_size_entry,
+                    &self.last_font_size.get().to_string(),
+                );
+                self.applying_font_size.set(false);
+                self.release_entry_focus();
+                return Some(glib::Propagation::Stop);
+            }
+            if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
+                self.commit_font_size_entry();
+                self.release_entry_focus();
+                return Some(glib::Propagation::Stop);
+            }
+            return Some(glib::Propagation::Proceed);
+        }
+
+        // Preserve keyboard Tab traversal across buttons and Orca navigation.
+        if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        let is_ctrl_g = matches!(keyval, gdk::Key::g | gdk::Key::G)
+            && state.contains(gdk::ModifierType::CONTROL_MASK)
+            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
+
+        // Snapshot payload fields and drop the RefCell borrow before invoking `sink.action`.
+        let snapshot = self.last_payload.borrow().as_ref().map(|p| {
+            (
+                p.nav.skip_label.clone(),
+                is_final_step(p),
+                p.nav.can_back != 0,
+                active_step_id(p),
+                p.keys.editing_model,
+            )
+        });
+        let Some((skip_label, final_step, can_back, step_id, editing_model)) = snapshot else {
+            return Some(glib::Propagation::Stop);
+        };
+
+        if keyval == gdk::Key::Escape || is_ctrl_g {
+            self.sink.action(dismiss_action(&skip_label));
+            return Some(glib::Propagation::Stop);
+        }
+
+        let control_focused = self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
+            w.is::<gtk::Button>()
+                || w.is::<gtk::DropDown>()
+                || w.ancestor(gtk::DropDown::static_type()).is_some()
+        });
+        if control_focused && keyval == gdk::Key::space {
+            return Some(glib::Propagation::Proceed);
+        }
+        if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
+            if control_focused {
+                return Some(glib::Propagation::Proceed);
+            }
+            if final_step {
+                self.sink.action(finish_action());
+            } else {
+                self.sink.action(next_action());
+            }
+            return Some(glib::Propagation::Stop);
+        }
+        if keyval == gdk::Key::BackSpace {
+            if can_back {
+                self.sink.action(back_action());
+            }
+            return Some(glib::Propagation::Stop);
+        }
+
+        // Step 1 Vim / arrow navigation toggles between editing models.
+        let no_mods = !state.intersects(
+            gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK,
+        );
+        if no_mods && step_id == "keys" {
+            if keyval == gdk::Key::j || keyval == gdk::Key::Down {
+                let next_model = match editing_model {
+                    OnboardingEditingModel::Vim => OnboardingEditingModel::Cua,
+                    OnboardingEditingModel::Cua => OnboardingEditingModel::Vim,
+                };
+                self.sink.action(set_editing_model_action(next_model));
+                return Some(glib::Propagation::Stop);
+            }
+            if keyval == gdk::Key::k || keyval == gdk::Key::Up {
+                let prev_model = match editing_model {
+                    OnboardingEditingModel::Cua => OnboardingEditingModel::Vim,
+                    OnboardingEditingModel::Vim => OnboardingEditingModel::Cua,
+                };
+                self.sink.action(set_editing_model_action(prev_model));
+                return Some(glib::Propagation::Stop);
+            }
+        }
+
+        // Swallow every remaining key so nothing leaks behind the wizard.
+        Some(glib::Propagation::Stop)
+    }
+
+    fn render(self: &Rc<Self>, onboarding: &GuiOnboarding) {
+        self.render_header(&onboarding.header, &onboarding.nav);
+        self.render_step_bar(&onboarding.steps, usize::from(onboarding.step_index));
+
+        let step_id = active_step_id(onboarding);
+        self.keys_grid.set_visible(step_id == "keys");
+        self.appearance_grid.set_visible(step_id == "appearance");
+        self.fallback_step_box
+            .set_visible(step_id != "keys" && step_id != "appearance");
+
+        match step_id.as_str() {
+            "keys" => {
+                self.release_entry_focus();
+                self.render_keys_step(&onboarding.keys);
+            }
+            "appearance" => {
+                self.render_appearance_step(
+                    &onboarding.appearance,
+                    &onboarding.header,
+                    &onboarding.config_preview_lines,
+                );
+            }
+            _ => {
+                self.release_entry_focus();
+                clear_box(&self.fallback_step_box);
+                let step_label = onboarding
+                    .steps
+                    .get(usize::from(onboarding.step_index))
+                    .map(|s| decode_utf8(&s.label))
+                    .unwrap_or_else(|| step_id.clone());
+                self.fallback_step_box.append(
+                    &gtk::Label::builder()
+                        .label(step_label)
+                        .xalign(0.0)
+                        .css_classes(["minga-onboarding-heading"])
+                        .build(),
+                );
+                self.fallback_step_box.append(
+                    &gtk::Label::builder()
+                        .label("This setup step is not rendered on Linux yet.")
+                        .xalign(0.0)
+                        .css_classes(["minga-onboarding-lead"])
+                        .build(),
+                );
+            }
+        }
+
+        self.render_footer(&onboarding.nav);
+    }
+
+    fn render_header(&self, header: &OnboardingHeader, nav: &OnboardingNav) {
+        let save_error = decode_utf8(&header.save_error);
+        if save_error.is_empty() {
+            self.error_banner.set_visible(false);
+        } else {
+            self.error_label.set_label(&save_error);
+            self.error_banner.set_visible(true);
+        }
+
+        let subtitle = decode_utf8(&header.header_subtitle);
+        self.header_subtitle.set_label(&subtitle);
+        self.header_subtitle
+            .set_visible(!self.collapsed.get() && !subtitle.is_empty());
+
+        clear_box(&self.skip_box);
+        let skip_label = {
+            let s = decode_utf8(&nav.skip_label);
+            if s.is_empty() {
+                "Skip with defaults".to_owned()
+            } else {
+                s
+            }
+        };
+        let skip_key = decode_utf8(&nav.skip_key);
+        self.skip_box.append(
+            &gtk::Label::builder()
+                .label(&skip_label)
+                .single_line_mode(true)
+                .build(),
+        );
+        if !skip_key.is_empty() {
+            self.skip_box.append(
+                &gtk::Label::builder()
+                    .label(&skip_key)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-skip-key"])
+                    .build(),
+            );
+        }
+    }
+
+    fn render_step_bar(self: &Rc<Self>, steps: &[OnboardingStep], active_index: usize) {
+        clear_box(&self.step_bar);
+        for (idx, step) in steps.iter().enumerate() {
+            let is_current = idx == active_index;
+            let is_completed = step.completed != 0 && !is_current;
+            let btn = gtk::Button::builder()
+                .css_classes(["minga-onboarding-step-card"])
+                .build();
+            if is_current {
+                btn.add_css_class("minga-onboarding-step-current");
+            } else if is_completed {
+                btn.add_css_class("minga-onboarding-step-completed");
+            } else {
+                btn.add_css_class("minga-onboarding-step-future");
+            }
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(10)
+                .valign(gtk::Align::Center)
+                .build();
+            let badge = gtk::Box::builder()
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .width_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
+                .height_request(metrics::onboarding::STEP_BADGE_SIZE_PX as i32)
+                .css_classes(["minga-onboarding-step-badge"])
+                .build();
+            if is_current {
+                badge.add_css_class("minga-onboarding-step-badge-current");
+                badge.append(
+                    &gtk::Label::builder()
+                        .label((idx + 1).to_string())
+                        .halign(gtk::Align::Center)
+                        .valign(gtk::Align::Center)
+                        .build(),
+                );
+            } else if is_completed {
+                badge.add_css_class("minga-onboarding-step-badge-done");
+                badge.append(&build_step_check_icon());
+            } else {
+                badge.append(
+                    &gtk::Label::builder()
+                        .label((idx + 1).to_string())
+                        .halign(gtk::Align::Center)
+                        .valign(gtk::Align::Center)
+                        .build(),
+                );
+            }
+            let text_col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(1)
+                .hexpand(true)
+                .build();
+            let label = decode_utf8(&step.label);
+            let sub = decode_utf8(&step.subtitle);
+            text_col.append(
+                &gtk::Label::builder()
+                    .label(&label)
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["minga-onboarding-step-label"])
+                    .build(),
+            );
+            text_col.append(
+                &gtk::Label::builder()
+                    .label(&sub)
+                    .xalign(0.0)
+                    .single_line_mode(true)
+                    .ellipsize(pango::EllipsizeMode::End)
+                    .css_classes(["minga-onboarding-step-subtitle"])
+                    .build(),
+            );
+            row.append(&badge);
+            row.append(&text_col);
+            btn.set_child(Some(&row));
+
+            let step_id = step.id.clone();
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.sink.action(select_step_action(step_id.clone()));
+                }
+            });
+            self.step_bar.append(&btn);
+        }
+    }
+
+    fn render_keys_step(self: &Rc<Self>, keys: &OnboardingKeysSection) {
+        clear_box(&self.keys_left);
+        clear_box(&self.keys_right);
+
+        let head = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        head.append(
+            &gtk::Label::builder()
+                .label("How do you like to edit?")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-heading"])
+                .build(),
+        );
+        head.append(
+            &gtk::Label::builder()
+                .label("Minga is keyboard-first either way. Every action also has a click, and every click teaches its key.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-lead"])
+                .build(),
+        );
+        self.keys_left.append(&head);
+
+        let choices_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        for opt in &keys.options {
+            choices_box.append(&self.build_editing_model_card(opt));
+        }
+        self.keys_left.append(&choices_box);
+
+        // Right column: Live workflow preview card
+        let preview_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-card"])
+            .build();
+        let hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-card-header"])
+            .build();
+        hdr.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&keys.preview_title))
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-card-title"])
+                .build(),
+        );
+        let badge_text = decode_utf8(&keys.preview_badge);
+        if !badge_text.is_empty() {
+            hdr.append(
+                &gtk::Label::builder()
+                    .label(&badge_text)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-mode-badge"])
+                    .build(),
+            );
+        }
+        preview_card.append(&hdr);
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-card-body"])
+            .build();
+        for row_data in &keys.preview_rows {
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(10)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-onboarding-preview-row"])
+                .build();
+            row.append(
+                &gtk::Label::builder()
+                    .label(decode_utf8(&row_data.description))
+                    .xalign(0.0)
+                    .wrap(true)
+                    .hexpand(true)
+                    .build(),
+            );
+            let key_text = decode_utf8(&row_data.key);
+            if !key_text.is_empty() {
+                row.append(&build_shortcut_box(
+                    &key_text,
+                    "minga-onboarding-key-accent",
+                ));
+            }
+            body.append(&row);
+        }
+
+        // Inner palette / docked which-key sub-card
+        let palette = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-palette-box"])
+            .build();
+        let pal_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .build();
+        pal_hdr.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&keys.palette_title).to_ascii_uppercase())
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-palette-title"])
+                .build(),
+        );
+        let crumb = decode_utf8(&keys.palette_crumb);
+        if !crumb.is_empty() {
+            pal_hdr.append(
+                &gtk::Label::builder()
+                    .label(&crumb)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-palette-crumb"])
+                    .build(),
+            );
+        }
+        palette.append(&pal_hdr);
+
+        let grid = gtk::Grid::builder()
+            .column_spacing(metrics::spacing::SM as i32)
+            .row_spacing(metrics::spacing::SM as i32)
+            .column_homogeneous(true)
+            .build();
+        for (idx, item) in keys.palette_items.iter().enumerate() {
+            let cell = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-onboarding-palette-item"])
+                .build();
+            let lbl = gtk::Label::builder()
+                .label(decode_utf8(&item.label))
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build();
+            if item.muted != 0 {
+                lbl.add_css_class("minga-onboarding-palette-item-muted");
+            }
+            cell.append(&lbl);
+            let key_text = decode_utf8(&item.key);
+            if !key_text.is_empty() {
+                cell.append(&build_shortcut_box(
+                    &key_text,
+                    "minga-onboarding-key-accent",
+                ));
+            }
+            grid.attach(&cell, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
+        }
+        palette.append(&grid);
+        body.append(&palette);
+        preview_card.append(&body);
+        self.keys_right.append(&preview_card);
+    }
+
+    fn build_editing_model_card(
+        self: &Rc<Self>,
+        opt: &OnboardingEditingModelOption,
+    ) -> gtk::Button {
+        let selected = opt.selected != 0;
+        let btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-choice-card"])
+            .build();
+        if selected {
+            btn.add_css_class("minga-onboarding-choice-selected");
+        } else {
+            btn.add_css_class("minga-onboarding-choice-unselected");
+        }
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let radio = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .width_request(metrics::onboarding::RADIO_SIZE_PX as i32)
+            .height_request(metrics::onboarding::RADIO_SIZE_PX as i32)
+            .css_classes(["minga-onboarding-radio"])
+            .build();
+        if selected {
+            radio.add_css_class("minga-onboarding-radio-selected");
+            let dot = gtk::Box::builder()
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .width_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
+                .height_request(metrics::onboarding::RADIO_DOT_SIZE_PX as i32)
+                .css_classes(["minga-onboarding-radio-dot"])
+                .build();
+            radio.append(&dot);
+        }
+        top.append(&radio);
+        top.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&opt.title))
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-choice-title"])
+                .build(),
+        );
+        let badge = decode_utf8(&opt.badge);
+        if !badge.is_empty() {
+            let pill = gtk::Label::builder()
+                .label(&badge)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-pill"])
+                .build();
+            if selected {
+                pill.add_css_class("minga-onboarding-pill-accent");
+            }
+            top.append(&pill);
+        }
+        col.append(&top);
+
+        col.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&opt.description))
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-choice-desc"])
+                .build(),
+        );
+
+        let hints_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(14)
+            .build();
+        for hint in &opt.hints {
+            let pair = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            let key_text = decode_utf8(&hint.key);
+            if !key_text.is_empty() {
+                let role_cls = if selected || hint.tone == OnboardingTone::Accent {
+                    "minga-onboarding-key-accent"
+                } else {
+                    "minga-onboarding-key"
+                };
+                pair.append(&build_shortcut_box(&key_text, role_cls));
+            }
+            pair.append(
+                &gtk::Label::builder()
+                    .label(decode_utf8(&hint.label))
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-hint-label"])
+                    .build(),
+            );
+            hints_row.append(&pair);
+        }
+        col.append(&hints_row);
+        btn.set_child(Some(&col));
+
+        let model = opt.id;
+        let weak = Rc::downgrade(self);
+        btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(set_editing_model_action(model));
+            }
+        });
+        btn
+    }
+
+    fn render_appearance_step(
+        self: &Rc<Self>,
+        appearance: &OnboardingAppearanceSection,
+        header: &OnboardingHeader,
+        config_lines: &[OnboardingConfigPreviewLine],
+    ) {
+        // Theme cards
+        clear_box(&self.theme_row);
+        for opt in &appearance.theme_options {
+            self.theme_row.append(&self.build_theme_card(opt));
+        }
+
+        // Editor font subtitle: omit zoom hint separator and label entirely when empty on Linux.
+        clear_box(&self.font_subtitle_box);
+        self.font_subtitle_box.append(
+            &gtk::Label::builder()
+                .label("Detected monospace fonts")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-card-meta"])
+                .build(),
+        );
+        if should_show_zoom_hint(&appearance.font_zoom_hint) {
+            self.font_subtitle_box.append(
+                &gtk::Label::builder()
+                    .label(format!("· {}", decode_utf8(&appearance.font_zoom_hint)))
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-card-meta"])
+                    .build(),
+            );
+        }
+
+        // Ligatures compact toggle
+        let lig_enabled = appearance.font_ligatures != 0;
+        self.last_ligatures.set(lig_enabled);
+        if lig_enabled {
+            self.ligatures_btn
+                .add_css_class("minga-onboarding-toggle-active");
+        } else {
+            self.ligatures_btn
+                .remove_css_class("minga-onboarding-toggle-active");
+        }
+
+        // Font dropdown (only replace StringList model when labels actually change)
+        let (labels, selected_index, custom_selected) = font_dropdown_items(appearance);
+        let values: Vec<String> = appearance
+            .font_options
+            .iter()
+            .map(|o| decode_utf8(&o.name))
+            .collect();
+        self.applying_fonts.set(true);
+        if *self.last_font_labels.borrow() != labels {
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let model = gtk::StringList::new(&refs);
+            self.font_dropdown.set_model(Some(&model));
+            *self.last_font_labels.borrow_mut() = labels;
+        }
+        *self.last_font_values.borrow_mut() = values;
+        self.font_dropdown.set_selected(selected_index);
+        self.applying_fonts.set(false);
+
+        // Editable 6..72 font-size stepper
+        let size = clamp_font_size(i32::from(appearance.font_size));
+        self.last_font_size.set(size);
+        self.font_size_minus.set_sensitive(size > MIN_FONT_SIZE);
+        self.font_size_plus.set_sensitive(size < MAX_FONT_SIZE);
+        if !entry_has_focus(&self.font_size_entry) {
+            let expected = size.to_string();
+            if self.font_size_entry.text().as_str() != expected {
+                self.applying_font_size.set(true);
+                set_entry_text_preserving_end(&self.font_size_entry, &expected);
+                self.applying_font_size.set(false);
+            }
+        }
+
+        // Custom font… fallback input + status + focus sync guard
+        let custom_focused = entry_has_focus(&self.custom_font_entry);
+        self.custom_font_row.set_visible(custom_selected);
+        if custom_selected {
+            let text = decode_utf8(&appearance.custom_font_text);
+            // Do not overwrite active typing with stale BEAM echoes; sync only when unfocused.
+            if !custom_focused && self.custom_font_entry.text().as_str() != text {
+                self.applying_custom_text.set(true);
+                set_entry_text_preserving_end(&self.custom_font_entry, &text);
+                self.applying_custom_text.set(false);
+            }
+            let status_text = decode_utf8(&appearance.custom_font_status_text);
+            if status_text.is_empty() {
+                self.custom_font_status_label.set_visible(false);
+            } else {
+                self.custom_font_status_label.set_label(&status_text);
+                self.custom_font_status_label.set_visible(true);
+            }
+            let want_focus = appearance.custom_font_focused != 0;
+            if want_focus && !custom_focused {
+                self.applying_focus.set(true);
+                self.custom_font_entry.grab_focus();
+                self.applying_focus.set(false);
+            } else if !want_focus && custom_focused {
+                self.release_entry_focus();
+            }
+        } else if custom_focused {
+            self.release_entry_focus();
+        }
+
+        // Right column: live retry.ex sample preview card + bundled Nerd Font note
+        let effective_family = effective_preview_font_family(appearance);
+        let family_list = code_font_family_list(&effective_family);
+        clear_box(&self.sample_card_host);
+        self.sample_card_host.append(&self.build_sample_code_card(
+            appearance,
+            &family_list,
+            size,
+            lig_enabled,
+        ));
+        let nerd_note = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        nerd_note.append(
+            &gtk::Label::builder()
+                .label(NERD_FONT_NOTE_GLYPH)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-nerd-glyph"])
+                .build(),
+        );
+        nerd_note.append(
+            &gtk::Label::builder()
+                .label("Minga bundles Symbols Nerd Font Mono for file and git icons, so any coding font works without patching.")
+                .xalign(0.0)
+                .wrap(true)
+                .hexpand(true)
+                .css_classes(["minga-onboarding-nerd-note"])
+                .build(),
+        );
+        self.sample_card_host.append(&nerd_note);
+
+        // Right column: config.exs preview pane
+        clear_box(&self.config_card_host);
+        if !config_lines.is_empty() {
+            self.config_card_host
+                .append(&self.build_config_preview_card(
+                    header,
+                    config_lines,
+                    &family_list,
+                    size,
+                    lig_enabled,
+                ));
+        }
+    }
+
+    fn build_theme_card(self: &Rc<Self>, opt: &OnboardingThemeOption) -> gtk::Button {
+        let selected = opt.selected != 0;
+        let theme_id = decode_utf8(&opt.id);
+        let btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-theme-card"])
+            .build();
+        if selected {
+            btn.add_css_class("minga-onboarding-theme-selected");
+        }
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .build();
+        col.append(&build_theme_swatch(&theme_id));
+        col.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&opt.label))
+                .xalign(0.0)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-theme-title"])
+                .build(),
+        );
+        col.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&opt.description))
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-theme-desc"])
+                .build(),
+        );
+        btn.set_child(Some(&col));
+
+        let id_bytes = opt.id.clone();
+        let weak = Rc::downgrade(self);
+        btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(set_theme_action(id_bytes.clone()));
+            }
+        });
+        btn
+    }
+
+    fn build_sample_code_card(
+        &self,
+        appearance: &OnboardingAppearanceSection,
+        family_list: &str,
+        font_size_pt: u8,
+        ligatures_enabled: bool,
+    ) -> gtk::Box {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-card"])
+            .build();
+        let hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-card-header"])
+            .build();
+        hdr.append(
+            &gtk::Label::builder()
+                .label(ELIXIR_ICON_GLYPH)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-nerd-glyph"])
+                .build(),
+        );
+        hdr.append(
+            &gtk::Label::builder()
+                .label("retry.ex")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-card-title"])
+                .build(),
+        );
+        hdr.append(
+            &gtk::Label::builder()
+                .label("lib/minga_agent")
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-card-meta"])
+                .build(),
+        );
+        hdr.append(
+            &gtk::Label::builder()
+                .label("Minga's edit 1 of 2")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-code-badge"])
+                .build(),
+        );
+        card.append(&hdr);
+
+        let code_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-code-body"])
+            .build();
+        code_body.append(&build_code_lines_box(
+            &appearance.sample_lines,
+            family_list,
+            font_size_pt,
+            ligatures_enabled,
+            false,
+        ));
+        card.append(&horizontal_code_scroller(&code_body));
+
+        // Ligature specimen strip
+        let lig_strip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ligature-strip"])
+            .build();
+        lig_strip.append(
+            &gtk::Label::builder()
+                .label("Ligatures")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-card-meta"])
+                .build(),
+        );
+        let specimen_text = {
+            let s = decode_utf8(&appearance.ligature_sample);
+            if s.is_empty() {
+                "|> -> != <= >= =>".to_owned()
+            } else {
+                s
+            }
+        };
+        let specimen = gtk::Label::builder()
+            .label(&specimen_text)
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes([ligature_css_class(ligatures_enabled)])
+            .build();
+        apply_code_font(&specimen, family_list, font_size_pt);
+        lig_strip.append(&specimen);
+        let lig_pill = gtk::Label::builder()
+            .label(if ligatures_enabled { "On" } else { "Off" })
+            .single_line_mode(true)
+            .css_classes(["minga-onboarding-pill"])
+            .build();
+        if ligatures_enabled {
+            lig_pill.add_css_class("minga-onboarding-pill-done");
+        }
+        lig_strip.append(&lig_pill);
+        card.append(&lig_strip);
+
+        // Illustration footer: non-interactive Keep / Reject preview chips
+        let footer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-sample-footer"])
+            .build();
+        footer.append(
+            &gtk::Label::builder()
+                .label("The twist marks lines Minga wrote.")
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-card-meta"])
+                .build(),
+        );
+        for (label, key, cls) in [
+            ("Keep", "y", "minga-onboarding-sample-action-keep"),
+            ("Reject", "n", "minga-onboarding-sample-action-reject"),
+        ] {
+            let chip = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .valign(gtk::Align::Center)
+                .can_target(false)
+                .focusable(false)
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["minga-onboarding-sample-action", cls])
+                .build();
+            chip.append(
+                &gtk::Label::builder()
+                    .label(label)
+                    .single_line_mode(true)
+                    .build(),
+            );
+            chip.append(
+                &gtk::Label::builder()
+                    .label(key)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-key"])
+                    .build(),
+            );
+            footer.append(&chip);
+        }
+        card.append(&footer);
+        card
+    }
+
+    fn build_config_preview_card(
+        self: &Rc<Self>,
+        header: &OnboardingHeader,
+        lines: &[OnboardingConfigPreviewLine],
+        family_list: &str,
+        font_size_pt: u8,
+        ligatures_enabled: bool,
+    ) -> gtk::Box {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-card"])
+            .build();
+        let hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-card-header"])
+            .build();
+        let path_text = {
+            let s = decode_utf8(&header.config_path_display);
+            if s.is_empty() {
+                "config.exs".to_owned()
+            } else {
+                s
+            }
+        };
+        hdr.append(
+            &gtk::Label::builder()
+                .label(&path_text)
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-card-meta", "minga-onboarding-mono"])
+                .build(),
+        );
+        let copy_btn = gtk::Button::builder()
+            .label("Copy")
+            .css_classes(["minga-onboarding-copy-btn"])
+            .build();
+        copy_btn.update_property(&[gtk::accessible::Property::Label("Copy config.exs preview")]);
+        let plain = config_preview_plain_text(lines);
+        let weak = Rc::downgrade(self);
+        copy_btn.connect_clicked(move |btn| {
+            btn.clipboard().set_text(&plain);
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(copy_config_preview_action());
+            }
+        });
+        hdr.append(&copy_btn);
+        card.append(&hdr);
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["minga-onboarding-config-body"])
+            .build();
+        body.append(&build_code_lines_box(
+            lines,
+            family_list,
+            font_size_pt,
+            ligatures_enabled,
+            true,
+        ));
+        card.append(&horizontal_code_scroller(&body));
+        card
+    }
+
+    fn render_footer(&self, nav: &OnboardingNav) {
+        clear_box(&self.footer_hints);
+        let move_key = decode_utf8(&nav.footer_move_key);
+        let move_label = decode_utf8(&nav.footer_move_label);
+        if !move_key.is_empty() || !move_label.is_empty() {
+            let pair = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            pair.append(&build_shortcut_box(
+                &move_key,
+                "minga-onboarding-footer-key",
+            ));
+            pair.append(
+                &gtk::Label::builder()
+                    .label(&move_label)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-footer-hint"])
+                    .build(),
+            );
+            self.footer_hints.append(&pair);
+        }
+        let next_hint_key = decode_utf8(&nav.footer_next_key);
+        let next_hint_label = decode_utf8(&nav.footer_next_label);
+        if !next_hint_key.is_empty() || !next_hint_label.is_empty() {
+            let pair = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XS as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            pair.append(&build_shortcut_box(
+                &next_hint_key,
+                "minga-onboarding-footer-key",
+            ));
+            pair.append(
+                &gtk::Label::builder()
+                    .label(&next_hint_label)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-footer-hint"])
+                    .build(),
+            );
+            self.footer_hints.append(&pair);
+        }
+
+        let show_back = nav.can_back != 0;
+        self.back_btn.set_visible(show_back);
+        if show_back {
+            clear_box(&self.back_box);
+            let label = {
+                let s = decode_utf8(&nav.back_label);
+                if s.is_empty() { "Back".to_owned() } else { s }
+            };
+            self.back_box.append(
+                &gtk::Label::builder()
+                    .label(&label)
+                    .single_line_mode(true)
+                    .build(),
+            );
+            let key = decode_utf8(&nav.back_key);
+            if !key.is_empty() {
+                self.back_box
+                    .append(&build_shortcut_box(&key, "minga-onboarding-footer-key"));
+            }
+        }
+
+        clear_box(&self.next_box);
+        let next_label = {
+            let s = decode_utf8(&nav.next_label);
+            if s.is_empty() { "Next".to_owned() } else { s }
+        };
+        self.next_box.append(
+            &gtk::Label::builder()
+                .label(&next_label)
+                .single_line_mode(true)
+                .build(),
+        );
+        let next_key = decode_utf8(&nav.next_key);
+        if !next_key.is_empty() {
+            self.next_box.append(&build_shortcut_box(
+                &next_key,
+                "minga-onboarding-footer-key",
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapse_breakpoint_matches_840px() {
+        assert!(!is_collapsed(0));
+        assert!(is_collapsed(760));
+        assert!(is_collapsed(839));
+        assert!(!is_collapsed(840));
+        assert!(!is_collapsed(1160));
+        assert_eq!(layout_mode_for_width(760), OnboardingLayoutMode::Stacked);
+        assert_eq!(layout_mode_for_width(1080), OnboardingLayoutMode::TwoColumn);
+    }
+
+    #[test]
+    fn step_and_choice_opacity_ladders_match_anatomy() {
+        assert_eq!(step_opacity(0, 0, false), 1.0);
+        assert_eq!(step_opacity(0, 0, true), 1.0);
+        assert_eq!(step_opacity(0, 1, true), 0.76);
+        assert_eq!(step_opacity(1, 0, false), 0.36);
+        assert_eq!(choice_opacity(true), 1.0);
+        assert_eq!(choice_opacity(false), 0.72);
+    }
+
+    #[test]
+    fn monospace_filter_removes_aliases_symbols_and_dupes_sorted() {
+        let raw = [
+            ("Monospace", true),
+            ("Fixed", true),
+            ("Symbols Nerd Font Mono", true),
+            ("Symbols Nerd Font", true),
+            ("Noto Color Emoji", true),
+            ("Inter", false),
+            ("JetBrains Mono", true),
+            ("jetbrains mono", true),
+            ("Fira Code", true),
+            ("  Hack  ", true),
+            ("", true),
+        ];
+        let filtered = filter_monospace_families(raw);
+        assert_eq!(filtered, vec!["Fira Code", "Hack", "JetBrains Mono"]);
+        assert_eq!(
+            encode_available_fonts(&filtered),
+            b"Fira Code\nHack\nJetBrains Mono".to_vec()
+        );
+    }
+
+    #[test]
+    fn font_size_clamp_and_parse_enforce_6_to_72() {
+        assert_eq!(clamp_font_size(1), 6);
+        assert_eq!(clamp_font_size(6), 6);
+        assert_eq!(clamp_font_size(14), 14);
+        assert_eq!(clamp_font_size(72), 72);
+        assert_eq!(clamp_font_size(120), 72);
+        assert_eq!(parse_font_size_input("  18 "), Some(18));
+        assert_eq!(parse_font_size_input("2"), Some(6));
+        assert_eq!(parse_font_size_input("99"), Some(72));
+        assert_eq!(parse_font_size_input(""), None);
+        assert_eq!(parse_font_size_input("abc"), None);
+    }
+
+    #[test]
+    fn zoom_hint_is_omitted_when_empty_on_linux() {
+        assert!(!should_show_zoom_hint(b""));
+        assert!(should_show_zoom_hint(b"zoom live anytime"));
+    }
+
+    #[test]
+    fn effective_font_and_ligature_class_handle_custom_fallback() {
+        let mut appearance = OnboardingAppearanceSection {
+            font_family: b"JetBrains Mono".to_vec(),
+            custom_font_selected: 0,
+            custom_font_text: b"Input Mono".to_vec(),
+            custom_font_status: OnboardingCustomFontStatus::NotFound,
+            ..Default::default()
+        };
+        assert_eq!(effective_preview_font_family(&appearance), "JetBrains Mono");
+        assert_eq!(
+            code_font_family_list("JetBrains Mono"),
+            "JetBrains Mono, Symbols Nerd Font Mono, monospace"
+        );
+        appearance.custom_font_selected = 1;
+        assert_eq!(effective_preview_font_family(&appearance), "monospace");
+        assert_eq!(
+            code_font_family_list("monospace"),
+            "Symbols Nerd Font Mono, monospace"
+        );
+        appearance.custom_font_status = OnboardingCustomFontStatus::Found;
+        assert_eq!(effective_preview_font_family(&appearance), "Input Mono");
+        assert_eq!(ligature_css_class(true), "minga-onboarding-ligatures-on");
+        assert_eq!(ligature_css_class(false), "minga-onboarding-ligatures-off");
+    }
+
+    #[test]
+    fn font_dropdown_appends_custom_option_and_tracks_selection() {
+        let mut appearance = OnboardingAppearanceSection {
+            font_options: vec![
+                OnboardingFontOption {
+                    name: b"JetBrains Mono".to_vec(),
+                    bundled: 1,
+                    installed: 0,
+                    selected: 0,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 1,
+                },
+            ],
+            ..Default::default()
+        };
+        let (labels, idx, custom) = font_dropdown_items(&appearance);
+        assert_eq!(
+            labels,
+            vec!["JetBrains Mono (Bundled)", "Fira Code", CUSTOM_FONT_LABEL]
+        );
+        assert_eq!(idx, 1);
+        assert!(!custom);
+
+        appearance.custom_font_selected = 1;
+        let (_, custom_idx, is_custom) = font_dropdown_items(&appearance);
+        assert_eq!(custom_idx, 2);
+        assert!(is_custom);
+    }
+
+    #[test]
+    fn font_dropdown_and_preview_fall_back_when_configured_default_is_not_installed() {
+        let appearance = OnboardingAppearanceSection {
+            font_family: b"Menlo".to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: b"DejaVu Sans Mono".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (labels, idx, custom) = font_dropdown_items(&appearance);
+        assert_eq!(
+            labels,
+            vec!["DejaVu Sans Mono", "Fira Code", CUSTOM_FONT_LABEL]
+        );
+        assert_eq!(idx, 2);
+        assert!(custom);
+        assert_eq!(effective_preview_font_family(&appearance), "monospace");
+
+        let empty_inventory = OnboardingAppearanceSection {
+            font_family: b"Menlo".to_vec(),
+            font_options: Vec::new(),
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (empty_labels, empty_idx, empty_custom) = font_dropdown_items(&empty_inventory);
+        assert_eq!(empty_labels, vec![CUSTOM_FONT_LABEL]);
+        assert_eq!(empty_idx, 0);
+        assert!(!empty_custom);
+        assert_eq!(effective_preview_font_family(&empty_inventory), "Menlo");
+
+        let zero_font_reconciled = OnboardingAppearanceSection {
+            font_family: b"monospace".to_vec(),
+            font_options: vec![OnboardingFontOption {
+                name: b"monospace".to_vec(),
+                bundled: 0,
+                installed: 0,
+                selected: 1,
+            }],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (zero_labels, zero_idx, zero_custom) = font_dropdown_items(&zero_font_reconciled);
+        assert_eq!(zero_labels, vec!["monospace", CUSTOM_FONT_LABEL]);
+        assert_eq!(zero_idx, 0);
+        assert!(!zero_custom);
+        assert_eq!(
+            effective_preview_font_family(&zero_font_reconciled),
+            "monospace"
+        );
+
+        let matching_by_name = OnboardingAppearanceSection {
+            font_family: b"fira code".to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: b"DejaVu Sans Mono".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, matched_idx, matched_custom) = font_dropdown_items(&matching_by_name);
+        assert_eq!(matched_idx, 1);
+        assert!(!matched_custom);
+        assert_eq!(
+            effective_preview_font_family(&matching_by_name),
+            "Fira Code"
+        );
+
+        let non_ascii_reopened = OnboardingAppearanceSection {
+            font_family: "büro mono".as_bytes().to_vec(),
+            font_options: vec![
+                OnboardingFontOption {
+                    name: "Büro Mono".as_bytes().to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 1,
+                },
+                OnboardingFontOption {
+                    name: b"Fira Code".to_vec(),
+                    bundled: 0,
+                    installed: 1,
+                    selected: 0,
+                },
+            ],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, non_ascii_idx, non_ascii_custom) = font_dropdown_items(&non_ascii_reopened);
+        assert_eq!(non_ascii_idx, 0);
+        assert!(!non_ascii_custom);
+        assert_eq!(
+            effective_preview_font_family(&non_ascii_reopened),
+            "Büro Mono"
+        );
+
+        let non_ascii_by_name = OnboardingAppearanceSection {
+            font_family: "BÜRO MONO".as_bytes().to_vec(),
+            font_options: vec![OnboardingFontOption {
+                name: "Büro Mono".as_bytes().to_vec(),
+                bundled: 0,
+                installed: 1,
+                selected: 0,
+            }],
+            custom_font_selected: 0,
+            ..Default::default()
+        };
+        let (_, non_ascii_name_idx, non_ascii_name_custom) =
+            font_dropdown_items(&non_ascii_by_name);
+        assert_eq!(non_ascii_name_idx, 0);
+        assert!(!non_ascii_name_custom);
+        assert_eq!(
+            effective_preview_font_family(&non_ascii_by_name),
+            "Büro Mono"
+        );
+    }
+
+    #[test]
+    fn outbound_action_builders_match_wire_variants() {
+        assert_eq!(
+            select_step_action("appearance"),
+            GuiAction::OnboardingSelectStep {
+                step_id: b"appearance".to_vec()
+            }
+        );
+        assert_eq!(next_action(), GuiAction::OnboardingNext);
+        assert_eq!(back_action(), GuiAction::OnboardingBack);
+        assert_eq!(finish_action(), GuiAction::OnboardingFinish);
+        assert_eq!(skip_action(), GuiAction::OnboardingSkip);
+        assert_eq!(cancel_action(), GuiAction::OnboardingCancel);
+        assert_eq!(
+            dismiss_action(b"Skip with defaults"),
+            GuiAction::OnboardingSkip
+        );
+        assert_eq!(dismiss_action(b"Cancel"), GuiAction::OnboardingCancel);
+        assert_eq!(
+            set_editing_model_action(OnboardingEditingModel::Vim),
+            GuiAction::OnboardingSetEditingModel { editing_model: 0 }
+        );
+        assert_eq!(
+            set_editing_model_action(OnboardingEditingModel::Cua),
+            GuiAction::OnboardingSetEditingModel { editing_model: 1 }
+        );
+        assert_eq!(
+            set_theme_action("catppuccin_latte"),
+            GuiAction::OnboardingSetTheme {
+                theme_id: b"catppuccin_latte".to_vec()
+            }
+        );
+        assert_eq!(
+            set_font_family_action("Fira Code"),
+            GuiAction::OnboardingSetFontFamily {
+                font_family: b"Fira Code".to_vec()
+            }
+        );
+        assert_eq!(
+            custom_font_focus_action(true),
+            GuiAction::OnboardingCustomFontFocus { focused: true }
+        );
+        assert_eq!(
+            custom_font_change_action("Input"),
+            GuiAction::OnboardingCustomFontChange {
+                text: b"Input".to_vec()
+            }
+        );
+        assert_eq!(
+            set_font_size_action(200),
+            GuiAction::OnboardingSetFontSize { font_size: 72 }
+        );
+        assert_eq!(
+            set_font_ligatures_action(false),
+            GuiAction::OnboardingSetFontLigatures { enabled: false }
+        );
+        assert_eq!(
+            copy_config_preview_action(),
+            GuiAction::OnboardingCopyConfigPreview
+        );
+        assert_eq!(
+            set_available_fonts_action(&["Fira Code".to_owned(), "Hack".to_owned()]),
+            GuiAction::OnboardingSetAvailableFonts {
+                families: b"Fira Code\nHack".to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn source_contains_zero_command_glyphs() {
+        let src = include_str!("onboarding.rs");
+        assert!(
+            !src.contains('\u{2318}'),
+            "Linux onboarding.rs must never contain the macOS command glyph"
+        );
+    }
+}

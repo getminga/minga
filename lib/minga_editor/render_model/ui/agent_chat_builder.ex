@@ -324,13 +324,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp resident_context(identity, %Intent{} = intent) do
     agent_ui = intent.workspace.agent_ui
 
-    recovery_hint =
-      AgentScope.folder_recovery_key_hint(
-        Minga.Keymap.leader_trie(),
-        intent.frame.editing_model,
-        Minga.Config.get(:space_leader)
-      ) || ""
-
     stop_key =
       if intent.frame.capabilities.platform == :macos,
         do: DefaultKeys.platform_key(:agent_abort)
@@ -347,7 +340,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       footer: resident_footer(identity, session),
       max_bytes: Minga.Config.get(:agent_transcript_resident_max_bytes),
       derive: fn item, decoration ->
-        derive_message(item, decoration, {scope, source_scope, recovery_hint, stop_key})
+        derive_message(item, decoration, {scope, source_scope, stop_key})
       end,
       measure: &measure_entry/1,
       tool_id: &item_tool_id/1,
@@ -916,7 +909,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   # MingaAgent struct.
 
   @typep action_context ::
-           {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil, String.t(),
+           {RetainedOutputTarget.scope() | nil, TranscriptSourceTarget.scope() | nil,
             String.t() | nil}
            | nil
   @spec derive_message(
@@ -996,8 +989,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
 
   @spec tool_call_view(ToolCall.t(), action_context(), pos_integer()) :: ToolCallView.t()
   defp tool_call_view(%ToolCall{} = tc, context, id) do
-    {scope, source_scope, hint, stop_key} = context || {nil, nil, "", nil}
-    recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
+    {scope, source_scope, stop_key} = context || {nil, nil, nil}
     preview = tool_call_preview(tc)
     status = tool_call_status(tc)
     source_link = TranscriptSourceTarget.offer(source_scope, id, tc)
@@ -1019,8 +1011,6 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       auto_approved_scope: tc.auto_approved_scope,
       preview_kind: if(preview, do: preview.kind, else: :target),
       preview_lines: if(preview, do: preview.lines, else: []),
-      folder_recovery:
-        if(recovery, do: {recovery, MingaEditor.Agent.FolderRecovery.label(), hint}),
       source_link: source_link,
       retained_output_offer: RetainedOutputTarget.offer(scope, id, tc)
     }

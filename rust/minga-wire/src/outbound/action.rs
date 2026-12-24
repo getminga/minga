@@ -223,33 +223,6 @@ pub enum ActMenuTarget {
     },
 }
 
-/// What the Show output drawer was asked to do. `line` is the 1-based line id on the wire.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum InstallOutputDrawerCommand {
-    Close,
-    Retry,
-    Select { line: u32 },
-}
-
-/// What the output drawer was asked to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutputDrawerCommand {
-    Close,
-    Visit { row_id: u32 },
-    ToggleLevel { index: u8 },
-    ToggleSubsystem { index: u8 },
-    SetQuery { query: Vec<u8> },
-    ResetFilters,
-    ScrollAway { row_id: u32, scroll_seq: u32 },
-    FollowLatest,
-    Resize { height_percent: u8 },
-    Select { row_id: u32 },
-    OpenQuery,
-    OpenLevels,
-    OpenSubsystems,
-    ObserveViewport { row_id: u32, resume_generation: u32 },
-}
-
 /// A decision on a task review card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskReviewDecision {
@@ -1043,11 +1016,6 @@ pub enum GuiAction {
         screen_column: u16,
     },
     ActMenuTarget(ActMenuTarget),
-    OutputDrawerAction {
-        offer: u64,
-        stream_instance: u32,
-        command: OutputDrawerCommand,
-    },
     SurfaceAction {
         surface_id: u8,
         offer: u64,
@@ -1061,10 +1029,6 @@ pub enum GuiAction {
         row_id: u64,
         aux_id: u64,
         payload: Vec<u8>,
-    },
-    InstallOutputDrawerAction {
-        offer: u64,
-        command: InstallOutputDrawerCommand,
     },
     AgentFolderRecovery {
         message_id: u32,
@@ -1216,12 +1180,8 @@ impl GuiAction {
             GuiAction::ActMenuAction(_) => op::GUI_ACTION_ACT_MENU_ACTION,
             GuiAction::ReviewRibbonAct { .. } => op::GUI_ACTION_REVIEW_RIBBON_ACT,
             GuiAction::ActMenuTarget(_) => op::GUI_ACTION_ACT_MENU_TARGET,
-            GuiAction::OutputDrawerAction { .. } => op::GUI_ACTION_OUTPUT_DRAWER_ACTION,
             GuiAction::SurfaceAction { .. } => op::GUI_ACTION_SURFACE_ACTION,
             GuiAction::SurfaceActionPayload { .. } => op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
-            GuiAction::InstallOutputDrawerAction { .. } => {
-                op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION
-            }
             GuiAction::AgentFolderRecovery { .. } => op::GUI_ACTION_AGENT_FOLDER_RECOVERY,
             GuiAction::TaskReviewAction { .. } => op::GUI_ACTION_TASK_REVIEW_ACTION,
             GuiAction::AgentOpenTranscriptSource { .. } => {
@@ -1732,15 +1692,6 @@ impl GuiAction {
                     write_u64(out, *approval_offer);
                 }
             },
-            GuiAction::OutputDrawerAction {
-                offer,
-                stream_instance,
-                command,
-            } => {
-                write_u64(out, *offer);
-                write_u32(out, *stream_instance);
-                check!(command.encode(out));
-            }
             GuiAction::SurfaceAction {
                 surface_id,
                 offer,
@@ -1766,16 +1717,6 @@ impl GuiAction {
                 write_u64(out, *row_id);
                 write_u64(out, *aux_id);
                 check!(write_string16(out, payload));
-            }
-            GuiAction::InstallOutputDrawerAction { offer, command } => {
-                write_u64(out, *offer);
-                let (kind, line) = match command {
-                    InstallOutputDrawerCommand::Close => (0, 0),
-                    InstallOutputDrawerCommand::Retry => (1, 0),
-                    InstallOutputDrawerCommand::Select { line } => (2, *line),
-                };
-                out.push(kind);
-                write_u32(out, line);
             }
             GuiAction::TaskReviewAction {
                 window_id,
@@ -1872,57 +1813,6 @@ impl GuiAction {
                         position.encode(out);
                     }
                 }
-            }
-        }
-        Ok(())
-    }
-}
-
-impl OutputDrawerCommand {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-        match self {
-            OutputDrawerCommand::Close => out.push(0),
-            OutputDrawerCommand::Visit { row_id } => {
-                out.push(1);
-                write_u32(out, *row_id);
-            }
-            OutputDrawerCommand::ToggleLevel { index } => {
-                out.push(2);
-                out.push(*index);
-            }
-            OutputDrawerCommand::ToggleSubsystem { index } => {
-                out.push(3);
-                out.push(*index);
-            }
-            OutputDrawerCommand::SetQuery { query } => {
-                out.push(4);
-                check!(write_string16(out, query));
-            }
-            OutputDrawerCommand::ResetFilters => out.push(5),
-            OutputDrawerCommand::ScrollAway { row_id, scroll_seq } => {
-                out.push(6);
-                write_u32(out, *row_id);
-                write_u32(out, *scroll_seq);
-            }
-            OutputDrawerCommand::FollowLatest => out.push(7),
-            OutputDrawerCommand::Resize { height_percent } => {
-                out.push(8);
-                out.push(*height_percent);
-            }
-            OutputDrawerCommand::Select { row_id } => {
-                out.push(9);
-                write_u32(out, *row_id);
-            }
-            OutputDrawerCommand::OpenQuery => out.push(10),
-            OutputDrawerCommand::OpenLevels => out.push(11),
-            OutputDrawerCommand::OpenSubsystems => out.push(12),
-            OutputDrawerCommand::ObserveViewport {
-                row_id,
-                resume_generation,
-            } => {
-                out.push(13);
-                write_u32(out, *row_id);
-                write_u32(out, *resume_generation);
             }
         }
         Ok(())

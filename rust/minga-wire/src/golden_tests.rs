@@ -39,6 +39,20 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.install_output_drawer_action.retry",
     "gui_action.install_output_drawer_action.select",
     "gui_action.install_output_drawer_action.select_limits",
+    "gui_action.output_drawer_action.close",
+    "gui_action.output_drawer_action.follow_latest",
+    "gui_action.output_drawer_action.observe_viewport",
+    "gui_action.output_drawer_action.open_levels",
+    "gui_action.output_drawer_action.open_query",
+    "gui_action.output_drawer_action.open_subsystems",
+    "gui_action.output_drawer_action.reset_filters",
+    "gui_action.output_drawer_action.resize",
+    "gui_action.output_drawer_action.scroll_away",
+    "gui_action.output_drawer_action.select",
+    "gui_action.output_drawer_action.set_query",
+    "gui_action.output_drawer_action.toggle_level",
+    "gui_action.output_drawer_action.toggle_subsystem",
+    "gui_action.output_drawer_action.visit",
     // END NOT_ENCODED_YET
 ];
 

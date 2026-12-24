@@ -109,8 +109,8 @@ PLUS_GROUP_RE = re.compile(r"(?<![\w+\-])\+[A-Za-z][\w-]*")
 
 
 def chord(mods: set[str], key: str) -> str:
-    if len(key) == 1 and key.isalpha() and "S" not in mods and mods:
-        key = key.lower()
+    if len(key) == 1 and key.isalpha() and mods:
+        key = key.upper() if "S" in mods else key.lower()
     prefix = "".join(f"{m}-" for m in MOD_ORDER if m in mods)
     return prefix + key
 

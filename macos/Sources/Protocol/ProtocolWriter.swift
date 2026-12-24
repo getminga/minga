@@ -292,31 +292,6 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                 }
             }
             return nil
-        case .installOutputDrawerAction(let offer, let kind, let line):
-            guard offer != 0, kind <= 2, (kind == 2) == (line != 0) else {
-                return .invalidPayload("Show output actions need a displayed run and a line to select")
-            }
-            return nil
-        case .outputDrawerAction(let offer, let stream, let intent):
-            guard offer != 0, stream != 0 else {
-                return .invalidPayload("Output actions need a displayed offer and stream")
-            }
-            switch intent {
-            case .visit(let id), .select(let id), .viewport(let id, _):
-                return id > 0 ? nil : .invalidPayload("Output actions require a row")
-            case .scrolledAway(let id, let sequence):
-                return id > 0 && sequence > 0 ? nil : .invalidPayload("Output scroll requires a row and sequence")
-            case .toggleLevel(let index):
-                return index < 4 ? nil : .invalidPayload("Unknown output level")
-            case .toggleSubsystem(let index):
-                return index < 8 ? nil : .invalidPayload("Unknown output subsystem")
-            case .query(let text):
-                return oversizedString(text, limit: Int(UInt16.max))
-            case .resize(let percent):
-                return (10...60).contains(percent) ? nil : .invalidPayload("Invalid output height")
-            case .close, .resetFilters, .latest, .openQuery, .openLevels, .openSubsystems:
-                return nil
-            }
         case .pickerQueryChanged(_, _, let text):
             return oversizedString(text, limit: Int(UInt16.max))
         case .fileTreeEditConfirm(_, let text):

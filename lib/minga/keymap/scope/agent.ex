@@ -139,14 +139,6 @@ defmodule Minga.Keymap.Scope.Agent do
   def new_session_key_hint(leader_trie, _editing_model, _space_leader),
     do: leader_command_hint(leader_trie, :agent_new_session)
 
-  @doc "The leader binding for choosing a blocked transcript row, if reachable."
-  @spec folder_recovery_key_hint(Bindings.node_t(), :vim | :cua, :chord | :off) ::
-          String.t() | nil
-  def folder_recovery_key_hint(_leader_trie, :cua, :off), do: nil
-
-  def folder_recovery_key_hint(leader_trie, _editing_model, _space_leader),
-    do: leader_command_hint(leader_trie, :agent_folder_recovery)
-
   @doc "Returns the current leader binding for reviewing agent changes, when reachable."
   @spec reply_review_key_hint(Bindings.node_t(), :vim | :cua, :chord | :off) :: String.t() | nil
   def reply_review_key_hint(_leader_trie, :cua, :off), do: nil
