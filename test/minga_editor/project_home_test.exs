@@ -166,6 +166,53 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).shell_runtime.state.modal == :none
   end
 
+  test "new_project_modal_submit validates empty, invalid, unchanged, and stale payloads safely",
+       ctx do
+    editor = open_home(ctx)
+    send_keys_sync(editor, "<Space>pn")
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, empty} = editor_state(editor).shell_runtime.state.modal
+    assert empty.path_text == ""
+    assert empty.error == ""
+    refute empty.submitting?
+    refute empty.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
+    assert broad.error != ""
+    refute broad.can_submit?
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, unchanged} = editor_state(editor).shell_runtime.state.modal
+    assert unchanged.path_text == "~"
+    assert unchanged.error == broad.error
+    refute unchanged.submitting?
+    refute unchanged.can_submit?
+
+    # Even if cached error/can_submit? fields are stale, submit re-validates payload.path_text.
+    stale_payload = %MingaEditor.State.ModalOverlay.NewProject{
+      path_text: "relative/app",
+      error: "",
+      can_submit?: false,
+      submitting?: false
+    }
+
+    Call.replace_state(editor.editor, fn state ->
+      MingaEditor.Shell.Traditional.ModalWorkflow.transition(
+        state,
+        {:new_project, stale_payload}
+      )
+    end)
+
+    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_submit}})
+    assert {:new_project, revalidated} = editor_state(editor).shell_runtime.state.modal
+    assert revalidated.path_text == "relative/app"
+    assert revalidated.error != ""
+    refute revalidated.submitting?
+    refute revalidated.can_submit?
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 

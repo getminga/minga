@@ -134,3 +134,229 @@ while IFS= read -r -d '' log; do
 done < <(find "$profile" -name 'minga.log' -print0)
 printf '猫 GTK smoke original :w\n' | cmp - 'review draft.txt'
 echo 'The Rust GTK app opened a file, took typed and composed text, completed a which-key leader sequence, saved via :w, opened a second file via the picker, rejected zero frames, and quit.'
+
+smoke_cua_home_new_project() {
+  local cua_profile="$profile/cua-profile"
+  local cua_workspace="$cua_profile/home/workspace"
+  local target_project="$cua_profile/home/projects/smoke-new-project"
+  local cua_log="$profile/cua-editor.log"
+  local inner_script
+  install -d -m 700 "$cua_profile" "$cua_profile/config" "$cua_profile/config/minga" "$cua_profile/home" "$cua_workspace" "$cua_profile/home/projects"
+  printf 'use Minga.Config\n\nset :editing_model, :cua\n' > "$cua_profile/config/minga/config.exs"
+  printf 'picker target\n' > "$cua_workspace/cua-picker-target.txt"
+
+  IFS= read -r -d '' inner_script <<'SMOKE' || true
+scripts_dir=$1
+renderer=$2
+cua_profile=$3
+cua_workspace=$4
+target_project=$5
+cua_log=$6
+
+atspi_check() {
+  python3 - "$1" "$2" "$3" "${4:-}" <<'PY'
+import sys
+import gi
+gi.require_version("GLib", "2.0")
+from gi.repository import GLib
+import pyatspi
+
+mode = sys.argv[1]
+pid = int(sys.argv[2])
+name = sys.argv[3]
+extra = sys.argv[4]
+
+def walk(node):
+    yield node
+    try:
+        count = node.childCount
+    except GLib.Error:
+        return
+    for idx in range(count):
+        try:
+            child = node.getChildAtIndex(idx)
+        except GLib.Error:
+            continue
+        if child is not None:
+            yield from walk(child)
+
+def state_has(node, state):
+    try:
+        return node.getState().contains(state)
+    except GLib.Error:
+        return False
+
+def node_name(node):
+    try:
+        return node.name
+    except GLib.Error:
+        return ""
+
+def app_for_pid(target_pid):
+    desktop = pyatspi.Registry.getDesktop(0)
+    for idx in range(desktop.childCount):
+        try:
+            app = desktop.getChildAtIndex(idx)
+        except GLib.Error:
+            continue
+        if app is None:
+            continue
+        try:
+            if app.get_process_id() == target_pid:
+                return app
+        except GLib.Error:
+            continue
+    return None
+
+def matches(app, target_name):
+    return [node for node in walk(app) if node_name(node) == target_name]
+
+def focused_within(node):
+    return any(state_has(desc, pyatspi.STATE_FOCUSED) for desc in walk(node))
+
+app = app_for_pid(pid)
+if app is None:
+    sys.exit(1)
+
+nodes = matches(app, name)
+if mode == "showing":
+    ok = any(state_has(n, pyatspi.STATE_SHOWING) for n in nodes)
+elif mode == "hidden":
+    ok = all(not state_has(n, pyatspi.STATE_SHOWING) for n in nodes)
+elif mode == "focused":
+    ok = any(state_has(n, pyatspi.STATE_SHOWING) and focused_within(n) for n in nodes)
+elif mode == "unfocused":
+    ok = all(not (state_has(n, pyatspi.STATE_SHOWING) and focused_within(n)) for n in nodes)
+elif mode == "text_contains":
+    expected = chr(int(extra, 16))
+    ok = False
+    for n in nodes:
+        if state_has(n, pyatspi.STATE_SHOWING):
+            try:
+                if expected in n.queryText().getText(0, -1):
+                    ok = True
+                    break
+            except (GLib.Error, NotImplementedError):
+                continue
+else:
+    raise SystemExit(f"unknown atspi_check mode: {mode}")
+
+sys.exit(0 if ok else 1)
+PY
+}
+
+poll_atspi() {
+  local mode=$1 pid=$2 name=$3 extra=${4:-}
+  local attempt
+  for attempt in $(seq 1 100); do
+    if atspi_check "$mode" "$pid" "$name" "$extra"; then
+      return 0
+    fi
+    kill -0 "$editor"
+    sleep 0.05
+  done
+  echo "smoke-rust-gtk: timed out waiting for AT-SPI check $mode on \"$name\" ${extra:+(extra=$extra)}" >&2
+  return 1
+}
+
+cd "$cua_workspace"
+python3 -c 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import dev_profile; raise SystemExit(dev_profile.launch(pathlib.Path(sys.argv[2]), "minga", ["--editor"]))' "$scripts_dir" "$cua_profile" > "$cua_log" 2>&1 &
+editor=$!
+trap 'kill "$editor" 2>/dev/null || true' EXIT
+
+until window=$(xdotool search --onlyvisible --name "home" | head -n 1); do
+  kill -0 "$editor"
+  sleep 0.05
+done
+gtk_pid=$(xdotool getwindowpid "$window")
+ran=$(readlink "/proc/$gtk_pid/exe")
+if [ "$ran" != "$renderer" ]; then
+  echo "smoke-rust-gtk: CUA Home window belongs to $ran, not $renderer" >&2
+  exit 1
+fi
+xdotool windowfocus --sync "$window"
+
+# Wait until the CUA Home composer TextView holds GTK focus over AT-SPI.
+poll_atspi focused "$gtk_pid" "Prompt"
+# Let the initial focus owner transition settle before starting Unicode composition.
+sleep 0.5
+
+# Compose U+732B in the focused Home composer; Return must commit the character without submitting.
+xdotool key --clearmodifiers ctrl+shift+u
+xdotool type 732b
+xdotool key Return
+poll_atspi text_contains "$gtk_pid" "Prompt" 732b
+poll_atspi showing "$gtk_pid" "Home"
+poll_atspi hidden "$gtk_pid" "Picker query"
+poll_atspi focused "$gtk_pid" "Prompt"
+
+# Ctrl+P opens Find a File from the focused Home composer; Escape returns to Home with the draft intact.
+xdotool key --clearmodifiers ctrl+p
+poll_atspi showing "$gtk_pid" "Picker query"
+poll_atspi focused "$gtk_pid" "Picker query"
+xdotool key Escape
+poll_atspi hidden "$gtk_pid" "Picker query"
+poll_atspi focused "$gtk_pid" "Prompt"
+poll_atspi text_contains "$gtk_pid" "Prompt" 732b
+
+# Ctrl+Shift+N opens New Project; typing a path and pressing Return submits immediately without waiting for can_submit = 1.
+xdotool key --clearmodifiers ctrl+shift+n
+poll_atspi showing "$gtk_pid" "New project"
+poll_atspi focused "$gtk_pid" "Project path"
+xdotool type "$target_project"
+xdotool key Return
+created=0
+for _ in $(seq 1 100); do
+  if [ -d "$target_project/.git" ]; then
+    created=1
+    break
+  fi
+  kill -0 "$editor"
+  sleep 0.05
+done
+if [ "$created" -ne 1 ]; then
+  echo "smoke-rust-gtk: New Project submit did not create $target_project/.git" >&2
+  exit 1
+fi
+poll_atspi hidden "$gtk_pid" "New project"
+poll_atspi focused "$gtk_pid" "Prompt"
+
+# Reopening New Project and pressing Escape cancels cleanly back to Home.
+xdotool key --clearmodifiers ctrl+shift+n
+poll_atspi showing "$gtk_pid" "New project"
+poll_atspi focused "$gtk_pid" "Project path"
+xdotool key Escape
+poll_atspi hidden "$gtk_pid" "New project"
+poll_atspi hidden "$gtk_pid" "Project path"
+poll_atspi focused "$gtk_pid" "Prompt"
+
+# Blur Home composer to list navigation and quit via :qa.
+xdotool key Escape
+poll_atspi unfocused "$gtk_pid" "Prompt"
+xdotool key --clearmodifiers colon
+xdotool type qa
+xdotool key Return
+wait "$editor"
+SMOKE
+
+  if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c "$inner_script" bash \
+    "$(dirname "$profile_launcher")" "$renderer" "$cua_profile" "$cua_workspace" "$target_project" "$cua_log"; then
+    if [[ -f "$cua_log" ]]; then cat "$cua_log" >&2; fi
+    exit 1
+  fi
+  if grep -qiE 'rejected frame|could not decode' "$cua_log"; then
+    echo 'smoke-rust-gtk: cua-editor.log reported a rejected or undecodable frame' >&2
+    cat "$cua_log" >&2
+    exit 1
+  fi
+  while IFS= read -r -d '' log; do
+    if grep -qiE 'rejected frame|could not decode' "$log"; then
+      echo "smoke-rust-gtk: $log reported a rejected or undecodable frame" >&2
+      cat "$log" >&2
+      exit 1
+    fi
+  done < <(find "$cua_profile" -name 'minga.log' -print0)
+  echo 'The Rust GTK app kept CUA Home composition from submitting, opened and closed Find a File via Ctrl+P, created a project via Ctrl+Shift+N and Return, cancelled New Project via Escape, rejected zero frames, and quit.'
+}
+
+smoke_cua_home_new_project

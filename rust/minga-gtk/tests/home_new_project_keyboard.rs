@@ -808,6 +808,19 @@ fn child() {
     assert!(sent.borrow().is_empty());
     delegate.emit_preedit_changed("");
 
+    // Return before any BEAM frame echoes can_submit = 1 must still emit submit so the BEAM validates the latest path.
+    sent.borrow_mut().clear();
+    assert!(emit_key(
+        &window_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::empty()
+    ));
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[Outbound::GuiAction(GuiAction::NewProjectModalSubmit)]
+    );
+
     let valid_modal = GuiNewProjectModal {
         visible: 1,
         can_submit: 1,

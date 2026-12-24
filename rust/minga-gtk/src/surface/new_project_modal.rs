@@ -520,7 +520,7 @@ impl ModalInner {
         }
         if entry_has_focus(&self.entry) {
             if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
-                if !self.submitting.get() && self.can_submit.get() {
+                if !self.submitting.get() {
                     self.sink.action(submit_action());
                 }
                 return Some(glib::Propagation::Stop);
