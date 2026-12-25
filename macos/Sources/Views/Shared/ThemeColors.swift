@@ -367,6 +367,21 @@ extension ThemeColors {
     public func rgbColor(_ rgb: UInt32) -> Color {
         color(rgb)
     }
+
+    /// Reference 5-dot swatch palette (`surface`, `minga`, `focus`, `done`, `needs_you`) for bundled onboarding themes.
+    /// Values match `docs/design/themes.md`.
+    public static func onboardingSwatches(for themeID: String) -> [Color] {
+        switch themeID {
+        case "catppuccin_frappe":
+            return [color(0x303446), color(0xCA9EE6), color(0x8CAAEE), color(0xA6D189), color(0xEF9F76)]
+        case "catppuccin_latte":
+            return [color(0xEFF1F5), color(0x8839EF), color(0x1E66F5), color(0x388E25), color(0xD35400)]
+        case "astrodark":
+            return [color(0x1A1D23), color(0xDD97F1), color(0x50A4E9), color(0x75AD47), color(0xF5983A)]
+        default:
+            return []
+        }
+    }
 }
 
 public extension EnvironmentValues {

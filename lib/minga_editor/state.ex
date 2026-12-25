@@ -420,36 +420,71 @@ defmodule MingaEditor.State do
         attempt_epoch
       )
 
-  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
-  @spec start_in_flight_project_move(
+  @doc "Records an active move-preparation task for `session_id`."
+  @spec start_preparing_project_move(
           t(),
           String.t(),
           reference(),
           pid(),
-          reference(),
-          MingaAgent.WorkingFolder.t(),
           String.t(),
+          :prompt | :tool
+        ) :: t()
+  def start_preparing_project_move(
+        %__MODULE__{} = state,
+        session_id,
+        ref,
+        session_pid,
+        input,
+        origin
+      ) do
+    connection =
+      AgentConnection.start_preparing_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid,
+        input,
+        origin
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Clears the active preparation entry for `session_id` if `{ref, session_pid}` matches."
+  @spec clear_preparing_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  def clear_preparing_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+    connection =
+      AgentConnection.clear_preparing_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
+  @spec start_in_flight_project_move(
+          t(),
+          String.t(),
+          {reference(), pid(), reference()},
+          {MingaAgent.WorkingFolder.t(), String.t(), boolean()},
           :executing | {:crash_reconciling, term()}
         ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = state,
         session_id,
-        ref,
-        session_pid,
-        monitor_ref,
-        source,
-        target_path,
+        worker_identity,
+        move_details,
         phase \\ :executing
       ) do
     connection =
       AgentConnection.start_in_flight_project_move(
         state.agent_connection,
         session_id,
-        ref,
-        session_pid,
-        monitor_ref,
-        source,
-        target_path,
+        worker_identity,
+        move_details,
         phase
       )
 
@@ -496,7 +531,7 @@ defmodule MingaEditor.State do
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
           {:ok,
-           {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t(),
+           {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t(), boolean(),
             :executing | {:crash_reconciling, term()}}, t()}
           | :error
   def pop_in_flight_project_move_by_monitor(%__MODULE__{} = state, monitor_ref) do
@@ -589,11 +624,79 @@ defmodule MingaEditor.State do
   def conversation_event_generations(%__MODULE__{} = state, session_id),
     do: AgentConnection.conversation_event_generations(state.agent_connection, session_id)
 
-  @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
+  @doc "Pops any pending restart recovery entry for `session_id`."
+  @spec pop_restart_pending_project_move(t(), String.t()) ::
+          {{:retired_executing, reference(), MingaAgent.WorkingFolder.t(), String.t(), boolean()}
+           | {:interrupted_prepare, reference(), String.t()}
+           | nil, t()}
+  def pop_restart_pending_project_move(%__MODULE__{} = state, session_id) do
+    {entry, connection} =
+      AgentConnection.pop_restart_pending_project_move(state.agent_connection, session_id)
+
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when `session_id` has a pending restart recovery entry."
+  @spec has_restart_pending_project_move?(t(), String.t()) :: boolean()
+  def has_restart_pending_project_move?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_restart_pending_project_move?(state.agent_connection, session_id)
+
+  @doc "Fetches a scratch-transfer watch entry by `ref`."
+  @spec fetch_scratch_transfer_watch(t(), reference()) ::
+          {:ok,
+           {String.t(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
+            :pending | {:resolved, term()}}}
+          | :error
+  def fetch_scratch_transfer_watch(%__MODULE__{} = state, ref),
+    do: AgentConnection.fetch_scratch_transfer_watch(state.agent_connection, ref)
+
+  @doc "Pops a scratch-transfer watch entry by `ref`."
+  @spec pop_scratch_transfer_watch(t(), reference()) ::
+          {{String.t(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
+            :pending | {:resolved, term()}}
+           | nil, t()}
+  def pop_scratch_transfer_watch(%__MODULE__{} = state, ref) do
+    {entry, connection} = AgentConnection.pop_scratch_transfer_watch(state.agent_connection, ref)
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
+  @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
+          {:ok, {reference(), String.t(), MingaAgent.WorkingFolder.t(), String.t()}} | :error
+  def fetch_scratch_transfer_watch_by_monitor(%__MODULE__{} = state, monitor_ref) do
+    AgentConnection.fetch_scratch_transfer_watch_by_monitor(
+      state.agent_connection,
+      monitor_ref
+    )
+  end
+
+  @doc "Records a resolved scratch-transfer outcome when restart reconciliation has not run yet."
+  @spec resolve_scratch_transfer_watch(t(), reference(), term()) :: t()
+  def resolve_scratch_transfer_watch(%__MODULE__{} = state, ref, result) do
+    connection =
+      AgentConnection.resolve_scratch_transfer_watch(state.agent_connection, ref, result)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
+  @spec clear_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
+              :pending | {:resolved, term()}}
+           ], t()}
+  def clear_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.clear_scratch_transfer_watches(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Reconciles preparing, executing, scratch-transfer, and retained confirmation state across a session restart."
   @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
-          {{reference(), MingaAgent.WorkingFolder.t(), String.t(), reference()} | nil, t()}
+          {reference() | nil, t()}
   def reconcile_project_move_session(%__MODULE__{} = state, session_id, old_pid, new_pid) do
-    {retired, connection} =
+    {demonitor_ref, connection} =
       AgentConnection.reconcile_project_move_session(
         state.agent_connection,
         session_id,
@@ -601,7 +704,7 @@ defmodule MingaEditor.State do
         new_pid
       )
 
-    {retired, %{state | agent_connection: connection}}
+    {demonitor_ref, %{state | agent_connection: connection}}
   end
 
   @doc "Records a contributed model route's reported status from its change event."

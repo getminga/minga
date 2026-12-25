@@ -14,7 +14,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.Agent.ConversationWorkflow
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
+  alias MingaEditor.Input.NewProjectModal
   alias MingaEditor.Input.Router
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -27,7 +29,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ModalOverlay.Conflict
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.RenderCorrelation
   alias MingaEditor.State.Session, as: EditorSessionState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -48,7 +52,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     project_server =
       start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
+        {Project,
+         name: nil,
+         subscribe: false,
+         known_projects_file: config_file,
+         file_find_module: Minga.Project.SlowFileFind},
         id: {:project, System.unique_integer([:positive])}
       )
 
@@ -266,12 +274,379 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       done =
         opened
-        |> MingaEditor.Commands.Launchpad.new_project_modal_change(new_path)
-        |> MingaEditor.Commands.Launchpad.new_project_modal_submit()
+        |> Launchpad.new_project_modal_change(new_path)
+        |> Launchpad.new_project_modal_submit()
         |> await_event()
 
       assert File.dir?(Path.join(new_path, ".git"))
       assert done.shell_runtime.state.notice.message =~ "Created project:"
+      assert done.shell_runtime.state.modal == :none
+    end
+
+    defp enter_submitting(state, path) do
+      changed =
+        state
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(path)
+
+      {:new_project, %NewProjectPayload{} = payload} = changed.shell_runtime.state.modal
+      ModalWorkflow.transition(changed, {:new_project, NewProjectPayload.submitting(payload)})
+    end
+
+    test "successful creation registers the project, updates the file tree, and opens Home", %{
+      tmp_dir: dir
+    } do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-home-proj-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      new_path = Path.join(outside, "fresh-home-app")
+      File.mkdir_p!(Path.join(new_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
+
+      state = make_state(dir)
+      # Start from a buffer tab so opening Home has to leave the buffer and enter Launchpad.
+      assert is_pid(state.workspace.buffers.active)
+      assert state.workspace.launchpad == nil
+
+      submitting = enter_submitting(state, new_path)
+      {:new_project, %NewProjectPayload{attempt: attempt}} = submitting.shell_runtime.state.modal
+
+      done =
+        ProjectMove.receive_event(
+          submitting,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
+
+      assert done.shell_runtime.state.modal == :none
+      assert canonical in Project.known_projects(state.interaction.project_server)
+      assert Project.root(state.interaction.project_server) == canonical
+      assert done.workspace.file_tree.project_root == canonical
+      assert done.workspace.buffers.active == nil
+
+      assert %{place: :project, root: ^canonical} = done.workspace.launchpad
+      assert done.shell_runtime.state.notice.message =~ "Created project:"
+    end
+
+    test "opening an existing git repo through New project registers it and opens Home", %{
+      tmp_dir: dir
+    } do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-existing-home-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      existing_path = Path.join(outside, "existing-app")
+      File.mkdir_p!(Path.join(existing_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(existing_path)
+
+      state = make_state(dir)
+
+      done =
+        state
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(existing_path)
+        |> Launchpad.new_project_modal_submit()
+        |> await_event()
+
+      assert done.shell_runtime.state.modal == :none
+      assert canonical in Project.known_projects(state.interaction.project_server)
+      assert Project.root(state.interaction.project_server) == canonical
+      assert done.workspace.file_tree.project_root == canonical
+      assert %{place: :project, root: ^canonical} = done.workspace.launchpad
+      assert done.shell_runtime.state.notice.message =~ "Activated project:"
+    end
+
+    test "activation failure after creation closes the modal and reports a failure without opening Home",
+         %{tmp_dir: dir} do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-activate-fail-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      new_path = Path.join(outside, "broken-activate-app")
+      File.mkdir_p!(Path.join(new_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(new_path)
+
+      state = make_state(dir)
+      project_server = state.interaction.project_server
+
+      submitting = enter_submitting(state, new_path)
+      {:new_project, %NewProjectPayload{attempt: attempt}} = submitting.shell_runtime.state.modal
+
+      # Simulate project service unavailability when activating the newly created folder.
+      GenServer.stop(project_server)
+
+      gui_state = %{submitting | frontend: %{submitting.frontend | backend: :gui}}
+
+      failed =
+        ProjectMove.receive_event(
+          gui_state,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
+
+      assert RenderCorrelation.scheduled?(failed.render.render_correlation)
+      assert_receive {:debounced_render, _identity}
+
+      assert failed.shell_runtime.state.modal == :none
+      assert failed.workspace.launchpad == nil
+      assert failed.shell_runtime.state.notice.message == nil
+
+      assert [%{level: :error, title: "Project activation failed", body: body}] =
+               failed.feedback.notifications.items
+
+      assert body =~ Project.collapse_home(canonical)
+    end
+
+    test "async filesystem failure renders inline in the dialog and leaves the path editable", %{
+      tmp_dir: dir
+    } do
+      ro_dir = Path.join(dir, "readonly-parent")
+      File.mkdir_p!(ro_dir)
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      bad_path = Path.join(ro_dir, "blocked-app")
+
+      base = make_state(dir)
+      state = %{base | frontend: %{base.frontend | backend: :gui}}
+
+      failed =
+        state
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(bad_path)
+        |> Launchpad.new_project_modal_submit()
+        |> await_event()
+
+      assert RenderCorrelation.scheduled?(failed.render.render_correlation)
+      assert_receive {:debounced_render, _identity}
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^bad_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "Could not create"
+
+      # Path remains editable via modal keyboard input after an inline async error.
+      {:handled, after_backspace} = NewProjectModal.handle_key(failed, 127, 0)
+
+      assert {:new_project, %NewProjectPayload{path_text: edited_path, error: ""}} =
+               after_backspace.shell_runtime.state.modal
+
+      assert edited_path == String.slice(bad_path, 0..-2//1)
+
+      {:handled, after_type} = NewProjectModal.handle_key(after_backspace, ?z, 0)
+
+      assert {:new_project, %NewProjectPayload{path_text: typed_path}} =
+               after_type.shell_runtime.state.modal
+
+      assert typed_path == edited_path <> "z"
+    end
+
+    test "async git init failure renders inline in the dialog and leaves the path editable", %{
+      tmp_dir: dir
+    } do
+      new_path = Path.join(dir, "git-fail-app")
+      base = make_state(dir)
+      state = %{base | frontend: %{base.frontend | backend: :gui}}
+
+      submitting = enter_submitting(state, new_path)
+
+      {:new_project, %NewProjectPayload{attempt: attempt, submitting?: true}} =
+        submitting.shell_runtime.state.modal
+
+      assert is_reference(attempt)
+
+      failed =
+        ProjectMove.receive_event(
+          submitting,
+          {:project_created, {:modal, attempt},
+           {:error, {:git_init_failed, new_path, "fatal: init error"}}}
+        )
+
+      assert RenderCorrelation.scheduled?(failed.render.render_correlation)
+      assert_receive {:debounced_render, _identity}
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^new_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "git init failed: fatal: init error"
+
+      {:handled, after_backspace} = NewProjectModal.handle_key(failed, 127, 0)
+
+      assert {:new_project, %NewProjectPayload{submitting?: false, error: ""}} =
+               after_backspace.shell_runtime.state.modal
+    end
+
+    test "cancelled attempt cannot dismiss or alter a reopened dialog and reports completed creation against its own path",
+         %{tmp_dir: dir} do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-cancel-reopen-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      first_path = Path.join(outside, "first-app")
+      File.mkdir_p!(Path.join(first_path, ".git"))
+      {:ok, canon_first} = Minga.Project.Root.canonical_path(first_path)
+      second_path = Path.join(outside, "second-draft-app")
+
+      state = make_state(dir)
+
+      # Start first attempt, cancel it, then reopen with an unrelated draft.
+      first_submitting = enter_submitting(state, first_path)
+
+      {:new_project, %NewProjectPayload{attempt: first_attempt}} =
+        first_submitting.shell_runtime.state.modal
+
+      reopened =
+        first_submitting
+        |> Launchpad.new_project_modal_cancel()
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(second_path)
+
+      after_old_complete =
+        ProjectMove.receive_event(
+          reopened,
+          {:project_created, {:modal, first_attempt}, {:ok, canon_first, true}}
+        )
+
+      # New dialog and its draft remain intact; it was neither closed nor switched to Home.
+      assert {:new_project,
+              %NewProjectPayload{
+                path_text: ^second_path,
+                submitting?: false,
+                error: ""
+              }} = after_old_complete.shell_runtime.state.modal
+
+      assert after_old_complete.workspace.launchpad == nil
+      assert Project.root(state.interaction.project_server) == nil
+
+      # Completed creation is still registered and reported against its own path.
+      assert canon_first in Project.known_projects(state.interaction.project_server)
+
+      assert after_old_complete.shell_runtime.state.notice.message ==
+               "Created project: #{Project.collapse_home(canon_first)}"
+    end
+
+    test "stale failure from a cancelled attempt does not alter a newly submitted dialog", %{
+      tmp_dir: dir
+    } do
+      first_path = Path.join(dir, "cancelled-fail")
+      second_path = Path.join(dir, "active-second")
+      File.mkdir_p!(Path.join(second_path, ".git"))
+
+      state = make_state(dir)
+
+      first_submitting = enter_submitting(state, first_path)
+
+      {:new_project, %NewProjectPayload{attempt: first_attempt}} =
+        first_submitting.shell_runtime.state.modal
+
+      second_submitting =
+        first_submitting
+        |> Launchpad.new_project_modal_cancel()
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(second_path)
+        |> Launchpad.new_project_modal_submit()
+
+      {:new_project, %NewProjectPayload{attempt: second_attempt}} =
+        second_submitting.shell_runtime.state.modal
+
+      assert second_attempt != first_attempt
+
+      after_stale_error =
+        ProjectMove.receive_event(
+          second_submitting,
+          {:project_created, {:modal, first_attempt},
+           {:error, {:mkdir_failed, first_path, :eacces}}}
+        )
+
+      assert {:new_project,
+              %NewProjectPayload{
+                attempt: ^second_attempt,
+                submitting?: true,
+                path_text: ^second_path,
+                error: ""
+              }} = after_stale_error.shell_runtime.state.modal
+
+      # Second attempt completes cleanly and opens Home.
+      done = await_event(after_stale_error)
+      {:ok, canon_second} = Minga.Project.Root.canonical_path(second_path)
+      assert done.shell_runtime.state.modal == :none
+      assert %{place: :project, root: ^canon_second} = done.workspace.launchpad
+    end
+
+    test "late path edit while submitting is ignored so original creation and failure results still land",
+         %{tmp_dir: dir} do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-late-edit-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      submitted_path = Path.join(outside, "submitted-app")
+      File.mkdir_p!(Path.join(submitted_path, ".git"))
+      {:ok, canonical} = Minga.Project.Root.canonical_path(submitted_path)
+
+      state = make_state(dir)
+
+      submitting = enter_submitting(state, submitted_path)
+
+      {:new_project, %NewProjectPayload{attempt: attempt, submitting?: true}} =
+        submitting.shell_runtime.state.modal
+
+      after_late_edit =
+        Launchpad.new_project_modal_change(submitting, Path.join(outside, "late-edit"))
+
+      assert {:new_project,
+              %NewProjectPayload{
+                attempt: ^attempt,
+                submitting?: true,
+                path_text: ^submitted_path
+              }} = after_late_edit.shell_runtime.state.modal
+
+      done =
+        ProjectMove.receive_event(
+          after_late_edit,
+          {:project_created, {:modal, attempt}, {:ok, canonical, true}}
+        )
+
+      assert done.shell_runtime.state.modal == :none
+      assert canonical in Project.known_projects(state.interaction.project_server)
+      assert %{place: :project, root: ^canonical} = done.workspace.launchpad
+
+      assert done.shell_runtime.state.notice.message ==
+               "Created project: #{Project.collapse_home(canonical)}"
+
+      # Same protection for inline async failures after a late edit while submitting.
+      ro_dir = Path.join(dir, "late-edit-ro")
+      File.mkdir_p!(ro_dir)
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      blocked_path = Path.join(ro_dir, "blocked-after-late-edit")
+
+      submitting_fail =
+        %{state | frontend: %{state.frontend | backend: :gui}}
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(blocked_path)
+        |> Launchpad.new_project_modal_submit()
+        |> Launchpad.new_project_modal_change(Path.join(dir, "ignored-late-edit"))
+
+      failed = await_event(submitting_fail)
+      assert RenderCorrelation.scheduled?(failed.render.render_correlation)
+      assert_receive {:debounced_render, _identity}
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                path_text: ^blocked_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "Could not create"
     end
 
     test "refuses ~, /, relative paths, and existing files", %{tmp_dir: dir} do
@@ -1923,7 +2298,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {ref_1, epoch_1} = Map.fetch!(after_prepare_1.agent_connection.project_move_requests, id_a)
 
-      assert {^ref_1, ^session_a, mon_1, ^scratch_a, ^target_1, :executing} =
+      assert {^ref_1, ^session_a, mon_1, ^scratch_a, ^target_1, false, :executing} =
                after_prepare_1.agent_connection.in_flight_project_moves[id_a]
 
       assert is_reference(mon_1)
@@ -1939,7 +2314,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert submitted_refused.shell_runtime.state.notice.message =~ "already in progress"
 
       assert submitted_refused.agent_connection.in_flight_project_moves[id_a] ==
-               {ref_1, session_a, mon_1, scratch_a, target_1, :executing}
+               {ref_1, session_a, mon_1, scratch_a, target_1, false, :executing}
 
       assert submitted_refused.agent_connection.project_move_requests[id_a] == {ref_1, epoch_1}
 
@@ -2031,7 +2406,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {ref_3, epoch_3} =
         Map.fetch!(in_flight_before_restart.agent_connection.project_move_requests, id_a)
 
-      assert {^ref_3, ^new_session_a, mon_3, {:project, ^canon_2}, ^target_3, :executing} =
+      assert {^ref_3, ^new_session_a, mon_3, {:project, ^canon_2}, ^target_3, false, :executing} =
                in_flight_before_restart.agent_connection.in_flight_project_moves[id_a]
 
       assert is_reference(mon_3)
@@ -2139,7 +2514,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {ref_kill, _epoch_kill} =
         Map.fetch!(in_flight_kill.agent_connection.project_move_requests, id_k)
 
-      assert {^ref_kill, ^blocking_session, mon_kill, ^scratch_a, ^target_kill, :executing} =
+      assert {^ref_kill, ^blocking_session, mon_kill, ^scratch_a, ^target_kill, false, :executing} =
                in_flight_kill.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_1, _}
@@ -2166,7 +2541,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {_ref_kill_2, ^blocking_session, mon_2, _src, ^target_kill, :executing} =
+      {_ref_kill_2, ^blocking_session, mon_2, _src, ^target_kill, false, :executing} =
         in_flight_2.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_2, _}
@@ -2225,7 +2600,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {ref_1, ^blocking_session, mon_1, ^scratch_a, ^target_1, :executing} =
+      {ref_1, ^blocking_session, mon_1, ^scratch_a, ^target_1, false, :executing} =
         in_flight.agent_connection.in_flight_project_moves[id_r]
 
       assert_receive {:change_working_folder_blocked, worker_1, _}
@@ -2234,7 +2609,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:noreply, crash_reconciling} = MingaEditor.handle_info(down_worker, in_flight)
 
-      assert {^ref_1, ^blocking_session, rec_mon, ^scratch_a, ^target_1,
+      assert {^ref_1, ^blocking_session, rec_mon, ^scratch_a, ^target_1, false,
               {:crash_reconciling, :killed}} =
                crash_reconciling.agent_connection.in_flight_project_moves[id_r]
 
@@ -2284,7 +2659,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {_ref_3, ^blocking_session, mon_3, _src_3, ^target_3, :executing} =
+      {_ref_3, ^blocking_session, mon_3, _src_3, ^target_3, false, :executing} =
         in_flight_normal.agent_connection.in_flight_project_moves[id_r]
 
       assert_receive {:change_working_folder_blocked, worker_3, _}
@@ -2371,7 +2746,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {_ref, ^post_commit_kill_session, mon, _src, ^target_committed, :executing} =
+      {_ref, ^post_commit_kill_session, mon, _src, ^target_committed, false, :executing} =
         in_flight.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_pid, {:project, canon_committed}}
@@ -2624,7 +2999,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_a, old_session_a, new_session_a)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_a, ^new_session_a, _, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_a, ^new_session_a, _, _, _, _}} =
                        stale_reconcile_msg
 
       # Newer turn status (:thinking) and working folder change arrive on new_session_a first.
@@ -2722,6 +3097,483 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       refute after_unrelated_restart.shell_runtime.state.notice.message =~ "Moved chat to"
     end
+
+    test "reconciles preparing moves on restart, rejects stale preparation replies, and survives double restarts before recovery finishes",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        id_b: id_b
+      } = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-prepare-restart-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+
+      # 1. Restart during start_prepare for :tool rejects stale {:prepared, ...} and retries on new_pid.
+      id_t = "session-prepare-tool-#{System.unique_integer([:positive])}"
+      {:scratch, dir_t} = scratch_t = WorkingFolder.scratch(id_t)
+      on_exit(fn -> File.rm_rf(dir_t) end)
+
+      old_tool_pid =
+        spawn_link(fn -> blocking_session_loop(parent, scratch_t, :block_reconcile_read) end)
+
+      on_exit(fn -> send(old_tool_pid, :stop) end)
+
+      target_tool = Path.join(outside_base, "prepare-tool-target")
+
+      preparing_tool =
+        base_state
+        |> attach_session(id_t, old_tool_pid)
+        |> ConversationWorkflow.open(id_t)
+        |> dispatch_editor_event(
+          {:agent_event, old_tool_pid, {:move_to_project_requested, id_t, target_tool, true}}
+        )
+
+      assert_receive {:working_folder_blocked, prep_worker_t}
+
+      assert {prep_ref_t, ^old_tool_pid, ^target_tool, :tool} =
+               preparing_tool.agent_connection.preparing_project_moves[id_t]
+
+      new_tool_pid =
+        start_session(
+          session_id: id_t,
+          provider_opts: [working_folder: scratch_t, project_root: dir_t]
+        )
+
+      restarted_tool =
+        preparing_tool
+        |> Conversations.update(
+          id_t,
+          &Conversation.refresh_session_pid(&1, old_tool_pid, new_tool_pid)
+        )
+        |> ProjectMove.session_restarted(id_t, old_tool_pid, new_tool_pid)
+
+      assert restarted_tool.agent_connection.preparing_project_moves == %{}
+      assert ProjectMove.pending_tool_moves(restarted_tool) == %{id_t => target_tool}
+
+      # Consume the restart reconcile message before delivering the stale old_pid preparation reply.
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_t, ^new_tool_pid, _, _, _, _}} =
+                       tool_reconcile_msg
+
+      # Unblock old_tool_pid prepare worker after simulating it returning {:error, :no_session} or stale :ready.
+      stale_prepare_msg =
+        {:project_move_event,
+         {:prepared, id_t, old_tool_pid, target_tool, :tool, prep_ref_t, 0, {:error, :no_session}}}
+
+      after_stale_prepare = dispatch_editor_event(restarted_tool, stale_prepare_msg)
+      refute after_stale_prepare.shell_runtime.state.notice.message
+
+      send(old_tool_pid, :unblock_reconcile)
+
+      assert_receive {:project_move_event, {:prepared, ^id_t, ^old_tool_pid, _, _, _, _, _}} =
+                       real_stale_tool_prep
+
+      after_real_stale_tool_prep =
+        dispatch_editor_event(after_stale_prepare, real_stale_tool_prep)
+
+      refute after_real_stale_tool_prep.shell_runtime.state.notice.message
+
+      # Reconcile triggers the re-queued tool move cleanly on new_tool_pid.
+      done_tool =
+        after_real_stale_tool_prep
+        |> dispatch_editor_event(tool_reconcile_msg)
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      {:ok, canon_tool} = Minga.Project.Root.canonical_path(target_tool)
+      assert Session.working_folder(new_tool_pid) == {:project, canon_tool}
+      assert {:ok, %{project_root: ^canon_tool}} = Conversations.fetch(done_tool, id_t)
+      assert ProjectMove.pending_tool_moves(done_tool) == %{}
+
+      # Also kill/cleanup prep_worker_t reference if unused.
+      assert is_pid(prep_worker_t)
+
+      # 2. Restart during start_prepare for :prompt records interruption and rejects stale reply.
+      id_p = "session-prepare-prompt-#{System.unique_integer([:positive])}"
+      {:scratch, dir_p} = scratch_p = WorkingFolder.scratch(id_p)
+      on_exit(fn -> File.rm_rf(dir_p) end)
+
+      old_prompt_pid =
+        spawn_link(fn -> blocking_session_loop(parent, scratch_p, :block_reconcile_read) end)
+
+      on_exit(fn -> send(old_prompt_pid, :stop) end)
+
+      target_prompt = Path.join(outside_base, "prepare-prompt-target")
+
+      preparing_prompt =
+        done_tool
+        |> attach_session(id_p, old_prompt_pid)
+        |> ConversationWorkflow.open(id_p)
+        |> ProjectMove.open()
+        |> ProjectMove.submit_target(target_prompt)
+
+      assert_receive {:working_folder_blocked, _prep_worker_p}
+
+      assert {prep_ref_p, ^old_prompt_pid, ^target_prompt, :prompt} =
+               preparing_prompt.agent_connection.preparing_project_moves[id_p]
+
+      new_prompt_pid =
+        start_session(
+          session_id: id_p,
+          provider_opts: [working_folder: scratch_p, project_root: dir_p]
+        )
+
+      restarted_prompt =
+        preparing_prompt
+        |> Conversations.update(
+          id_p,
+          &Conversation.refresh_session_pid(&1, old_prompt_pid, new_prompt_pid)
+        )
+        |> ProjectMove.session_restarted(id_p, old_prompt_pid, new_prompt_pid)
+
+      assert restarted_prompt.agent_connection.preparing_project_moves == %{}
+
+      assert {:interrupted_prepare, ^prep_ref_p, ^target_prompt} =
+               restarted_prompt.agent_connection.restart_pending_project_moves[id_p]
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_p, ^new_prompt_pid, _, _, _, _}} =
+                       prompt_reconcile_msg
+
+      # Late stale {:prepared, ...} from old_prompt_pid is ignored.
+      prior_notice = restarted_prompt.shell_runtime.state.notice.message
+
+      after_stale_prompt =
+        dispatch_editor_event(
+          restarted_prompt,
+          {:project_move_event,
+           {:prepared, id_p, old_prompt_pid, target_prompt, :prompt, prep_ref_p, 0,
+            {:error, :no_session}}}
+        )
+
+      assert after_stale_prompt.shell_runtime.state.notice.message == prior_notice
+
+      send(old_prompt_pid, :unblock_reconcile)
+
+      assert_receive {:project_move_event, {:prepared, ^id_p, ^old_prompt_pid, _, _, _, _, _}} =
+                       real_stale_prompt_prep
+
+      after_real_stale_prompt_prep =
+        dispatch_editor_event(after_stale_prompt, real_stale_prompt_prep)
+
+      assert after_real_stale_prompt_prep.shell_runtime.state.notice.message == prior_notice
+
+      settled_prompt =
+        dispatch_editor_event(after_real_stale_prompt_prep, prompt_reconcile_msg)
+
+      assert settled_prompt.agent_connection.restart_pending_project_moves == %{}
+
+      assert settled_prompt.shell_runtime.state.notice.message =~
+               "interrupted when the chat session restarted"
+
+      # 3. Double restart (pid_1 -> pid_2 -> pid_3) before pid_2 reconcile completes preserves recovery for pid_3.
+      id_d = "session-double-restart-#{System.unique_integer([:positive])}"
+      {:scratch, dir_d} = scratch_d = WorkingFolder.scratch(id_d)
+      on_exit(fn -> File.rm_rf(dir_d) end)
+
+      pid_1 = spawn_link(fn -> blocking_session_loop(parent, scratch_d, true) end)
+      on_exit(fn -> send(pid_1, :stop) end)
+
+      target_double = Path.join(outside_base, "double-restart-target")
+
+      in_flight_d =
+        settled_prompt
+        |> attach_session(id_d, pid_1)
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, pid_1, {:move_to_project_requested, id_d, target_double, true}}
+        )
+        |> await_editor_move_event()
+
+      assert_receive {:change_working_folder_blocked, _worker_d, _}
+
+      pid_2 =
+        start_session(
+          session_id: id_d,
+          provider_opts: [working_folder: scratch_d, project_root: dir_d]
+        )
+
+      pid_3 =
+        start_session(
+          session_id: id_d,
+          provider_opts: [working_folder: scratch_d, project_root: dir_d]
+        )
+
+      after_first_restart =
+        in_flight_d
+        |> Conversations.update(id_d, &Conversation.refresh_session_pid(&1, pid_1, pid_2))
+        |> ProjectMove.session_restarted(id_d, pid_1, pid_2)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_d, ^pid_2, _, _, _, _}} =
+                       stale_reconcile_2
+
+      assert {:retired_executing, _ref_d, ^scratch_d, ^target_double, false} =
+               after_first_restart.agent_connection.restart_pending_project_moves[id_d]
+
+      after_second_restart =
+        after_first_restart
+        |> Conversations.update(id_d, &Conversation.refresh_session_pid(&1, pid_2, pid_3))
+        |> ProjectMove.session_restarted(id_d, pid_2, pid_3)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_d, ^pid_3, _, _, _, _}} = reconcile_3
+
+      # Stale reconcile for pid_2 is ignored and preserves restart_pending_project_moves for pid_3.
+      after_stale_2 = dispatch_editor_event(after_second_restart, stale_reconcile_2)
+      assert Map.has_key?(after_stale_2.agent_connection.restart_pending_project_moves, id_d)
+
+      # Reconcile for pid_3 finishes recovery cleanly and reports the interruption.
+      settled_double = dispatch_editor_event(after_stale_2, reconcile_3)
+      assert settled_double.agent_connection.restart_pending_project_moves == %{}
+
+      assert settled_double.shell_runtime.state.notice.message =~
+               "interrupted when the chat session restarted"
+    end
+
+    test "observes scratch file transfer outcomes and failures across session restart in both event orders",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        id_b: id_b
+      } = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-scratch-watch-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+
+      # Order A: reconcile runs while scratch transfer is still pending, then transfer fails with collision.
+      id_a1 = "session-scratch-watch-a-#{System.unique_integer([:positive])}"
+      {:scratch, dir_a1} = scratch_a1 = WorkingFolder.scratch(id_a1)
+      File.mkdir_p!(dir_a1)
+      File.write!(Path.join(dir_a1, "proto.ex"), "defmodule ProtoA1 do end")
+      on_exit(fn -> File.rm_rf(dir_a1) end)
+
+      old_a1 =
+        spawn_link(fn ->
+          blocking_session_loop(parent, scratch_a1, :commit_then_collide_and_block)
+        end)
+
+      on_exit(fn -> send(old_a1, :stop) end)
+
+      target_a1 = Path.join(outside_base, "scratch-watch-order-a")
+      File.mkdir_p!(Path.join(target_a1, ".git"))
+      {:ok, canon_a1} = Minga.Project.Root.canonical_path(target_a1)
+
+      prompted_a1 =
+        base_state
+        |> attach_session(id_a1, old_a1)
+        |> ConversationWorkflow.open(id_a1)
+        |> dispatch_editor_event(
+          {:agent_event, old_a1, {:move_to_project_requested, id_a1, target_a1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a1}}} =
+               prompted_a1.shell_runtime.state.modal
+
+      in_flight_a1 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a1), ctx_a1)
+
+      {ref_a1, _epoch_a1} =
+        Map.fetch!(in_flight_a1.agent_connection.project_move_requests, id_a1)
+
+      assert {^ref_a1, ^old_a1, mon_a1, ^scratch_a1, ^target_a1, true, :executing} =
+               in_flight_a1.agent_connection.in_flight_project_moves[id_a1]
+
+      assert_receive {:change_working_folder_blocked, _worker_a1, {:project, ^canon_a1}}
+
+      new_a1 =
+        start_session(
+          session_id: id_a1,
+          provider_opts: [working_folder: {:project, canon_a1}, project_root: canon_a1]
+        )
+
+      restarted_a1 =
+        in_flight_a1
+        |> Conversations.update(id_a1, &Conversation.refresh_session_pid(&1, old_a1, new_a1))
+        |> ProjectMove.session_restarted(id_a1, old_a1, new_a1)
+
+      # Monitor remains active in scratch_transfer_watches across the restart.
+      assert %{^ref_a1 => {^id_a1, ^mon_a1, ^scratch_a1, ^target_a1, :pending}} =
+               restarted_a1.agent_connection.scratch_transfer_watches
+
+      # Reconcile completes before the old scratch transfer finishes.
+      reconciled_a1 = await_editor_move_event(restarted_a1)
+      assert {:ok, %{project_root: ^canon_a1}} = Conversations.fetch(reconciled_a1, id_a1)
+
+      assert reconciled_a1.shell_runtime.state.notice.message =~
+               "scratch file transfer is still pending confirmation"
+
+      # Now unblock old_a1's change_working_folder reply; finalize_scratch_after_move hits the collision.
+      send(old_a1, :unblock_cwf)
+      after_watch_a1 = await_editor_move_event(reconciled_a1)
+      assert after_watch_a1.agent_connection.scratch_transfer_watches == %{}
+      assert File.exists?(Path.join(dir_a1, "proto.ex"))
+
+      assert after_watch_a1.shell_runtime.state.notice.message =~
+               "could not move scratch files"
+
+      assert after_watch_a1.shell_runtime.state.notice.message =~ "already exists"
+
+      # Order B: watched scratch transfer worker is killed before restart reconcile arrives.
+      id_a2 = "session-scratch-watch-b-#{System.unique_integer([:positive])}"
+      {:scratch, dir_a2} = scratch_a2 = WorkingFolder.scratch(id_a2)
+      File.mkdir_p!(dir_a2)
+      File.write!(Path.join(dir_a2, "proto.ex"), "defmodule ProtoA2 do end")
+      on_exit(fn -> File.rm_rf(dir_a2) end)
+
+      old_a2 = spawn_link(fn -> blocking_session_loop(parent, scratch_a2, true) end)
+      on_exit(fn -> send(old_a2, :stop) end)
+
+      target_a2 = Path.join(outside_base, "scratch-watch-order-b")
+      File.mkdir_p!(Path.join(target_a2, ".git"))
+      {:ok, canon_a2} = Minga.Project.Root.canonical_path(target_a2)
+
+      prompted_a2 =
+        after_watch_a1
+        |> attach_session(id_a2, old_a2)
+        |> ConversationWorkflow.open(id_a2)
+        |> dispatch_editor_event(
+          {:agent_event, old_a2, {:move_to_project_requested, id_a2, target_a2, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a2}}} =
+               prompted_a2.shell_runtime.state.modal
+
+      in_flight_a2 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a2), ctx_a2)
+
+      {ref_a2, _epoch_a2} =
+        Map.fetch!(in_flight_a2.agent_connection.project_move_requests, id_a2)
+
+      {^ref_a2, ^old_a2, mon_a2, ^scratch_a2, ^target_a2, true, :executing} =
+        in_flight_a2.agent_connection.in_flight_project_moves[id_a2]
+
+      assert_receive {:change_working_folder_blocked, worker_a2, _}
+
+      new_a2 =
+        start_session(
+          session_id: id_a2,
+          provider_opts: [working_folder: {:project, canon_a2}, project_root: canon_a2]
+        )
+
+      restarted_a2 =
+        in_flight_a2
+        |> Conversations.update(id_a2, &Conversation.refresh_session_pid(&1, old_a2, new_a2))
+        |> ProjectMove.session_restarted(id_a2, old_a2, new_a2)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_a2, ^new_a2, _, _, _, _}} =
+                       reconcile_a2_msg
+
+      # Worker dies with :killed while reconcile is still in flight.
+      Process.exit(worker_a2, :kill)
+      assert_receive {:DOWN, ^mon_a2, :process, ^worker_a2, :killed} = down_a2
+
+      {:noreply, watch_resolved_a2} = MingaEditor.handle_info(down_a2, restarted_a2)
+
+      assert %{^ref_a2 => {^id_a2, nil, ^scratch_a2, ^target_a2, {:resolved, _}}} =
+               watch_resolved_a2.agent_connection.scratch_transfer_watches
+
+      # Now reconcile arrives and surfaces the resolved worker/scratch failure alongside the commit.
+      settled_a2 =
+        watch_resolved_a2
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(reconcile_a2_msg)
+
+      assert settled_a2.agent_connection.scratch_transfer_watches == %{}
+      assert {:ok, %{project_root: ^canon_a2}} = Conversations.fetch(settled_a2, id_a2)
+      assert settled_a2.shell_runtime.state.notice.message =~ "Moved chat to"
+      assert settled_a2.shell_runtime.state.notice.message =~ "move worker failed"
+    end
+
+    test "syncs active workspace to Move 1's committed project when a superseding Move 2 fails",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        id_a: id_a,
+        session_a: session_a,
+        scratch_a: scratch_a
+      } = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-sync-workspace-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      repo_old = Path.join(outside_base, "repo-old")
+      target_1 = Path.join(outside_base, "move-1-committed")
+      File.mkdir_p!(Path.join(repo_old, ".git"))
+      File.mkdir_p!(Path.join(target_1, ".git"))
+      {:ok, canon_old} = Minga.Project.Root.canonical_path(repo_old)
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(target_1)
+      {:ok, root_old} = Minga.Project.Root.directory(canon_old)
+      Project.add(base_state.interaction.project_server, canon_old)
+      {:ok, _snap} = Project.activate(base_state.interaction.project_server, root_old)
+
+      # Start Move 1 while chat A is active and project_server / file_tree point to repo_old.
+      in_flight_1 =
+        base_state
+        |> MingaEditor.FileTree.Freshness.update_project_root(canon_old)
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_1, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      {ref_1, epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_a)
+
+      assert {^ref_1, ^session_a, _mon_1, ^scratch_a, ^target_1, false, :executing} =
+               in_flight_1.agent_connection.in_flight_project_moves[id_a]
+
+      assert_receive {:project_move_event,
+                      {:moved, ^id_a, ^target_1, :tool, ^ref_1, ^session_a, ^epoch_1,
+                       {:ok, ^canon_1, false, false}} = moved_1}
+
+      # Superseding Move 2 ("~") queues while Move 1 is in flight and chat A remains active.
+      with_queued_2 =
+        dispatch_editor_event(
+          in_flight_1,
+          {:agent_event, session_a, {:move_to_project_requested, id_a, "~", true}}
+        )
+
+      assert ProjectMove.pending_tool_moves(with_queued_2) == %{id_a => "~"}
+
+      # Move 1 commits canon_1 (deferred workspace activation while Move 2 drains), then Move 2 fails validation.
+      after_move_2_failed =
+        with_queued_2
+        |> dispatch_editor_event({:project_move_event, moved_1})
+        |> await_editor_move_event()
+
+      assert {:ok, %{project_root: ^canon_1}} = Conversations.fetch(after_move_2_failed, id_a)
+      assert Project.root(after_move_2_failed.interaction.project_server) == canon_1
+      assert after_move_2_failed.workspace.file_tree.project_root == canon_1
+      assert after_move_2_failed.shell_runtime.state.notice.message =~ "too broad"
+    end
   end
 
   @spec blocking_session_loop(pid(), MingaAgent.WorkingFolder.t(), boolean() | atom()) :: :ok
@@ -2773,6 +3625,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         File.write!(Path.join(dir, "proto.ex"), "existing target file")
         GenServer.reply(from, :ok)
         blocking_session_loop(owner, new_folder, false)
+
+      {:"$gen_call", from, {:change_working_folder, {:project, dir} = new_folder}}
+      when mode == :commit_then_collide_and_block ->
+        File.write!(Path.join(dir, "proto.ex"), "existing target file")
+        send(owner, {:change_working_folder_blocked, self(), new_folder})
+
+        receive do
+          :unblock_cwf ->
+            GenServer.reply(from, :ok)
+            blocking_session_loop(owner, new_folder, false)
+
+          :stop ->
+            :ok
+        end
 
       {:"$gen_call", from, {:change_working_folder, new_folder}} ->
         GenServer.reply(from, :ok)

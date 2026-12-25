@@ -23,6 +23,7 @@ final class AccessibilityElementsSnapshot: @unchecked Sendable {
     // @unchecked: NSAccessibilityElement subclasses are not Sendable; the lock guards their references.
     private let lock = Mutex(())
     private var focused: EditorPaneAccessibilityElement?
+    private var modalFocus: AnyObject?
 
     func readFocus() -> EditorPaneAccessibilityElement? {
         // Copy through a local so the result is not a `sending` value.
@@ -33,6 +34,16 @@ final class AccessibilityElementsSnapshot: @unchecked Sendable {
 
     func writeFocus(_ element: EditorPaneAccessibilityElement?) {
         lock.withLock { _ in focused = element }
+    }
+
+    func writeModalFocus(_ element: AnyObject?) {
+        lock.withLock { _ in modalFocus = element }
+    }
+
+    func readFocusedElement() -> Any? {
+        var current: AnyObject?
+        lock.withLock { _ in current = modalFocus ?? focused }
+        return current
     }
 }
 
@@ -66,6 +77,9 @@ extension EditorNSView {
     }
 
     package override func accessibilityChildren() -> [Any]? {
+        if dispatcher.guiState.onboardingState.visible {
+            return []
+        }
         var children: [Any] = accessibilityPaneElements().map { $0 as Any }
         children.append(contentsOf: mingaCursorButtons.values.map { $0 as Any })
         return children
@@ -76,10 +90,13 @@ extension EditorNSView {
     }
 
     package nonisolated override var accessibilityFocusedUIElement: Any? {
-        accessibilityElementsSnapshot.readFocus()
+        accessibilityElementsSnapshot.readFocusedElement()
     }
 
     package override func isAccessibilityElement() -> Bool {
+        if dispatcher.guiState.onboardingState.visible {
+            return false
+        }
         return true
     }
 
@@ -88,7 +105,8 @@ extension EditorNSView {
     }
 
     var accessibilityHasNativeKeyboardFocus: Bool {
-        NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self
+        !dispatcher.guiState.onboardingState.visible
+            && NSApp.isActive && window?.isKeyWindow == true && window?.firstResponder === self
     }
 
     func accessibilityProjection(for identity: EditorAccessibilityIdentity) -> EditorAccessibilityProjection? {
@@ -211,11 +229,30 @@ extension EditorNSView {
     }
 
     func refreshAccessibilityNativeFocus() {
+        if dispatcher.guiState.onboardingState.visible {
+            clearAccessibilityNativeFocus()
+            return
+        }
         let focused = accessibilityHasNativeKeyboardFocus
         for element in accessibilityPaneCache.values {
             element.updateNativeKeyboardFocus(focused)
         }
         _ = accessibilityPaneElements()
+    }
+
+    package func enterModalAccessibility(target: AnyObject?) {
+        clearAccessibilityNativeFocus()
+        accessibilityElementsSnapshot.writeModalFocus(target)
+        if let target {
+            NSAccessibility.post(element: target, notification: .focusedUIElementChanged)
+        }
+    }
+
+    package func exitModalAccessibility() {
+        accessibilityElementsSnapshot.writeModalFocus(nil)
+        refreshAccessibilityNativeFocus()
+        let restored: Any = accessibilityElementsSnapshot.readFocus() ?? self
+        NSAccessibility.post(element: restored, notification: .focusedUIElementChanged)
     }
 
     func clearAccessibilityNativeFocus() {

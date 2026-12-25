@@ -15,6 +15,7 @@ defmodule MingaEditor.Input.EmptyState do
 
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Input.NamedKey
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
@@ -25,14 +26,6 @@ defmodule MingaEditor.Input.EmptyState do
   @alt Protocol.mod_alt()
   @super Protocol.mod_super()
   @chord_mods @ctrl ||| @alt ||| @super
-
-  @arrow_up 0xF700
-  @arrow_down 0xF701
-  @enter 13
-  @escape 27
-  @tab 9
-  @backspace 127
-  @bs 8
 
   # Keys that keep their meaning on the home in list mode: the leader and the command line.
   @passthrough_keys [?\s, ?:]
@@ -86,47 +79,80 @@ defmodule MingaEditor.Input.EmptyState do
 
   @spec route_composer_key(EditorState.t(), Launchpad.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  defp route_composer_key(state, _home, @escape, _mods),
+  defp route_composer_key(state, home, cp, mods),
+    do: do_route_composer_key(state, home, NamedKey.classify(cp), mods)
+
+  @spec do_route_composer_key(
+          EditorState.t(),
+          Launchpad.t(),
+          NamedKey.classification(),
+          non_neg_integer()
+        ) :: MingaEditor.Input.Handler.result()
+  defp do_route_composer_key(state, _home, {:named, :escape}, _mods),
     do: {:handled, LaunchpadCommands.blur_composer(state)}
 
-  defp route_composer_key(state, _home, @tab, 0),
+  defp do_route_composer_key(state, _home, {:named, :tab}, 0),
     do: {:handled, LaunchpadCommands.toggle_composer_focus(state)}
 
-  defp route_composer_key(state, _home, @enter, 0),
+  defp do_route_composer_key(state, _home, {:named, :enter}, 0),
     do: {:handled, LaunchpadCommands.submit_composer(state)}
 
-  defp route_composer_key(state, _home, @enter, mods)
+  defp do_route_composer_key(state, _home, {:named, :enter}, mods)
        when band(mods, @alt ||| @shift) != 0 and band(mods, @ctrl ||| @super) == 0,
        do: {:handled, LaunchpadCommands.insert_composer_newline(state)}
 
-  defp route_composer_key(state, home, cp, 0) when cp in [@backspace, @bs],
+  defp do_route_composer_key(state, home, {:named, :backspace}, 0),
     do: {:handled, put_home(state, Launchpad.delete_composer_grapheme(home))}
 
-  defp route_composer_key(state, home, cp, mods)
-       when cp >= 32 and band(mods, @chord_mods) == 0 do
+  defp do_route_composer_key(state, _home, {:named, _name}, mods)
+       when band(mods, @chord_mods) == 0,
+       do: {:handled, state}
+
+  defp do_route_composer_key(state, home, {:printable, cp}, mods)
+       when band(mods, @chord_mods) == 0 do
     {:handled, append_composer_text_or_notify(state, home, <<cp::utf8>>)}
   end
 
-  defp route_composer_key(state, _home, _cp, _mods), do: {:passthrough, state}
+  defp do_route_composer_key(state, _home, :control, mods)
+       when band(mods, @chord_mods) == 0,
+       do: {:handled, state}
+
+  defp do_route_composer_key(state, _home, _key, _mods), do: {:passthrough, state}
 
   @spec route_list_key(EditorState.t(), Launchpad.t(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  defp route_list_key(state, home, @tab, 0),
+  defp route_list_key(state, home, cp, mods),
+    do: do_route_list_key(state, home, NamedKey.classify(cp), mods)
+
+  @spec do_route_list_key(
+          EditorState.t(),
+          Launchpad.t(),
+          NamedKey.classification(),
+          non_neg_integer()
+        ) :: MingaEditor.Input.Handler.result()
+  defp do_route_list_key(state, home, {:named, :tab}, 0),
     do: {:handled, LaunchpadCommands.toggle_composer_focus(disarm(state, home))}
 
-  defp route_list_key(state, home, cp, 0) when cp in [?j, @arrow_down],
+  defp do_route_list_key(state, home, {:named, :down}, 0),
     do: {:handled, move(state, home, :next)}
 
-  defp route_list_key(state, home, cp, 0) when cp in [?k, @arrow_up],
+  defp do_route_list_key(state, home, {:printable, ?j}, 0),
+    do: {:handled, move(state, home, :next)}
+
+  defp do_route_list_key(state, home, {:named, :up}, 0),
     do: {:handled, move(state, home, :prev)}
 
-  defp route_list_key(state, home, ?G, 0), do: {:handled, move(state, home, :last)}
+  defp do_route_list_key(state, home, {:printable, ?k}, 0),
+    do: {:handled, move(state, home, :prev)}
 
-  defp route_list_key(state, home, ?g, 0) do
+  defp do_route_list_key(state, home, {:printable, ?G}, 0),
+    do: {:handled, move(state, home, :last)}
+
+  defp do_route_list_key(state, home, {:printable, ?g}, 0) do
     {:handled, put_home(state, Launchpad.press_g(home, retained_chat_ids(state)))}
   end
 
-  defp route_list_key(state, %Launchpad{focused_id: focused} = home, @enter, 0)
+  defp do_route_list_key(state, %Launchpad{focused_id: focused} = home, {:named, :enter}, 0)
        when is_binary(focused) do
     state = disarm(state, home)
     visible_ids = Launchpad.item_ids(home, retained_chat_ids(state))
@@ -139,20 +165,26 @@ defmodule MingaEditor.Input.EmptyState do
   end
 
   # `1` to `9` open the numbered row, when there is one.
-  defp route_list_key(state, home, cp, 0) when cp in ?1..?9,
+  defp do_route_list_key(state, home, {:printable, cp}, 0) when cp in ?1..?9,
     do: {:handled, LaunchpadCommands.activate_number(disarm(state, home), cp - ?0)}
 
   # In Vim mode `i` focuses the Home prompt composer instead of creating an Untitled buffer.
-  defp route_list_key(state, home, ?i, 0),
+  defp do_route_list_key(state, home, {:printable, ?i}, 0),
     do: {:handled, LaunchpadCommands.focus_composer(disarm(state, home))}
 
-  defp route_list_key(state, home, cp, 0) when cp in @passthrough_keys,
+  defp do_route_list_key(state, home, {:printable, cp}, 0) when cp in @passthrough_keys,
     do: {:passthrough, disarm(state, home)}
 
   # Any other printable key (`q`, `a`, `o`, `O`, ...) does nothing on a resting view.
-  defp route_list_key(state, home, cp, 0) when cp in 33..126, do: {:handled, disarm(state, home)}
+  defp do_route_list_key(state, home, {:printable, cp}, 0) when cp in 33..126,
+    do: {:handled, disarm(state, home)}
 
-  defp route_list_key(state, home, _cp, _mods), do: {:passthrough, disarm(state, home)}
+  # Unmodified navigation and function keys (other than Escape) stay claimed on Home.
+  defp do_route_list_key(state, home, {:named, name}, mods)
+       when name != :escape and band(mods, @chord_mods) == 0,
+       do: {:handled, disarm(state, home)}
+
+  defp do_route_list_key(state, home, _key, _mods), do: {:passthrough, disarm(state, home)}
 
   @spec move(EditorState.t(), Launchpad.t(), :next | :prev | :first | :last) :: EditorState.t()
   defp move(state, home, direction) do

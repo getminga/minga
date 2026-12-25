@@ -810,9 +810,13 @@ defmodule MingaAgent.RemoteAPI do
           Keyword.get(opts, :provider_opts, [])
           |> maybe_put_kw(:tool_allowlist, tool_allowlist)
 
+        working_folder =
+          Keyword.get(opts, :working_folder) || Keyword.get(provider_opts, :working_folder)
+
         case SessionOptions.build(
                parent_context: Keyword.get(opts, :parent_context),
                project_root: workdir,
+               working_folder: working_folder,
                provider_opts: provider_opts
              ) do
           {:ok, built} ->

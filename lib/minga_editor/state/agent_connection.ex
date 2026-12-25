@@ -57,8 +57,21 @@ defmodule MingaEditor.State.AgentConnection do
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
           in_flight_project_moves: %{
             optional(String.t()) =>
-              {reference(), pid(), reference(), WorkingFolder.t(), String.t(),
+              {reference(), pid(), reference(), WorkingFolder.t(), String.t(), boolean(),
                :executing | {:crash_reconciling, term()}}
+          },
+          preparing_project_moves: %{
+            optional(String.t()) => {reference(), pid(), String.t(), :prompt | :tool}
+          },
+          restart_pending_project_moves: %{
+            optional(String.t()) =>
+              {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
+              | {:interrupted_prepare, reference(), String.t()}
+          },
+          scratch_transfer_watches: %{
+            optional(reference()) =>
+              {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+               :pending | {:resolved, term()}}
           },
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
@@ -87,6 +100,9 @@ defmodule MingaEditor.State.AgentConnection do
             pending_project_move_confirms: %{},
             project_move_requests: %{},
             in_flight_project_moves: %{},
+            preparing_project_moves: %{},
+            restart_pending_project_moves: %{},
+            scratch_transfer_watches: %{},
             conversation_event_generations: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
@@ -267,7 +283,7 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
-  @doc "Starts a new move request identity for `session_id`, clearing any superseded pending move or confirmation."
+  @doc "Starts a new move request identity for `session_id`, clearing any superseded pending move, preparation, restart recovery, or confirmation."
   @spec begin_project_move(t(), String.t(), reference()) :: t()
   def begin_project_move(%__MODULE__{} = connection, session_id, ref)
       when is_binary(session_id) and is_reference(ref) do
@@ -276,7 +292,10 @@ defmodule MingaEditor.State.AgentConnection do
       | project_move_requests: Map.put(connection.project_move_requests, session_id, {ref, 0}),
         pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
         pending_project_move_confirms:
-          Map.delete(connection.pending_project_move_confirms, session_id)
+          Map.delete(connection.pending_project_move_confirms, session_id),
+        preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+        restart_pending_project_moves:
+          Map.delete(connection.restart_pending_project_moves, session_id)
     }
   end
 
@@ -338,36 +357,79 @@ defmodule MingaEditor.State.AgentConnection do
 
   def project_move_settled_since?(%__MODULE__{}, _session_id, _ref, _attempt_epoch), do: false
 
-  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
-  @spec start_in_flight_project_move(
+  @doc "Records an active move-preparation task for `session_id`."
+  @spec start_preparing_project_move(
           t(),
           String.t(),
           reference(),
           pid(),
-          reference(),
-          WorkingFolder.t(),
           String.t(),
+          :prompt | :tool
+        ) :: t()
+  def start_preparing_project_move(
+        %__MODULE__{} = connection,
+        session_id,
+        ref,
+        session_pid,
+        input,
+        origin
+      )
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
+             is_binary(input) and origin in [:prompt, :tool] do
+    %{
+      connection
+      | preparing_project_moves:
+          Map.put(
+            connection.preparing_project_moves,
+            session_id,
+            {ref, session_pid, input, origin}
+          )
+    }
+  end
+
+  @doc "Clears the active preparation entry for `session_id` if `{ref, session_pid}` matches."
+  @spec clear_preparing_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  def clear_preparing_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
+    case Map.get(connection.preparing_project_moves, session_id) do
+      {^ref, ^session_pid, _input, _origin} ->
+        %{
+          connection
+          | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id)
+        }
+
+      _other ->
+        connection
+    end
+  end
+
+  def clear_preparing_project_move(%__MODULE__{} = connection, _session_id, _ref, _session_pid),
+    do: connection
+
+  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
+  @spec start_in_flight_project_move(
+          t(),
+          String.t(),
+          {reference(), pid(), reference()},
+          {WorkingFolder.t(), String.t(), boolean()},
           :executing | {:crash_reconciling, term()}
         ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = connection,
         session_id,
-        ref,
-        session_pid,
-        monitor_ref,
-        source,
-        target_path,
+        {ref, session_pid, monitor_ref},
+        {source, target_path, move_files?},
         phase \\ :executing
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
-             is_reference(monitor_ref) and is_binary(target_path) do
+             is_reference(monitor_ref) and is_binary(target_path) and is_boolean(move_files?) do
     %{
       connection
       | in_flight_project_moves:
           Map.put(
             connection.in_flight_project_moves,
             session_id,
-            {ref, session_pid, monitor_ref, source, target_path, phase}
+            {ref, session_pid, monitor_ref, source, target_path, move_files?, phase}
           )
     }
   end
@@ -386,8 +448,11 @@ defmodule MingaEditor.State.AgentConnection do
       )
       when is_binary(session_id) do
     case Map.get(in_flight, session_id) do
-      {_ref, _session_pid, monitor_ref, _source, _target_path, _phase} -> monitor_ref
-      nil -> nil
+      {_ref, _session_pid, monitor_ref, _source, _target_path, _move_files?, _phase} ->
+        monitor_ref
+
+      nil ->
+        nil
     end
   end
 
@@ -401,7 +466,10 @@ defmodule MingaEditor.State.AgentConnection do
         session_pid
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
-    match?({^ref, ^session_pid, _mon, _src, _target, _phase}, Map.get(in_flight, session_id))
+    match?(
+      {^ref, ^session_pid, _mon, _src, _target, _move_files?, _phase},
+      Map.get(in_flight, session_id)
+    )
   end
 
   def in_flight_project_move_matches?(_connection, _session_id, _ref, _session_pid), do: false
@@ -412,7 +480,7 @@ defmodule MingaEditor.State.AgentConnection do
   def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
     case Map.get(connection.in_flight_project_moves, session_id) do
-      {^ref, ^session_pid, monitor_ref, _source, _target_path, _phase} ->
+      {^ref, ^session_pid, monitor_ref, _source, _target_path, _move_files?, _phase} ->
         {monitor_ref,
          %{
            connection
@@ -430,7 +498,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
           {:ok,
-           {String.t(), reference(), pid(), WorkingFolder.t(), String.t(),
+           {String.t(), reference(), pid(), WorkingFolder.t(), String.t(), boolean(),
             :executing | {:crash_reconciling, term()}}, t()}
           | :error
   def pop_in_flight_project_move_by_monitor(
@@ -438,16 +506,113 @@ defmodule MingaEditor.State.AgentConnection do
         monitor_ref
       )
       when is_reference(monitor_ref) do
-    case Enum.find(in_flight, fn {_id, {_ref, _session, mon, _src, _target, _phase}} ->
+    case Enum.find(in_flight, fn {_id, {_ref, _session, mon, _src, _target, _mf, _phase}} ->
            mon == monitor_ref
          end) do
-      {session_id, {ref, session_pid, ^monitor_ref, source, target_path, phase}} ->
+      {session_id, {ref, session_pid, ^monitor_ref, source, target_path, move_files?, phase}} ->
         next = %{connection | in_flight_project_moves: Map.delete(in_flight, session_id)}
-        {:ok, {session_id, ref, session_pid, source, target_path, phase}, next}
+        {:ok, {session_id, ref, session_pid, source, target_path, move_files?, phase}, next}
 
       nil ->
         :error
     end
+  end
+
+  @doc "Pops any pending restart recovery entry for `session_id`."
+  @spec pop_restart_pending_project_move(t(), String.t()) ::
+          {{:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
+           | {:interrupted_prepare, reference(), String.t()}
+           | nil, t()}
+  def pop_restart_pending_project_move(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {entry, remaining} = Map.pop(connection.restart_pending_project_moves, session_id)
+    {entry, %{connection | restart_pending_project_moves: remaining}}
+  end
+
+  @doc "Returns true when `session_id` has a pending restart recovery entry."
+  @spec has_restart_pending_project_move?(t(), String.t()) :: boolean()
+  def has_restart_pending_project_move?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(connection.restart_pending_project_moves, session_id)
+
+  @doc "Fetches a scratch-transfer watch entry by `ref`."
+  @spec fetch_scratch_transfer_watch(t(), reference()) ::
+          {:ok,
+           {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+            :pending | {:resolved, term()}}}
+          | :error
+  def fetch_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref),
+    do: Map.fetch(connection.scratch_transfer_watches, ref)
+
+  @doc "Pops a scratch-transfer watch entry by `ref`."
+  @spec pop_scratch_transfer_watch(t(), reference()) ::
+          {{String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+            :pending | {:resolved, term()}}
+           | nil, t()}
+  def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
+    {entry, remaining} = Map.pop(connection.scratch_transfer_watches, ref)
+    {entry, %{connection | scratch_transfer_watches: remaining}}
+  end
+
+  @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
+  @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
+          {:ok, {reference(), String.t(), WorkingFolder.t(), String.t()}} | :error
+  def fetch_scratch_transfer_watch_by_monitor(
+        %__MODULE__{scratch_transfer_watches: watches},
+        monitor_ref
+      )
+      when is_reference(monitor_ref) do
+    case Enum.find(watches, fn {_ref, {_id, mon, _src, _target, state}} ->
+           mon == monitor_ref and state == :pending
+         end) do
+      {ref, {session_id, ^monitor_ref, source, target_path, :pending}} ->
+        {:ok, {ref, session_id, source, target_path}}
+
+      nil ->
+        :error
+    end
+  end
+
+  @doc "Records a resolved scratch-transfer outcome when restart reconciliation has not run yet."
+  @spec resolve_scratch_transfer_watch(t(), reference(), term()) :: t()
+  def resolve_scratch_transfer_watch(%__MODULE__{} = connection, ref, result)
+      when is_reference(ref) do
+    case Map.get(connection.scratch_transfer_watches, ref) do
+      {session_id, _mon, source, target_path, _state} ->
+        %{
+          connection
+          | scratch_transfer_watches:
+              Map.put(
+                connection.scratch_transfer_watches,
+                ref,
+                {session_id, nil, source, target_path, {:resolved, result}}
+              )
+        }
+
+      nil ->
+        connection
+    end
+  end
+
+  @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
+  @spec clear_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, WorkingFolder.t(), String.t(),
+              :pending | {:resolved, term()}}
+           ], t()}
+  def clear_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {matching, remaining} =
+      Enum.split_with(connection.scratch_transfer_watches, fn {_ref, {id, _mon, _src, _t, _st}} ->
+        id == session_id
+      end)
+
+    entries =
+      Enum.map(matching, fn {ref, {_id, mon, source, target_path, state}} ->
+        {ref, mon, source, target_path, state}
+      end)
+
+    {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
   end
 
   @doc "Advances the monotonic status event generation for `session_id`."
@@ -507,7 +672,10 @@ defmodule MingaEditor.State.AgentConnection do
         | project_move_requests: Map.delete(requests, session_id),
           pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
           pending_project_move_confirms:
-            Map.delete(connection.pending_project_move_confirms, session_id)
+            Map.delete(connection.pending_project_move_confirms, session_id),
+          preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+          restart_pending_project_moves:
+            Map.delete(connection.restart_pending_project_moves, session_id)
       }
     else
       connection
@@ -543,7 +711,7 @@ defmodule MingaEditor.State.AgentConnection do
     {pending, %{connection | pending_project_move_confirms: remaining}}
   end
 
-  @doc "Clears any pending project move, retained scratch confirmation, in-flight execution, and active move request for `session_id`."
+  @doc "Clears any pending project move, retained scratch confirmation, preparation, restart recovery, in-flight execution, and active move request for `session_id`."
   @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
@@ -551,6 +719,8 @@ defmodule MingaEditor.State.AgentConnection do
     {confirm, remaining_confirms} = Map.pop(connection.pending_project_move_confirms, session_id)
     remaining_requests = Map.delete(connection.project_move_requests, session_id)
     remaining_in_flight = Map.delete(connection.in_flight_project_moves, session_id)
+    remaining_preparing = Map.delete(connection.preparing_project_moves, session_id)
+    remaining_restart = Map.delete(connection.restart_pending_project_moves, session_id)
 
     {{move, confirm},
      %{
@@ -558,35 +728,21 @@ defmodule MingaEditor.State.AgentConnection do
        | pending_project_moves: remaining_moves,
          pending_project_move_confirms: remaining_confirms,
          project_move_requests: remaining_requests,
-         in_flight_project_moves: remaining_in_flight
+         in_flight_project_moves: remaining_in_flight,
+         preparing_project_moves: remaining_preparing,
+         restart_pending_project_moves: remaining_restart
      }}
   end
 
-  @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
+  @doc "Reconciles preparing, executing, scratch-transfer, and retained confirmation state across a session restart."
   @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
-          {{reference(), WorkingFolder.t(), String.t(), reference()} | nil, t()}
+          {reference() | nil, t()}
   def reconcile_project_move_session(%__MODULE__{} = connection, session_id, old_pid, new_pid)
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
-    {retired_in_flight, connection} =
-      case Map.get(connection.in_flight_project_moves, session_id) do
-        {ref, ^old_pid, monitor_ref, source, target_path, _phase} ->
-          remaining_requests =
-            case Map.get(connection.project_move_requests, session_id) do
-              {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
-              _other -> connection.project_move_requests
-            end
+    {demonitor_ref, connection} =
+      reconcile_in_flight_on_restart(connection, session_id, old_pid)
 
-          {{ref, source, target_path, monitor_ref},
-           %{
-             connection
-             | in_flight_project_moves:
-                 Map.delete(connection.in_flight_project_moves, session_id),
-               project_move_requests: remaining_requests
-           }}
-
-        _other ->
-          {nil, connection}
-      end
+    connection = reconcile_preparing_on_restart(connection, session_id, old_pid)
 
     updated =
       case Map.fetch(connection.pending_project_move_confirms, session_id) do
@@ -597,6 +753,93 @@ defmodule MingaEditor.State.AgentConnection do
           connection
       end
 
-    {retired_in_flight, updated}
+    {demonitor_ref, updated}
+  end
+
+  @spec reconcile_in_flight_on_restart(t(), String.t(), pid()) :: {reference() | nil, t()}
+  defp reconcile_in_flight_on_restart(connection, session_id, old_pid) do
+    case Map.get(connection.in_flight_project_moves, session_id) do
+      {ref, ^old_pid, monitor_ref, source, target_path, move_files?, _phase} ->
+        remaining_requests =
+          case Map.get(connection.project_move_requests, session_id) do
+            {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
+            _other -> connection.project_move_requests
+          end
+
+        {demonitor_ref, watches} =
+          if move_files? and match?({:scratch, _}, source) do
+            {nil,
+             Map.put(
+               connection.scratch_transfer_watches,
+               ref,
+               {session_id, monitor_ref, source, target_path, :pending}
+             )}
+          else
+            {monitor_ref, connection.scratch_transfer_watches}
+          end
+
+        restart_pending =
+          Map.put(
+            connection.restart_pending_project_moves,
+            session_id,
+            {:retired_executing, ref, source, target_path, move_files?}
+          )
+
+        {demonitor_ref,
+         %{
+           connection
+           | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id),
+             project_move_requests: remaining_requests,
+             restart_pending_project_moves: restart_pending,
+             scratch_transfer_watches: watches
+         }}
+
+      _other ->
+        {nil, connection}
+    end
+  end
+
+  @spec reconcile_preparing_on_restart(t(), String.t(), pid()) :: t()
+  defp reconcile_preparing_on_restart(connection, session_id, old_pid) do
+    case Map.get(connection.preparing_project_moves, session_id) do
+      {ref, ^old_pid, input, :tool} ->
+        connection = %{
+          connection
+          | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id)
+        }
+
+        if current_project_move?(connection, session_id, ref) and
+             not Map.has_key?(connection.pending_project_moves, session_id),
+           do: put_pending_project_move(connection, session_id, input),
+           else: connection
+
+      {ref, ^old_pid, input, :prompt} ->
+        remaining_requests =
+          case Map.get(connection.project_move_requests, session_id) do
+            {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
+            _other -> connection.project_move_requests
+          end
+
+        restart_pending =
+          if current_project_move?(connection, session_id, ref) do
+            Map.put(
+              connection.restart_pending_project_moves,
+              session_id,
+              {:interrupted_prepare, ref, input}
+            )
+          else
+            connection.restart_pending_project_moves
+          end
+
+        %{
+          connection
+          | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+            project_move_requests: remaining_requests,
+            restart_pending_project_moves: restart_pending
+        }
+
+      _other ->
+        connection
+    end
   end
 end

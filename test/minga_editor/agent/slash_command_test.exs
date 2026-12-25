@@ -980,6 +980,83 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.execute(mock_state(session: session), "/trust revoke 5")
     end
 
+    test "/trust list ignores project-local rules in a scratch workspace", %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch")
+      File.mkdir_p!(scratch_dir)
+      File.chmod!(scratch_dir, 0o700)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["echo"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      rules_path = MingaAgent.ProjectRules.path(scratch_dir)
+      File.mkdir_p!(Path.dirname(rules_path))
+      File.chmod!(Path.dirname(rules_path), 0o700)
+      File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
+      File.chmod!(rules_path, 0o600)
+      assert {:ok, [^rule]} = MingaAgent.ProjectRules.load(scratch_dir)
+
+      scratch_session =
+        start_session(dir,
+          provider: Minga.Test.ScriptedProvider,
+          provider_opts: [owner: self(), working_folder: {:scratch, scratch_dir}]
+        )
+
+      assert Session.working_folder(scratch_session) == {:scratch, scratch_dir}
+      assert Session.source_project_root(scratch_session) == scratch_dir
+      :ok = Session.set_tool_trust(scratch_session, "write_file", :turn)
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: scratch_session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(scratch_session),
+                 do: text
+               )
+
+      assert listing =~ "1. write_file (turn)"
+      refute listing =~ "always, this project"
+      refute listing =~ "echo"
+    end
+
+    test "/trust list includes project-local rules in a project workspace", %{tmp_dir: dir} do
+      project_dir = Path.join(dir, "project")
+      File.mkdir_p!(project_dir)
+      File.chmod!(project_dir, 0o700)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["echo"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      rules_path = MingaAgent.ProjectRules.path(project_dir)
+      File.mkdir_p!(Path.dirname(rules_path))
+      File.chmod!(Path.dirname(rules_path), 0o700)
+      File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
+      File.chmod!(rules_path, 0o600)
+
+      project_session =
+        start_session(dir,
+          provider: Minga.Test.ScriptedProvider,
+          provider_opts: [owner: self(), working_folder: {:project, project_dir}]
+        )
+
+      assert Session.working_folder(project_session) == {:project, project_dir}
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: project_session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(project_session),
+                 do: text
+               )
+
+      assert listing =~ "1. `echo` with network (always, this project)"
+    end
+
     test "/trust revoke removes one trusted tool", %{tmp_dir: dir} do
       session = start_session(dir)
       :ok = Session.set_tool_trust(session, "shell", :session)
