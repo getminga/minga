@@ -2194,4 +2194,88 @@ fn exercise_surfaces() {
         "typing into the sidebar filter entry must emit SurfaceActionPayload set_query, got: {:?}",
         payloads.borrow()
     );
+
+    // Two edits before the first filtered frame returns: stale echo "a" on offer 802 must
+    // preserve the local draft "ab" and resend it against offer 802, then clear once 803 echoes "ab".
+    let sessions_with_query = |offer: u64, value: &[u8]| {
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                value: value.to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            replace_rows: 1,
+            rows: vec![],
+            ..Default::default()
+        })
+    };
+    session.apply_cmd(
+        sessions_with_query(801, b""),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    payloads.borrow_mut().clear();
+    entry.set_text("a");
+    entry.set_text("ab");
+    settle(&window);
+    assert_eq!(entry.text().as_str(), "ab");
+    payloads.borrow_mut().clear();
+
+    session.apply_cmd(
+        sessions_with_query(802, b"a"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(
+        entry.text().as_str(),
+        "ab",
+        "stale offer echoing \"a\" must not overwrite local draft \"ab\""
+    );
+    assert!(
+        payloads
+            .borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id, aux_id, payload)| {
+                *surface_id == 7
+                    && *offer == 802
+                    && action_id == b"set_query"
+                    && *row_id == 0
+                    && *aux_id == 0
+                    && payload == b"ab"
+            }),
+        "stale offer must resend \"ab\" against offer 802, got: {:?}",
+        payloads.borrow()
+    );
+
+    payloads.borrow_mut().clear();
+    session.apply_cmd(
+        sessions_with_query(803, b"ab"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(entry.text().as_str(), "ab");
+    assert!(
+        payloads.borrow().is_empty(),
+        "matching echo on offer 803 must not resend set_query, got: {:?}",
+        payloads.borrow()
+    );
 }
