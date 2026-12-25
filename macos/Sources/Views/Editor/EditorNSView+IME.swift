@@ -59,16 +59,19 @@ extension EditorNSView {
     private var currentIMECommitTarget: IMECommitTarget {
         let surface = dispatcher.committedEditorSnapshot?.activeSurface
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
+        // A committed prompt owner (such as New Project) takes input ahead of retained
+        // per-pane composer, peek, question, or minibuffer state.
+        let promptOwnsText = focusOwner?.ownsPrompt == true
         // Vim search and command entry keep the editor responder. Their visible
         // minibuffer owns composed keys, not the document behind the prompt.
         let minibuffer = dispatcher.guiState.minibufferState
         let minibufferMode = minibuffer.visible ? minibuffer.mode : nil
-        let peek = dispatcher.guiState.subagentPeekState.metadata.pane.flatMap {
+        let peek = promptOwnsText ? nil : dispatcher.guiState.subagentPeekState.metadata.pane.flatMap {
             $0.focused && $0.editing ? $0 : nil
         }
         let chat = dispatcher.guiState.agentChatState
-        let parentComposerOwnsText = chat.visible && chat.promptFocused && chat.promptPresentation != 0
-        let question = chat.visible && chat.question?.focused == true ? chat.question : nil
+        let parentComposerOwnsText = !promptOwnsText && chat.visible && chat.promptFocused && chat.promptPresentation != 0
+        let question = !promptOwnsText && chat.visible && chat.question?.focused == true ? chat.question : nil
         let documentPresentation = surface.flatMap { surface -> UInt64? in
             guard focusOwner?.surface == 0, minibufferMode == nil, !parentComposerOwnsText, peek == nil,
                   focusOwner?.windowID == UInt32(surface.windowId),

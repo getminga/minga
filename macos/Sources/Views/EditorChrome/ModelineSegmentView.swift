@@ -29,7 +29,12 @@ public enum ModelineFit {
         }
 
         // Show only whole chips before More, reserving protected chips (mode and needs_you) even when filename precedes needs_you.
-        func prefix(width: CGFloat, gap: CGFloat, measure: (Wire.StatusBarSegment, Bool) -> CGFloat) -> Result {
+        func prefix(
+            width: CGFloat,
+            gap: CGFloat,
+            reserveRight: Bool = false,
+            measure: (Wire.StatusBarSegment, Bool) -> CGFloat
+        ) -> Result {
             let all = left + right
             var keptIndices: Set<Int> = []
             var used: CGFloat = 0
@@ -43,6 +48,16 @@ public enum ModelineFit {
                 }
                 used += size
                 keptIndices.insert(index)
+            }
+
+            if reserveRight && allProtectedFit {
+                for (offset, item) in right.enumerated() {
+                    let index = left.count + offset
+                    let size = measure(item.segment, item.compact) + (keptIndices.isEmpty ? 0 : gap)
+                    if used + size > width { break }
+                    used += size
+                    keptIndices.insert(index)
+                }
             }
 
             if allProtectedFit {

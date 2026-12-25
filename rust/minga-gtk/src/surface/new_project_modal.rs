@@ -98,6 +98,7 @@ struct ModalInner {
     path_reconciler: RefCell<EchoTextReconciler>,
     composing: Cell<bool>,
     submitting: Cell<bool>,
+    awaiting_submit_result: Cell<bool>,
     can_submit: Cell<bool>,
     last_modal: RefCell<Option<GuiNewProjectModal>>,
 }
@@ -234,6 +235,7 @@ impl NewProjectModal {
             path_reconciler: RefCell::new(EchoTextReconciler::new()),
             composing: Cell::new(false),
             submitting: Cell::new(false),
+            awaiting_submit_result: Cell::new(false),
             can_submit: Cell::new(false),
             last_modal: RefCell::new(None),
         });
@@ -323,10 +325,12 @@ impl NewProjectModal {
                 {
                     root.set_focus(None::<&gtk::Widget>);
                 }
+                self.inner.card.set_visible(false);
                 self.inner.root.set_visible(false);
             }
             self.inner.composing.set(false);
             self.inner.submitting.set(false);
+            self.inner.awaiting_submit_result.set(false);
             self.inner.can_submit.set(false);
             self.inner.path_reconciler.borrow_mut().reset();
             self.inner.last_modal.borrow_mut().take();
@@ -338,6 +342,7 @@ impl NewProjectModal {
         let was_visible = self.inner.root.is_visible();
         let was_submitting = self.inner.submitting.get();
         if !was_visible {
+            self.inner.card.set_visible(true);
             self.inner.root.set_visible(true);
         }
         let changed = self.inner.last_modal.borrow().as_ref() != Some(modal);
@@ -517,9 +522,19 @@ impl ModalInner {
                 && !inner.submitting.get()
                 && inner.can_submit.get()
             {
-                inner.sink.action(submit_action());
+                inner.submit();
             }
         });
+    }
+
+    fn submit(&self) {
+        let already_error_for_current = self.last_modal.borrow().as_ref().is_some_and(|modal| {
+            modal_visual_state(Some(modal)) == ModalVisualState::Error
+                && decode_utf8(&modal.path_text) == self.entry.text().as_str()
+        });
+        if self.sink.action(submit_action()) && !already_error_for_current {
+            self.awaiting_submit_result.set(true);
+        }
     }
 
     fn route_key_press(
@@ -543,7 +558,7 @@ impl ModalInner {
         if entry_has_focus(&self.entry) {
             if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter) {
                 if !self.submitting.get() {
-                    self.sink.action(submit_action());
+                    self.submit();
                 }
                 return Some(glib::Propagation::Stop);
             }
@@ -589,7 +604,15 @@ impl ModalInner {
 
         let path_text = decode_utf8(&modal.path_text);
         let is_submitting = state == ModalVisualState::Submitting;
-        let adopted = if is_submitting {
+        let force_authoritative = if is_submitting {
+            self.awaiting_submit_result.set(false);
+            true
+        } else if state == ModalVisualState::Error {
+            self.awaiting_submit_result.replace(false)
+        } else {
+            false
+        };
+        let adopted = if force_authoritative {
             Some(
                 self.path_reconciler
                     .borrow_mut()

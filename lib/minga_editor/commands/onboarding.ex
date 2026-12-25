@@ -42,7 +42,13 @@ defmodule MingaEditor.Commands.Onboarding do
         available_fonts: available_fonts
       )
 
-    ModalWorkflow.open(state, {:onboarding, onboarding})
+    state = ModalWorkflow.open(state, {:onboarding, onboarding})
+
+    if onboarding.font_family != snapshot.font_family or onboarding.custom_font_selected? do
+      preview_font(state, onboarding)
+    else
+      state
+    end
   end
 
   @doc """

@@ -1016,7 +1016,46 @@ fn child() {
         "authoritative Home clear must not emit EmptyStateComposerChange"
     );
 
-    // 7. Delayed echo reconciliation on New Project path entry (#6132): two edits before first echo, mid-string caret, third edit, authoritative reset, and submitting lock.
+    // Shift+Return newline mutates the local buffer so typing immediately after never loses the newline to a delayed echo.
+    buf.insert_interactive_at_cursor("a", true);
+    assert!(emit_key(
+        &composer_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::SHIFT_MASK,
+    ));
+    sent.borrow_mut().clear();
+    buf.insert_interactive_at_cursor("b", true);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "a\nb"
+    );
+    assert_eq!(buf.cursor_position(), 3);
+    assert!(sent.borrow().iter().any(|m| matches!(
+        m,
+        Outbound::GuiAction(GuiAction::EmptyStateComposerChange { text })
+            if text == b"a\nb"
+    )));
+    let mut home_nl_echo = home.clone();
+    home_nl_echo.composer_text = b"a\n".to_vec();
+    let home_nl_echo_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        13,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_nl_echo),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_nl_echo_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        "a\nb"
+    );
+    assert_eq!(buf.cursor_position(), 3);
+
+    // 7. Delayed echo reconciliation on New Project path entry (#6132): two edits before first echo, mid-string caret, third edit, authoritative reset, submitting lock, and fast-fail error.
     let reopen_modal = GuiNewProjectModal {
         visible: 1,
         can_submit: 1,
@@ -1033,7 +1072,7 @@ fn child() {
     let reopen_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        13,
+        14,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         reopen_modal.clone(),
@@ -1061,7 +1100,7 @@ fn child() {
     let modal_echo_1_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        14,
+        15,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_1,
@@ -1096,7 +1135,7 @@ fn child() {
     let modal_echo_2_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        15,
+        16,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_2,
@@ -1114,7 +1153,7 @@ fn child() {
     let modal_echo_3_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        16,
+        17,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_3,
@@ -1133,7 +1172,7 @@ fn child() {
     let modal_reset_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        17,
+        18,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_reset,
@@ -1157,17 +1196,92 @@ fn child() {
         can_submit: 0,
         path_text: b"/srv/app".to_vec(),
         resolved_path: b"/srv/app".to_vec(),
-        ..reopen_modal
+        ..reopen_modal.clone()
     };
     let modal_submitting_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        18,
+        19,
         &frappe.roles,
-        GuiEmptyState::Visible(home),
+        GuiEmptyState::Visible(home.clone()),
         modal_submitting,
     );
     present_frame(modal_submitting_frame);
     flush_events();
     assert_eq!(modal.entry().text().as_str(), "/srv/app");
+
+    // Fast submit failure that skips the submitting frame still adopts the BEAM's failed path.
+    let modal_retry = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 1,
+        path_text: b"/srv/fail".to_vec(),
+        resolved_path: b"/srv/fail".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_retry_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        20,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_retry,
+    );
+    present_frame(modal_retry_frame);
+    flush_events();
+    assert!(modal.entry_has_focus());
+    assert!(emit_key(
+        &window_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::empty()
+    ));
+    modal.entry().set_position(9);
+    delegate.emit_insert_at_cursor("x");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/failx");
+
+    let modal_fast_error = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 0,
+        path_text: b"/srv/fail".to_vec(),
+        resolved_path: Vec::new(),
+        error: b"Could not create /srv/fail.".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let modal_fast_error_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        21,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_fast_error.clone(),
+    );
+    present_frame(modal_fast_error_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "/srv/fail",
+        "fast submit failure without a submitting frame must adopt the failed BEAM path"
+    );
+
+    // Ordinary validation error echo after subsequent typing must not clobber newer local edits.
+    modal.entry().set_position(9);
+    delegate.emit_insert_at_cursor("2");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/fail2");
+    let stale_error = GuiNewProjectModal {
+        error: b"Pick another path.".to_vec(),
+        ..modal_fast_error
+    };
+    let stale_error_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        22,
+        &frappe.roles,
+        GuiEmptyState::Visible(home),
+        stale_error,
+    );
+    present_frame(stale_error_frame);
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/fail2");
 }

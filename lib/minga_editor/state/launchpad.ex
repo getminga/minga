@@ -10,9 +10,12 @@ defmodule MingaEditor.State.Launchpad do
   """
 
   alias Minga.Project.Detector
+  alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.State.Conversation
 
-  @max_rows 9
+  @max_rows EmptyState.max_primary_rows()
+  @max_composer_bytes EmptyState.max_composer_bytes()
+  @max_recent_chats EmptyState.max_recent_chats()
 
   @typedoc "Where the home was opened: a marked project, a plain folder used as the root, or no root at all."
   @type place :: :project | :folder | :outside
@@ -161,28 +164,33 @@ defmodule MingaEditor.State.Launchpad do
       projects: projects,
       canonical_projects: Map.new(projects, &{&1, canonical(&1)}),
       composer_focused?: composer_focused?,
-      composer_text: Keyword.get(opts, :composer_text, ""),
+      composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
       overrides: overrides
     }
 
-    default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, []))
+    initial_chats = ordered_chat_ids(home, [])
+    default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, initial_chats))
     %{home | focused_id: default_focus}
   end
 
   @doc """
-  Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions.
+  Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions, then All sessions.
   """
   @spec item_ids(t(), [String.t()]) :: [String.t()]
   def item_ids(%__MODULE__{} = home, task_ids) do
-    rows(home) ++ chat_item_ids(home, task_ids) ++ Enum.map(actions(home), &action_id/1)
+    action_ids =
+      home
+      |> actions()
+      |> Enum.reverse()
+      |> Enum.reduce([action_id(:agent_session_history)], fn action, acc ->
+        [action_id(action) | acc]
+      end)
+
+    rows(home) ++ chat_item_ids(home, task_ids) ++ action_ids
   end
 
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
-  defp chat_item_ids(%__MODULE__{overrides: %{recent_chats: chats}}, _task_ids)
-       when is_list(chats),
-       do: Enum.map(chats, &task_id(&1.id))
-
-  defp chat_item_ids(%__MODULE__{}, task_ids), do: task_ids
+  defp chat_item_ids(%__MODULE__{}, task_ids), do: Enum.take(task_ids, @max_recent_chats)
 
   @doc "The next actions for this home, as `{command, label}` in display order."
   @spec actions(t()) :: [{atom(), String.t()}]
@@ -217,13 +225,16 @@ defmodule MingaEditor.State.Launchpad do
     %{home | composer_focused?: true, pending_g?: false}
   end
 
-  @doc "Blurs the prompt composer back to list navigation, restoring a default focused row if none is set."
+  @doc "Blurs the prompt composer back to list navigation, restoring a default focused row if none is set or the previous focus is no longer visible."
   @spec blur_composer(t(), [String.t()]) :: t()
   def blur_composer(%__MODULE__{} = home, task_ids \\ []) do
+    ids = item_ids(home, task_ids)
+
     focused =
-      case home.focused_id do
-        id when is_binary(id) and id != "" -> id
-        _other -> List.first(item_ids(home, task_ids))
+      if is_binary(home.focused_id) and home.focused_id in ids do
+        home.focused_id
+      else
+        List.first(ids)
       end
 
     %{home | composer_focused?: false, focused_id: focused, pending_g?: false}
@@ -237,16 +248,63 @@ defmodule MingaEditor.State.Launchpad do
   def toggle_composer_focus(%__MODULE__{composer_focused?: false} = home, _task_ids),
     do: focus_composer(home)
 
-  @doc "Replaces the prompt composer draft text."
-  @spec set_composer_text(t(), String.t()) :: t()
-  def set_composer_text(%__MODULE__{} = home, text) when is_binary(text),
-    do: %{home | composer_text: text}
+  @doc "Maximum UTF-8 byte length accepted by the Home prompt composer."
+  @spec max_composer_bytes() :: pos_integer()
+  def max_composer_bytes, do: @max_composer_bytes
 
-  @doc "Appends text to the prompt composer draft."
+  @doc "User-visible notice shown when composer input exceeds `max_composer_bytes/0`."
+  @spec composer_limit_notice() :: String.t()
+  def composer_limit_notice do
+    "Home prompt is limited to #{@max_composer_bytes} bytes; keeping existing draft"
+  end
+
+  @doc "Replaces the prompt composer draft text when it fits within `max_composer_bytes/0`."
+  @spec set_composer_text_checked(t(), String.t()) ::
+          {:ok, t()} | {:error, :composer_limit_exceeded}
+  def set_composer_text_checked(%__MODULE__{} = home, text) when is_binary(text) do
+    if byte_size(text) <= @max_composer_bytes do
+      {:ok, %{home | composer_text: text}}
+    else
+      {:error, :composer_limit_exceeded}
+    end
+  end
+
+  @doc "Replaces the prompt composer draft text, keeping the existing draft if it would exceed `max_composer_bytes/0`."
+  @spec set_composer_text(t(), String.t()) :: t()
+  def set_composer_text(%__MODULE__{} = home, text) when is_binary(text) do
+    case set_composer_text_checked(home, text) do
+      {:ok, updated} -> updated
+      {:error, :composer_limit_exceeded} -> home
+    end
+  end
+
+  @doc "Appends text to the prompt composer draft when the combined text fits within `max_composer_bytes/0`."
+  @spec append_composer_text_checked(t(), String.t()) ::
+          {:ok, t()} | {:error, :composer_limit_exceeded}
+  def append_composer_text_checked(%__MODULE__{composer_text: text} = home, addition)
+      when is_binary(addition) do
+    if byte_size(text) + byte_size(addition) <= @max_composer_bytes do
+      {:ok, %{home | composer_text: text <> addition}}
+    else
+      {:error, :composer_limit_exceeded}
+    end
+  end
+
+  @doc "Appends text to the prompt composer draft, keeping the existing draft if it would exceed `max_composer_bytes/0`."
   @spec append_composer_text(t(), String.t()) :: t()
-  def append_composer_text(%__MODULE__{composer_text: text} = home, addition)
-      when is_binary(addition),
-      do: %{home | composer_text: text <> addition}
+  def append_composer_text(%__MODULE__{} = home, addition) when is_binary(addition) do
+    case append_composer_text_checked(home, addition) do
+      {:ok, updated} -> updated
+      {:error, :composer_limit_exceeded} -> home
+    end
+  end
+
+  @spec clamp_composer_text(String.t()) :: String.t()
+  defp clamp_composer_text(text) when is_binary(text) and byte_size(text) <= @max_composer_bytes,
+    do: text
+
+  defp clamp_composer_text(text) when is_binary(text),
+    do: Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(text, @max_composer_bytes)
 
   @doc "Deletes the last grapheme from the prompt composer draft."
   @spec delete_composer_grapheme(t()) :: t()
@@ -324,7 +382,9 @@ defmodule MingaEditor.State.Launchpad do
         Map.get(chat, :group, chat_group(live_state)) == :active
       end)
 
-    Enum.map(active ++ earlier, &{:override, &1})
+    (active ++ earlier)
+    |> Enum.take(@max_recent_chats)
+    |> Enum.map(&{:override, &1})
   end
 
   def order_chats(%__MODULE__{}, tasks) do
@@ -333,7 +393,9 @@ defmodule MingaEditor.State.Launchpad do
         chat_group(MingaEditor.Agent.Tasks.Entry.state(entry)) == :active
       end)
 
-    Enum.map(active ++ earlier, &{:task, &1})
+    (active ++ earlier)
+    |> Enum.take(@max_recent_chats)
+    |> Enum.map(&{:task, &1})
   end
 
   @doc "The ordered item ids of the Home's recent chats (active before earlier)."
@@ -365,6 +427,44 @@ defmodule MingaEditor.State.Launchpad do
       chat_activation_at(home, tasks, number - length(recents))
     end
   end
+
+  @doc "Resolves the number key's recent file, recent project, or chat row on this home from the rendered chat item IDs."
+  @spec numbered_activation_for_chat_ids(t(), pos_integer(), [String.t()]) :: activation() | nil
+  def numbered_activation_for_chat_ids(
+        %__MODULE__{place: :outside, projects: projects} = home,
+        number,
+        chat_ids
+      )
+      when is_list(chat_ids) do
+    if number <= length(projects) do
+      row_activation(home, :project, number)
+    else
+      chat_activation_by_id(home, chat_ids, number - length(projects))
+    end
+  end
+
+  def numbered_activation_for_chat_ids(
+        %__MODULE__{recents: recents} = home,
+        number,
+        chat_ids
+      )
+      when is_list(chat_ids) do
+    if number <= length(recents) do
+      row_activation(home, :recent, number)
+    else
+      chat_activation_by_id(home, chat_ids, number - length(recents))
+    end
+  end
+
+  @spec chat_activation_by_id(t(), [String.t()], pos_integer()) :: activation() | nil
+  defp chat_activation_by_id(%__MODULE__{} = home, chat_ids, index) when index > 0 do
+    case Enum.at(chat_ids, index - 1) do
+      id when is_binary(id) -> activation(home, id)
+      nil -> nil
+    end
+  end
+
+  defp chat_activation_by_id(%__MODULE__{}, _chat_ids, _index), do: nil
 
   @spec chat_activation_at(t(), [task()], pos_integer()) :: activation() | nil
   defp chat_activation_at(%__MODULE__{} = home, tasks, index) when index > 0 do
@@ -507,28 +607,21 @@ defmodule MingaEditor.State.Launchpad do
   def task_ids(tasks, conversations, home),
     do: tasks |> tasks(conversations, home) |> Enum.map(fn {id, _entry, _root} -> task_id(id) end)
 
-  @doc "Moves focus by one step or to an edge, over the primary rows, recent chats/tasks, and actions."
+  @doc "Moves focus by one step or to an edge, over the primary rows, recent chats, actions, and All sessions."
   @spec move_focus(t(), :next | :prev | :first | :last, [String.t()]) :: t()
   def move_focus(%__MODULE__{} = home, direction, task_ids) do
     ids = item_ids(home, task_ids)
+    current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
 
-    case ids do
-      [] ->
-        home
+    target =
+      case direction do
+        :next -> min(current + 1, length(ids) - 1)
+        :prev -> max(current - 1, 0)
+        :first -> 0
+        :last -> length(ids) - 1
+      end
 
-      _ ->
-        current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
-
-        target =
-          case direction do
-            :next -> min(current + 1, length(ids) - 1)
-            :prev -> max(current - 1, 0)
-            :first -> 0
-            :last -> length(ids) - 1
-          end
-
-        %{home | focused_id: Enum.at(ids, target), composer_focused?: false}
-    end
+    %{home | focused_id: Enum.at(ids, target), composer_focused?: false}
   end
 
   @doc "Sets focus to a specific item id when it exists."

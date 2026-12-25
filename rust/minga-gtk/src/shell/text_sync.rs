@@ -193,7 +193,7 @@ mod tests {
 
         r.reset();
         assert_eq!(r.reconcile(""), Some(String::new()));
-        for b in [b'a', b'b', b'c', b'd', b'e'] {
+        for &b in b"abcde" {
             let chunk = String::from_utf8(vec![b; MAX_TEXT_BYTES]).expect("ascii");
             r.record_local_edit(&chunk);
         }

@@ -227,6 +227,18 @@ elif mode == "focused":
     ok = any(state_has(n, pyatspi.STATE_SHOWING) and focused_within(n) for n in nodes)
 elif mode == "unfocused":
     ok = all(not (state_has(n, pyatspi.STATE_SHOWING) and focused_within(n)) for n in nodes)
+elif mode == "dump":
+    print(f"AT-SPI dump for pid={pid} name={name!r}: {len(nodes)} matches", file=sys.stderr)
+    for n in nodes:
+        try:
+            role = n.getRoleName()
+        except GLib.Error:
+            role = "?"
+        print(
+            f"  role={role!r} showing={state_has(n, pyatspi.STATE_SHOWING)} focused_within={focused_within(n)}",
+            file=sys.stderr,
+        )
+    ok = True
 elif mode == "text_contains":
     expected = chr(int(extra, 16))
     ok = False
@@ -256,6 +268,11 @@ poll_atspi() {
     sleep 0.05
   done
   echo "smoke-rust-gtk: timed out waiting for AT-SPI check $mode on \"$name\" ${extra:+(extra=$extra)}" >&2
+  atspi_check dump "$pid" "$name" || true
+  if [ -n "${window:-}" ]; then
+    echo "smoke-rust-gtk: window title=$(xdotool getwindowname "$window" 2>/dev/null || true)" >&2
+  fi
+  find "$cua_profile" -name 'minga.log' -exec tail -n 30 {} + >&2 || true
   return 1
 }
 

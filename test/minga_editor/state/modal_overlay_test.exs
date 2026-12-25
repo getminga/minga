@@ -203,6 +203,14 @@ defmodule MingaEditor.State.ModalOverlayTest do
     assert ModalOverlay.open(:none, comp) == comp
   end
 
+  test "open preserves an existing new_project modal and its path" do
+    alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
+    existing = {:new_project, NewProjectPayload.new(path_text: "~/code/keep-me")}
+    fresh = {:new_project, NewProjectPayload.new()}
+
+    assert ModalOverlay.open(existing, fresh) == existing
+  end
+
   # The indirection lets runtime boundary tests pass intentionally invalid typed values.
   # credo:disable-for-next-line Credo.Check.Refactor.Apply
   defp invoke(module, function, arguments), do: apply(module, function, arguments)

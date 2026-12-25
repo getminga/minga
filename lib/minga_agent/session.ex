@@ -3349,7 +3349,8 @@ defmodule MingaAgent.Session do
   end
 
   # Trust for the whole shell tool is bound to the sandbox settings like every other shell grant.
-  defp session_call({:set_tool_trust, "shell", scope}, _from, state) do
+  defp session_call({:set_tool_trust, "shell", scope}, _from, state)
+       when scope in [:session, :turn] do
     execution =
       TurnExecution.put_bound_trust(
         state.turn_execution,
@@ -3361,9 +3362,14 @@ defmodule MingaAgent.Session do
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  defp session_call({:set_tool_trust, name, scope}, _from, state) do
+  defp session_call({:set_tool_trust, name, scope}, _from, state)
+       when is_binary(name) and scope in [:session, :turn] do
     execution = TurnExecution.put_trust(state.turn_execution, name, scope)
     {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
+  defp session_call({:set_tool_trust, _name, _scope}, _from, state) do
+    {:reply, {:error, :invalid_scope}, state}
   end
 
   defp session_call(:restart_provider, _from, state) do
@@ -5492,7 +5498,7 @@ defmodule MingaAgent.Session do
       # or a per-tool permission), and the standard card with exact-command trust answers it.
       {nil, Offer.standard()}
     else
-      escalation_terms(state, command, access, {reason, cause, root, home}, values)
+      escalation_terms(state, command, access, {reason, cause, home}, values)
     end
   end
 
@@ -5500,10 +5506,10 @@ defmodule MingaAgent.Session do
           state(),
           String.t(),
           Access.t(),
-          {String.t(), Offer.unconfined_cause(), String.t() | nil, String.t() | nil},
+          {String.t(), Offer.unconfined_cause(), String.t() | nil},
           map()
         ) :: {TurnExecution.rule_context(), Offer.t()}
-  defp escalation_terms(state, command, access, {reason, cause, root, home}, values) do
+  defp escalation_terms(state, command, access, {reason, cause, home}, values) do
     offer_opts = [
       access: access,
       reason: reason,
@@ -5513,9 +5519,10 @@ defmodule MingaAgent.Session do
     ]
 
     if rules_apply?(values) do
-      project_rules = project_rules(root)
+      rule_root = project_rule_root(state)
+      project_rules = project_rules(rule_root)
       trusted = TurnExecution.session_rules(state.turn_execution) ++ project_rules
-      project_root = if ProjectRules.savable?(root), do: root
+      project_root = if ProjectRules.savable?(rule_root), do: rule_root
 
       offer =
         Offer.shell([
@@ -5553,7 +5560,16 @@ defmodule MingaAgent.Session do
   defp session_root(%{working_folder: nil}), do: nil
   defp session_root(%{working_folder: folder}), do: MingaAgent.WorkingFolder.root(folder)
 
+  # Scratch and unavailable folders never load, offer, or save project-local shell trust rules.
+  @spec project_rule_root(state()) :: String.t() | nil
+  defp project_rule_root(%{working_folder: folder}) do
+    if MingaAgent.WorkingFolder.project_config_allowed?(folder),
+      do: MingaAgent.WorkingFolder.root(folder)
+  end
+
   @spec project_rules(String.t() | nil) :: [MingaAgent.ShellRules.Rule.t()]
+  defp project_rules(nil), do: []
+
   defp project_rules(root) do
     case ProjectRules.load(root) do
       {:ok, rules} ->
@@ -5611,20 +5627,24 @@ defmodule MingaAgent.Session do
        )
        when is_binary(root) do
     state =
-      case ProjectRules.add(root, rules) do
-        {:ok, _saved} ->
-          append_system_message(
-            state,
-            "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
-            :info
-          )
+      if project_rule_root(state) == root do
+        case ProjectRules.add(root, rules) do
+          {:ok, _saved} ->
+            append_system_message(
+              state,
+              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
+              :info
+            )
 
-        {:error, reason} ->
-          append_system_message(
-            state,
-            "Could not save the rule for this project (#{inspect(reason)}). #{ShellRules.describe(rules)} is trusted for this session only.",
-            :error
-          )
+          {:error, reason} ->
+            append_system_message(
+              state,
+              "Could not save the rule for this project (#{inspect(reason)}). #{ShellRules.describe(rules)} is trusted for this session only.",
+              :error
+            )
+        end
+      else
+        state
       end
 
     {state, approval, :approve_rule_project}
@@ -14427,8 +14447,14 @@ defmodule MingaAgent.Session do
       thinking_level: provider_thinking_level(provider_state),
       active_skill_names:
         selected_skill_names(state, provider_active_skill_names(provider_state)),
-      project_root: provider_project_root(provider_state, state)
+      project_root: provider_project_root(provider_state, state),
+      working_folder: subagent_working_folder(state)
     )
+  end
+
+  @spec subagent_working_folder(state()) :: MingaAgent.WorkingFolder.t() | nil
+  defp subagent_working_folder(state) do
+    state.working_folder || Keyword.get(state.provider.opts, :working_folder)
   end
 
   @spec selected_skill_names(state(), [String.t()]) :: [String.t()]
@@ -17701,6 +17727,7 @@ defmodule MingaAgent.Session do
     loaded = retain_resolution_problem(loaded, staged.connection.resolver_problem)
     loaded = settle_loaded_provider(loaded, state.provider)
     loaded = say_read_only(loaded)
+    cleanup_replaced_scratch_folders(state, loaded)
     finish_loaded_session_restore(loaded)
   end
 
@@ -18211,10 +18238,44 @@ defmodule MingaAgent.Session do
 
   @spec cleanup_scratch_folders(state()) :: :ok
   defp cleanup_scratch_folders(state) do
-    alias MingaAgent.WorkingFolder
-    _ = WorkingFolder.cleanup_if_empty(state.place)
-    _ = WorkingFolder.cleanup_if_empty(state.working_folder)
-    _ = WorkingFolder.cleanup_if_empty(Keyword.get(state.provider.opts, :working_folder))
+    state
+    |> scratch_folders()
+    |> Enum.each(&cleanup_unused_scratch_folder(state, &1))
+
+    :ok
+  end
+
+  @spec cleanup_replaced_scratch_folders(state(), state()) :: :ok
+  defp cleanup_replaced_scratch_folders(previous, loaded) do
+    kept = MapSet.new(scratch_folders(loaded))
+
+    previous
+    |> scratch_folders()
+    |> Enum.reject(&MapSet.member?(kept, &1))
+    |> Enum.each(&cleanup_unused_scratch_folder(loaded, &1))
+
+    :ok
+  end
+
+  @spec scratch_folders(state()) :: [MingaAgent.WorkingFolder.t()]
+  defp scratch_folders(state) do
+    [
+      state.place,
+      state.working_folder,
+      Keyword.get(state.provider.opts, :working_folder)
+    ]
+    |> Enum.filter(&match?({:scratch, dir} when is_binary(dir), &1))
+    |> Enum.uniq()
+  end
+
+  @spec cleanup_unused_scratch_folder(state(), MingaAgent.WorkingFolder.t()) :: :ok
+  defp cleanup_unused_scratch_folder(state, {:scratch, dir} = scratch) do
+    case SessionStore.scratch_cleanup_status(dir, state.session_store_dir) do
+      {:ok, :unused} -> _ = MingaAgent.WorkingFolder.cleanup_if_empty(scratch)
+      {:ok, :resumable} -> :ok
+      {:error, _reason} -> :ok
+    end
+
     :ok
   end
 

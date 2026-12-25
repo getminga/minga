@@ -11,6 +11,7 @@ defmodule MingaEditor.Input.NewProjectModal do
 
   alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Input.NamedKey
   alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
 
   @type state :: MingaEditor.Input.Handler.handler_state()
@@ -19,11 +20,6 @@ defmodule MingaEditor.Input.NewProjectModal do
   @alt Protocol.mod_alt()
   @super Protocol.mod_super()
   @shortcut_mods @ctrl ||| @alt ||| @super
-
-  @escape 27
-  @enter 13
-  @backspace 127
-  @bs 8
 
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
@@ -64,19 +60,27 @@ defmodule MingaEditor.Input.NewProjectModal do
   def handle_paste(state, _text), do: {:passthrough, state}
 
   @spec route_key(state(), NewProjectPayload.t(), non_neg_integer(), non_neg_integer()) :: state()
-  defp route_key(state, _payload, @escape, _mods),
+  defp route_key(state, payload, cp, mods),
+    do: do_route_key(state, payload, NamedKey.classify(cp), mods)
+
+  @spec do_route_key(
+          state(),
+          NewProjectPayload.t(),
+          NamedKey.classification(),
+          non_neg_integer()
+        ) :: state()
+  defp do_route_key(state, _payload, {:named, :escape}, _mods),
     do: LaunchpadCommands.new_project_modal_cancel(state)
 
-  defp route_key(state, _payload, ?g, mods) when band(mods, @ctrl) != 0,
+  defp do_route_key(state, _payload, {:printable, ?g}, mods) when band(mods, @ctrl) != 0,
     do: LaunchpadCommands.new_project_modal_cancel(state)
 
-  defp route_key(state, %NewProjectPayload{submitting?: true}, _cp, _mods), do: state
+  defp do_route_key(state, %NewProjectPayload{submitting?: true}, _key, _mods), do: state
 
-  defp route_key(state, _payload, @enter, 0),
+  defp do_route_key(state, _payload, {:named, :enter}, 0),
     do: LaunchpadCommands.new_project_modal_submit(state)
 
-  defp route_key(state, %NewProjectPayload{path_text: text}, cp, 0)
-       when cp in [@backspace, @bs] do
+  defp do_route_key(state, %NewProjectPayload{path_text: text}, {:named, :backspace}, 0) do
     next =
       case String.graphemes(text) do
         [] -> ""
@@ -86,10 +90,10 @@ defmodule MingaEditor.Input.NewProjectModal do
     LaunchpadCommands.new_project_modal_change(state, next)
   end
 
-  defp route_key(state, %NewProjectPayload{path_text: text}, cp, mods)
-       when cp >= 32 and band(mods, @shortcut_mods) == 0 do
+  defp do_route_key(state, %NewProjectPayload{path_text: text}, {:printable, cp}, mods)
+       when band(mods, @shortcut_mods) == 0 do
     LaunchpadCommands.new_project_modal_change(state, text <> <<cp::utf8>>)
   end
 
-  defp route_key(state, _payload, _cp, _mods), do: state
+  defp do_route_key(state, _payload, _key, _mods), do: state
 end

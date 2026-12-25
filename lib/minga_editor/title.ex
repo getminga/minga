@@ -56,6 +56,26 @@ defmodule MingaEditor.Title do
   A focused conversation or child peek uses the app name, so the native title bar can leave its file caption empty.
   """
   @spec format_gui(state()) :: String.t()
+  def format_gui(%Input{
+        intent: %{
+          frame: %{
+            shell_state: %MingaEditor.Shell.Traditional.State{
+              modal: {:onboarding, %MingaEditor.State.Onboarding{}}
+            }
+          }
+        }
+      }),
+      do: "minga · Setup"
+
+  def format_gui(%EditorState{
+        shell_runtime: %{
+          state: %MingaEditor.Shell.Traditional.State{
+            modal: {:onboarding, %MingaEditor.State.Onboarding{}}
+          }
+        }
+      }),
+      do: "minga · Setup"
+
   def format_gui(%Input{workspace: %{task_review: %{window_id: id}}} = input)
       when id != 0 and id == input.windows.active do
     case input.workspace.review_source do

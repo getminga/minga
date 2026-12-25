@@ -21,7 +21,8 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
           submitting?: boolean(),
           can_submit?: boolean(),
           owner: owner(),
-          opened_at: integer()
+          opened_at: integer(),
+          attempt: reference() | nil
         }
 
   defstruct path_text: "",
@@ -33,7 +34,8 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
             submitting?: false,
             can_submit?: false,
             owner: :global,
-            opened_at: 0
+            opened_at: 0,
+            attempt: nil
 
   @doc "Creates a new New project modal payload, validating `initial_path` when non-empty."
   @spec new(keyword()) :: t()
@@ -64,23 +66,24 @@ defmodule MingaEditor.State.ModalOverlay.NewProject do
           create_hint: "",
           is_existing_git?: false,
           submitting?: false,
-          can_submit?: false
+          can_submit?: false,
+          attempt: nil
       }
     else
-      validate_non_empty(%{payload | path_text: text, submitting?: false}, trimmed)
+      validate_non_empty(%{payload | path_text: text, submitting?: false, attempt: nil}, trimmed)
     end
   end
 
   @doc "Marks the modal as currently creating/opening the project."
   @spec submitting(t()) :: t()
   def submitting(%__MODULE__{} = payload) do
-    %{payload | submitting?: true, can_submit?: false, error: ""}
+    %{payload | submitting?: true, can_submit?: false, error: "", attempt: make_ref()}
   end
 
   @doc "Records a creation error returned asynchronously by `ProjectMove`."
   @spec fail(t(), String.t()) :: t()
   def fail(%__MODULE__{} = payload, message) when is_binary(message) do
-    %{payload | submitting?: false, can_submit?: false, error: message}
+    %{payload | submitting?: false, can_submit?: false, error: message, attempt: nil}
   end
 
   @spec validate_non_empty(t(), String.t()) :: t()
