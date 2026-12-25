@@ -2557,6 +2557,174 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(scratch_after)
     end
 
+    test "reversible retirement handles partial delete failures, restore conflicts, and 0o555 directory modes",
+         %{tmp_dir: dir} do
+      # Case 1: partial failure inside delete_retired_entries reports actual preserved retired_path.
+      id_del = "session-retire-del-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_del} = folder_del = WorkingFolder.scratch(id_del)
+      on_exit(fn -> File.rm_rf(scratch_del) end)
+      File.write!(Path.join(scratch_del, "a_ok.txt"), "ok-content")
+      File.write!(Path.join(scratch_del, "b_keep.txt"), "keep-content")
+
+      target_del = Path.join(dir, "retire-del-target")
+      File.mkdir_p!(Path.join(target_del, ".git"))
+      {:ok, canon_del} = Minga.Project.Root.canonical_path(target_del)
+
+      session_del =
+        start_session(
+          session_id: id_del,
+          provider_opts: [working_folder: folder_del, project_root: scratch_del]
+        )
+
+      test_pid = self()
+
+      delete_dst_before_retire_rm = fn
+        :before_delete_retired, retire_dir ->
+          send(test_pid, {:retire_dir_del, retire_dir})
+          File.rm!(Path.join(canon_del, "b_keep.txt"))
+          :ok
+
+        _stage, _retire_dir ->
+          :ok
+      end
+
+      assert {:error, {:incomplete_transfer, ^canon_del, [preserved_retired]}} =
+               ProjectMove.execute_move_io(
+                 session_del,
+                 folder_del,
+                 {:existing, canon_del},
+                 true,
+                 retirement_hook_fn: delete_dst_before_retire_rm
+               )
+
+      assert_receive {:retire_dir_del, retire_dir_del}
+      on_exit(fn -> File.rm_rf(retire_dir_del) end)
+      assert preserved_retired == Path.join(retire_dir_del, "b_keep.txt")
+      assert File.read!(preserved_retired) == "keep-content"
+      refute File.exists?(Path.join(retire_dir_del, "a_ok.txt"))
+
+      # Case 2: successful restore restores 0o555 directory mode and leaves no retirement dir behind.
+      id_ok = "session-retire-restore-ok-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_ok} = folder_ok = WorkingFolder.scratch(id_ok)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(scratch_ok, "ro_sub")),
+          do: File.chmod(Path.join(scratch_ok, "ro_sub"), 0o700)
+
+        File.rm_rf(scratch_ok)
+      end)
+
+      ro_ok = Path.join(scratch_ok, "ro_sub")
+      File.mkdir_p!(ro_ok)
+      File.write!(Path.join(ro_ok, "nested.txt"), "nested-ok")
+      File.chmod!(ro_ok, 0o555)
+      late_ok = Path.join(scratch_ok, "late.txt")
+
+      target_ok = Path.join(dir, "retire-restore-ok-target")
+      File.mkdir_p!(Path.join(target_ok, ".git"))
+      {:ok, canon_ok} = Minga.Project.Root.canonical_path(target_ok)
+
+      session_ok =
+        start_session(
+          session_id: id_ok,
+          provider_opts: [working_folder: folder_ok, project_root: scratch_ok]
+        )
+
+      trigger_restore_ok = fn
+        :after_retire, retire_dir ->
+          send(test_pid, {:retire_dir_ok, retire_dir})
+          File.write!(late_ok, "appeared-after-retire")
+          :ok
+
+        _stage, _retire_dir ->
+          :ok
+      end
+
+      assert {:error, {:file_move_failed, ^late_ok, {:cleanup_failed, :source_changed}}} =
+               ProjectMove.execute_move_io(
+                 session_ok,
+                 folder_ok,
+                 {:existing, canon_ok},
+                 true,
+                 retirement_hook_fn: trigger_restore_ok
+               )
+
+      assert_receive {:retire_dir_ok, retire_dir_ok}
+      refute File.exists?(retire_dir_ok)
+      assert Session.working_folder(session_ok) == folder_ok
+      assert File.read!(Path.join(ro_ok, "nested.txt")) == "nested-ok"
+      {:ok, ro_ok_stat} = File.lstat(ro_ok)
+      assert Bitwise.band(ro_ok_stat.mode, 0o777) == 0o555
+      refute File.exists?(Path.join(canon_ok, "ro_sub"))
+
+      # Case 3: restore conflict keeps empty conflicting dir, restores 0o555 on retired dir, and reports retired_path.
+      id_conflict = "session-retire-conflict-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_conflict} = folder_conflict = WorkingFolder.scratch(id_conflict)
+
+      on_exit(fn ->
+        if File.exists?(Path.join(scratch_conflict, "ro_sub")),
+          do: File.chmod(Path.join(scratch_conflict, "ro_sub"), 0o700)
+
+        File.rm_rf(scratch_conflict)
+      end)
+
+      ro_conflict = Path.join(scratch_conflict, "ro_sub")
+      File.mkdir_p!(ro_conflict)
+      File.write!(Path.join(ro_conflict, "nested.txt"), "keep-in-retire")
+      File.chmod!(ro_conflict, 0o555)
+      late_conflict = Path.join(scratch_conflict, "late.txt")
+
+      target_conflict = Path.join(dir, "retire-conflict-target")
+      File.mkdir_p!(Path.join(target_conflict, ".git"))
+      {:ok, canon_conflict} = Minga.Project.Root.canonical_path(target_conflict)
+
+      session_conflict =
+        start_session(
+          session_id: id_conflict,
+          provider_opts: [working_folder: folder_conflict, project_root: scratch_conflict]
+        )
+
+      trigger_restore_conflict = fn
+        :after_retire, retire_dir ->
+          send(test_pid, {:retire_dir_conflict, retire_dir})
+          File.write!(late_conflict, "late")
+          File.mkdir!(ro_conflict)
+          File.chmod!(ro_conflict, 0o711)
+          {:ok, stat} = File.lstat(ro_conflict)
+          send(test_pid, {:conflict_dir_id, Minga.Core.FileIdentity.from_stat(stat)})
+          :ok
+
+        _stage, _retire_dir ->
+          :ok
+      end
+
+      assert {:error, {:incomplete_transfer, ^canon_conflict, [unrestored_retired]}} =
+               ProjectMove.execute_move_io(
+                 session_conflict,
+                 folder_conflict,
+                 {:existing, canon_conflict},
+                 true,
+                 retirement_hook_fn: trigger_restore_conflict
+               )
+
+      assert_receive {:retire_dir_conflict, retire_dir_conflict}
+      assert_receive {:conflict_dir_id, conflict_dir_id}
+
+      on_exit(fn ->
+        if File.exists?(unrestored_retired), do: File.chmod(unrestored_retired, 0o700)
+        File.rm_rf(retire_dir_conflict)
+      end)
+
+      assert unrestored_retired == Path.join(retire_dir_conflict, "ro_sub")
+      assert File.read!(Path.join(unrestored_retired, "nested.txt")) == "keep-in-retire"
+      {:ok, retired_stat} = File.lstat(unrestored_retired)
+      assert Bitwise.band(retired_stat.mode, 0o777) == 0o555
+      {:ok, conflict_stat} = File.lstat(ro_conflict)
+      assert Minga.Core.FileIdentity.from_stat(conflict_stat) == conflict_dir_id
+      assert Bitwise.band(conflict_stat.mode, 0o777) == 0o711
+      assert File.ls!(ro_conflict) == []
+    end
+
     test "Session pre-commit check and conditional rollback protect working folder transitions",
          %{tmp_dir: dir} do
       store_dir = Path.join(dir, "session-boundary-store")

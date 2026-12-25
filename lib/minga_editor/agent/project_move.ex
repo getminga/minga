@@ -519,16 +519,16 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- ensure_target_outside_source({:scratch, scratch_dir}, target_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
          {:ok, staged} <- stage_into_existing_dir(scratch_dir, target_dir, opts),
-         :ok <- cleanup_moved_scratch(staged, scratch_dir, target_dir) do
+         :ok <- cleanup_moved_scratch(staged, scratch_dir, target_dir, opts) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
     end
   end
 
-  @spec cleanup_moved_scratch([staged_item()], String.t(), String.t()) ::
+  @spec cleanup_moved_scratch([staged_item()], String.t(), String.t(), keyword()) ::
           :ok | {:error, move_error()}
-  defp cleanup_moved_scratch(staged, scratch_dir, target_dir) do
-    case cleanup_staged_sources(staged, scratch_dir, target_dir) do
+  defp cleanup_moved_scratch(staged, scratch_dir, target_dir, opts) do
+    case cleanup_staged_sources(staged, scratch_dir, target_dir, opts) do
       :ok ->
         :ok
 
@@ -861,7 +861,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp finish_after_session_commit(session, ref, source, target_info, staged, move_files?, opts) do
-    case finalize_source_after_commit(source, staged, target_info.canonical, move_files?) do
+    case finalize_source_after_commit(source, staged, target_info.canonical, move_files?, opts) do
       :ok ->
         {:ok, target_info.canonical, target_info.created?, move_files?}
 
@@ -914,10 +914,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           [staged_item()],
           String.t(),
-          boolean()
+          boolean(),
+          keyword()
         ) :: :ok | {:error, move_error()}
-  defp finalize_source_after_commit({:scratch, scratch_dir} = scratch, staged, target_dir, true) do
-    case cleanup_staged_sources(staged, scratch_dir, target_dir) do
+  defp finalize_source_after_commit(
+         {:scratch, scratch_dir} = scratch,
+         staged,
+         target_dir,
+         true,
+         opts
+       ) do
+    case cleanup_staged_sources(staged, scratch_dir, target_dir, opts) do
       :ok ->
         _ = WorkingFolder.cleanup_if_empty(scratch)
         :ok
@@ -927,12 +934,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp finalize_source_after_commit({:scratch, _dir} = scratch, _staged, _target_dir, false) do
+  defp finalize_source_after_commit(
+         {:scratch, _dir} = scratch,
+         _staged,
+         _target_dir,
+         false,
+         _opts
+       ) do
     _ = WorkingFolder.cleanup_if_empty(scratch)
     :ok
   end
 
-  defp finalize_source_after_commit(_other, _staged, _target_dir, _move_files?), do: :ok
+  defp finalize_source_after_commit(_other, _staged, _target_dir, _move_files?, _opts), do: :ok
 
   @spec ensure_movable_destination(WorkingFolder.t()) :: :ok | {:error, :invalid_folder}
   defp ensure_movable_destination(folder) do
@@ -2696,13 +2709,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec cleanup_staged_sources([staged_item()], String.t(), String.t()) ::
+  @spec cleanup_staged_sources([staged_item()], String.t(), String.t(), keyword()) ::
           :ok | {:error, move_error()}
-  defp cleanup_staged_sources(staged, scratch_dir, target_dir) do
+  defp cleanup_staged_sources(staged, scratch_dir, target_dir, opts) do
+    hook_fn = Keyword.get(opts, :retirement_hook_fn)
+
     with :ok <- verify_all_staged_destinations(staged),
          :ok <- map_source_cleanup_check(verify_all_staged_sources(staged)),
          :ok <- map_source_cleanup_check(verify_no_unlisted_source_entries(scratch_dir, staged)) do
-      retire_and_delete_sources(staged, scratch_dir, target_dir)
+      retire_and_delete_sources(staged, scratch_dir, target_dir, hook_fn)
     end
   end
 
@@ -2713,16 +2728,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp map_source_cleanup_check({:error, {:file_move_failed, src, reason}}),
     do: {:error, {:cleanup_failed_before_unlink, src, reason}}
 
-  @spec retire_and_delete_sources([staged_item()], String.t(), String.t()) ::
+  @spec retire_and_delete_sources([staged_item()], String.t(), String.t(), function() | nil) ::
           :ok | {:error, move_error()}
-  defp retire_and_delete_sources([], _scratch_dir, _target_dir), do: :ok
+  defp retire_and_delete_sources([], _scratch_dir, _target_dir, _hook_fn), do: :ok
 
-  defp retire_and_delete_sources(staged, scratch_dir, target_dir) do
+  defp retire_and_delete_sources(staged, scratch_dir, target_dir, hook_fn) do
     parent = Path.dirname(scratch_dir)
 
     case create_private_retire_dir(parent, 5) do
       {:ok, retire_dir, retire_dir_id} ->
-        run_reversible_retirement(staged, scratch_dir, retire_dir, retire_dir_id, target_dir)
+        run_reversible_retirement(
+          staged,
+          scratch_dir,
+          retire_dir,
+          retire_dir_id,
+          target_dir,
+          hook_fn
+        )
 
       {:error, reason} ->
         {:error, {:cleanup_failed_before_unlink, scratch_dir, reason}}
@@ -2776,9 +2798,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t(),
           FileIdentity.t(),
-          String.t()
+          String.t(),
+          function() | nil
         ) :: :ok | {:error, move_error()}
-  defp run_reversible_retirement(staged, scratch_dir, retire_dir, retire_dir_id, target_dir) do
+  defp run_reversible_retirement(
+         staged,
+         scratch_dir,
+         retire_dir,
+         retire_dir_id,
+         target_dir,
+         hook_fn
+       ) do
     top_level =
       staged
       |> Enum.filter(&(Path.dirname(staged_src(&1)) == scratch_dir))
@@ -2786,7 +2816,17 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     case retire_top_level_entries(top_level, staged, retire_dir, []) do
       {:ok, retired} ->
-        finalize_retirement(staged, scratch_dir, retire_dir, retire_dir_id, retired, target_dir)
+        if is_function(hook_fn, 2), do: hook_fn.(:after_retire, retire_dir)
+
+        finalize_retirement(
+          staged,
+          scratch_dir,
+          retire_dir,
+          retire_dir_id,
+          retired,
+          target_dir,
+          hook_fn
+        )
 
       {:error, failure, retired} ->
         restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
@@ -2894,19 +2934,42 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t(),
           [{String.t(), String.t(), entry_fingerprint()}],
-          String.t()
+          String.t(),
+          function() | nil
         ) :: :ok | {:error, move_error()}
-  defp finalize_retirement(staged, scratch_dir, retire_dir, retire_dir_id, retired, target_dir) do
+  defp finalize_retirement(
+         staged,
+         scratch_dir,
+         retire_dir,
+         retire_dir_id,
+         retired,
+         target_dir,
+         hook_fn
+       ) do
     case File.ls(scratch_dir) do
       {:ok, []} ->
-        delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id)
+        delete_retired_entries(
+          staged,
+          scratch_dir,
+          retire_dir,
+          retire_dir_id,
+          target_dir,
+          hook_fn
+        )
 
       {:ok, [extra | _]} ->
         failure = {:cleanup_failed_before_unlink, Path.join(scratch_dir, extra), :source_changed}
         restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
 
       {:error, :enoent} ->
-        delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id)
+        delete_retired_entries(
+          staged,
+          scratch_dir,
+          retire_dir,
+          retire_dir_id,
+          target_dir,
+          hook_fn
+        )
 
       {:error, reason} ->
         failure = {:cleanup_failed_before_unlink, scratch_dir, reason}
@@ -2923,20 +2986,43 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:error, move_error()}
   defp restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure) do
     unrestored =
-      Enum.reduce(retired, [], fn entry, acc ->
+      Enum.reduce(retired, [], fn {_top_src, retired_path, _fp} = entry, acc ->
         case restore_retired_entry(entry) do
           :ok -> acc
-          :error -> [elem(entry, 0) | acc]
+          :error -> [retired_path | acc]
         end
       end)
 
-    case unrestored do
+    remaining = remaining_retire_paths(retire_dir, unrestored)
+
+    case remaining do
       [] ->
         rmdir_if_identity_matches(retire_dir, retire_dir_id)
         {:error, failure}
 
       paths ->
-        {:error, {:incomplete_transfer, target_dir, Enum.sort(paths)}}
+        {:error, {:incomplete_transfer, target_dir, paths}}
+    end
+  end
+
+  @spec remaining_retire_paths(String.t(), [String.t()]) :: [String.t()]
+  defp remaining_retire_paths(retire_dir, retained) do
+    case File.ls(retire_dir) do
+      {:ok, []} ->
+        retained |> Enum.uniq() |> Enum.sort()
+
+      {:ok, names} ->
+        names
+        |> Enum.map(&Path.join(retire_dir, &1))
+        |> Enum.concat(retained)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      {:error, :enoent} ->
+        retained |> Enum.uniq() |> Enum.sort()
+
+      {:error, _reason} ->
+        [retire_dir | retained] |> Enum.uniq() |> Enum.sort()
     end
   end
 
@@ -2949,8 +3035,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp restore_retired_entry({top_src, retired_path, {:regular, id, _size, _sha} = fp}) do
     with :ok <- require_fingerprint(retired_path, fp),
          :ok <- File.ln(retired_path, top_src),
-         :ok <- verify_stat_identity(top_src, id) do
-      _ = File.rm(retired_path)
+         :ok <- verify_stat_identity(top_src, id),
+         :ok <- File.rm(retired_path) do
       :ok
     else
       _failed -> :error
@@ -2961,27 +3047,123 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- require_fingerprint(retired_path, fp),
          :ok <- File.ln_s(target, top_src),
          {:ok, %File.Stat{type: :symlink}} <- File.lstat(top_src),
-         {:ok, ^target} <- File.read_link(top_src) do
-      _ = File.rm(retired_path)
+         {:ok, ^target} <- File.read_link(top_src),
+         :ok <- File.rm(retired_path) do
       :ok
     else
       _failed -> :error
     end
   end
 
-  defp restore_retired_entry({top_src, retired_path, {:dir, _id, mode} = fp}) do
+  defp restore_retired_entry({top_src, retired_path, {:dir, id, mode} = fp}) do
     with :ok <- require_fingerprint(retired_path, fp),
-         {:error, :enoent} <- File.lstat(top_src),
-         :ok <- File.rename(retired_path, top_src) do
-      _ = apply_mode(top_src, mode)
+         :ok <- restore_directory_noreplace(retired_path, top_src, id, mode) do
+      :ok
+    else
+      _failed ->
+        _ = apply_mode_if_identity_matches(retired_path, id, mode)
+        :error
+    end
+  end
+
+  @spec restore_directory_noreplace(String.t(), String.t(), FileIdentity.t(), non_neg_integer()) ::
+          :ok | :error
+  defp restore_directory_noreplace(retired_dir, dst_dir, retired_id, mode) do
+    with :ok <- File.mkdir(dst_dir),
+         {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst_dir),
+         dst_id = FileIdentity.from_stat(dst_stat),
+         :ok <- restrict_new_dir(dst_dir, dst_id),
+         :ok <- restore_dir_contents(retired_dir, dst_dir),
+         :ok <- apply_mode_if_identity_matches(dst_dir, dst_id, mode),
+         :ok <- verify_stat_identity(retired_dir, retired_id),
+         :ok <- File.rmdir(retired_dir) do
+      :ok
+    else
+      _failed ->
+        _ = apply_mode_if_identity_matches(retired_dir, retired_id, mode)
+        :error
+    end
+  end
+
+  @spec restore_dir_contents(String.t(), String.t()) :: :ok | :error
+  defp restore_dir_contents(src_dir, dst_dir) do
+    case File.ls(src_dir) do
+      {:ok, names} -> restore_named_children(Enum.sort(names), src_dir, dst_dir)
+      {:error, _reason} -> :error
+    end
+  end
+
+  @spec restore_named_children([String.t()], String.t(), String.t()) :: :ok | :error
+  defp restore_named_children(names, src_dir, dst_dir) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      case restore_one_child(Path.join(src_dir, name), Path.join(dst_dir, name)) do
+        :ok -> {:cont, :ok}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  @spec restore_one_child(String.t(), String.t()) :: :ok | :error
+  defp restore_one_child(src, dst) do
+    case File.lstat(src) do
+      {:ok, %File.Stat{type: :directory, mode: mode} = stat} ->
+        restore_child_dir(src, dst, FileIdentity.from_stat(stat), mode)
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        restore_child_symlink(src, dst)
+
+      {:ok, %File.Stat{type: :regular} = stat} ->
+        restore_child_regular(src, dst, FileIdentity.from_stat(stat))
+
+      _other ->
+        :error
+    end
+  end
+
+  @spec restore_child_dir(String.t(), String.t(), FileIdentity.t(), non_neg_integer()) ::
+          :ok | :error
+  defp restore_child_dir(src, dst, src_id, mode) do
+    case File.chmod(src, 0o700) do
+      :ok -> restore_directory_noreplace(src, dst, src_id, mode)
+      {:error, _reason} -> :error
+    end
+  end
+
+  @spec restore_child_regular(String.t(), String.t(), FileIdentity.t()) :: :ok | :error
+  defp restore_child_regular(src, dst, src_id) do
+    with :ok <- File.ln(src, dst),
+         :ok <- verify_stat_identity(dst, src_id),
+         :ok <- File.rm(src) do
       :ok
     else
       _failed -> :error
     end
   end
 
-  @spec delete_retired_entries([staged_item()], String.t(), String.t(), FileIdentity.t()) :: :ok
-  defp delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id) do
+  @spec restore_child_symlink(String.t(), String.t()) :: :ok | :error
+  defp restore_child_symlink(src, dst) do
+    with {:ok, target} <- File.read_link(src),
+         :ok <- File.ln_s(target, dst),
+         {:ok, %File.Stat{type: :symlink}} <- File.lstat(dst),
+         {:ok, ^target} <- File.read_link(dst),
+         :ok <- File.rm(src) do
+      :ok
+    else
+      _failed -> :error
+    end
+  end
+
+  @spec delete_retired_entries(
+          [staged_item()],
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          function() | nil
+        ) :: :ok | {:error, move_error()}
+  defp delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id, target_dir, hook_fn) do
+    if is_function(hook_fn, 2), do: hook_fn.(:before_delete_retired, retire_dir)
+
     retired_items =
       Enum.map(staged, fn
         {:entry, src, dst, src_fp, dst_fp} ->
@@ -2992,36 +3174,59 @@ defmodule MingaEditor.Agent.ProjectMove do
       end)
 
     chmodded_dirs = unlock_matching_source_dirs(retired_items)
-    unlink_retired_items(retired_items, chmodded_dirs)
-    rmdir_if_identity_matches(retire_dir, retire_dir_id)
-    :ok
-  end
+    retained = unlink_retired_items(retired_items, chmodded_dirs)
+    remaining = remaining_retire_paths(retire_dir, retained)
 
-  @spec unlink_retired_items([staged_item()], MapSet.t(String.t())) :: :ok
-  defp unlink_retired_items(retired_items, chmodded_dirs) do
-    Enum.each(retired_items, &unlink_one_retired_item(&1, chmodded_dirs))
-  end
+    case remaining do
+      [] ->
+        rmdir_if_identity_matches(retire_dir, retire_dir_id)
+        :ok
 
-  @spec unlink_one_retired_item(staged_item(), MapSet.t(String.t())) :: :ok
-  defp unlink_one_retired_item({:entry, retired_src, dst, src_fp, dst_fp}, _chmodded_dirs) do
-    if matches_fingerprint?(dst, dst_fp) and matches_fingerprint?(retired_src, src_fp) do
-      _ = File.rm(retired_src)
+      paths ->
+        {:error, {:incomplete_transfer, target_dir, paths}}
     end
-
-    :ok
   end
 
-  defp unlink_one_retired_item({:dir, retired_src, dst, src_fp, dst_fp, mode}, chmodded_dirs) do
+  @spec unlink_retired_items([staged_item()], MapSet.t(String.t())) :: [String.t()]
+  defp unlink_retired_items(retired_items, chmodded_dirs) do
+    Enum.reduce(retired_items, [], &unlink_one_retired_item(&1, &2, chmodded_dirs))
+  end
+
+  @spec unlink_one_retired_item(staged_item(), [String.t()], MapSet.t(String.t())) :: [String.t()]
+  defp unlink_one_retired_item(
+         {:entry, retired_src, dst, src_fp, dst_fp},
+         retained,
+         _chmodded_dirs
+       ) do
+    if matches_fingerprint?(dst, dst_fp) and matches_fingerprint?(retired_src, src_fp) do
+      case File.rm(retired_src) do
+        :ok -> retained
+        {:error, _reason} -> [retired_src | retained]
+      end
+    else
+      [retired_src | retained]
+    end
+  end
+
+  defp unlink_one_retired_item(
+         {:dir, retired_src, dst, src_fp, dst_fp, mode},
+         retained,
+         chmodded_dirs
+       ) do
     if MapSet.member?(chmodded_dirs, retired_src) and
          matches_fingerprint?(dst, dst_fp) and
          matches_fingerprint?(retired_src, src_fp) do
       case File.rmdir(retired_src) do
-        :ok -> :ok
-        {:error, _preserved} -> _ = apply_mode(retired_src, mode)
-      end
-    end
+        :ok ->
+          retained
 
-    :ok
+        {:error, _preserved} ->
+          _ = apply_mode(retired_src, mode)
+          [retired_src | retained]
+      end
+    else
+      [retired_src | retained]
+    end
   end
 
   @spec staged_src(staged_item()) :: String.t()
