@@ -811,6 +811,23 @@ defmodule Minga.Config.OnboardingWriterTest do
                )
 
       assert message =~ "dynamic model_gateway"
+
+      capture_source = """
+      use Minga.Config
+      f = &model_gateway/2
+      f.(:corp, base_url: "https://corp.example/v1")
+      """
+
+      apply_source = """
+      use Minga.Config
+      apply(Minga.Config, :model_gateway, [:corp, [base_url: "https://corp.example/v1"]])
+      """
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(capture_source, %{new_gateway: new_gw})
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(apply_source, %{new_gateway: new_gw})
     end
   end
 

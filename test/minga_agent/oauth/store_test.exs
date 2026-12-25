@@ -200,4 +200,20 @@ defmodule MingaAgent.OAuth.StoreTest do
     assert :ok = Store.remove(path, "openai-codex")
     assert JSON.decode!(File.read!(path)) == %{}
   end
+
+  test "resolve reads unexpired oauth credential from read-only directory without creating sidecar lock" do
+    dir = Minga.Test.TempDir.create!()
+    ro_dir = Path.join(dir, "ro")
+    File.mkdir_p!(ro_dir)
+    File.chmod!(ro_dir, 0o700)
+    path = Path.join(ro_dir, "oauth.json")
+    future = System.system_time(:millisecond) + 3_600_000
+    assert :ok = OAuth.write_oauth_file(tokens("fresh-ro-token", future), path)
+    File.rm(path <> ".lock")
+    File.chmod!(ro_dir, 0o500)
+    on_exit(fn -> File.chmod(ro_dir, 0o700) end)
+
+    assert {:ok, %{token: "fresh-ro-token", source: :oauth_file}} = Store.resolve(path)
+    refute File.exists?(path <> ".lock")
+  end
 end

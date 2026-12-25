@@ -327,6 +327,54 @@ defmodule Minga.Config.WriterTest do
       assert :released = Task.await(holder)
       assert_receive_file_contains(path, "set :tab_width, 6", 50)
     end
+
+    test "clear_options_with_compensation propagates unreadable overlay error instead of erasing settings" do
+      path = tmp_path("unreadable_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "use Minga.Config\nset :font_size, 19\n")
+      File.chmod!(path, 0o200)
+      on_exit(fn -> File.chmod(path, 0o600) end)
+
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      if File.read(path) == {:error, :eacces} do
+        assert {:error, :eacces} = Writer.clear_options_with_compensation(writer, [:theme])
+        File.chmod!(path, 0o600)
+        assert File.read!(path) =~ "set :font_size, 19"
+      end
+    end
+
+    test "failed compensate_overlay retains pending compensation and restores prior value on retry flush" do
+      path = tmp_path("comp_retry_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 80})
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert :ok = Writer.flush(writer)
+      assert {:ok, comp} = Writer.clear_options_with_compensation(writer, [:theme])
+      refute File.read!(path) =~ "set :theme"
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(path, fn ->
+            send(parent, :lock_held)
+
+            receive do
+              :release -> :released
+            end
+          end)
+        end)
+
+      assert_receive :lock_held
+      assert {:error, _reason} = Writer.compensate_overlay(writer, comp, 50)
+      assert Writer.pending?(writer)
+
+      send(holder.pid, :release)
+      assert :released = Task.await(holder)
+      assert_receive_file_contains(path, "set :theme, :astrodark", 50)
+    end
   end
 
   defp assert_receive_file_contains(_path, expected, 0),

@@ -26,6 +26,7 @@ defmodule Minga.Config.Writer do
           path: String.t(),
           values: %{option_name() => term()},
           dirty_keys: MapSet.t(option_name()),
+          pending_compensations: [overlay_compensation()],
           pending_options: %{Options.server() => %{option_name() => term()}},
           timer: reference() | nil,
           debounce_ms: pos_integer(),
@@ -144,6 +145,7 @@ defmodule Minga.Config.Writer do
        path: path,
        values: read_existing_values(path),
        dirty_keys: MapSet.new(),
+       pending_compensations: [],
        pending_options: %{},
        timer: nil,
        debounce_ms: debounce_ms,
@@ -222,17 +224,32 @@ defmodule Minga.Config.Writer do
 
   def handle_call(
         {:compensate_overlay,
-         %{path: path, keys: keys, prior_values: prior_values, existed?: existed?}, deadline_ms},
+         %{path: path, keys: keys, prior_values: prior_values, existed?: existed?} = comp,
+         deadline_ms},
         _from,
         state
       ) do
     case compensate_overlay_locked(state, path, keys, prior_values, existed?, deadline_ms) do
       {:ok, reconciled} ->
         {:reply, :ok,
-         %{cancel_timer(state) | values: reconciled, dirty_keys: MapSet.new(), dirty?: false}}
+         %{
+           cancel_timer(state)
+           | values: reconciled,
+             dirty_keys: MapSet.new(),
+             pending_compensations: [],
+             dirty?: false
+         }}
 
       {:error, reason, reconciled} ->
-        {:reply, {:error, reason}, schedule_flush(%{state | values: reconciled, dirty?: true})}
+        pending_comps = [comp | state.pending_compensations]
+
+        {:reply, {:error, reason},
+         schedule_flush(%{
+           state
+           | values: reconciled,
+             pending_compensations: pending_comps,
+             dirty?: true
+         })}
     end
   end
 
@@ -321,22 +338,37 @@ defmodule Minga.Config.Writer do
   @spec flush_state(state()) :: state()
   defp flush_state(%{reloading?: true} = state), do: state
 
-  defp flush_state(%{path: path, values: values, dirty_keys: dirty_keys} = state) do
+  defp flush_state(
+         %{
+           path: path,
+           values: values,
+           dirty_keys: dirty_keys,
+           pending_compensations: pending_comps
+         } = state
+       ) do
     pending = Map.take(values, MapSet.to_list(dirty_keys))
 
     result =
       with_locked_write(path, fn ->
-        merged = path |> read_existing_values() |> Map.merge(pending)
+        with {:ok, disk_values} <- read_existing_values_strict(path) do
+          merged =
+            disk_values
+            |> Map.merge(pending)
+            |> apply_pending_compensations(Enum.reverse(pending_comps))
 
-        case write_values_unlocked(path, merged) do
-          :ok -> {:ok, merged}
-          {:error, _reason} = error -> error
+          write_merged_overlay(path, merged)
         end
       end)
 
     case result do
       {:ok, merged} ->
-        %{state | values: merged, dirty_keys: MapSet.new(), dirty?: false}
+        %{
+          state
+          | values: merged,
+            dirty_keys: MapSet.new(),
+            pending_compensations: [],
+            dirty?: false
+        }
 
       {:error, reason} ->
         Minga.Log.warning(
@@ -346,6 +378,23 @@ defmodule Minga.Config.Writer do
 
         state
     end
+  end
+
+  @spec write_merged_overlay(String.t(), %{option_name() => term()}) ::
+          {:ok, %{option_name() => term()}} | {:error, term()}
+  defp write_merged_overlay(path, merged) do
+    case write_values_unlocked(path, merged) do
+      :ok -> {:ok, merged}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec apply_pending_compensations(%{option_name() => term()}, [overlay_compensation()]) ::
+          %{option_name() => term()}
+  defp apply_pending_compensations(base, compensations) do
+    Enum.reduce(compensations, base, fn %{keys: keys, prior_values: prior_values}, acc ->
+      reconcile_values(acc, keys, prior_values)
+    end)
   end
 
   @spec clear_options_locked(state(), [option_name()]) ::
@@ -380,30 +429,40 @@ defmodule Minga.Config.Writer do
           {:ok, overlay_compensation(), %{option_name() => term()}} | {:error, term()}
   defp clear_with_compensation_unlocked(state, names) do
     existed? = File.exists?(state.path)
-    disk_values = read_existing_values(state.path)
-    pending = Map.take(state.values, MapSet.to_list(state.dirty_keys))
-    effective_values = Map.merge(disk_values, pending)
 
-    prior_values =
-      Map.new(names, fn name ->
-        case Map.fetch(effective_values, name) do
-          {:ok, val} -> {name, {:present, val}}
-          :error -> {name, :absent}
-        end
-      end)
+    with {:ok, disk_values} <- read_existing_values_strict(state.path) do
+      pending = Map.take(state.values, MapSet.to_list(state.dirty_keys))
 
-    compensation = %{
-      path: state.path,
-      keys: names,
-      prior_values: prior_values,
-      existed?: existed?
-    }
+      effective_values =
+        disk_values
+        |> Map.merge(pending)
+        |> apply_pending_compensations(state.pending_compensations)
 
-    remaining = Map.drop(effective_values, names)
+      prior_values =
+        Map.new(names, fn name -> {name, fetch_prior_value(effective_values, name)} end)
 
-    case write_values_unlocked(state.path, remaining) do
-      :ok -> {:ok, compensation, remaining}
-      {:error, _reason} = error -> error
+      compensation = %{
+        path: state.path,
+        keys: names,
+        prior_values: prior_values,
+        existed?: existed?
+      }
+
+      remaining = Map.drop(effective_values, names)
+
+      case write_values_unlocked(state.path, remaining) do
+        :ok -> {:ok, compensation, remaining}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @spec fetch_prior_value(%{option_name() => term()}, option_name()) ::
+          {:present, term()} | :absent
+  defp fetch_prior_value(effective_values, name) do
+    case Map.fetch(effective_values, name) do
+      {:ok, val} -> {:present, val}
+      :error -> :absent
     end
   end
 
@@ -418,17 +477,23 @@ defmodule Minga.Config.Writer do
   defp compensate_overlay_locked(state, path, keys, prior_values, existed?, deadline_ms) do
     pending = Map.take(state.values, MapSet.to_list(state.dirty_keys))
 
-    fallback = reconcile_values(Map.merge(state.values, pending), keys, prior_values)
+    fallback =
+      state.values
+      |> Map.merge(pending)
+      |> apply_pending_compensations(state.pending_compensations)
+      |> reconcile_values(keys, prior_values)
 
     result =
       with_locked_write(path, deadline_ms, fn ->
-        reconciled =
-          path
-          |> read_existing_values()
-          |> Map.merge(pending)
-          |> reconcile_values(keys, prior_values)
+        with {:ok, disk_values} <- read_existing_values_strict(path) do
+          reconciled =
+            disk_values
+            |> Map.merge(pending)
+            |> apply_pending_compensations(state.pending_compensations)
+            |> reconcile_values(keys, prior_values)
 
-        write_or_remove_overlay(path, reconciled, existed?)
+          write_or_remove_overlay(path, reconciled, existed?)
+        end
       end)
 
     case result do
@@ -542,10 +607,20 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @spec read_existing_values_strict(String.t()) ::
+          {:ok, %{option_name() => term()}} | {:error, term()}
+  defp read_existing_values_strict(path) do
+    case File.read(path) do
+      {:ok, content} -> {:ok, parse_existing_values(content)}
+      {:error, :enoent} -> {:ok, %{}}
+      {:error, _reason} = error -> error
+    end
+  end
+
   @spec read_existing_values(String.t()) :: %{option_name() => term()}
   defp read_existing_values(path) do
-    case File.read(path) do
-      {:ok, content} -> parse_existing_values(content)
+    case read_existing_values_strict(path) do
+      {:ok, values} -> values
       {:error, _reason} -> %{}
     end
   end

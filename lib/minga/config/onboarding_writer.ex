@@ -204,13 +204,36 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec dynamic_gateway_call?(Macro.t()) :: boolean()
-  defp dynamic_gateway_call?({:model_gateway, _meta, [name, _opts]}),
-    do: not (is_atom(name) or is_binary(name))
+  defp dynamic_gateway_call?({:model_gateway, _meta, args}) when is_list(args) do
+    case args do
+      [name, _opts] -> not (is_atom(name) or is_binary(name))
+      _other_arity -> true
+    end
+  end
+
+  defp dynamic_gateway_call?({{:., _dot_meta, [_receiver, :model_gateway]}, _meta, args})
+       when is_list(args) do
+    case args do
+      [name, _opts] -> not (is_atom(name) or is_binary(name))
+      _other_arity -> true
+    end
+  end
+
+  defp dynamic_gateway_call?({:&, _meta, [{:/, _slash, [{:model_gateway, _, _}, _arity]}]}),
+    do: true
 
   defp dynamic_gateway_call?(
-         {{:., _dot_meta, [_receiver, :model_gateway]}, _meta, [name, _opts]}
+         {:&, _meta, [{:/, _slash, [{{:., _, [_, :model_gateway]}, _, _}, _arity]}]}
        ),
-       do: not (is_atom(name) or is_binary(name))
+       do: true
+
+  defp dynamic_gateway_call?({:apply, _meta, [_mod, :model_gateway, _args]}), do: true
+
+  defp dynamic_gateway_call?({{:., _, [_recv, :apply]}, _meta, [_mod, :model_gateway, _args]}),
+    do: true
+
+  defp dynamic_gateway_call?({:apply, _meta, [fun_expr, _args]}) when not is_atom(fun_expr),
+    do: false
 
   defp dynamic_gateway_call?(_node), do: false
 

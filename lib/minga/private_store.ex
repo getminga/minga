@@ -12,7 +12,8 @@ defmodule Minga.PrivateStore do
 
   @type mode :: :block | :nonblock
   @type current :: binary() | :missing
-  @type decision(result) :: {:write, iodata()} | {:noop, result} | {:error, term()}
+  @type decision(result) ::
+          {:write, iodata()} | {:write, iodata(), result} | {:noop, result} | {:error, term()}
 
   @doc """
   Locks `target_path` (parent directory must exist), passes its current bytes or `:missing` to `fun`, and atomically writes or aborts while holding the pinned parent descriptor and OS `flock`.
@@ -47,12 +48,28 @@ defmodule Minga.PrivateStore do
 
     case await_current(worker, monitor, remaining) do
       {:ok, current} ->
-        apply_decision(worker, monitor, fun.(current))
+        execute_callback_and_apply(worker, monitor, fun, current)
 
       {:error, _reason} = error ->
         await_worker_down(worker, monitor)
         error
     end
+  end
+
+  @spec execute_callback_and_apply(
+          pid(),
+          reference(),
+          (current() -> decision(result)),
+          current()
+        ) :: :ok | {:ok, result} | {:error, term()}
+        when result: term()
+  defp execute_callback_and_apply(worker, monitor, fun, current) do
+    decision = fun.(current)
+    apply_decision(worker, monitor, decision)
+  catch
+    kind, reason ->
+      abort_and_reap(worker, monitor)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   @spec apply_decision(pid(), reference(), decision(result)) ::
@@ -61,6 +78,15 @@ defmodule Minga.PrivateStore do
   defp apply_decision(worker, monitor, {:write, contents}) do
     send(worker, {:write, IO.iodata_to_binary(contents)})
     await_outcome(worker, monitor)
+  end
+
+  defp apply_decision(worker, monitor, {:write, contents, result}) do
+    send(worker, {:write, IO.iodata_to_binary(contents)})
+
+    case await_outcome(worker, monitor) do
+      :ok -> {:ok, result}
+      {:error, _reason} = error -> error
+    end
   end
 
   defp apply_decision(worker, monitor, {:noop, result}) do
@@ -73,6 +99,28 @@ defmodule Minga.PrivateStore do
     send(worker, :abort)
     _ = await_outcome(worker, monitor)
     error
+  end
+
+  defp apply_decision(worker, monitor, invalid) do
+    abort_and_reap(worker, monitor)
+    {:error, {:invalid_private_store_decision, invalid}}
+  end
+
+  @spec abort_and_reap(pid(), reference()) :: :ok
+  defp abort_and_reap(worker, monitor) do
+    send(worker, :abort)
+
+    receive do
+      {^worker, _msg} ->
+        await_worker_down(worker, monitor)
+
+      {:DOWN, ^monitor, :process, ^worker, _reason} ->
+        :ok
+    after
+      1_000 ->
+        Process.exit(worker, :kill)
+        await_worker_down(worker, monitor)
+    end
   end
 
   @spec remaining_timeout(integer() | :infinity) :: pos_integer() | :infinity

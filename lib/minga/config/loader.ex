@@ -104,7 +104,7 @@ defmodule Minga.Config.Loader do
   """
   @type project_refusal :: Trust.config_refusal() | :extensions_need_restart
 
-  @typep config_source :: :config | :project | :gui_settings | :after
+  @typep config_source :: :config | :config_managed | :project | :gui_settings | :after
 
   @typep load_report :: %{
            config_path: String.t(),
@@ -307,11 +307,31 @@ defmodule Minga.Config.Loader do
   @spec record_agent_model_source() :: :ok
   def record_agent_model_source do
     case Process.get(:minga_config_source) do
-      stage when stage in [:config, :project, :gui_settings, :after] ->
+      stage when stage in [:config, :config_managed, :project, :gui_settings, :after] ->
         Process.put(:minga_config_agent_model_stage, stage)
 
       _outside_load ->
         :ok
+    end
+
+    :ok
+  end
+
+  @doc "Marks entry into the onboarding-managed block inside `config.exs` during evaluation."
+  @spec enter_managed_block() :: :ok
+  def enter_managed_block do
+    if Process.get(:minga_config_source) == :config do
+      Process.put(:minga_config_source, :config_managed)
+    end
+
+    :ok
+  end
+
+  @doc "Marks exit from the onboarding-managed block inside `config.exs` during evaluation."
+  @spec exit_managed_block() :: :ok
+  def exit_managed_block do
+    if Process.get(:minga_config_source) == :config_managed do
+      Process.put(:minga_config_source, :config)
     end
 
     :ok
@@ -1939,13 +1959,14 @@ defmodule Minga.Config.Loader do
         ) :: LoadFailure.t() | nil
   defp eval_global_config(path, _custom?, _previous_failure, {path, bytes})
        when is_binary(bytes) do
-    eval_config(path, fn -> Code.eval_string(bytes, [], file: path) end)
+    instrumented = instrument_managed_block(bytes)
+    eval_config(path, fn -> Code.eval_string(instrumented, [], file: path) end)
   end
 
   defp eval_global_config(path, custom?, previous_failure, _verified) do
     cond do
       File.exists?(path) ->
-        eval_config_file(path)
+        eval_config_file_with_managed_markers(path)
 
       custom? or previous_failure != nil ->
         name = if custom?, do: "Custom config", else: "Config"
@@ -1959,6 +1980,67 @@ defmodule Minga.Config.Loader do
 
       true ->
         nil
+    end
+  end
+
+  @spec eval_config_file_with_managed_markers(String.t()) :: LoadFailure.t() | nil
+  defp eval_config_file_with_managed_markers(path) do
+    case File.read(path) do
+      {:ok, bytes} -> eval_config_bytes_or_file(path, bytes)
+      {:error, _reason} -> eval_config_file(path)
+    end
+  end
+
+  @spec eval_config_bytes_or_file(String.t(), binary()) :: LoadFailure.t() | nil
+  defp eval_config_bytes_or_file(path, bytes) do
+    if String.valid?(bytes) do
+      instrumented = instrument_managed_block(bytes)
+      eval_config(path, fn -> Code.eval_string(instrumented, [], file: path) end)
+    else
+      eval_config_file(path)
+    end
+  end
+
+  # Wraps the wizard's managed block comment markers with runtime enter/exit calls
+  # preserving exact line numbers and lexical variable scope.
+  @spec instrument_managed_block(binary()) :: binary()
+  defp instrument_managed_block(bytes) do
+    with {:ok, _ast, comments} <- Code.string_to_quoted_with_comments(bytes, columns: true),
+         {:ok, begin_line, end_line} <- find_managed_marker_lines(comments) do
+      bytes
+      |> String.split("\n", trim: false)
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n", &instrument_marker_line(&1, begin_line, end_line))
+    else
+      _no_block_or_invalid -> bytes
+    end
+  end
+
+  @spec instrument_marker_line({String.t(), pos_integer()}, pos_integer(), pos_integer()) ::
+          String.t()
+  defp instrument_marker_line({line, num}, begin_line, _end_line) when num == begin_line,
+    do: "Elixir.Minga.Config.Loader.enter_managed_block() " <> String.trim_leading(line)
+
+  defp instrument_marker_line({line, num}, _begin_line, end_line) when num == end_line,
+    do: "Elixir.Minga.Config.Loader.exit_managed_block() " <> String.trim_leading(line)
+
+  defp instrument_marker_line({line, _num}, _begin_line, _end_line), do: line
+
+  @spec find_managed_marker_lines([map()]) :: {:ok, pos_integer(), pos_integer()} | :error
+  defp find_managed_marker_lines(comments) do
+    begins =
+      for %{line: line, text: text} <- comments,
+          String.starts_with?(text, "# BEGIN minga onboarding"),
+          do: line
+
+    ends =
+      for %{line: line, text: text} <- comments,
+          String.trim(text) == "# END minga onboarding",
+          do: line
+
+    case {begins, ends} do
+      {[b], [e]} when b < e -> {:ok, b, e}
+      _other -> :error
     end
   end
 

@@ -75,56 +75,65 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       credential_opts: cred_opts
     ]
 
-    with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
-         {:ok, config_snap} <- snapshot_config(config_path),
-         {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
-         :ok <- write_config(config_path, config_snap, proposed_source),
-         {:ok, overlay_comp} <-
-           clear_overlay_or_rollback(
-             overlay_keys,
-             writer_server,
-             config_path,
-             config_snap,
-             proposed_source,
-             gui_settings_path
-           ),
-         {:ok, claimed_conn_id} <-
-           claim_gateway_or_rollback(
-             gateway_commit,
-             cred_opts,
-             claim_gateway_fun,
-             writer_server,
-             overlay_comp,
-             config_path,
-             config_snap,
-             proposed_source
-           ),
-         :ok <-
-           run_post_save_hook_or_rollback(
-             after_credential_hook,
-             gateway_commit,
-             claimed_conn_id,
-             cred_opts,
-             writer_server,
-             overlay_comp,
-             %{path: config_path, snapshot: config_snap, written: proposed_source}
-           ) do
-      saved_digest = :crypto.hash(:sha256, proposed_source)
-      if is_function(on_saved_fun, 1), do: on_saved_fun.(saved_digest)
+    save_result =
+      with_setup_save_lock(config_path, fn ->
+        with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
+             {:ok, config_snap} <- snapshot_config(config_path),
+             {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
+             :ok <- write_config(config_path, config_snap, proposed_source),
+             {:ok, overlay_comp} <-
+               clear_overlay_or_rollback(
+                 overlay_keys,
+                 writer_server,
+                 config_path,
+                 config_snap,
+                 proposed_source,
+                 gui_settings_path
+               ),
+             {:ok, claimed_conn_id} <-
+               claim_gateway_or_rollback(
+                 gateway_commit,
+                 cred_opts,
+                 claim_gateway_fun,
+                 writer_server,
+                 overlay_comp,
+                 config_path,
+                 config_snap,
+                 proposed_source
+               ),
+             :ok <-
+               run_post_save_hook_or_rollback(
+                 after_credential_hook,
+                 gateway_commit,
+                 claimed_conn_id,
+                 cred_opts,
+                 writer_server,
+                 overlay_comp,
+                 %{path: config_path, snapshot: config_snap, written: proposed_source}
+               ) do
+          {:ok, proposed_source}
+        end
+      end)
 
-      outcome =
-        apply_after_save(
-          proposed_source,
-          added_extensions,
-          removed_extensions,
-          loader_server,
-          reload_fun,
-          restart_reason_fun,
-          saved_digest
-        )
+    case save_result do
+      {:ok, proposed_source} ->
+        saved_digest = :crypto.hash(:sha256, proposed_source)
+        if is_function(on_saved_fun, 1), do: on_saved_fun.(saved_digest)
 
-      {outcome, saved_digest}
-    else
+        outcome =
+          apply_after_save(
+            config_path,
+            proposed_source,
+            added_extensions,
+            removed_extensions,
+            loader_server,
+            reload_fun,
+            restart_reason_fun,
+            saved_digest
+          )
+
+        {outcome, saved_digest}
+
       {:error, message, rb_errors} ->
         result = save_failed_result(message, rb_errors)
         {{:error, result, result.recovery_text}, nil}
@@ -132,6 +141,20 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       {:error, message} ->
         result = save_failed_result(message, [])
         {{:error, result, result.recovery_text}, nil}
+    end
+  end
+
+  @spec with_setup_save_lock(String.t(), (-> result)) :: result | {:error, String.t()}
+        when result: term()
+  defp with_setup_save_lock(config_path, fun) do
+    with :ok <- File.mkdir_p(Path.dirname(config_path)) do
+      case Minga.FileLock.with_lock(config_path <> ".setup-save", fun) do
+        {:error, reason} when is_atom(reason) ->
+          {:error, OnboardingWriter.format_error(config_path, reason)}
+
+        other ->
+          other
+      end
     end
   end
 
@@ -162,6 +185,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     case verify_saved_config(request.config_path, expected_digest) do
       {:ok, source} ->
         apply_after_save(
+          request.config_path,
           source,
           added_extensions,
           removed_extensions,
@@ -476,6 +500,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
   @spec apply_after_save(
           String.t(),
+          String.t(),
           [OnboardingExtensions.extension_id()],
           [OnboardingExtensions.extension_id()],
           GenServer.server() | nil,
@@ -484,6 +509,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           binary() | nil
         ) :: outcome()
   defp apply_after_save(
+         config_path,
          proposed_source,
          added_extensions,
          removed_extensions,
@@ -492,21 +518,33 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          restart_reason_fun,
          expected_digest
        ) do
-    reason =
-      check_restart_reason(proposed_source, loader_server, restart_reason_fun)
+    case verify_for_apply(config_path, proposed_source, expected_digest) do
+      {:ok, verified_source} ->
+        reason = check_restart_reason(verified_source, loader_server, restart_reason_fun)
 
-    if is_binary(reason) do
-      {:ok, saved_for_next_launch_result(reason, added_extensions, removed_extensions)}
-    else
-      execute_reload(
-        loader_server,
-        reload_fun,
-        added_extensions,
-        removed_extensions,
-        expected_digest
-      )
+        if is_binary(reason) do
+          {:ok, saved_for_next_launch_result(reason, added_extensions, removed_extensions)}
+        else
+          execute_reload(
+            loader_server,
+            reload_fun,
+            added_extensions,
+            removed_extensions,
+            expected_digest
+          )
+        end
+
+      {:error, message} ->
+        {:error, retry_conflict_result(message), message}
     end
   end
+
+  @spec verify_for_apply(String.t(), String.t(), binary() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp verify_for_apply(_config_path, proposed_source, nil), do: {:ok, proposed_source}
+
+  defp verify_for_apply(config_path, _proposed_source, expected_digest),
+    do: verify_saved_config(config_path, expected_digest)
 
   @spec check_restart_reason(
           String.t(),

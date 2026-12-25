@@ -1513,20 +1513,21 @@ defmodule MingaEditor.Commands.Onboarding do
          expire_fun
        ) do
     if is_binary(flow_ref), do: expire_fun.(flow_ref)
-    _ = OAuthOwner.fail(owner, ref)
+    _ = OAuthOwner.fail(owner, ref, :browser_launch_failed)
     send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
     :ok
   end
 
   defp dispatch_oauth_flow_result({:error, :cancelled}, owner, ref, caller, _expire_fun) do
-    _ = OAuthOwner.fail(owner, ref)
+    _ = OAuthOwner.fail(owner, ref, :cancelled)
     send(caller, {:onboarding_oauth_result, ref, {:error, :cancelled}})
     :ok
   end
 
   defp dispatch_oauth_flow_result({:error, reason}, owner, ref, caller, _expire_fun) do
-    _ = OAuthOwner.fail(owner, ref)
-    send(caller, {:onboarding_oauth_result, ref, {:error, sanitize_oauth_error(reason)}})
+    sanitized = sanitize_oauth_error(reason)
+    _ = OAuthOwner.fail(owner, ref, sanitized)
+    send(caller, {:onboarding_oauth_result, ref, {:error, sanitized}})
     :ok
   end
 
@@ -1887,6 +1888,9 @@ defmodule MingaEditor.Commands.Onboarding do
       {:ok, :project} ->
         {:ok, Map.get(snapshot, :agent_model), ".minga.exs"}
 
+      {:ok, :config_managed} ->
+        :none
+
       {:ok, :config} ->
         resolve_config_stage_agent_model(config_path, hydrated, Map.get(snapshot, :agent_model))
 
@@ -1903,7 +1907,8 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   @spec matching_loader_agent_model_stage(GenServer.server() | nil, String.t()) ::
-          {:ok, :config | :project | :gui_settings | :after | nil} | :unavailable
+          {:ok, :config | :config_managed | :project | :gui_settings | :after | nil}
+          | :unavailable
   defp matching_loader_agent_model_stage(nil, _config_path), do: :unavailable
 
   defp matching_loader_agent_model_stage(loader_server, config_path) do
@@ -1922,20 +1927,10 @@ defmodule MingaEditor.Commands.Onboarding do
           String.t() | nil
         ) :: {:ok, String.t() | nil, String.t()} | :none
   defp resolve_config_stage_agent_model(config_path, hydrated, effective) do
-    label = OnboardingWriter.display_path(config_path)
-
-    cond do
-      OnboardingWriter.post_block_agent_model?(config_path) ->
-        {:ok, effective, label}
-
-      OnboardingWriter.managed_block_agent_model?(hydrated) ->
-        :none
-
-      effective == "apple:system" ->
-        {:ok, effective, label}
-
-      true ->
-        :none
+    if effective == "apple:system" or OnboardingWriter.managed_block_agent_model?(hydrated) do
+      {:ok, effective, OnboardingWriter.display_path(config_path)}
+    else
+      :none
     end
   end
 

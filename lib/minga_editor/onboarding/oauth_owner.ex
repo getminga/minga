@@ -47,9 +47,9 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   end
 
   @doc "Marks the attempt identified by `ref` as failed if it is still active."
-  @spec fail(GenServer.server(), reference()) :: :ok
-  def fail(owner, ref) when is_reference(ref) do
-    GenServer.call(owner, {:fail, ref})
+  @spec fail(GenServer.server(), reference(), atom()) :: :ok
+  def fail(owner, ref, reason \\ :failed) when is_reference(ref) and is_atom(reason) do
+    GenServer.call(owner, {:fail, ref, reason})
   end
 
   @doc """
@@ -140,12 +140,12 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     {:reply, :ok, state}
   end
 
-  def handle_call({:fail, ref}, _from, %{active_ref: ref} = state) do
-    notify_outcome(state, ref, {:error, :failed})
+  def handle_call({:fail, ref, reason}, _from, %{active_ref: ref} = state) do
+    notify_outcome(state, ref, {:error, sanitize_reason(reason)})
     {:reply, :ok, %{state | active_ref: nil, active_editor_pid: nil}}
   end
 
-  def handle_call({:fail, _stale_ref}, _from, state) do
+  def handle_call({:fail, _stale_ref, _reason}, _from, state) do
     {:reply, :ok, state}
   end
 
@@ -172,7 +172,20 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     {:reply, state.active_ref, state}
   end
 
-  @spec notify_outcome(state(), reference(), :ok | {:error, :cancelled | :failed}) :: :ok
+  @spec sanitize_reason(atom()) :: atom()
+  defp sanitize_reason(reason)
+       when reason in [
+              :browser_launch_failed,
+              :timeout,
+              :access_denied,
+              :invalid_grant,
+              :cancelled
+            ],
+       do: reason
+
+  defp sanitize_reason(_other), do: :failed
+
+  @spec notify_outcome(state(), reference(), :ok | {:error, atom()}) :: :ok
   defp notify_outcome(%{active_editor_pid: pid}, ref, outcome) when is_pid(pid) do
     send(pid, {:onboarding_oauth_outcome, ref, outcome})
     :ok

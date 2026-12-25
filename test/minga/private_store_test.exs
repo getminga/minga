@@ -64,4 +64,21 @@ defmodule Minga.PrivateStoreTest do
 
     refute File.exists?(target)
   end
+
+  test "raising callback aborts and reaps helper so the next update does not see :ebusy", %{
+    dir: dir
+  } do
+    target = Path.join(dir, "recover.json")
+
+    assert_raise RuntimeError, "callback boom", fn ->
+      PrivateStore.update(target, :block, fn :missing -> raise "callback boom" end)
+    end
+
+    assert :ok =
+             PrivateStore.update(target, :nonblock, fn :missing ->
+               {:write, ~s({"recovered":true})}
+             end)
+
+    assert File.read!(target) == ~s({"recovered":true})
+  end
 end

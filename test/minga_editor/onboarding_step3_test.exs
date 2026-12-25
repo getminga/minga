@@ -2928,7 +2928,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       """)
 
       assert :ok = Minga.Config.Loader.reload(loader)
-      assert Minga.Config.Loader.agent_model_source(loader) == :config
+      assert Minga.Config.Loader.agent_model_source(loader) == :config_managed
 
       reopened =
         open_step3(st,
@@ -3093,6 +3093,170 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st).finish.apply_outcome == :applied
       assert Options.get(opts, :agent_model) == "apple:system"
       assert {:ok, _entry} = InferenceRouteRegistry.lookup(registry, "gateway-corp")
+
+      # Verify Open Home actually activates *home* with the saved model/route available.
+      home_st = OnboardingCommands.open_home(st)
+      assert current_onboarding(home_st) == nil
+      assert home_st.workspace.buffers.active == nil
+      assert Options.get(opts, :agent_model) == "apple:system"
+      assert {:ok, _entry} = InferenceRouteRegistry.lookup(registry, "gateway-corp")
+    end
+
+    test "Finish rejects instead of reporting saved_for_next_launch when config.exs is replaced at the Save milestone" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      {outcome, _digest} =
+        FinishRunner.run_with_digest(
+          %{
+            config_path: config_path,
+            gui_settings_path: gui_path,
+            changes: %{options: %{font_size: 18}, add_extensions: [:claude_bridge]},
+            overlay_keys: [:font_size],
+            added_extensions: [:claude_bridge]
+          },
+          writer_server: writer,
+          loader_server: nil,
+          on_saved_fun: fn _digest -> File.rm!(config_path) end,
+          restart_reason_fun: fn _src -> "Extension declarations changed; restart Minga" end
+        )
+
+      assert {:error, result, _msg} = outcome
+      assert result.apply_outcome == :rejected
+      refute result.can_open_home?
+    end
+
+    test "untaken conditional set :agent_model after managed block keeps wizard-owned Apple default unlocked" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+
+      File.write!(config_path, """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+
+      if false do
+        set :agent_model, "openai:gpt-4.1"
+      end
+      """)
+
+      {:ok, opts} = start_supervised({Minga.Config.Options, name: nil})
+      {:ok, keymap} = start_supervised({Minga.Keymap.Active, name: nil})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      assert Minga.Config.Loader.agent_model_source(loader) == :config_managed
+
+      opened =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          loader_server: loader
+        )
+        |> OnboardingCommands.start_apple_probe(apple_probe_fun: fn -> {:ok, 4096} end)
+
+      assert_receive {:onboarding_apple_probe, ref, {:ok, 4096}}
+      opened = OnboardingCommands.handle_apple_probe(opened, ref, {:ok, 4096})
+
+      assert current_onboarding(opened).apple_selected?
+      assert current_onboarding(opened).apple_source_label == ""
+      assert Onboarding.apple_can_toggle?(current_onboarding(opened))
+    end
+
+    test "overlapping FinishRunner saves serialize so a failed credential claim rolls back cleanly" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      {:ok, gw1} = ModelGateway.new("first", base_url: "https://first.example/v1")
+      {:ok, gw2} = ModelGateway.new("second", base_url: "https://second.example/v1")
+      parent = self()
+
+      t1 =
+        Task.async(fn ->
+          FinishRunner.run(
+            %{
+              config_path: config_path,
+              gui_settings_path: gui_path,
+              changes: %{options: %{font_size: 16}, new_gateway: gw1},
+              overlay_keys: [:font_size],
+              gateway_commit: %{gateway: gw1, token: Secret.new("t1"), discovered_ids: ["m1"]}
+            },
+            writer_server: writer,
+            loader_server: nil,
+            route_registry: nil,
+            credential_opts: [config_dir: dir],
+            claim_gateway_fun: fn _sec, _gw, _ids, _opts ->
+              send(parent, :first_claiming)
+
+              receive do
+                :fail_first -> {:error, :eacces}
+              end
+            end
+          )
+        end)
+
+      assert_receive :first_claiming
+
+      t2 =
+        Task.async(fn ->
+          FinishRunner.run(
+            %{
+              config_path: config_path,
+              gui_settings_path: gui_path,
+              changes: %{options: %{font_size: 18}, new_gateway: gw2},
+              overlay_keys: [:font_size],
+              gateway_commit: %{gateway: gw2, token: Secret.new("t2"), discovered_ids: ["m2"]}
+            },
+            writer_server: writer,
+            loader_server: nil,
+            route_registry: nil,
+            credential_opts: [config_dir: dir],
+            claim_gateway_fun: fn _sec, _gw, _ids, _opts -> {:ok, "conn-2"} end
+          )
+        end)
+
+      send(t1.pid, :fail_first)
+      assert {:error, first_res, _msg} = Task.await(t1)
+      assert first_res.apply_outcome == :pending
+      assert {:ok, second_res} = Task.await(t2)
+      assert second_res.apply_outcome == :applied
+
+      final_config = File.read!(config_path)
+      refute final_config =~ ":first"
+      assert final_config =~ ":second"
+    end
+
+    test "OAuthOwner.fail preserves specific sanitized failure cause in authoritative outcome" do
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: Path.join(tmp_dir(), "oauth.json"),
+          editor_pid: self()
+        )
+
+      {:ok, ref} = OAuthOwner.begin(owner, self())
+      assert :ok = OAuthOwner.fail(owner, ref, :browser_launch_failed)
+      assert_receive {:onboarding_oauth_outcome, ^ref, {:error, :browser_launch_failed}}
     end
   end
 
