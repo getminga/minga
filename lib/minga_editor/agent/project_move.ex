@@ -1085,6 +1085,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec retire_one_copied_source(String.t(), String.t(), copy_verification(), function()) ::
           :ok | {:warning, cleanup_warning()}
   defp retire_one_copied_source(src, dst, verification, rm_fn) do
+    case File.lstat(src) do
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
+      {:ok, _stat} -> unlink_verified_source(src, dst, verification, rm_fn)
+    end
+  end
+
+  @spec unlink_verified_source(String.t(), String.t(), copy_verification(), function()) ::
+          :ok | {:warning, cleanup_warning()}
+  defp unlink_verified_source(src, dst, verification, rm_fn) do
     with :ok <- verify_copied_entry(src, dst, verification) do
       case rm_fn.(src) do
         {:ok, _removed} -> :ok
@@ -1103,9 +1113,9 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, %{digest: ^expected_digest}} <- snapshot_entry(dst) do
       :ok
     else
-      {:error, :enoent} -> :ok
-      {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
       {:ok, _changed} -> {:warning, {:source_modified_after_copy, src, dst}}
+      {:error, :enoent} -> {:warning, {:source_modified_after_copy, src, dst}}
+      {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
     end
   end
 
