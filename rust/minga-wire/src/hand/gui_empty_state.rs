@@ -412,28 +412,15 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
     if count > cursor.remaining() / 7 {
         return Err(ErrorKind::CountExceedsWindow);
     }
-    let mut sections = Vec::with_capacity(count);
-    let mut index = 0;
-    while index < count {
-        match decode_section_v3(cursor) {
-            Ok(v) => sections.push(v),
-            Err(e) => return Err(e),
-        }
-        index += 1;
-    }
-    let (composer_generation, composer_acknowledged_edit_seq) = if cursor.remaining() == 0 {
-        (0, 0)
-    } else {
-        let generation = match cursor.read_u32() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let acknowledged = match cursor.read_u32() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        (generation, acknowledged)
+    let sections = match decode_sections_v3(cursor, count) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
     };
+    let (composer_generation, composer_acknowledged_edit_seq) =
+        match decode_home_v3_reconciliation(cursor) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
     Ok(EmptyStateHome {
         version: 3,
         place: header.0,
@@ -465,6 +452,37 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
         installing_label: provider.3,
         sections,
     })
+}
+
+fn decode_sections_v3(
+    cursor: &mut Cursor<'_>,
+    count: usize,
+) -> Result<Vec<EmptyStateSection>, ErrorKind> {
+    let mut sections = Vec::with_capacity(count);
+    let mut index = 0;
+    while index < count {
+        match decode_section_v3(cursor) {
+            Ok(v) => sections.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(sections)
+}
+
+fn decode_home_v3_reconciliation(cursor: &mut Cursor<'_>) -> Result<(u32, u32), ErrorKind> {
+    if cursor.remaining() == 0 {
+        return Ok((0, 0));
+    }
+    let generation = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let acknowledged = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok((generation, acknowledged))
 }
 
 #[allow(clippy::type_complexity)]
