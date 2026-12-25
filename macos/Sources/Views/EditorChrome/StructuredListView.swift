@@ -23,7 +23,6 @@ public struct StructuredListView: View {
     @State private var pendingQueryDraft: String?
     @State private var lastSentQueryOffer: UInt64 = 0
     @State private var lastAppliedExternalQuery: String?
-    @FocusState private var queryFieldFocused: Bool
 
     public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
         self.state = state
@@ -160,7 +159,6 @@ public struct StructuredListView: View {
                         .textFieldStyle(.plain)
                         .font(Typography.font(.body))
                         .foregroundStyle(theme.roleColor(.text))
-                        .focused($queryFieldFocused)
                         .onChange(of: queryDraft) { _, next in
                             handleQueryDraftChange(next, list: list)
                         }
@@ -197,9 +195,6 @@ public struct StructuredListView: View {
                     lastSentQueryOffer = 0
                     lastAppliedExternalQuery = nil
                     queryDraft = ""
-                }
-                .onChange(of: state.filterFocusRequestCount) { _, _ in
-                    queryFieldFocused = true
                 }
                 .onChange(of: list.offer) { _, nextOffer in
                     reconcileQueryDraft(control: queryControl, offer: nextOffer, list: list)
@@ -2010,7 +2005,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         while let parent = root?.superview {
             root = parent
             if let field = Self.findEditableTextField(in: parent) {
-                window?.makeFirstResponder(field)
+                focusPolicy?.registerLocalTextField(field, wantsFocus: true)
                 return
             }
         }
