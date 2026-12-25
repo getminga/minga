@@ -230,6 +230,65 @@ defmodule Minga.Config.WriterTest do
       assert WriterHistory.queued_pending_options(ledger, path_b) == %{}
     end
 
+    test "newer live model choice accepted after Writer restart is not overwritten when reload completes" do
+      alias Minga.Config.Options
+
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      path = tmp_path("gui_settings_newer_model_after_restart.exs")
+      options = start_supervised!({Options, name: nil}, id: :opts_newer_model)
+
+      {:ok, writer_1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path
+        )
+
+      assert :ok = Writer.set_reloading(writer_1, true)
+
+      assert :ok =
+               Writer.persist_options(writer_1, options, %{
+                 agent_model: "ms1_old",
+                 agent_thinking_level: "low"
+               })
+
+      ref_1 = Process.monitor(writer_1)
+      Process.exit(writer_1, :kill)
+      assert_receive {:DOWN, ^ref_1, :process, ^writer_1, :killed}
+
+      {:ok, writer_2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path
+        )
+
+      on_exit(fn ->
+        if Process.alive?(writer_2), do: GenServer.stop(writer_2, :normal, 1_000)
+      end)
+
+      # Newer live choices arrive on the restarted Writer before set_reloading(false).
+      assert :ok = Writer.persist_options(writer_2, options, %{agent_model: "ms2_newer"})
+      assert :ok = Writer.persist(writer_2, :agent_thinking_level, "high")
+      assert {:ok, _} = Options.set(options, :agent_thinking_level, "high")
+
+      assert :ok = Writer.set_reloading(writer_2, false)
+      assert Options.get(options, :agent_model) == "ms2_newer"
+      assert Options.get(options, :agent_thinking_level) == "high"
+      assert WriterHistory.queued_pending_options(ledger, path) == %{}
+
+      assert :ok = Writer.flush(writer_2)
+      content = File.read!(path)
+      assert content =~ ~s(set :agent_model, "ms2_newer")
+      assert content =~ ~s(set :agent_thinking_level, "high")
+    end
+
     test "write errors do not crash the writer" do
       file_parent = tmp_path("not_a_directory")
       File.mkdir_p!(Path.dirname(file_parent))
@@ -2995,6 +3054,72 @@ defmodule Minga.Config.WriterTest do
       assert flushed =~ "set :tab_width, 8"
       assert flushed =~ "set :wrap, false"
       refute flushed =~ "set :theme"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+    end
+
+    test "repairing a malformed overlay preserves live locally queued edits across subsequent Writer restart" do
+      root = tmp_dir("writer-repair-malformed-live")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      File.write!(gui_path, "use Minga.Config\n\nset :tab_width, 4\n")
+      File.chmod!(gui_path, 0o600)
+      scope = gui_path
+
+      {:ok, writer_1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      :ok = GenServer.stop(writer_1, :normal)
+
+      File.write!(gui_path, "use Minga.Config\nset :tab_width, (\n")
+      File.chmod!(gui_path, 0o600)
+
+      {:ok, writer_2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert :ok = Writer.persist(writer_2, :tab_width, 8)
+
+      File.write!(gui_path, "use Minga.Config\n\nset :tab_width, 6\n")
+      File.chmod!(gui_path, 0o600)
+
+      assert {:ok, preflight} = Writer.preflight_clear(writer_2, [:theme], gui_path)
+      assert preflight.pre_dirty_values == %{tab_width: 8}
+      assert preflight.expected_bytes =~ "set :tab_width, 8"
+      assert %{tab_width: {8, _seq}} = WriterHistory.queued_edits(ledger, scope)
+
+      ref_2 = Process.monitor(writer_2)
+      Process.exit(writer_2, :kill)
+      assert_receive {:DOWN, ^ref_2, :process, ^writer_2, :killed}
+
+      {:ok, writer_3} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      on_exit(fn -> if Process.alive?(writer_3), do: GenServer.stop(writer_3, :normal, 1_000) end)
+
+      assert Writer.pending?(writer_3)
+      assert :ok = Writer.flush(writer_3)
+      flushed = File.read!(gui_path)
+      assert flushed =~ "set :tab_width, 8"
+      refute flushed =~ "set :tab_width, 6"
       assert WriterHistory.queued_edits(ledger, scope) == %{}
     end
   end

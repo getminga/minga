@@ -392,10 +392,25 @@ defmodule Minga.Config.Writer do
       next_seq
     )
 
+    pending =
+      if state.reloading? do
+        state.pending_options
+      else
+        WriterHistory.retire_queued_pending_options(
+          state.history_ledger,
+          state.history_scope,
+          [name],
+          next_seq
+        )
+
+        drop_pending_options(state.pending_options, [name])
+      end
+
     state = %{
       state
       | values: values,
         dirty_values: dirty_values,
+        pending_options: pending,
         key_versions: key_versions,
         persist_versions: persist_versions,
         dirty?: true
@@ -430,16 +445,6 @@ defmodule Minga.Config.Writer do
       next_seq
     )
 
-    if state.reloading? do
-      WriterHistory.record_queued_pending_options(
-        state.history_ledger,
-        state.history_scope,
-        options_server,
-        values,
-        next_seq
-      )
-    end
-
     key_versions =
       Enum.reduce(values, state.key_versions, fn {name, _value}, acc ->
         Map.put(acc, name, next_seq)
@@ -452,9 +457,24 @@ defmodule Minga.Config.Writer do
 
     pending =
       if state.reloading? do
+        WriterHistory.record_queued_pending_options(
+          state.history_ledger,
+          state.history_scope,
+          options_server,
+          values,
+          next_seq
+        )
+
         Map.update(state.pending_options, options_server, values, &Map.merge(&1, values))
       else
-        state.pending_options
+        WriterHistory.retire_queued_pending_options(
+          state.history_ledger,
+          state.history_scope,
+          names,
+          next_seq
+        )
+
+        drop_pending_options(state.pending_options, names)
       end
 
     state = %{
@@ -667,22 +687,28 @@ defmodule Minga.Config.Writer do
 
   defp apply_and_retire_pending_options(state) do
     Enum.each(state.pending_options, fn {server, values} -> apply_options(server, values) end)
-    retire_seq = System.unique_integer([:monotonic, :positive])
 
     state.pending_options
     |> pending_option_keys()
-    |> Enum.each(fn key ->
-      seq = Map.get(state.persist_versions, key, retire_seq)
-
-      WriterHistory.retire_queued_pending_options(
-        state.history_ledger,
-        state.history_scope,
-        [key],
-        seq
-      )
-    end)
+    |> Enum.each(&retire_applied_pending_key(state, &1))
 
     %{state | pending_options: %{}}
+  end
+
+  @spec retire_applied_pending_key(state(), option_name()) :: :ok
+  defp retire_applied_pending_key(state, key) do
+    case Map.get(state.persist_versions, key) do
+      seq when is_integer(seq) and seq > 0 ->
+        WriterHistory.retire_queued_pending_options(
+          state.history_ledger,
+          state.history_scope,
+          [key],
+          seq
+        )
+
+      _other ->
+        :ok
+    end
   end
 
   @spec apply_options(Options.server(), %{option_name() => term()}) :: :ok
@@ -3340,11 +3366,12 @@ defmodule Minga.Config.Writer do
         ) :: state()
   defp apply_startup_queued_edits(state, raw_dirty, raw_pending) do
     {eligible_dirty, eligible_seqs, stale_seqs} = split_eligible_startup_edits(raw_dirty, state)
+    live_dirty_keys = Map.keys(state.dirty_values)
 
     WriterHistory.retire_queued_edit_versions(
       state.history_ledger,
       state.history_scope,
-      stale_seqs
+      Map.drop(stale_seqs, live_dirty_keys)
     )
 
     {eligible_pending, eligible_pending_seqs} =
@@ -3932,7 +3959,11 @@ defmodule Minga.Config.Writer do
   @spec drop_pending_options(%{Options.server() => %{option_name() => term()}}, [option_name()]) ::
           %{Options.server() => %{option_name() => term()}}
   defp drop_pending_options(pending_options, names) do
-    Map.new(pending_options, fn {server, values} -> {server, Map.drop(values, names)} end)
+    pending_options
+    |> Enum.reduce(%{}, fn {server, values}, acc ->
+      remaining = Map.drop(values, names)
+      if remaining == %{}, do: acc, else: Map.put(acc, server, remaining)
+    end)
   end
 
   @spec load_existing_values(String.t()) ::
@@ -4189,15 +4220,17 @@ defmodule Minga.Config.Writer do
         content_hash: revision_hash(revision)
       )
 
-      reloaded_state = %{
-        state
-        | values: Map.merge(loaded, state.dirty_values),
-          load_error: nil,
-          loaded_revision: revision,
-          loaded_target_path: target_info.target_path,
-          loaded_identity: disk_identity,
-          overlay_repair_pending?: false
-      }
+      reloaded_state =
+        %{
+          state
+          | values: Map.merge(loaded, state.dirty_values),
+            load_error: nil,
+            loaded_revision: revision,
+            loaded_target_path: target_info.target_path,
+            loaded_identity: disk_identity,
+            overlay_repair_pending?: false
+        }
+        |> refresh_live_queued_edits_after_reload()
 
       {:ok, recover_startup_queued_edits(reloaded_state)}
     else
@@ -4222,6 +4255,61 @@ defmodule Minga.Config.Writer do
   defp verify_reloaded_revision(%{exists?: false}, :missing), do: :ok
   defp verify_reloaded_revision(%{exists?: true}, {_stamp, _hash, _mode}), do: :ok
   defp verify_reloaded_revision(_target_info, _revision), do: {:error, :write_target_changed}
+
+  @spec refresh_live_queued_edits_after_reload(state()) :: state()
+  defp refresh_live_queued_edits_after_reload(
+         %{dirty_values: dirty, pending_options: pending} = state
+       )
+       when map_size(dirty) == 0 and map_size(pending) == 0,
+       do: state
+
+  defp refresh_live_queued_edits_after_reload(state) do
+    refresh_seq = System.unique_integer([:monotonic, :positive])
+
+    live_keys =
+      Enum.uniq(Map.keys(state.dirty_values) ++ pending_option_keys(state.pending_options))
+
+    refresh_map = Map.new(live_keys, &{&1, refresh_seq})
+
+    WriterHistory.record_versions(
+      state.history_ledger,
+      state.history_scope,
+      live_keys,
+      refresh_seq
+    )
+
+    WriterHistory.record_persist_versions(
+      state.history_ledger,
+      state.history_scope,
+      live_keys,
+      refresh_seq
+    )
+
+    if map_size(state.dirty_values) > 0 do
+      WriterHistory.record_queued_edits(
+        state.history_ledger,
+        state.history_scope,
+        state.dirty_values,
+        refresh_seq
+      )
+    end
+
+    Enum.each(state.pending_options, fn {server, values} ->
+      WriterHistory.record_queued_pending_options(
+        state.history_ledger,
+        state.history_scope,
+        server,
+        values,
+        refresh_seq
+      )
+    end)
+
+    %{
+      state
+      | key_versions: Map.merge(state.key_versions, refresh_map),
+        persist_versions: Map.merge(state.persist_versions, refresh_map)
+    }
+  end
 
   @spec overlay_needs_repair?(state()) :: boolean()
   defp overlay_needs_repair?(state) do
