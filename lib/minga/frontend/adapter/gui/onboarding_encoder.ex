@@ -119,7 +119,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
         footer_next_label: ""
       },
       ai: inactive_ai(),
-      finish: inactive_finish()
+      finish: inactive_finish(),
+      font_selection_seq: 0
     }
   end
 
@@ -134,7 +135,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       config_preview_lines: Enum.map(model.config_preview_lines, &encode_preview_line/1),
       nav: encode_nav(model.nav),
       ai: encode_ai(model.ai),
-      finish: encode_finish(model.finish)
+      finish: encode_finish(model.finish),
+      font_selection_seq: model.font_selection_seq
     }
   end
 

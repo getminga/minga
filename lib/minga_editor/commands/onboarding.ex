@@ -301,6 +301,19 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
+  @doc "Selects a font family with a frontend correlation sequence and previews live."
+  @spec set_font_family(state(), String.t(), non_neg_integer()) :: state()
+  def set_font_family(state, family, seq)
+      when is_binary(family) and is_integer(seq) and seq >= 0 do
+    with_idle_onboarding(state, fn onboarding ->
+      updated = Onboarding.set_font_family(onboarding, family, seq)
+
+      state
+      |> put_onboarding(updated)
+      |> maybe_preview(onboarding, &preview_font(&1, updated, [:font_family]))
+    end)
+  end
+
   @doc "Focuses or blurs the custom font text input."
   @spec set_custom_font_focus(state(), boolean()) :: state()
   def set_custom_font_focus(state, focused?) when is_boolean(focused?) do

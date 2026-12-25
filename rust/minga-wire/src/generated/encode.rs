@@ -4468,6 +4468,8 @@ pub fn encode_gui_new_project_modal(value: &GuiNewProjectModal, out: &mut Vec<u8
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u32(out, value.generation);
+    write_u32(out, value.acknowledged_edit_seq);
     Ok(())
 }
 
@@ -4507,6 +4509,7 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u32(out, value.font_selection_seq);
     Ok(())
 }
 

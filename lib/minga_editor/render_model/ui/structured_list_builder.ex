@@ -921,7 +921,9 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
         ),
       icon: Map.get(raw, :icon) || "",
       title: Map.get(raw, :text, ""),
+      subtitle: optional_string(raw, :subtitle),
       badge: sidebar_row_badge(raw),
+      meta: optional_string(raw, :meta),
       actions: if(section_header?, do: [], else: Map.get(raw, :actions, []))
     }
 
@@ -946,6 +948,14 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp pick_sidebar_id(0, id, false, raw, flag, snapshot_id) do
     matches_snapshot? = not is_nil(snapshot_id) and Map.get(raw, :id) == snapshot_id
     if Map.get(raw, flag, false) or matches_snapshot?, do: id, else: 0
+  end
+
+  @spec optional_string(map(), atom()) :: String.t()
+  defp optional_string(raw, key) do
+    case Map.get(raw, key) do
+      value when is_binary(value) -> value
+      _ -> ""
+    end
   end
 
   @spec sidebar_row_badge(map()) :: String.t()
@@ -976,6 +986,8 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp sidebar_git_glyph_and_tone("copied"), do: {:git_copied, :info}
   defp sidebar_git_glyph_and_tone(:untracked), do: {:git_untracked, :muted}
   defp sidebar_git_glyph_and_tone("untracked"), do: {:git_untracked, :muted}
+  defp sidebar_git_glyph_and_tone(:conflict), do: {:git_conflicted, :error}
+  defp sidebar_git_glyph_and_tone("conflict"), do: {:git_conflicted, :error}
   defp sidebar_git_glyph_and_tone(:conflicted), do: {:git_conflicted, :error}
   defp sidebar_git_glyph_and_tone("conflicted"), do: {:git_conflicted, :error}
   defp sidebar_git_glyph_and_tone(_), do: {:none, :none}

@@ -2199,6 +2199,52 @@ struct ObservatoryViewTests {
         let betaShapes = try betaButton.labelView().findAll(ViewType.Shape.self)
         #expect(betaShapes.count == alphaShapes.count + 1)
     }
+
+    @Test("Extension sidebar renders non-empty row meta and includes it in the accessible label")
+    @MainActor func extensionSidebarRendersRowMetaAndIncludesAccessibleLabel() throws {
+        let withMeta = Wire.StructuredListRow(
+            id: 1,
+            flags: [.actionable],
+            title: "file.ex",
+            subtitle: "lib/",
+            badge: "M",
+            meta: "+2 -1"
+        )
+        let withoutMeta = Wire.StructuredListRow(
+            id: 2,
+            flags: [.actionable],
+            title: "clean.ex",
+            subtitle: "lib/",
+            meta: ""
+        )
+
+        #expect(StructuredListView.rowAccessibleLabel(withMeta) == "file.ex, lib/, M, +2 -1")
+        #expect(StructuredListView.rowAccessibleLabel(withMeta, isCurrent: true) == "file.ex, lib/, M, +2 -1, current")
+        #expect(StructuredListView.rowAccessibleLabel(withoutMeta) == "clean.ex, lib/")
+
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 78,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 96,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Changes",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [withMeta, withoutMeta]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: { _ in }, availableHeight: 320)
+            .environment(\.themeColors, ThemeColors())
+        let texts = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("+2 -1"))
+    }
 }
 
 @MainActor

@@ -24,7 +24,8 @@ defmodule Minga.RenderModel.UI.Onboarding do
           config_preview_lines: [ConfigPreviewLine.t()],
           nav: Nav.t(),
           ai: AiSection.t(),
-          finish: FinishResult.t()
+          finish: FinishResult.t(),
+          font_selection_seq: non_neg_integer()
         }
 
   defstruct visible?: false,
@@ -36,7 +37,8 @@ defmodule Minga.RenderModel.UI.Onboarding do
             config_preview_lines: [],
             nav: %Nav{},
             ai: %AiSection{},
-            finish: %FinishResult{}
+            finish: %FinishResult{},
+            font_selection_seq: 0
 
   @doc "Returns the hidden onboarding model."
   @spec hidden() :: t()

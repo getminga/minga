@@ -46,7 +46,8 @@ defmodule MingaEditor.Extension.AsyncJob do
     :scope,
     :timeout_ms,
     :busy_message,
-    :origin
+    :origin,
+    activity: nil
   ]
 
   @type scope :: :none | :workspace | :active_buffer | :active_path_or_workspace
@@ -57,6 +58,7 @@ defmodule MingaEditor.Extension.AsyncJob do
           | {:scope, scope()}
           | {:timeout_ms, pos_integer()}
           | {:busy_message, String.t()}
+          | {:activity, atom()}
   @type result ::
           {:ok, t()} | {:error, :source_unavailable | :invalid_arguments | :invalid_options}
 
@@ -70,7 +72,8 @@ defmodule MingaEditor.Extension.AsyncJob do
             scope: scope(),
             timeout_ms: pos_integer(),
             busy_message: String.t(),
-            origin: term()
+            origin: term(),
+            activity: atom() | nil
           }
 
   @doc "Proposes background work with immutable data arguments and explicit scope and policy."
@@ -86,8 +89,15 @@ defmodule MingaEditor.Extension.AsyncJob do
          {:ok, timeout_ms} <-
            normalize_timeout(Keyword.get(opts, :timeout_ms, @default_timeout_ms)),
          {:ok, busy_message} <-
-           normalize_busy_message(Keyword.get(opts, :busy_message, @default_busy_message)) do
-      build(state, handler, key, args, policy, scope, timeout_ms, busy_message)
+           normalize_busy_message(Keyword.get(opts, :busy_message, @default_busy_message)),
+         {:ok, activity} <- normalize_activity(Keyword.get(opts, :activity)) do
+      build(state, handler, key, args, %{
+        policy: policy,
+        scope: scope,
+        timeout_ms: timeout_ms,
+        busy_message: busy_message,
+        activity: activity
+      })
     end
   end
 
@@ -195,12 +205,15 @@ defmodule MingaEditor.Extension.AsyncJob do
           module(),
           term(),
           term(),
-          Policy.t(),
-          scope(),
-          pos_integer(),
-          String.t()
+          %{
+            policy: Policy.t(),
+            scope: scope(),
+            timeout_ms: pos_integer(),
+            busy_message: String.t(),
+            activity: atom() | nil
+          }
         ) :: result()
-  defp build(state, handler, key, args, policy, scope, timeout_ms, busy_message) do
+  defp build(state, handler, key, args, opts) do
     with {:ok, {:extension, _name} = source} <- InvocationContext.current_source(),
          {:ok, activation} <- CodeLease.activation(source, handler) do
       {:ok,
@@ -210,11 +223,12 @@ defmodule MingaEditor.Extension.AsyncJob do
          key: key,
          handler: handler,
          args: args,
-         policy: policy,
-         scope: scope,
-         timeout_ms: timeout_ms,
-         busy_message: busy_message,
-         origin: origin(state, scope)
+         policy: opts.policy,
+         scope: opts.scope,
+         timeout_ms: opts.timeout_ms,
+         busy_message: opts.busy_message,
+         origin: origin(state, opts.scope),
+         activity: opts.activity
        }}
     else
       _unavailable -> {:error, :source_unavailable}
@@ -254,7 +268,8 @@ defmodule MingaEditor.Extension.AsyncJob do
   defp request(%__MODULE__{} = job) do
     Request.new(job, {__MODULE__, job.source, job.key}, job.policy,
       source: job.source,
-      timeout_ms: job.timeout_ms
+      timeout_ms: job.timeout_ms,
+      activity: job.activity
     )
   end
 
@@ -344,6 +359,11 @@ defmodule MingaEditor.Extension.AsyncJob do
   @spec normalize_busy_message(term()) :: {:ok, String.t()} | {:error, :invalid_options}
   defp normalize_busy_message(message) when is_binary(message), do: {:ok, message}
   defp normalize_busy_message(_other), do: {:error, :invalid_options}
+
+  @spec normalize_activity(term()) :: {:ok, atom() | nil} | {:error, :invalid_options}
+  defp normalize_activity(nil), do: {:ok, nil}
+  defp normalize_activity(activity) when is_atom(activity), do: {:ok, activity}
+  defp normalize_activity(_other), do: {:error, :invalid_options}
 
   @doc false
   @spec data?(term()) :: boolean()

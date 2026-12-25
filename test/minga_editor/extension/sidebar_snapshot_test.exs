@@ -45,4 +45,26 @@ defmodule MingaEditor.Extension.Sidebar.SnapshotTest do
     assert base.structural_fingerprint != with_row_action.structural_fingerprint
     assert base.structural_fingerprint != with_toolbar.structural_fingerprint
   end
+
+  test "subtitle and meta updates change the structural fingerprint" do
+    base = Snapshot.new(rows: [%{id: "a", text: "alpha"}])
+    with_subtitle = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: "lib/"}])
+    with_meta = Snapshot.new(rows: [%{id: "a", text: "alpha", meta: "+3 -1"}])
+
+    assert base.structural_fingerprint != with_subtitle.structural_fingerprint
+    assert base.structural_fingerprint != with_meta.structural_fingerprint
+    assert with_subtitle.structural_fingerprint != with_meta.structural_fingerprint
+  end
+
+  test "nil, empty, non-binary, and missing subtitle and meta share the same structural fingerprint" do
+    missing = Snapshot.new(rows: [%{id: "a", text: "alpha"}])
+    nil_fields = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: nil, meta: nil}])
+    empty_fields = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: "", meta: ""}])
+    non_binary = Snapshot.new(rows: [%{id: "a", text: "alpha", subtitle: 123, meta: :ok}])
+
+    assert Snapshot.same_structure?(missing, nil_fields)
+    assert Snapshot.same_structure?(missing, empty_fields)
+    assert Snapshot.same_structure?(nil_fields, empty_fields)
+    assert Snapshot.same_structure?(missing, non_binary)
+  end
 end

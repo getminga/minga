@@ -1158,7 +1158,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
     for {label, surface_id, offer, action_id, row_id, aux_id, payload} <- [
           {"output_set_query", 2, 9, "set_query", 0, 0, "error λ"},
           {"output_scroll_away", 2, 9, "scroll_away", 42, 5, ""},
-          {"git_commit", 6, @max64, "commit", 0, 0, "fix: λ\n\nbody"}
+          {"git_commit", 6, @max64, "commit", 0, 0, "fix: λ\n\nbody"},
+          {"onboarding_set_font_family_seq", 194, 1, "set_font_family", 0, 7, "JetBrains Mono"}
         ] do
       Messages.documented_gui_action(
         "surface_action_payload",

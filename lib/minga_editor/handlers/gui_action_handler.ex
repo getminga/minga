@@ -550,6 +550,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
+         {:surface_action_payload, 194, 1, "set_font_family", 0, aux_id, payload}
+       )
+       when aux_id in 0..0xFFFF_FFFF do
+    if aux_id == 0 do
+      Commands.Onboarding.set_font_family(state, payload)
+    else
+      Commands.Onboarding.set_font_family(state, payload, aux_id)
+    end
+  end
+
+  defp dispatch_action(
+         state,
          {:surface_action_payload, 194, 1, action_id, 0, 0, payload}
        ) do
     case action_id do
@@ -558,9 +570,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
       "set_theme" ->
         Commands.Onboarding.set_theme(state, payload)
-
-      "set_font_family" ->
-        Commands.Onboarding.set_font_family(state, payload)
 
       "custom_font_change" ->
         Commands.Onboarding.set_custom_font_change(state, payload)
@@ -2351,8 +2360,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         ) :: state()
   defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
     table = Sidebar.table_for(state)
-    _ = Sidebar.close_by_offer(table, offer)
-    state
+
+    with %{} = entry <- Sidebar.find_by_offer(table, offer),
+         :ok <- Sidebar.close_by_offer(table, offer) do
+      notify_sidebar_closed(state, entry)
+    else
+      _ -> state
+    end
   end
 
   defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
@@ -2371,6 +2385,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
     end
   end
+
+  @spec notify_sidebar_closed(state(), Sidebar.entry()) :: state()
+  defp notify_sidebar_closed(state, %{action_handler: nil}), do: state
+
+  defp notify_sidebar_closed(state, %{notify_on_close?: true} = entry),
+    do: Sidebar.dispatch_action_for_entry(state, entry, "close", %{row_id: 0})
+
+  defp notify_sidebar_closed(state, _entry), do: state
 
   @spec put_extension_sidebar_row_key(
           map(),

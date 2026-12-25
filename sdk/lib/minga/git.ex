@@ -3,15 +3,15 @@ defmodule Minga.Git do
   Read and change an explicit Git repository. Operations that invoke Git belong in an extension worker, not an editor callback. Editor buffer tracking and repository processes are private to the host.
   """
 
+  alias Minga.Core.Diff
   alias Minga.Git.BranchInfo
   alias Minga.Git.LogEntry
   alias Minga.Git.StashEntry
   alias Minga.Git.StatusEntry
   alias Minga.Git.TrackedFile
-  alias MingaEditor.Extension.GitDiff.Hunk
 
   @typedoc "One contiguous change with zero-based coordinates in the base and revised text."
-  @type change :: Hunk.change()
+  @type change :: Diff.hunk()
 
   @typedoc "A structured status entry for one file."
   @type status_entry :: StatusEntry.t()

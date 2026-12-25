@@ -172,7 +172,9 @@ version = "2.0.0"
 # protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
 # protocol_version 129 (#6181) extends gui_onboarding (0xBE) with Step 3 onboarding_ai_section (official plugins, Apple Intelligence default selection, ChatGPT OAuth status, Direct API key providers and BEAM-masked saved keys, company gateway draft and existing-gateway guidance, truthful credentials.json + oauth.json footnotes) and a top-level shared onboarding_finish_result (phase, apply_outcome, status/recovery/restart text, can_retry/can_open_home/can_continue_to_home), plus outbound onboarding gui_action sub-opcodes (0xA3..0xB0). Zero raw secret fields appear anywhere in gui_onboarding.
 # protocol_version 130 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
-protocol_version = 130
+# protocol_version 131 (#6139) appends font_selection_seq (u32) to gui_onboarding (0xBE) and lets surface_action_payload (0x8A) on surface 194 ("set_font_family") carry font_selection_seq in aux_id (0..0xFFFF_FFFF).
+# protocol_version 132 (#6131, #6132) appends generation(u32) and acknowledged_edit_seq(u32) to gui_new_project_modal (0xBD), optional trailing composer_generation(u32) and composer_acknowledged_edit_seq(u32) to gui_empty_state (0xA5, v3), and carries edit_seq (0..0xFFFF_FFFF, 0 = unsequenced default) in surface_action_payload (0x8A) aux_id for Home Hub (192 "composer_change") and New project modal (193 "change"), mirroring gui_picker so delayed echoes and deliberate resets carry distinct identities.
+protocol_version = 132
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1932,7 +1934,7 @@ value = 0x89
 # surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # Because surface_action_payload omits instance_id (and card_id), (surface_id, offer) uniquely identifies the target instance across all concurrently displayed instances sharing surface_id.
 # Payloads with offer == 0 or an empty action_id are malformed.
-# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change), New project modal (change), and onboarding (select_step with 1..255 byte payload, set_theme, set_font_family, custom_font_change, set_available_fonts; all require row_id == 0 and aux_id == 0).
+# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), New project modal (change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), and onboarding (select_step with 1..255 byte payload, set_theme, custom_font_change, set_available_fonts require row_id == 0 and aux_id == 0; set_font_family requires row_id == 0 and carries font_selection_seq in aux_id 0..0xFFFF_FFFF).
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
@@ -5183,6 +5185,8 @@ fields = [
   { name = "cancel_label", type = "string16" },
   { name = "cancel_key", type = "string8" },
   { name = "steps", type = "counted_array", count_type = "u8", element = "new_project_step" },
+  { name = "generation", type = "u32" },
+  { name = "acknowledged_edit_seq", type = "u32" },
 ]
 
 # Servus. onboarding wizard (#6085, #6181), extensible across Steps 1-5 on one 0xBE snapshot.
@@ -5203,6 +5207,7 @@ fields = [
   { name = "nav", type = "struct", element = "onboarding_nav" },
   { name = "ai", type = "struct", element = "onboarding_ai_section" },
   { name = "finish", type = "struct", element = "onboarding_finish_result" },
+  { name = "font_selection_seq", type = "u32" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

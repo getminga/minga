@@ -105,6 +105,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ProjectRules
   alias MingaAgent.ShellRules
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.UsageLimit
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -1107,6 +1108,7 @@ defmodule MingaAgent.Session do
           | :no_pending_approval
           | :decision_not_offered
           | :policy_changed
+          | :move_target_changed
   @typep approval_resolution :: {state(), ToolApproval.t(), approval_decision()}
   @typep approval_retirement ::
            {state(), ToolApproval.t(), approval_decision() | :approval_timeout | :interrupted}
@@ -1390,10 +1392,15 @@ defmodule MingaAgent.Session do
   @typedoc "Options for `change_working_folder/4`."
   @type change_working_folder_opt ::
           {:timeout, timeout()}
+          | {:call_timeout, timeout()}
           | {:deadline_ms, integer()}
           | {:before_commit, (-> :ok | {:error, term()})}
           | {:commit_receipt?, boolean()}
           | {:commit_token, term()}
+          | {:expected_session_id, String.t()}
+          | {:expected_source, MingaAgent.WorkingFolder.t() | nil}
+          | {:move_binding, MoveBinding.t()}
+          | {:created_identity, Minga.Core.FileIdentity.t() | nil}
 
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
   @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
@@ -1442,6 +1449,12 @@ defmodule MingaAgent.Session do
     )
   end
 
+  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
+  def change_working_folder(session, folder, opts) when is_list(opts) do
+    change_working_folder(session, folder, nil, opts)
+  end
+
   @doc """
   Moves an idle, writable conversation to a new working folder only when `expected_fence` still matches.
 
@@ -1463,24 +1476,44 @@ defmodule MingaAgent.Session do
   def change_working_folder(session, folder, expected_fence, opts \\ []) do
     timeout =
       validate_working_folder_timeout!(
-        Keyword.get(opts, :timeout, @working_folder_call_timeout_ms)
+        Keyword.get(
+          opts,
+          :timeout,
+          Keyword.get(opts, :call_timeout, @working_folder_call_timeout_ms)
+        )
       )
 
     deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
     before_commit = Keyword.get(opts, :before_commit)
     commit_token = Keyword.get(opts, :commit_token)
 
+    binding_opts =
+      Keyword.take(opts, [
+        :expected_session_id,
+        :expected_source,
+        :move_binding,
+        :created_identity
+      ])
+
+    receipt_arg =
+      cond do
+        not is_nil(commit_token) -> {:receipt, commit_token}
+        Keyword.get(opts, :commit_receipt?, false) -> :receipt
+        true -> nil
+      end
+
     request =
       cond do
-        not is_nil(commit_token) ->
-          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit,
-           {:receipt, commit_token}}
+        binding_opts != [] ->
+          {:change_working_folder_bound, folder, expected_fence, deadline_ms, before_commit,
+           receipt_arg, binding_opts}
 
-        Keyword.get(opts, :commit_receipt?, false) ->
-          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit, :receipt}
+        is_nil(receipt_arg) ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit}
 
         true ->
-          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit}
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit,
+           receipt_arg}
       end
 
     GenServer.call(session, request, timeout)
@@ -3698,11 +3731,11 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder, nil, nil, nil, {false, nil})
+    change_working_folder_workflow(state, new_folder, nil, nil, nil, {false, nil}, [])
   end
 
   defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
-    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil, {false, nil})
+    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil, {false, nil}, [])
   end
 
   defp session_call(
@@ -3716,7 +3749,8 @@ defmodule MingaAgent.Session do
       expected_fence,
       deadline_ms,
       nil,
-      {false, nil}
+      {false, nil},
+      []
     )
   end
 
@@ -3731,7 +3765,8 @@ defmodule MingaAgent.Session do
       expected_fence,
       deadline_ms,
       before_commit,
-      {false, nil}
+      {false, nil},
+      []
     )
   end
 
@@ -3747,7 +3782,8 @@ defmodule MingaAgent.Session do
       expected_fence,
       deadline_ms,
       before_commit,
-      {true, nil}
+      {true, nil},
+      []
     )
   end
 
@@ -3763,7 +3799,32 @@ defmodule MingaAgent.Session do
       expected_fence,
       deadline_ms,
       before_commit,
-      {true, commit_token}
+      {true, commit_token},
+      []
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder_bound, new_folder, expected_fence, deadline_ms, before_commit,
+          receipt_arg, binding_opts},
+         _from,
+         state
+       ) do
+    receipt_spec =
+      case receipt_arg do
+        {:receipt, commit_token} -> {true, commit_token}
+        :receipt -> {true, nil}
+        nil -> {false, nil}
+      end
+
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      receipt_spec,
+      binding_opts
     )
   end
 
@@ -3807,6 +3868,11 @@ defmodule MingaAgent.Session do
       )
 
     {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
+  defp session_call({:set_tool_trust, "move_to_project", scope}, _from, state)
+       when scope in [:session, :turn] do
+    {:reply, :ok, state}
   end
 
   defp session_call({:set_tool_trust, name, scope}, _from, state)
@@ -4244,14 +4310,29 @@ defmodule MingaAgent.Session do
        when is_binary(path) do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          :ok <- ensure_movable_folder(state.working_folder),
-         {:ok, target} <- MingaAgent.WorkingFolder.validate_move_target(path) do
-      {status, canonical} = target
-      create? = status == :create
+         {:ok, %MoveBinding{} = binding} <- approved_move_binding(state, invocation, path),
+         :ok <- MoveBinding.validate(binding) do
+      broadcast(
+        state,
+        {:move_to_project_requested, state.session_id, binding.canonical_path, binding.create?,
+         binding}
+      )
 
-      broadcast(state, {:move_to_project_requested, state.session_id, canonical, create?})
-      {:reply, {:ok, {:requested, canonical, create?}}, state}
+      {:reply, {:ok, {:requested, binding.canonical_path, binding.create?}}, state}
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, :move_target_changed} ->
+        updated =
+          state
+          |> append_system_message(
+            "Not moved: the approved destination or its creation status changed before execution. Call move_to_project again to ask for approval of the current destination.",
+            :info
+          )
+          |> notify_messages_changed()
+
+        {:reply, {:error, :move_target_changed}, updated}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -5107,6 +5188,7 @@ defmodule MingaAgent.Session do
         requirement: requirement,
         approved: false,
         started: false,
+        move_binding: nil,
         revision: state.tool_authority.revision,
         failure: nil
       }
@@ -5875,6 +5957,9 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"} = event),
+    do: {nil, ToolApproval.move_offer(event.move_binding, event.args)}
+
   defp approval_terms(_state, _event), do: {nil, Offer.standard()}
 
   @spec sandbox_setting(map()) :: :sandboxed | :off
@@ -6139,7 +6224,7 @@ defmodule MingaAgent.Session do
           }
           when worker == approval.reply_to and call_id == approval.tool_call_id and
                  name == approval.name and args == approval.args ->
-            {key, %{entry | approved: decision != :reject}}
+            {key, %{entry | approved: decision != :reject, move_binding: approval.move_binding}}
 
           _other ->
             {key, entry}
@@ -9522,6 +9607,7 @@ defmodule MingaAgent.Session do
          } = state
        ) do
     with :ok <- validate_approval_liveness(state, approval_id, :response),
+         :ok <- validate_pending_move_approval(state.turn_execution, approval_id, decision),
          {:ok, approval, execution} <-
            TurnExecution.resolve_approval(
              state.turn_execution,
@@ -9552,6 +9638,9 @@ defmodule MingaAgent.Session do
       {:error, :policy_changed} ->
         {:reply, {:error, :policy_changed}, refuse_stale_policy_approval(state, target)}
 
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, refuse_stale_move_approval(state, target)}
+
       {:error, :no_pending_approval} ->
         Minga.Log.warning(:agent, "[Session] respond_to_approval called with no pending approval")
         {:reply, {:error, :no_pending_approval}, state}
@@ -9572,10 +9661,73 @@ defmodule MingaAgent.Session do
   @policy_changed_message "Not run: the sandbox settings changed while this command waited for approval. " <>
                             "Call shell again to be asked under the current settings."
 
+  @move_target_changed_message "Not run: the destination or whether it will be created changed while this move waited for approval. " <>
+                                 "Call move_to_project again to ask for approval of the current destination."
+
+  @spec validate_pending_move_approval(TurnExecution.t(), String.t(), approval_decision()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_pending_move_approval(execution, approval_id, decision)
+       when decision != :reject do
+    case TurnExecution.pending_approval(execution) do
+      %ToolApproval{
+        tool_call_id: ^approval_id,
+        name: "move_to_project",
+        offer: offer,
+        move_binding: %MoveBinding{} = binding
+      } ->
+        if Offer.offered?(offer, decision), do: MoveBinding.validate(binding), else: :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp validate_pending_move_approval(_execution, _approval_id, :reject), do: :ok
+
+  @spec approved_move_binding(state(), Invocation.t(), String.t()) ::
+          {:ok, MoveBinding.t()} | {:error, term()}
+  defp approved_move_binding(state, invocation, path) do
+    case Map.fetch(state.tool_authority.invocations, Invocation.key(invocation)) do
+      {:ok, %{approved: true, move_binding: %MoveBinding{raw_path: ^path} = binding}} ->
+        {:ok, binding}
+
+      {:ok, %{approved: true, move_binding: {:error, reason}}} ->
+        {:error, reason}
+
+      _missing_or_mismatched ->
+        {:error, :move_target_changed}
+    end
+  end
+
   # The card was shown under other sandbox settings, so neither its approval nor any trust it offered stands.
   # The call is denied with a reason the model can act on; calling shell again shows a card for the current settings.
   @spec refuse_stale_policy_approval(state(), approval_target()) :: state()
-  defp refuse_stale_policy_approval(state, %ApprovalTarget{tool_call_id: approval_id} = target) do
+  defp refuse_stale_policy_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @policy_changed_message,
+      "The sandbox settings changed while shell waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_move_approval(state(), approval_target()) :: state()
+  defp refuse_stale_move_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @move_target_changed_message,
+      "The destination for move_to_project changed while it waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_approval(state(), approval_target(), String.t(), String.t()) :: state()
+  defp refuse_stale_approval(
+         state,
+         %ApprovalTarget{tool_call_id: approval_id} = target,
+         tool_message,
+         system_message
+       ) do
     {:ok, approval, execution} =
       TurnExecution.resolve_approval(state.turn_execution, approval_id, :reject)
 
@@ -9583,17 +9735,14 @@ defmodule MingaAgent.Session do
 
     send(
       approval.reply_to,
-      {:tool_approval_response, approval.tool_call_id, {:reject, @policy_changed_message}}
+      {:tool_approval_response, approval.tool_call_id, {:reject, tool_message}}
     )
 
     state =
       {state, approval, :reject}
       |> record_approval_resolution()
       |> maybe_append_approval_rejection()
-      |> append_system_message(
-        "The sandbox settings changed while #{approval.name} waited, so the card no longer applied.",
-        :info
-      )
+      |> append_system_message(system_message, :info)
       |> notify_messages_changed()
       |> broadcast({:approval_resolved, target, :reject})
       |> announce_display_status(execution)
@@ -11464,7 +11613,8 @@ defmodule MingaAgent.Session do
          event,
          _offer,
          %{tool_approval_policy: {:auto_approve, scope}} = state
-       ) do
+       )
+       when event.name != "move_to_project" do
     auto_approve_tool(event, state, scope)
   end
 
@@ -11483,7 +11633,8 @@ defmodule MingaAgent.Session do
         working_directory: event.working_directory,
         preview: event.preview,
         offer: offer,
-        policy_generation: generation
+        policy_generation: generation,
+        move_binding: event.move_binding
       )
 
     case TurnExecution.request_approval(state.turn_execution, approval) do
@@ -17465,7 +17616,7 @@ defmodule MingaAgent.Session do
 
   defp saved_selection_intent(state), do: %{"model" => state.provider.model_name}
 
-  @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
+  @spec save_to_disk(state(), snapshot_write_mode(), keyword()) :: :ok | {:error, term()}
 
   defp save_to_disk(state, draft_revision \\ :preserve, save_opts \\ []) do
     # A session that can only show a conversation does not write its record.
@@ -19409,7 +19560,8 @@ defmodule MingaAgent.Session do
           move_fence() | nil,
           integer() | nil,
           (-> :ok | {:error, term()}) | nil,
-          {boolean(), term()}
+          {boolean(), term()},
+          keyword()
         ) ::
           {:reply,
            :ok
@@ -19418,6 +19570,9 @@ defmodule MingaAgent.Session do
               :session_busy
               | :read_only
               | :invalid_folder
+              | :move_target_changed
+              | :session_changed
+              | :source_folder_changed
               | :stale_move
               | :move_timed_out
               | term()}, state()}
@@ -19427,14 +19582,17 @@ defmodule MingaAgent.Session do
          expected_fence,
          deadline_ms,
          before_commit,
-         {receipt?, commit_token} = receipt_spec
+         {receipt?, commit_token} = receipt_spec,
+         binding_opts
        ) do
     with :ok <- ensure_move_deadline(deadline_ms),
+         :ok <- verify_origin_session_and_source(state, binding_opts),
          :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_prefix_transition_idle(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_matching_move_fence(state, expected_fence),
          :ok <- ensure_valid_move_destination(new_folder),
+         :ok <- validate_move_binding_for_change(new_folder, binding_opts),
          :ok <- run_before_commit(before_commit) do
       current_folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
 
@@ -19448,11 +19606,101 @@ defmodule MingaAgent.Session do
           new_folder,
           deadline_ms,
           before_commit,
-          receipt_spec
+          receipt_spec,
+          binding_opts
         )
       end
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec verify_origin_session_and_source(state(), keyword()) ::
+          :ok | {:error, :session_changed | :source_folder_changed}
+  defp verify_origin_session_and_source(state, opts) do
+    with :ok <-
+           verify_expected_session_id(
+             state.session_id,
+             Keyword.fetch(opts, :expected_session_id)
+           ) do
+      current_source =
+        state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+      verify_expected_source(current_source, Keyword.fetch(opts, :expected_source))
+    end
+  end
+
+  @spec verify_expected_session_id(String.t(), {:ok, String.t()} | :error) ::
+          :ok | {:error, :session_changed}
+  defp verify_expected_session_id(_current, :error), do: :ok
+  defp verify_expected_session_id(current, {:ok, current}), do: :ok
+  defp verify_expected_session_id(_current, {:ok, _other}), do: {:error, :session_changed}
+
+  @spec verify_expected_source(MingaAgent.WorkingFolder.t() | nil, {:ok, term()} | :error) ::
+          :ok | {:error, :source_folder_changed}
+  defp verify_expected_source(_current, :error), do: :ok
+  defp verify_expected_source(current, {:ok, current}), do: :ok
+  defp verify_expected_source(_current, {:ok, _other}), do: {:error, :source_folder_changed}
+
+  @spec append_stale_move_notice(state()) :: state()
+  defp append_stale_move_notice(state) do
+    state
+    |> append_system_message(
+      "Not moved: the approved destination or its creation status changed before execution. Ask to move again to approve the current destination.",
+      :info
+    )
+    |> notify_messages_changed()
+  end
+
+  @spec validate_move_binding_for_change(MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_move_binding_for_change(new_folder, opts) do
+    case Keyword.fetch(opts, :move_binding) do
+      :error ->
+        :ok
+
+      {:ok, %MoveBinding{} = binding} ->
+        MoveBinding.validate_for_folder_change(
+          binding,
+          new_folder,
+          Keyword.get(opts, :created_identity)
+        )
+
+      {:ok, _invalid} ->
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec pin_validated_move_launch(MingaAgent.WorkingFolder.t(), keyword()) ::
+          {:ok, MingaAgent.WorkingFolder.launch_selection()}
+          | {:error, :move_target_changed}
+  defp pin_validated_move_launch(new_folder, opts) do
+    launch = MingaAgent.WorkingFolder.pin_launch(new_folder)
+
+    with :ok <- validate_pinned_launch_identity(launch, opts) do
+      {:ok, launch}
+    end
+  end
+
+  @spec validate_pinned_launch_identity(
+          MingaAgent.WorkingFolder.launch_selection(),
+          keyword()
+        ) :: :ok | {:error, :move_target_changed}
+  defp validate_pinned_launch_identity(launch, opts) do
+    case Keyword.get(opts, :move_binding) do
+      nil ->
+        :ok
+
+      %MoveBinding{create?: true} ->
+        expected = Keyword.get(opts, :created_identity)
+        if match?({_, {:ok, _, ^expected}}, launch), do: :ok, else: {:error, :move_target_changed}
+
+      %MoveBinding{create?: false, identity: expected} ->
+        if match?({_, {:ok, _, ^expected}}, launch), do: :ok, else: {:error, :move_target_changed}
     end
   end
 
@@ -19515,14 +19763,16 @@ defmodule MingaAgent.Session do
           MingaAgent.WorkingFolder.t(),
           integer() | nil,
           (-> :ok | {:error, term()}) | nil,
-          {boolean(), term()}
+          {boolean(), term()},
+          keyword()
         ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp perform_working_folder_change(
          state,
          new_folder,
          deadline_ms,
          before_commit,
-         receipt_spec
+         receipt_spec,
+         binding_opts
        ) do
     case destination_identity(new_folder) do
       :error ->
@@ -19532,7 +19782,8 @@ defmodule MingaAgent.Session do
         do_perform_working_folder_change(
           state,
           new_folder,
-          {deadline_ms, before_commit, dest_identity, receipt_spec}
+          {deadline_ms, before_commit, dest_identity, receipt_spec},
+          binding_opts
         )
     end
   end
@@ -19541,52 +19792,110 @@ defmodule MingaAgent.Session do
           state(),
           MingaAgent.WorkingFolder.t(),
           {integer() | nil, (-> :ok | {:error, term()}) | nil,
-           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}}
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
         ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp do_perform_working_folder_change(
          state,
          new_folder,
-         commit_guard
+         commit_guard,
+         binding_opts
        ) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
-    updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
 
-    stopped = stop_provider_lifecycle(state)
+    with {:ok, launch} <- pin_validated_move_launch(new_folder, binding_opts),
+         {:ok, updated_opts} <-
+           rebind_provider_folder_opts(
+             state.provider.opts,
+             new_folder,
+             new_root,
+             launch,
+             binding_opts
+           ) do
+      stopped = stop_provider_lifecycle(state)
 
-    replaced =
-      ProviderLifecycle.replace(
-        stopped.provider,
-        stopped.provider.model_name,
-        stopped.provider.provider_name,
-        updated_opts
-      )
-
-    updated = %{
-      stopped
-      | provider: replaced,
-        place: new_folder,
-        working_folder: new_folder,
-        recorded_folder: :here,
-        stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
-        tool_worktree: nil,
-        workdir: new_root
-    }
-
-    case maybe_start_provider_result(updated) do
-      {restarted, :ok} ->
-        commit_working_folder_change(
-          state,
-          restarted,
-          previous_provider_running?,
-          new_folder,
-          new_root,
-          commit_guard
+      replaced =
+        ProviderLifecycle.replace(
+          stopped.provider,
+          stopped.provider.model_name,
+          stopped.provider.provider_name,
+          updated_opts
         )
 
+      updated = %{
+        stopped
+        | provider: replaced,
+          place: new_folder,
+          working_folder: new_folder,
+          recorded_folder: :here,
+          stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
+          tool_worktree: nil,
+          workdir: new_root
+      }
+
+      start_rebound_provider(
+        state,
+        updated,
+        previous_provider_running?,
+        new_folder,
+        new_root,
+        commit_guard,
+        binding_opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec start_rebound_provider(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp start_rebound_provider(
+         previous,
+         updated,
+         previous_running?,
+         new_folder,
+         new_root,
+         commit_guard,
+         binding_opts
+       ) do
+    with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+         {restarted, :ok} <- maybe_start_provider_result(updated) do
+      commit_working_folder_change(
+        previous,
+        restarted,
+        previous_running?,
+        new_folder,
+        new_root,
+        commit_guard,
+        binding_opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(updated, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
       {failed, {:error, reason}} ->
-        restored = rollback_working_folder_change(failed, state, previous_provider_running?)
-        {:reply, {:error, reason}, restored}
+        restored = rollback_working_folder_change(failed, previous, previous_running?)
+
+        if ProviderLifecycle.failure_reason(failed.provider) == :launch_folder_changed and
+             Keyword.has_key?(binding_opts, :move_binding) do
+          {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+        else
+          {:reply, {:error, reason}, restored}
+        end
     end
   end
 
@@ -19690,7 +19999,8 @@ defmodule MingaAgent.Session do
           MingaAgent.WorkingFolder.t(),
           String.t(),
           {integer() | nil, (-> :ok | {:error, term()}) | nil,
-           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}}
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
         ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp commit_working_folder_change(
          previous,
@@ -19698,39 +20008,44 @@ defmodule MingaAgent.Session do
          previous_running?,
          new_folder,
          new_root,
-         commit_guard
+         {deadline_ms, before_commit, dest_identity, receipt_spec},
+         binding_opts
        ) do
-    case prepare_working_folder_prefix(restarted) do
-      {:ok, transitioned, status, preview_commit} ->
-        notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+    with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+         {:ok, transitioned, status, preview_commit} <- prepare_working_folder_prefix(restarted) do
+      notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
 
-        moved_state =
-          transitioned
-          |> append_working_folder_omission_notice(status, preview_commit)
-          |> append_system_message(notice, :info)
+      moved_state =
+        transitioned
+        |> append_working_folder_omission_notice(status, preview_commit)
+        |> append_system_message(notice, :info)
 
-        case CancellationGate.begin_task_halt(transitioned.session_id) do
-          {:ok, halt} ->
-            try do
-              run_fenced_working_folder_commit(
-                previous,
-                restarted,
-                moved_state,
-                previous_running?,
-                new_folder,
-                commit_guard,
-                {status, preview_commit},
-                halt
-              )
-            after
-              CancellationGate.end_task_halt(halt)
-            end
+      case CancellationGate.begin_task_halt(transitioned.session_id) do
+        {:ok, halt} ->
+          try do
+            run_fenced_working_folder_commit(
+              previous,
+              restarted,
+              moved_state,
+              previous_running?,
+              new_folder,
+              {deadline_ms, before_commit, dest_identity, receipt_spec, binding_opts},
+              {status, preview_commit},
+              halt
+            )
+          after
+            CancellationGate.end_task_halt(halt)
+          end
 
-          {:error, :busy} ->
-            discard_working_folder_prefix(preview_commit)
-            restored = rollback_working_folder_change(restarted, previous, previous_running?)
-            {:reply, {:error, :stale_move}, restored}
-        end
+        {:error, :busy} ->
+          discard_working_folder_prefix(preview_commit)
+          restored = rollback_working_folder_change(restarted, previous, previous_running?)
+          {:reply, {:error, :stale_move}, restored}
+      end
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
@@ -19745,7 +20060,7 @@ defmodule MingaAgent.Session do
           boolean(),
           MingaAgent.WorkingFolder.t(),
           {integer() | nil, (-> :ok | {:error, term()}) | nil,
-           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}, keyword()},
           working_folder_prefix_transition(),
           CancellationGate.task_halt() | nil
         ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
@@ -19755,7 +20070,7 @@ defmodule MingaAgent.Session do
          moved_state,
          previous_running?,
          new_folder,
-         {deadline_ms, before_commit, dest_identity, receipt_spec},
+         {deadline_ms, before_commit, dest_identity, receipt_spec, binding_opts},
          {status, preview_commit} = prefix_transition,
          halt
        ) do
@@ -19763,6 +20078,7 @@ defmodule MingaAgent.Session do
       with :ok <- ensure_move_deadline(deadline_ms),
            :ok <- ensure_no_pending_file_commit(halt, new_folder),
            :ok <- run_before_commit(before_commit),
+           :ok <- validate_move_binding_for_change(new_folder, binding_opts),
            :ok <- ensure_destination_identity(new_folder, dest_identity),
            :ok <- ensure_no_pending_file_commit(halt, new_folder) do
         ensure_move_deadline(deadline_ms)
@@ -19786,6 +20102,11 @@ defmodule MingaAgent.Session do
           receipt_spec,
           prefix_transition
         )
+
+      {:error, :move_target_changed} ->
+        discard_working_folder_prefix(preview_commit)
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
 
       {:error, reason} ->
         discard_working_folder_prefix(preview_commit)
@@ -20226,25 +20547,45 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec rebind_provider_folder_opts(keyword(), MingaAgent.WorkingFolder.t(), String.t()) ::
+  @spec rebind_provider_folder_opts(
+          keyword(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          MingaAgent.WorkingFolder.launch_selection(),
           keyword()
-  defp rebind_provider_folder_opts(opts, new_folder, new_root) do
+        ) :: {:ok, keyword()} | {:error, :move_target_changed | :invalid_folder}
+  defp rebind_provider_folder_opts(opts, new_folder, new_root, launch, binding_opts) do
     opts =
       opts
       |> Keyword.put(:working_folder, new_folder)
       |> Keyword.put(:project_root, new_root)
-      |> Keyword.delete(:launch_folder)
 
     case new_folder do
       {:scratch, _dir} ->
-        Keyword.delete(opts, :project_view)
+        {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
 
       {kind, ^new_root} when kind in [:project, :folder] ->
-        case MingaAgent.ProjectView.direct(new_root) do
-          {:ok, view} -> Keyword.put(opts, :project_view, view)
-          {:error, _reason} -> Keyword.delete(opts, :project_view)
+        case MingaAgent.ProjectView.direct(new_root, launch_folder: launch) do
+          {:ok, view} ->
+            {:ok,
+             opts
+             |> Keyword.put(:project_view, view)
+             |> Keyword.put(:launch_folder, launch)}
+
+          {:error, :launch_folder_changed} ->
+            launch_folder_changed_error(binding_opts)
+
+          {:error, _reason} ->
+            {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
         end
     end
+  end
+
+  @spec launch_folder_changed_error(keyword()) :: {:error, :move_target_changed | :invalid_folder}
+  defp launch_folder_changed_error(binding_opts) do
+    if Keyword.has_key?(binding_opts, :move_binding),
+      do: {:error, :move_target_changed},
+      else: {:error, :invalid_folder}
   end
 
   @spec restore_scratch_place(

@@ -489,12 +489,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   defp open_chrome(state, {:approval, target}) do
     case AgentState.approval_for(ShellState.agent(state.shell_runtime.state), target) do
-      {:ok, %{approval: %{offer: offer}}} ->
+      {:ok, %{approval: %{offer: offer} = approval}} ->
         {lead, rows} = approval_choices(offer, :approval)
+        title = approval_menu_title(approval)
 
         replace(
           state,
-          ActMenu.new("Needs you · Tool approval", :minga, nil, {:approval, target}, lead, rows)
+          ActMenu.new(title, :minga, nil, {:approval, target}, lead, rows)
         )
 
       {:error, _refused} ->
@@ -608,6 +609,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @doc "Chooses a presented menu action only if the request it would answer was visible."
   @spec choose_presented(State.t(), ActMenu.t(), ActMenu.action() | nil, boolean()) :: State.t()
+  def choose_presented(state, _menu, {:approval, _}, false), do: state
   def choose_presented(state, _menu, {:task_approval, _}, false), do: state
 
   def choose_presented(state, menu, {:prompt, "Yes"} = action, visible?) do
@@ -1518,6 +1520,24 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec stale(State.t()) :: State.t()
   defp stale(state),
     do: NoticeWorkflow.publish(state, "The target changed. Open the act menu again.")
+
+  @spec approval_menu_title(MingaAgent.ToolApproval.Public.t()) :: String.t()
+  defp approval_menu_title(%{name: "move_to_project", preview: preview, offer: offer}) do
+    case offer.access_lines do
+      [_ | _] = lines ->
+        "Needs you · " <> Enum.join(lines, " · ")
+
+      [] ->
+        case preview.move_status do
+          :create -> "Needs you · #{preview.summary} · Will create and initialize with git init"
+          :existing -> "Needs you · #{preview.summary} · Existing directory"
+          :refused -> "Needs you · #{preview.summary} · Refused destination"
+          nil -> "Needs you · #{preview.summary}"
+        end
+    end
+  end
+
+  defp approval_menu_title(_approval), do: "Needs you · Tool approval"
 
   @doc """
   The act menu rows for an approval card, from the decisions its offer shows: allow once and deny lead, and the trust choices follow, each with the key the card shows and what it allows. `tag` wraps each decision for the menu that runs it.

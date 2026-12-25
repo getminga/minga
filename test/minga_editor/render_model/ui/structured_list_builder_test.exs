@@ -411,6 +411,71 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert [%{title: "Item", actions: []}] = legacy_projected.rows
   end
 
+  test "build_extension_sidebars forwards subtitle and meta and maps conflict git statuses" do
+    alias MingaEditor.Extension.Sidebar
+    alias MingaEditor.Extension.Sidebar.Snapshot
+    alias MingaEditor.Frontend.Emit.Context
+
+    table = :"sidebar_meta_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Sidebar, name: table, notify: false})
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "meta_ext",
+               display_name: "Git",
+               visible?: true,
+               focused?: true,
+               snapshot:
+                 Snapshot.new(
+                   rows: [
+                     %{
+                       id: "r1",
+                       text: "file.ex",
+                       subtitle: "lib/",
+                       meta: "+2 -1",
+                       git_status: :conflict
+                     },
+                     %{
+                       id: "r2",
+                       text: "other.ex",
+                       git_status: "conflict",
+                       subtitle: nil,
+                       meta: 12
+                     },
+                     %{id: "r3", text: "third.ex", git_status: :conflicted},
+                     %{id: "r4", text: "fourth.ex", git_status: "conflicted"}
+                   ]
+                 )
+             })
+
+    ctx = %Context{
+      intent: %{frame: %{sidebar_registry: table}},
+      workspace: nil,
+      windows: nil,
+      layout: nil,
+      font_registry: nil,
+      title: ""
+    }
+
+    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert [r1, r2, r3, r4] = projected.rows
+
+    assert r1.subtitle == "lib/"
+    assert r1.meta == "+2 -1"
+    assert r1.glyph == :git_conflicted
+    assert r1.tone == :error
+
+    assert r2.subtitle == ""
+    assert r2.meta == ""
+    assert r2.glyph == :git_conflicted
+    assert r2.tone == :error
+
+    assert r3.glyph == :git_conflicted
+    assert r3.tone == :error
+    assert r4.glyph == :git_conflicted
+    assert r4.tone == :error
+  end
+
   test "build_edit_timeline tracks selection with current_id instead of row tone" do
     alias MingaEditor.Agent.{EditTimeline, FileChange}
     alias MingaEditor.Frontend.Emit.Context

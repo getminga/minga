@@ -17,6 +17,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias Minga.LSP.SyncServer
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.Session.ConnectionSnapshot
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
@@ -532,7 +534,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       %Conversation{session: ^session_pid} = entry -> Conversation.set_status(entry, status)
       other -> other
     end)
-    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
+    |> ProjectMove.run_pending_if_idle(session_pid, status)
   end
 
   def background_conversation_event(state, id, session_pid, {:status_changed, status}) do
@@ -555,7 +557,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       other ->
         other
     end)
-    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
+    |> ProjectMove.run_pending_if_idle(session_pid, status)
   end
 
   def background_conversation_event(state, id, session_pid, {:stop_target_changed, nil}) do
@@ -603,12 +605,27 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         state,
         id,
         session_pid,
+        {:move_to_project_requested, id, _canonical_path, _create?, %MoveBinding{} = binding}
+      ) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        ProjectMove.handle_tool_request(state, id, binding)
+
+      _other ->
+        state
+    end
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        session_pid,
         {:move_to_project_requested, id, canonical_path, create?}
       )
       when is_binary(canonical_path) and is_boolean(create?) do
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{session: ^session_pid}} ->
-        MingaEditor.Agent.ProjectMove.handle_tool_request(state, id, canonical_path, create?)
+        ProjectMove.handle_tool_request(state, id, canonical_path, create?)
 
       _other ->
         state

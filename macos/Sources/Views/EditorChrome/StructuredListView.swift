@@ -284,7 +284,7 @@ public struct StructuredListView: View {
     }
 
     static func rowAccessibleLabel(_ row: Wire.StructuredListRow, isCurrent: Bool = false) -> String {
-        var parts = [row.title, row.subtitle, row.badge].filter { !$0.isEmpty }
+        var parts = [row.title, row.subtitle, row.badge, row.meta].filter { !$0.isEmpty }
         if isCurrent {
             parts.append("current")
         }
@@ -347,6 +347,14 @@ public struct StructuredListView: View {
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.pixel)
                     .background(theme.treeSelectionBg.opacity(0.35), in: RoundedRectangle(cornerRadius: Radius.sm))
+            }
+
+            if !row.meta.isEmpty {
+                Text(row.meta)
+                    .font(Typography.font(.body).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(theme.treeMutedFg)
             }
 
             if !row.samples.isEmpty {

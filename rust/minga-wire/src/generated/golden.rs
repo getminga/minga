@@ -1774,6 +1774,8 @@ pub fn golden_gui_new_project_modal(value: &GuiNewProjectModal) -> GoldenValue {
         ("CancelLabel", GoldenValue::Bytes(value.cancel_label.clone())),
         ("CancelKey", GoldenValue::Bytes(value.cancel_key.clone())),
         ("Steps", GoldenValue::List(value.steps.iter().map(golden_new_project_step).collect())),
+        ("Generation", GoldenValue::Int(u64::from(value.generation))),
+        ("AcknowledgedEditSeq", GoldenValue::Int(u64::from(value.acknowledged_edit_seq))),
     ])
 }
 
@@ -1789,6 +1791,7 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Nav", golden_onboarding_nav(&value.nav)),
         ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("Finish", golden_onboarding_finish_result(&value.finish)),
+        ("FontSelectionSeq", GoldenValue::Int(u64::from(value.font_selection_seq))),
     ])
 }
 
