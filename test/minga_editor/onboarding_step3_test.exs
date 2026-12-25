@@ -1636,6 +1636,18 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert_receive {:onboarding_finish_result, ^retry_ref, {:ok, %{apply_outcome: :applied}},
                       nil}
+
+      edited = File.read!(config_path) <> "# Edited after Save\n"
+      File.write!(config_path, edited)
+
+      assert {:handled, keyed_retry} = OnboardingInput.handle_key(st_down, 13, 0)
+      keyed_ref = current_onboarding(keyed_retry).finish_ref
+
+      assert_receive {:onboarding_finish_result, ^keyed_ref,
+                      {:error, %{apply_outcome: :rejected}, reason}, nil}
+
+      assert reason =~ "changed on disk after Setup saved it"
+      assert File.read!(config_path) == edited
     end
 
     test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do

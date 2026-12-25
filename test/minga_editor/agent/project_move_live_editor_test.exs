@@ -590,6 +590,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     session_id = "session-timeout-guard-#{System.unique_integer([:positive])}"
     on_start = gate_provider_start(canon_target)
+    commit_refused = :atomics.new(1, [])
 
     session =
       start_supervised!(
@@ -625,8 +626,16 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
           |> AgentLifecycle.sync_transcript()
           |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
 
+        # The caller's timeout may arrive before or after the provider gate. Keep the Session deadline out of that race and reject its eventual commit explicitly.
         ProjectMove.submit_target(configured, canon_target,
-          session_call_opts: [timeout: 40, probe_timeout: 40]
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + :timer.hours(1),
+            before_commit: fn ->
+              if :atomics.get(commit_refused, 1) == 1, do: {:error, :move_timed_out}, else: :ok
+            end
+          ]
         )
       end)
 
@@ -634,7 +643,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event,
-                       {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}}}}
+                       {:moved, %{ref: move_ref}, ^session_id, ^canon_target, :prompt,
+                        {:error, :move_timed_out}}}}
 
       state_during_timeout = Call.state(editor)
       assert ProjectMove.moving_session?(state_during_timeout, session)
@@ -642,10 +652,12 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       assert {:error, "Wait for the project move to finish before running this command."} =
                SlashCommand.execute(state_during_timeout, "/export")
 
+      :atomics.put(commit_refused, 1, 1)
       send(gate_pid, :proceed_restart)
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:settled, _, ^session_id, _}}}
+                      {:project_move_event,
+                       {:settled, %{ref: ^move_ref}, ^session_id, :not_committed}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
