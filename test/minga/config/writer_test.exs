@@ -1852,6 +1852,136 @@ defmodule Minga.Config.WriterTest do
       assert flushed17_b =~ "set :tab_width, 4"
       assert flushed17_b =~ "set :font_size, 15"
       refute flushed17_b =~ "set :wrap"
+
+      # Subcase M: Writer.restore_cleared_overlay returns {:ok, :disk_only} when Writer is :noproc.
+      gui18 = Path.join(root, "gui18.exs")
+      original18 = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui18, original18)
+      File.chmod!(gui18, 0o600)
+
+      writer18 =
+        start_supervised!({Writer, name: nil, path: gui18, debounce_ms: 10_000}, id: :w_p18)
+
+      token18 = make_ref()
+      assert :ok = Writer.clear_options(writer18, [:theme], commit_observer: {self(), token18})
+      assert_receive {:clear_receipt, ^token18, receipt18}
+      :ok = stop_supervised(:w_p18)
+      assert {:ok, :disk_only} = Writer.restore_cleared_overlay(writer18, receipt18)
+      assert File.read!(gui18) == original18
+
+      # Subcase N: Pending rollback expectation in WriterHistory prevents a replacement Writer that
+      # starts before finish_restored_snapshot runs from treating our own disk restore as an external edit,
+      # while still catching genuinely external deletions that differ from expected restored values.
+      gui19 = Path.join(root, "gui19.exs")
+      File.write!(gui19, original18)
+      File.chmod!(gui19, 0o600)
+
+      writer19_a =
+        start_supervised!({Writer, name: nil, path: gui19, debounce_ms: 10_000}, id: :w_19a)
+
+      assert :ok = Writer.persist(writer19_a, :font_size, 15)
+      token19 = make_ref()
+      assert :ok = Writer.clear_options(writer19_a, [:theme], commit_observer: {self(), token19})
+      assert_receive {:clear_receipt, ^token19, receipt19}
+      :ok = stop_supervised(:w_19a)
+
+      WriterHistory.record_pending_restore(
+        WriterHistory.default_ledger(),
+        receipt19.history_scope,
+        receipt19.target_path,
+        %{theme: :catppuccin_latte}
+      )
+
+      # Disk restore completes without old Writer calling finish_restored_snapshot.
+      File.write!(gui19, original18)
+
+      writer19_b =
+        start_supervised!({Writer, name: nil, path: gui19, debounce_ms: 10_000}, id: :w_19b)
+
+      assert :ok = Writer.sync_restored_overlay(writer19_b, receipt19, verified_restored?: true)
+      assert Writer.pending?(writer19_b)
+      assert :ok = Writer.flush(writer19_b)
+      flushed19 = File.read!(gui19)
+      assert flushed19 =~ "set :theme, :catppuccin_latte"
+      assert flushed19 =~ "set :font_size, 15"
+
+      # When disk differs from expected restored snapshot (e.g. external deletion of :wrap),
+      # startup still bumps :wrap so an earlier receipt does not resurrect it.
+      gui19e = Path.join(root, "gui19e.exs")
+      original19e = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui19e, original19e)
+      File.chmod!(gui19e, 0o600)
+
+      writer19e_a =
+        start_supervised!({Writer, name: nil, path: gui19e, debounce_ms: 10_000}, id: :w_19ea)
+
+      assert :ok = Writer.persist(writer19e_a, :wrap, true)
+      assert :ok = Writer.persist(writer19e_a, :font_size, 15)
+      token19e = make_ref()
+
+      assert :ok =
+               Writer.clear_options(writer19e_a, [:theme], commit_observer: {self(), token19e})
+
+      assert_receive {:clear_receipt, ^token19e, receipt19e}
+      :ok = stop_supervised(:w_19ea)
+
+      WriterHistory.record_pending_restore(
+        WriterHistory.default_ledger(),
+        receipt19e.history_scope,
+        receipt19e.target_path,
+        %{theme: :catppuccin_latte, wrap: true}
+      )
+
+      # External edit deleted :wrap after rollback, so disk no longer matches expected_values.
+      File.write!(gui19e, original18)
+
+      writer19e_b =
+        start_supervised!({Writer, name: nil, path: gui19e, debounce_ms: 10_000}, id: :w_19eb)
+
+      assert :ok = Writer.sync_restored_overlay(writer19e_b, receipt19e, verified_restored?: true)
+      assert :ok = Writer.flush(writer19e_b)
+      flushed19e = File.read!(gui19e)
+      assert flushed19e =~ "set :font_size, 15"
+      refute flushed19e =~ "set :wrap"
+
+      # Subcase O: Flushing onto a retargeted overlay via rebase_onto_target records versions for
+      # external keys imported from gui_b (wrap: false) so rollback does not overwrite wrap: false
+      # with stale queued wrap: true, while preserving unrelated queued font_size: 15.
+      gui20_a = Path.join(root, "gui20_a.exs")
+      gui20_b = Path.join(root, "gui20_b.exs")
+      gui20_link = Path.join(root, "gui20.exs")
+
+      File.write!(gui20_a, original7_a)
+      File.write!(gui20_b, "use Minga.Config\n\nset :wrap, false\n")
+      File.chmod!(gui20_a, 0o600)
+      File.chmod!(gui20_b, 0o600)
+      File.ln_s!(gui20_a, gui20_link)
+
+      writer20 =
+        start_supervised!({Writer, name: nil, path: gui20_link, debounce_ms: 10_000}, id: :w_p20)
+
+      assert :ok = Writer.persist(writer20, :wrap, true)
+      assert :ok = Writer.persist(writer20, :font_size, 15)
+      token20 = make_ref()
+      assert :ok = Writer.clear_options(writer20, [:theme], commit_observer: {self(), token20})
+      assert_receive {:clear_receipt, ^token20, receipt20}
+
+      File.rm!(gui20_link)
+      File.ln_s!(gui20_b, gui20_link)
+
+      assert :ok = Writer.persist(writer20, :tab_width, 8)
+      assert :ok = Writer.flush(writer20)
+
+      assert :ok = Writer.restore_cleared_overlay(writer20, receipt20)
+      assert File.read!(gui20_a) == original7_a
+      assert Writer.pending?(writer20)
+      assert :ok = Writer.flush(writer20)
+
+      flushed20_b = File.read!(gui20_b)
+      assert flushed20_b =~ "set :wrap, false"
+      assert flushed20_b =~ "set :tab_width, 8"
+      assert flushed20_b =~ "set :font_size, 15"
+      refute flushed20_b =~ "set :wrap, true"
     end
   end
 

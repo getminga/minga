@@ -125,6 +125,54 @@ defmodule Minga.Config.WriterHistory do
     :ok
   end
 
+  @doc "Returns the latest recorded `{target_path, values}` snapshot for `scope`, or `nil`."
+  @spec lookup_snapshot(ledger(), scope()) :: {String.t(), %{option_name() => term()}} | nil
+  def lookup_snapshot(ledger, scope) do
+    if table_alive?(ledger) do
+      case :ets.lookup(ledger, {:loaded_snapshot, scope}) do
+        [{{:loaded_snapshot, ^scope}, {target_path, values}}]
+        when is_binary(target_path) and is_map(values) ->
+          {target_path, values}
+
+        _other ->
+          nil
+      end
+    else
+      nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc "Records an authoritative pending disk rollback expectation for `scope` before invoking native restore."
+  @spec record_pending_restore(ledger(), scope(), String.t(), %{option_name() => term()}) :: :ok
+  def record_pending_restore(ledger, scope, target_path, expected_values)
+      when is_binary(target_path) and is_map(expected_values) do
+    if table_alive?(ledger) do
+      try do
+        :ets.insert(ledger, {{:pending_restore, scope}, {target_path, expected_values}})
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Clears any pending disk rollback expectation for `scope`."
+  @spec clear_pending_restore(ledger(), scope()) :: :ok
+  def clear_pending_restore(ledger, scope) do
+    if table_alive?(ledger) do
+      try do
+        :ets.delete(ledger, {:pending_restore, scope})
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
   @doc "Records `{target_path, values}` for `scope` only if `scope` currently has no snapshot or already tracks `target_path`."
   @spec record_snapshot_if_target(ledger(), scope(), String.t(), %{option_name() => term()}) ::
           :ok
@@ -150,7 +198,25 @@ defmodule Minga.Config.WriterHistory do
     :ok
   end
 
-  @doc "Reconciles startup disk state against the prior snapshot on the same target path and bumps changed or removed keys."
+  @doc "Completes a verified rollback restore by clearing the pending expectation and optionally updating the target snapshot."
+  @spec finish_restored_snapshot(
+          ledger(),
+          scope(),
+          String.t(),
+          %{option_name() => term()},
+          boolean()
+        ) ::
+          :ok
+  def finish_restored_snapshot(ledger, scope, target_path, values, record_snapshot?)
+      when is_binary(target_path) and is_map(values) and is_boolean(record_snapshot?) do
+    clear_pending_restore(ledger, scope)
+
+    if record_snapshot?,
+      do: record_snapshot_if_target(ledger, scope, target_path, values),
+      else: :ok
+  end
+
+  @doc "Reconciles startup disk state against the prior snapshot or pending rollback on the same target path and bumps changed or removed keys."
   @spec reconcile_startup_snapshot(
           ledger(),
           scope(),
@@ -162,11 +228,71 @@ defmodule Minga.Config.WriterHistory do
       when is_binary(target_path) and is_map(values) and is_integer(init_seq) do
     if table_alive?(ledger) do
       try do
-        maybe_bump_same_target_diff(ledger, scope, target_path, values, init_seq)
+        reconcile_with_pending_or_loaded(ledger, scope, target_path, values, init_seq)
         :ets.insert(ledger, {{:loaded_snapshot, scope}, {target_path, values}})
       rescue
         ArgumentError -> :ok
       end
+    end
+
+    :ok
+  end
+
+  @spec reconcile_with_pending_or_loaded(
+          atom() | :ets.tid(),
+          scope(),
+          String.t(),
+          %{option_name() => term()},
+          pos_integer()
+        ) :: :ok
+  defp reconcile_with_pending_or_loaded(ledger, scope, target_path, values, init_seq) do
+    case :ets.lookup(ledger, {:pending_restore, scope}) do
+      [{{:pending_restore, ^scope}, {^target_path, expected_values}}]
+      when is_map(expected_values) ->
+        :ets.delete(ledger, {:pending_restore, scope})
+
+        bump_against_pending_restore(
+          ledger,
+          scope,
+          target_path,
+          values,
+          expected_values,
+          init_seq
+        )
+
+      _other ->
+        maybe_bump_same_target_diff(ledger, scope, target_path, values, init_seq)
+    end
+  end
+
+  @spec bump_against_pending_restore(
+          atom() | :ets.tid(),
+          scope(),
+          String.t(),
+          %{option_name() => term()},
+          %{option_name() => term()},
+          pos_integer()
+        ) :: :ok
+  defp bump_against_pending_restore(_ledger, _scope, _target_path, values, values, _init_seq),
+    do: :ok
+
+  defp bump_against_pending_restore(
+         ledger,
+         scope,
+         target_path,
+         values,
+         expected_values,
+         init_seq
+       ) do
+    unchanged_from_prev? =
+      case :ets.lookup(ledger, {:loaded_snapshot, scope}) do
+        [{{:loaded_snapshot, ^scope}, {^target_path, ^values}}] -> true
+        _other -> false
+      end
+
+    unless unchanged_from_prev? do
+      changed_keys = diff_snapshot_keys(expected_values, values)
+      if changed_keys != [], do: record_versions(ledger, scope, changed_keys, init_seq)
     end
 
     :ok
@@ -184,6 +310,12 @@ defmodule Minga.Config.WriterHistory do
       [{{:loaded_snapshot, ^scope}, {^target_path, prev_values}}] when is_map(prev_values) ->
         changed_keys = diff_snapshot_keys(prev_values, values)
         if changed_keys != [], do: record_versions(ledger, scope, changed_keys, init_seq)
+        :ok
+
+      [{{:loaded_snapshot, ^scope}, {other_target, _prev_values}}]
+      when is_binary(other_target) ->
+        imported_keys = Map.keys(values)
+        if imported_keys != [], do: record_versions(ledger, scope, imported_keys, init_seq)
         :ok
 
       _other ->

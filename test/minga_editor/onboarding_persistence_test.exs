@@ -3152,6 +3152,139 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(gui_b) =~ "set :wrap, true"
       assert File.read!(gui_b) =~ "set :tab_width, 4"
     end
+
+    test "Finish reconciles against pre-commit clear intent when an unrelated setting is queued between preflight and clear and post-commit receipt is lost" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_path, original_gui)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_path, 0o600)
+
+      real_writer =
+        start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000}, id: :w_intent)
+
+      # Queue unrelated :wrap between preflight_clear and clear_options while proxy crashes without
+      # forwarding :clear_receipt (only pre-commit :clear_intent and :staged_identity arrive).
+      proxy =
+        spawn(fn ->
+          proxy_queue_then_crash_clear_loop(
+            real_writer,
+            fn -> Writer.persist(real_writer, :wrap, true) end,
+            fn -> :ok end
+          )
+        end)
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy)
+
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      gui_after = File.read!(gui_path)
+      assert gui_after =~ "set :wrap, true"
+      refute gui_after =~ "set :theme"
+
+      # When config.exs also diverges after clear commit, OnboardingSave compensates using
+      # clear_intent, restores gui_settings.exs, and reports the queued :wrap edit.
+      config2 = Path.join(dir, "config2.exs")
+      gui2 = Path.join(dir, "gui2.exs")
+      File.write!(config2, original_config)
+      File.write!(gui2, original_gui)
+      File.chmod!(config2, 0o600)
+      File.chmod!(gui2, 0o600)
+
+      real_writer2 =
+        start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w_intent2)
+
+      proxy2 =
+        spawn(fn ->
+          proxy_queue_then_crash_clear_loop(
+            real_writer2,
+            fn -> Writer.persist(real_writer2, :wrap, true) end,
+            fn -> File.write!(config2, "use Minga.Config\n# external edit\n") end
+          )
+        end)
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy2)
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "Setup restored"
+      assert onb2.save_error =~ ":wrap"
+      assert File.read!(gui2) == original_gui
+    end
+
+    test "Finish pair compensation surfaces lost queued edits when Writer stops cleanly before restore_cleared_overlay runs" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_path, original_gui)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_path, 0o600)
+
+      {:ok, writer} = Writer.start_link(name: nil, path: gui_path, debounce_ms: 10_000)
+      assert :ok = Writer.persist(writer, :font_size, 15)
+
+      reg_name = :"onboarding_noproc_proxy_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg_name})
+      via_proxy = {:via, Registry, {reg_name, :writer}}
+
+      proxy =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg_name, :writer, :ok)
+
+          proxy_real_writer_clear_loop(
+            writer,
+            fn -> :ok end,
+            fn ->
+              File.write!(config_path, "use Minga.Config\n# external edit\n")
+              :ok = GenServer.stop(writer, :normal)
+            end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy), do: Process.exit(proxy, :kill)
+        if Process.alive?(writer), do: GenServer.stop(writer, :normal, 1_000)
+      end)
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via_proxy)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "Setup restored"
+      assert onb.save_error =~ ":font_size"
+      assert onb.save_error =~ "could not be re-queued"
+      assert File.read!(gui_path) == original_gui
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
@@ -3416,11 +3549,33 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         inner_opts = Keyword.put(opts, :commit_observer, {self(), proxy_token})
         :ok = Writer.clear_options(real_writer, names, inner_opts)
         forward_proxy_staged_identity(proxy_token, observer)
+        forward_proxy_clear_intent(proxy_token, observer)
 
         if forward_receipt? do
           forward_proxy_clear_receipt(proxy_token, observer)
         end
 
+        flush_proxy_observer(proxy_token)
+        after_commit.()
+        spawn_simulated_participant(observer, fn -> :committed end)
+        Process.exit(self(), :kill)
+    end
+  end
+
+  defp proxy_queue_then_crash_clear_loop(real_writer, before_clear, after_commit) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_queue_then_crash_clear_loop(real_writer, before_clear, after_commit)
+
+      {:"$gen_call", _from, {:clear_options, names, opts}} ->
+        before_clear.()
+        observer = Keyword.get(opts, :commit_observer)
+        proxy_token = make_ref()
+        inner_opts = Keyword.put(opts, :commit_observer, {self(), proxy_token})
+        :ok = Writer.clear_options(real_writer, names, inner_opts)
+        forward_proxy_staged_identity(proxy_token, observer)
+        forward_proxy_clear_intent(proxy_token, observer)
         flush_proxy_observer(proxy_token)
         after_commit.()
         spawn_simulated_participant(observer, fn -> :committed end)
@@ -3439,6 +3594,17 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
   defp forward_proxy_staged_identity(_proxy_token, _observer), do: :ok
 
+  defp forward_proxy_clear_intent(proxy_token, {caller_pid, caller_token}) do
+    receive do
+      {:clear_intent, ^proxy_token, clear_intent} ->
+        send(caller_pid, {:clear_intent, caller_token, clear_intent})
+    after
+      0 -> :ok
+    end
+  end
+
+  defp forward_proxy_clear_intent(_proxy_token, _observer), do: :ok
+
   defp forward_proxy_clear_receipt(proxy_token, {caller_pid, caller_token}) do
     receive do
       {:clear_receipt, ^proxy_token, clear_receipt} ->
@@ -3455,6 +3621,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       {:native_save_participant, ^proxy_token, _worker} -> flush_proxy_observer(proxy_token)
       {:native_save_outcome, ^proxy_token, _status} -> flush_proxy_observer(proxy_token)
       {:clear_receipt, ^proxy_token, _receipt} -> flush_proxy_observer(proxy_token)
+      {:clear_intent, ^proxy_token, _intent} -> flush_proxy_observer(proxy_token)
       {:staged_identity, ^proxy_token, _identity} -> flush_proxy_observer(proxy_token)
     after
       0 -> :ok

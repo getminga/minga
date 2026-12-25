@@ -143,7 +143,7 @@ defmodule Minga.Config.Writer do
 
   @doc "Conditionally restores `gui_settings.exs` (or its original `target_path`) against an exact `clear_receipt`."
   @spec restore_cleared_overlay(GenServer.server(), clear_receipt() | nil, keyword()) ::
-          :ok | {:error, term()}
+          :ok | {:ok, :disk_only} | {:error, term()}
   def restore_cleared_overlay(server, clear_receipt, opts \\ [])
 
   def restore_cleared_overlay(_server, nil, _opts), do: {:error, :write_target_changed}
@@ -153,8 +153,14 @@ defmodule Minga.Config.Writer do
       when is_map(clear_receipt) and is_list(opts) do
     GenServer.call(server, {:restore_cleared_overlay, clear_receipt, opts}, :infinity)
   catch
-    :exit, {:noproc, _call} -> restore_cleared_overlay_on_disk(clear_receipt, opts)
-    :exit, _reason -> {:error, :writer_exited}
+    :exit, {:noproc, _call} ->
+      case restore_cleared_overlay_on_disk(clear_receipt, opts) do
+        :ok -> {:ok, :disk_only}
+        other -> other
+      end
+
+    :exit, _reason ->
+      {:error, :writer_exited}
   end
 
   @doc "Directly restores `clear_receipt.target_path` on disk without requiring `Writer`."
@@ -474,6 +480,10 @@ defmodule Minga.Config.Writer do
     {:noreply, flush_state(%{state | timer: nil})}
   end
 
+  def handle_info({:EXIT, _pid, _reason}, state) do
+    {:noreply, state}
+  end
+
   @impl true
   def terminate(_reason, state) do
     if state.dirty? and not state.reloading? do
@@ -551,19 +561,15 @@ defmodule Minga.Config.Writer do
          } = state
        ) do
     with :ok <- verify_loaded_overlay(load_error),
-         {:ok, next_revision, next_values, target_path} <-
-           write_or_rebase_values(path, values, dirty_values, loaded_revision) do
-      WriterHistory.record_snapshot(
-        state.history_ledger,
-        state.history_scope,
-        target_path,
-        next_values
-      )
+         {:ok, next_revision, next_values, target_path, imported_keys} <-
+           write_or_rebase_values(path, values, dirty_values, loaded_revision, state) do
+      key_versions = record_flush_history(state, target_path, next_values, imported_keys)
 
       %{
         state
         | values: next_values,
           dirty_values: %{},
+          key_versions: key_versions,
           dirty?: false,
           loaded_revision: next_revision
       }
@@ -578,25 +584,62 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @spec record_flush_history(state(), String.t(), %{option_name() => term()}, [option_name()]) ::
+          %{option_name() => pos_integer()}
+  defp record_flush_history(state, target_path, next_values, []) do
+    WriterHistory.record_snapshot(
+      state.history_ledger,
+      state.history_scope,
+      target_path,
+      next_values
+    )
+
+    state.key_versions
+  end
+
+  defp record_flush_history(state, target_path, next_values, imported_keys) do
+    import_seq = System.unique_integer([:monotonic, :positive])
+
+    WriterHistory.record_versions(
+      state.history_ledger,
+      state.history_scope,
+      imported_keys,
+      import_seq
+    )
+
+    WriterHistory.record_snapshot(
+      state.history_ledger,
+      state.history_scope,
+      target_path,
+      next_values
+    )
+
+    bump_key_versions(state.key_versions, imported_keys, import_seq)
+  end
+
   @spec write_or_rebase_values(
           String.t(),
           %{option_name() => term()},
           %{option_name() => term()},
-          loaded_revision()
-        ) :: {:ok, loaded_revision(), %{option_name() => term()}, String.t()} | {:error, term()}
-  defp write_or_rebase_values(path, values, dirty_values, loaded_revision) do
+          loaded_revision(),
+          state()
+        ) ::
+          {:ok, loaded_revision(), %{option_name() => term()}, String.t(), [option_name()]}
+          | {:error, term()}
+  defp write_or_rebase_values(path, values, dirty_values, loaded_revision, state) do
     with {:ok, target_info} <- inspect_target(path),
          {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
-         {:ok, next_revision, next_values} <-
+         {:ok, next_revision, next_values, imported_keys} <-
            dispatch_write_or_rebase(
              target_info,
              current_stamp,
              current_hash,
              values,
              dirty_values,
-             loaded_revision
+             loaded_revision,
+             state
            ) do
-      {:ok, next_revision, next_values, target_info.target_path}
+      {:ok, next_revision, next_values, target_info.target_path, imported_keys}
     end
   end
 
@@ -606,32 +649,37 @@ defmodule Minga.Config.Writer do
           binary() | nil,
           %{option_name() => term()},
           %{option_name() => term()},
-          loaded_revision()
-        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+          loaded_revision(),
+          state()
+        ) ::
+          {:ok, loaded_revision(), %{option_name() => term()}, [option_name()]}
+          | {:error, term()}
   defp dispatch_write_or_rebase(
          target_info,
          current_stamp,
          current_hash,
          values,
          dirty_values,
-         loaded_revision
+         loaded_revision,
+         state
        ) do
     case verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
       :ok ->
         write_verified_values(target_info, values, loaded_revision)
 
       {:error, :write_target_changed} ->
-        rebase_onto_target(target_info, current_stamp, current_hash, dirty_values)
+        rebase_onto_target(target_info, current_stamp, current_hash, dirty_values, state)
     end
   end
 
   @spec write_verified_values(target_info(), %{option_name() => term()}, loaded_revision()) ::
-          {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+          {:ok, loaded_revision(), %{option_name() => term()}, [option_name()]}
+          | {:error, term()}
   defp write_verified_values(target_info, values, loaded_revision) do
     native_opts = loaded_revision_write_opts(target_info, loaded_revision)
 
     with {:ok, next_revision} <- write_target_values(target_info, values, native_opts) do
-      {:ok, next_revision, values}
+      {:ok, next_revision, values, []}
     end
   end
 
@@ -639,13 +687,42 @@ defmodule Minga.Config.Writer do
           target_info(),
           WriteTarget.stamp() | nil,
           binary() | nil,
-          %{option_name() => term()}
-        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
-  defp rebase_onto_target(target_info, current_stamp, current_hash, dirty_values) do
+          %{option_name() => term()},
+          state()
+        ) ::
+          {:ok, loaded_revision(), %{option_name() => term()}, [option_name()]}
+          | {:error, term()}
+  defp rebase_onto_target(target_info, current_stamp, current_hash, dirty_values, state) do
     with {:ok, disk_revision, disk_values} <-
-           read_disk_overlay_for_rebase(target_info, current_stamp, current_hash) do
-      commit_rebased_values(target_info, disk_revision, disk_values, dirty_values)
+           read_disk_overlay_for_rebase(target_info, current_stamp, current_hash),
+         {:ok, next_revision, rebased_values} <-
+           commit_rebased_values(target_info, disk_revision, disk_values, dirty_values) do
+      imported_keys =
+        imported_keys_on_rebase(target_info.target_path, disk_values, dirty_values, state)
+
+      {:ok, next_revision, rebased_values, imported_keys}
     end
+  end
+
+  @spec imported_keys_on_rebase(
+          String.t(),
+          %{option_name() => term()},
+          %{option_name() => term()},
+          state()
+        ) :: [option_name()]
+  defp imported_keys_on_rebase(target_path, disk_values, dirty_values, state) do
+    candidate_keys =
+      case WriterHistory.lookup_snapshot(state.history_ledger, state.history_scope) do
+        {^target_path, prev_values} ->
+          (Map.keys(prev_values) ++ Map.keys(disk_values))
+          |> Enum.uniq()
+          |> Enum.filter(&(Map.fetch(prev_values, &1) != Map.fetch(disk_values, &1)))
+
+        _other_target ->
+          Map.keys(disk_values)
+      end
+
+    Enum.reject(candidate_keys, &Map.has_key?(dirty_values, &1))
   end
 
   @spec commit_rebased_values(
@@ -1156,30 +1233,36 @@ defmodule Minga.Config.Writer do
 
     cond do
       not write_needed? and matches_preflight? ->
-        {:committed,
-         build_clear_receipt(
-           expected_target,
-           current,
-           current_stamp,
-           current_hash,
-           content,
-           true,
-           nil,
-           Map.get(gui_preflight, :original_bytes)
-         )}
+        receipt =
+          build_clear_receipt(
+            expected_target,
+            current,
+            current_stamp,
+            current_hash,
+            content,
+            true,
+            nil,
+            Map.get(gui_preflight, :original_bytes)
+          )
+          |> attach_clear_intent(Map.get(gui_preflight, :clear_intent))
+
+        {:committed, receipt}
 
       stamp_advanced? and content == expected_bytes and staged_ok? ->
-        {:committed,
-         build_clear_receipt(
-           expected_target,
-           current,
-           current_stamp,
-           current_hash,
-           content,
-           false,
-           receipt_identity,
-           Map.get(gui_preflight, :original_bytes)
-         )}
+        receipt =
+          build_clear_receipt(
+            expected_target,
+            current,
+            current_stamp,
+            current_hash,
+            content,
+            false,
+            receipt_identity,
+            Map.get(gui_preflight, :original_bytes)
+          )
+          |> attach_clear_intent(Map.get(gui_preflight, :clear_intent))
+
+        {:committed, receipt}
 
       matches_preflight? and outcome_kind in [:noproc, :helper_terminated] ->
         :not_committed
@@ -1255,6 +1338,21 @@ defmodule Minga.Config.Writer do
     }
   end
 
+  @spec attach_clear_intent(clear_receipt(), map() | nil) :: clear_receipt()
+  defp attach_clear_intent(receipt, nil), do: receipt
+
+  defp attach_clear_intent(receipt, clear_intent) when is_map(clear_intent) do
+    %{
+      receipt
+      | pre_dirty_values: Map.get(clear_intent, :pre_dirty_values, %{}),
+        pre_pending_options: Map.get(clear_intent, :pre_pending_options, %{}),
+        clear_seq: Map.get(clear_intent, :clear_seq),
+        writer_instance: Map.get(clear_intent, :writer_instance),
+        history_epoch: Map.get(clear_intent, :history_epoch),
+        history_scope: Map.get(clear_intent, :history_scope)
+    }
+  end
+
   @doc "Checks that the target directory (or nearest existing ancestor for creates) is writable."
   @spec ensure_writable_parent(target_info()) :: :ok | {:error, term()}
   def ensure_writable_parent(%{exists?: true, target_path: target_path}) do
@@ -1303,6 +1401,7 @@ defmodule Minga.Config.Writer do
            :ok <- verify_target_for_commit(target_info, opts),
            {:ok, staged_identity} <- capture_staged_identity(staged_data_path) do
         notify_staged_identity(observer, staged_ref, staged_identity)
+        notify_pre_commit(opts, observer, staged_identity)
         {:ok, :verified}
       end
     end
@@ -1358,6 +1457,18 @@ defmodule Minga.Config.Writer do
     end
 
     :ok
+  end
+
+  @spec notify_pre_commit(keyword(), {pid(), reference()} | nil, FileIdentity.t()) :: :ok
+  defp notify_pre_commit(opts, observer, staged_identity) do
+    case Keyword.get(opts, :pre_commit_notify) do
+      notify_fn when is_function(notify_fn, 2) ->
+        notify_fn.(observer, staged_identity)
+        :ok
+
+      _other ->
+        :ok
+    end
   end
 
   @spec take_writer_staged_identity(reference()) :: FileIdentity.t() | nil
@@ -1524,8 +1635,8 @@ defmodule Minga.Config.Writer do
 
   defp perform_clear_options(
          target_info,
-         _current_stamp,
-         _current_hash,
+         current_stamp,
+         current_hash,
          original_bytes,
          %{
            names: names,
@@ -1542,13 +1653,34 @@ defmodule Minga.Config.Writer do
          state
        ) do
     staged_ref = make_ref()
-    write_opts = Keyword.put(native_opts, :staged_identity_ref, staged_ref)
+    written_bytes = render_values(remaining)
+
+    pre_commit_notify =
+      build_clear_intent_notifier(%{
+        requested_path: state.path,
+        target_info: target_info,
+        bytes: written_bytes,
+        pre_stamp: current_stamp,
+        pre_hash: current_hash,
+        original_bytes: original_bytes,
+        pre_dirty_values: pre_dirty_values,
+        pre_pending_options: pre_pending_options,
+        clear_seq: clear_seq,
+        writer_instance: writer_instance,
+        history_epoch: history_epoch,
+        history_scope: history_scope
+      })
+
+    write_opts =
+      native_opts
+      |> Keyword.put(:staged_identity_ref, staged_ref)
+      |> Keyword.put(:pre_commit_notify, pre_commit_notify)
+
     result = write_target_values(target_info, remaining, write_opts)
     staged_identity = take_writer_staged_identity(staged_ref)
 
     case result do
       {:ok, {new_stamp, new_hash, new_mode} = loaded_revision} ->
-        written_bytes = render_values(remaining)
         WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
 
         WriterHistory.record_snapshot(
@@ -1782,6 +1914,43 @@ defmodule Minga.Config.Writer do
     end)
   end
 
+  @spec build_clear_intent_notifier(map()) ::
+          ({pid(), reference()} | nil, FileIdentity.t() -> :ok)
+  defp build_clear_intent_notifier(intent_base) do
+    fn observer, staged_identity ->
+      case observer do
+        {pid, token} when is_pid(pid) ->
+          mode = expected_target_mode(intent_base.target_info)
+          content_hash = :crypto.hash(:sha256, intent_base.bytes)
+
+          intent = %{
+            requested_path: intent_base.requested_path,
+            target_info: intent_base.target_info,
+            bytes: intent_base.bytes,
+            content_hash: content_hash,
+            mode: mode,
+            staged_identity: staged_identity,
+            pre_exists?: intent_base.target_info.exists?,
+            pre_original_bytes: intent_base.original_bytes,
+            pre_stamp: intent_base.pre_stamp,
+            pre_content_hash: intent_base.pre_hash,
+            pre_dirty_values: intent_base.pre_dirty_values,
+            pre_pending_options: intent_base.pre_pending_options,
+            clear_seq: intent_base.clear_seq,
+            writer_instance: intent_base.writer_instance,
+            history_epoch: intent_base.history_epoch,
+            history_scope: intent_base.history_scope
+          }
+
+          send(pid, {:clear_intent, token, intent})
+          :ok
+
+        _other ->
+          :ok
+      end
+    end
+  end
+
   @spec notify_clear_receipt(keyword(), clear_receipt()) :: :ok
   defp notify_clear_receipt(opts, clear_receipt) do
     case Keyword.get(opts, :commit_observer) do
@@ -1813,9 +1982,12 @@ defmodule Minga.Config.Writer do
          ) do
       {:ok, new_revision} ->
         disk_values = parse_existing_values(expected_bytes)
-        remaining_dirty = Map.drop(state.dirty_values, names)
+        clear_seq = get_in(preflight, [:clear_intent, :clear_seq])
+
+        {remaining_dirty, pending_options} =
+          reconciled_dirty_and_pending(state, names, clear_seq)
+
         values = Map.merge(disk_values, remaining_dirty)
-        pending_options = drop_pending_options(state.pending_options, names)
         reconcile_seq = System.unique_integer([:monotonic, :positive])
 
         WriterHistory.record_versions(
@@ -1846,6 +2018,28 @@ defmodule Minga.Config.Writer do
       :unverified ->
         state
     end
+  end
+
+  @spec reconciled_dirty_and_pending(state(), [option_name()], pos_integer() | nil) ::
+          {%{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
+  defp reconciled_dirty_and_pending(state, names, nil) do
+    {Map.drop(state.dirty_values, names), drop_pending_options(state.pending_options, names)}
+  end
+
+  defp reconciled_dirty_and_pending(state, names, clear_seq) when is_integer(clear_seq) do
+    dirty =
+      state.dirty_values
+      |> Map.drop(names)
+      |> Map.filter(fn {k, _v} -> Map.get(state.key_versions, k, 0) > clear_seq end)
+
+    pending =
+      state.pending_options
+      |> drop_pending_options(names)
+      |> Map.new(fn {srv, vals} ->
+        {srv, Map.filter(vals, fn {k, _v} -> Map.get(state.key_versions, k, 0) > clear_seq end)}
+      end)
+
+    {dirty, pending}
   end
 
   @spec finish_reconciled_timer(state(), boolean()) :: state()
@@ -2117,16 +2311,19 @@ defmodule Minga.Config.Writer do
     with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
          :ok <- check_clear_receipt_on_disk(current, direct_receipt),
          :ok <- ensure_writable_parent(current) do
+      record_pending_restore(clear_receipt, %{}, opts)
+
       case File.rm(current.target_path) do
         :ok ->
-          record_restored_snapshot(clear_receipt, %{}, opts)
+          finish_restored_snapshot(clear_receipt, %{}, opts)
           :ok
 
         {:error, :enoent} ->
-          record_restored_snapshot(clear_receipt, %{}, opts)
+          finish_restored_snapshot(clear_receipt, %{}, opts)
           :ok
 
         {:error, reason} ->
+          clear_pending_restore(clear_receipt, opts)
           {:error, reason}
       end
     else
@@ -2152,6 +2349,9 @@ defmodule Minga.Config.Writer do
 
     with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
          :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
+      restored_values = parse_existing_values(original_bytes)
+      record_pending_restore(clear_receipt, restored_values, opts)
+
       restore_opts =
         opts
         |> Keyword.take([:commit_observer])
@@ -2161,9 +2361,17 @@ defmodule Minga.Config.Writer do
           expected_mode: clear_mode
         )
 
-      with :ok <- write_target_preserving(current, original_bytes, nil, restore_opts) do
-        record_restored_snapshot(clear_receipt, parse_existing_values(original_bytes), opts)
-        :ok
+      case write_target_preserving(current, original_bytes, nil, restore_opts) do
+        :ok ->
+          finish_restored_snapshot(clear_receipt, restored_values, opts)
+          :ok
+
+        {:error, :write_outcome_unconfirmed} = unconfirmed ->
+          unconfirmed
+
+        {:error, reason} ->
+          clear_pending_restore(clear_receipt, opts)
+          {:error, reason}
       end
     else
       {:ok, _other} -> {:error, :write_target_changed}
@@ -2173,19 +2381,48 @@ defmodule Minga.Config.Writer do
 
   defp restore_cleared_overlay_on_disk(_clear_receipt, _opts), do: {:error, :write_target_changed}
 
-  @spec record_restored_snapshot(clear_receipt(), %{option_name() => term()}, keyword()) :: :ok
-  defp record_restored_snapshot(%{target_path: target_path} = clear_receipt, values, opts) do
-    if Keyword.get(opts, :record_restored_snapshot?, true) do
-      case Map.get(clear_receipt, :history_scope) do
-        nil ->
-          :ok
+  @spec record_pending_restore(clear_receipt(), %{option_name() => term()}, keyword()) :: :ok
+  defp record_pending_restore(%{target_path: target_path} = clear_receipt, values, opts) do
+    case Map.get(clear_receipt, :history_scope) do
+      nil ->
+        :ok
 
-        scope ->
-          ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
-          WriterHistory.record_snapshot_if_target(ledger, scope, target_path, values)
-      end
-    else
-      :ok
+      scope ->
+        ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+        WriterHistory.record_pending_restore(ledger, scope, target_path, values)
+    end
+  end
+
+  @spec clear_pending_restore(clear_receipt(), keyword()) :: :ok
+  defp clear_pending_restore(clear_receipt, opts) do
+    case Map.get(clear_receipt, :history_scope) do
+      nil ->
+        :ok
+
+      scope ->
+        ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+        WriterHistory.clear_pending_restore(ledger, scope)
+    end
+  end
+
+  @spec finish_restored_snapshot(clear_receipt(), %{option_name() => term()}, keyword()) :: :ok
+  defp finish_restored_snapshot(%{target_path: target_path} = clear_receipt, values, opts) do
+    record_snapshot? = Keyword.get(opts, :record_restored_snapshot?, true)
+
+    case Map.get(clear_receipt, :history_scope) do
+      nil ->
+        :ok
+
+      scope ->
+        ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+
+        WriterHistory.finish_restored_snapshot(
+          ledger,
+          scope,
+          target_path,
+          values,
+          record_snapshot?
+        )
     end
   end
 

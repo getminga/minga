@@ -496,10 +496,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     case result do
       :ok ->
-        clear_receipt = take_clear_receipt(commit_token)
-        staged_identity = take_staged_identity(commit_token)
-        drain_commit_observer(commit_token)
-        verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+        {next_ctx, clear_receipt, staged_identity} = collect_clear_observer(commit_token, ctx)
+        verify_committed_pair(next_ctx, receipt, clear_receipt, staged_identity)
 
       {:error, {:config_pair_changed, pair_reason}} ->
         drain_commit_observer(commit_token)
@@ -520,6 +518,25 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
+  @spec collect_clear_observer(reference(), save_context()) ::
+          {save_context(), Writer.clear_receipt() | nil, :missing | {:known, FileIdentity.t()}}
+  defp collect_clear_observer(commit_token, ctx) do
+    clear_receipt = take_clear_receipt(commit_token)
+    clear_intent = take_clear_intent(commit_token)
+    staged_identity = take_staged_identity(commit_token)
+    drain_commit_observer(commit_token)
+
+    resolved_identity =
+      case {staged_identity, clear_intent} do
+        {{:known, _}, _} -> staged_identity
+        {:missing, %{staged_identity: {_, _, _, _} = id}} -> {:known, id}
+        _other -> :missing
+      end
+
+    {%{ctx | gui_preflight: apply_clear_intent(ctx.gui_preflight, clear_intent)}, clear_receipt,
+     resolved_identity}
+  end
+
   @spec take_clear_receipt(reference()) :: Writer.clear_receipt() | nil
   defp take_clear_receipt(commit_token) do
     receive do
@@ -527,6 +544,31 @@ defmodule MingaEditor.Effects.OnboardingSave do
     after
       0 -> nil
     end
+  end
+
+  @spec take_clear_intent(reference()) :: map() | nil
+  defp take_clear_intent(commit_token) do
+    receive do
+      {:clear_intent, ^commit_token, clear_intent} when is_map(clear_intent) -> clear_intent
+    after
+      0 -> nil
+    end
+  end
+
+  @spec apply_clear_intent(Writer.preflight_result(), map() | nil) :: Writer.preflight_result()
+  defp apply_clear_intent(gui_preflight, nil), do: gui_preflight
+
+  defp apply_clear_intent(gui_preflight, clear_intent) do
+    %{
+      gui_preflight
+      | target_info: clear_intent.target_info,
+        expected_bytes: clear_intent.bytes,
+        write_needed?: true,
+        expected_stamp: clear_intent.pre_stamp,
+        expected_content_hash: clear_intent.pre_content_hash,
+        original_bytes: clear_intent.pre_original_bytes
+    }
+    |> Map.put(:clear_intent, clear_intent)
   end
 
   @spec take_staged_identity(reference()) :: :missing | {:known, FileIdentity.t()}
@@ -547,22 +589,26 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp resolve_writer_exit(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
-        clear_receipt = take_clear_receipt(commit_token)
-        staged_identity = take_staged_identity(commit_token)
-        drain_commit_observer(commit_token)
+        {next_ctx, clear_receipt, staged_identity} = collect_clear_observer(commit_token, ctx)
 
         if clear_receipt != nil do
-          verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+          verify_committed_pair(next_ctx, receipt, clear_receipt, staged_identity)
         else
-          rollback_config(ctx, receipt, reason)
+          rollback_config(next_ctx, receipt, reason)
         end
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
-        clear_receipt = take_clear_receipt(commit_token)
-        staged_identity = take_staged_identity(commit_token)
-        drain_commit_observer(commit_token)
-        resolve_participant_status(status, reason, ctx, receipt, clear_receipt, staged_identity)
+        {next_ctx, clear_receipt, staged_identity} = collect_clear_observer(commit_token, ctx)
+
+        resolve_participant_status(
+          status,
+          reason,
+          next_ctx,
+          receipt,
+          clear_receipt,
+          staged_identity
+        )
     end
   end
 
@@ -575,22 +621,26 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp resolve_unconfirmed_clear(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
-        clear_receipt = take_clear_receipt(commit_token)
-        staged_identity = take_staged_identity(commit_token)
-        drain_commit_observer(commit_token)
+        {next_ctx, clear_receipt, staged_identity} = collect_clear_observer(commit_token, ctx)
 
         if clear_receipt != nil do
-          verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+          verify_committed_pair(next_ctx, receipt, clear_receipt, staged_identity)
         else
-          reconcile_unconfirmed_clear(:worker_lost, reason, ctx, receipt, staged_identity)
+          reconcile_unconfirmed_clear(:worker_lost, reason, next_ctx, receipt, staged_identity)
         end
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
-        clear_receipt = take_clear_receipt(commit_token)
-        staged_identity = take_staged_identity(commit_token)
-        drain_commit_observer(commit_token)
-        resolve_participant_status(status, reason, ctx, receipt, clear_receipt, staged_identity)
+        {next_ctx, clear_receipt, staged_identity} = collect_clear_observer(commit_token, ctx)
+
+        resolve_participant_status(
+          status,
+          reason,
+          next_ctx,
+          receipt,
+          clear_receipt,
+          staged_identity
+        )
     end
   end
 
@@ -630,6 +680,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
       {:native_save_participant, ^commit_token, _worker} -> drain_commit_observer(commit_token)
       {:native_save_outcome, ^commit_token, _status} -> drain_commit_observer(commit_token)
       {:clear_receipt, ^commit_token, _receipt} -> drain_commit_observer(commit_token)
+      {:clear_intent, ^commit_token, _intent} -> drain_commit_observer(commit_token)
       {:staged_identity, ^commit_token, _identity} -> drain_commit_observer(commit_token)
     after
       0 -> :ok
@@ -974,6 +1025,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
       )
 
     case restore_result do
+      {:ok, :disk_only} ->
+        drain_commit_observer(restore_token)
+        finalize_verified_overlay_restore(ctx.writer_server, clear_receipt)
+
       {:error, {:sync_failed, sync_reason, lost_keys}} ->
         drain_commit_observer(restore_token)
         {:restored_edits_lost, target_path, sync_reason, lost_keys}
