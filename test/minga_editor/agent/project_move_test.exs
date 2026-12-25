@@ -4039,6 +4039,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Map.get(after_timeout.agent_connection.project_move_requests, id_t) == nil
       assert after_timeout.shell_runtime.state.notice.message =~ "timed out"
       send(timeout_pid, :unblock_reconcile)
+      assert_receive {:project_move_event, {:prepared, ^id_t, ^timeout_pid, _, _, _, _, _}}
 
       # 2. Live session returning nil for working_folder clears preparing state with :no_session immediately.
       id_n = "session-prep-nil-#{System.unique_integer([:positive])}"
