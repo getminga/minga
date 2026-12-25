@@ -673,7 +673,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:error,
          {:rollback_persist_failed, {:retain_target_failure, reason, canonical}, persist_reason}}
 
-      {:error, {:rollback_persist_failed, :move_target_changed, _} = err} ->
+      {:error, {:rollback_persist_failed, :move_target_changed, _}} = err ->
         if created?,
           do: rollback_created_project(canonical, created_identity, created_parents)
 
@@ -772,10 +772,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, moved} <- transfer_entries(entries, ctx) do
       {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
-      {:error, {:collision, _} = collision} -> {:error, collision}
-      {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
-      {:error, {:retain_target_failure, _} = retain} -> {:error, retain}
-      {:error, reason} -> {:error, {:file_move_failed, scratch_dir, reason}}
+      {:error, reason} -> normalize_scratch_transfer_error(scratch_dir, reason)
     end
   end
 
@@ -811,7 +808,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:retain_target_failure, reason, target_dir}),
     do:
-      "#{format_error(reason)} Moved files could not be safely restored to scratch and remain in #{Project.collapse_home(target_dir)}."
+      "#{format_error(reason)} Moved files could not be safely restored to scratch; last known destination path is #{Project.collapse_home(target_dir)}."
 
   def format_error({:rollback_persist_failed, reason, persist_reason}),
     do:
@@ -1147,13 +1144,25 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, moved} <- transfer_entries(entries, ctx) do
       {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
-      {:error, :move_target_changed} -> {:error, :move_target_changed}
-      {:error, {:collision, _} = collision} -> {:error, collision}
-      {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
-      {:error, {:retain_target_failure, _} = retain} -> {:error, retain}
-      {:error, reason} -> {:error, {:file_move_failed, scratch_dir, reason}}
+      {:error, reason} -> normalize_scratch_transfer_error(scratch_dir, reason)
     end
   end
+
+  @spec normalize_scratch_transfer_error(String.t(), term()) :: {:error, move_error()}
+  defp normalize_scratch_transfer_error(_scratch_dir, :move_target_changed),
+    do: {:error, :move_target_changed}
+
+  defp normalize_scratch_transfer_error(_scratch_dir, {:collision, _} = collision),
+    do: {:error, collision}
+
+  defp normalize_scratch_transfer_error(_scratch_dir, {:file_move_failed, _, _} = failure),
+    do: {:error, failure}
+
+  defp normalize_scratch_transfer_error(_scratch_dir, {:retain_target_failure, _} = retain),
+    do: {:error, retain}
+
+  defp normalize_scratch_transfer_error(scratch_dir, reason),
+    do: {:error, {:file_move_failed, scratch_dir, reason}}
 
   @spec transfer_ops_from_opts(keyword()) :: transfer_ops()
   defp transfer_ops_from_opts(opts) do
@@ -1191,16 +1200,22 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:cont, {:ok, [entry | moved]}}
     else
       {:error, :move_target_changed} ->
-        rollback_transfer(moved, ctx)
-        {:halt, {:error, :move_target_changed}}
+        rollback_transfer_halt(moved, ctx, :move_target_changed)
 
       {:error, {:collision, _} = collision} ->
-        rollback_transfer(moved, ctx)
-        {:halt, {:error, collision}}
+        rollback_transfer_halt(moved, ctx, collision)
 
       {:error, reason} ->
-        rollback_transfer(moved, ctx)
-        {:halt, {:error, {:file_move_failed, src, reason}}}
+        rollback_transfer_halt(moved, ctx, {:file_move_failed, src, reason})
+    end
+  end
+
+  @spec rollback_transfer_halt([moved_entry()], transfer_ctx(), move_error()) ::
+          {:halt, {:error, move_error()}}
+  defp rollback_transfer_halt(moved, ctx, reason) do
+    case rollback_transfer(moved, ctx) do
+      :ok -> {:halt, {:error, reason}}
+      :retain_target -> {:halt, {:error, {:retain_target_failure, reason}}}
     end
   end
 
@@ -1271,8 +1286,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       do_delete_exdev_sources(rest, [{:renamed, src, dst} | done], ctx)
     else
       {:error, :move_target_changed} ->
-        _ = rollback_transfer(Enum.reverse(done, [{:copied, src, dst} | rest]), ctx)
-        {:error, :move_target_changed}
+        case rollback_transfer(Enum.reverse(done, [{:copied, src, dst} | rest]), ctx) do
+          :ok -> {:error, :move_target_changed}
+          :retain_target -> {:error, {:retain_target_failure, :move_target_changed}}
+        end
 
       {:error, reason} ->
         failure = {:file_move_failed, src, reason}

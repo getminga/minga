@@ -158,7 +158,7 @@ defmodule MingaAgent.SessionStore do
     path = session_record_path(id, config_dir)
 
     result =
-      with :ok <- validate_artifact_opts(opts, [:confirm_queue_commit]) do
+      with :ok <- validate_artifact_opts(opts, [:confirm_queue_commit, :keep_folder_rollback]) do
         with_record_workflow(path, fn -> commit_conversation(path, id, data, opts) end)
       end
 
@@ -1184,7 +1184,7 @@ defmodule MingaAgent.SessionStore do
          {:ok, store} <- pin_candidate(id, generation, references, opts) do
       case atomic_write_private_result(path, json, fault_injector(opts), synchronous) do
         {:ok, :durable} ->
-          finish_committed_snapshot(id, store, generation, references)
+          finish_committed_record(id, path, store, generation, references, opts, synchronous)
 
         {:error, reason, :before_rename} ->
           release_failed_candidate(id, store, previous_generation, generation)
@@ -1192,10 +1192,11 @@ defmodule MingaAgent.SessionStore do
 
         {:error, reason, :after_rename} when mode != :ordinary ->
           confirm_record_commit(
-            Path.dirname(path),
+            path,
             {id, store, generation, references},
             mode,
             reason,
+            opts,
             synchronous
           )
 
@@ -1205,23 +1206,44 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @spec finish_committed_record(
+          String.t(),
+          String.t(),
+          GenServer.server() | nil,
+          String.t(),
+          [Reference.t()],
+          keyword(),
+          :full | :off
+        ) :: :ok
+  defp finish_committed_record(id, path, store, generation, references, opts, synchronous) do
+    result = finish_committed_snapshot(id, store, generation, references)
+
+    unless Keyword.get(opts, :keep_folder_rollback, false) do
+      _ = remove_folder_rollback_file(path, synchronous)
+    end
+
+    result
+  end
+
   @spec confirm_record_commit(
           String.t(),
           {String.t(), GenServer.server() | nil, String.t(), [Reference.t()]},
           :attach_draft | :admit_draft | :queue_transition,
           term(),
+          keyword(),
           :full | :off
         ) :: :ok | {:error, term()}
   defp confirm_record_commit(
-         directory,
+         path,
          {id, store, generation, references},
          mode,
          reason,
+         opts,
          synchronous
        ) do
-    case sync_directory(directory, synchronous) do
+    case sync_directory(Path.dirname(path), synchronous) do
       :ok ->
-        finish_committed_snapshot(id, store, generation, references)
+        finish_committed_record(id, path, store, generation, references, opts, synchronous)
 
       {:error, sync_reason} when mode == :queue_transition ->
         {:error, {:queue_commit_uncertain, reason, sync_reason}}
@@ -1496,12 +1518,17 @@ defmodule MingaAgent.SessionStore do
     allowed = [:artifact_runtime, :fault_injector | extra_keys]
 
     if Keyword.keyword?(opts) and Keyword.keys(opts) -- allowed == [] and
-         is_boolean(Keyword.get(opts, :confirm_queue_commit, false)) do
+         boolean_opt?(opts, :confirm_queue_commit) and
+         boolean_opt?(opts, :keep_folder_rollback) and
+         boolean_opt?(opts, :ignore_folder_rollback) do
       :ok
     else
       {:error, :invalid_artifact_options}
     end
   end
+
+  @spec boolean_opt?(keyword(), atom()) :: boolean()
+  defp boolean_opt?(opts, key), do: is_boolean(Keyword.get(opts, key, false))
 
   @spec fault_injector(keyword()) :: FaultInjector.t()
   defp fault_injector(opts), do: Keyword.get(opts, :fault_injector)
@@ -1580,14 +1607,67 @@ defmodule MingaAgent.SessionStore do
   @spec read_durable_record(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   defp read_durable_record(path, opts) do
     with :ok <- FaultInjector.run(fault_injector(opts), :before_session_snapshot_recovery_sync),
-         :ok <- sync_existing_directory(Path.dirname(path), synchronous_mode(opts)),
-         {:ok, json} <- File.read(path),
-         {:ok, data} when is_map(data) <- decode_json(json) do
-      {:ok, data}
+         :ok <- sync_existing_directory(Path.dirname(path), synchronous_mode(opts)) do
+      decode_effective_record(path, opts)
+    end
+  end
+
+  @spec decode_effective_record(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  defp decode_effective_record(path, opts) do
+    with {:ok, source, json} <- read_effective_record_bytes(path, opts) do
+      decode_effective_json(source, json)
+    end
+  end
+
+  @spec read_effective_record_bytes(String.t(), keyword()) ::
+          {:ok, :primary | :rollback, String.t()} | {:error, term()}
+  defp read_effective_record_bytes(path, opts) do
+    if Keyword.get(opts, :ignore_folder_rollback, false) do
+      read_primary_bytes(path)
     else
+      rollback_path = folder_rollback_path_for_record(path)
+
+      case File.read(rollback_path) do
+        {:ok, json} -> {:ok, :rollback, json}
+        {:error, :enoent} -> read_primary_bytes(path)
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @spec read_primary_bytes(String.t()) :: {:ok, :primary, String.t()} | {:error, term()}
+  defp read_primary_bytes(path) do
+    case File.read(path) do
+      {:ok, json} -> {:ok, :primary, json}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec decode_effective_json(:primary | :rollback, String.t()) ::
+          {:ok, map()} | {:error, term()}
+  defp decode_effective_json(:rollback, json) do
+    case decode_json(json) do
+      {:ok, %{"no_previous_record" => true}} -> {:error, :enoent}
+      {:ok, data} when is_map(data) -> {:ok, data}
       {:ok, _other} -> {:error, :invalid_session_record}
       {:error, _reason} = error -> error
     end
+  end
+
+  defp decode_effective_json(:primary, json) do
+    case decode_json(json) do
+      {:ok, data} when is_map(data) -> {:ok, data}
+      {:ok, _other} -> {:error, :invalid_session_record}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec folder_rollback_path_for_record(String.t()) :: String.t()
+  defp folder_rollback_path_for_record(path) do
+    path
+    |> Path.dirname()
+    |> Path.join(".folder_rollback")
+    |> Path.join(Path.basename(path))
   end
 
   @spec decode_record_facts(map(), String.t()) :: {:ok, record_facts()} | {:error, term()}
@@ -1764,6 +1844,78 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @doc "Stages a durable rollback checkpoint before replacing the conversation's folder on disk."
+  @spec stage_folder_rollback(String.t(), String.t() | nil, keyword()) ::
+          {:ok, :staged | :already_staged} | {:error, term()}
+  def stage_folder_rollback(session_id, config_dir \\ nil, opts \\ [])
+      when is_binary(session_id) and is_list(opts) do
+    path = session_record_path(session_id, config_dir)
+
+    with :ok <- validate_presentation_id(session_id),
+         :ok <- validate_artifact_opts(opts) do
+      with_record_workflow(path, fn ->
+        write_folder_rollback_checkpoint(path, synchronous_mode(opts))
+      end)
+    end
+  end
+
+  @doc "Removes any staged folder rollback checkpoint once the folder transition is settled."
+  @spec clear_folder_rollback(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def clear_folder_rollback(session_id, config_dir \\ nil) when is_binary(session_id) do
+    path = session_record_path(session_id, config_dir)
+
+    with :ok <- validate_presentation_id(session_id) do
+      with_record_workflow(path, fn ->
+        remove_folder_rollback_file(path, synchronous_mode([]))
+      end)
+    end
+  end
+
+  @spec write_folder_rollback_checkpoint(String.t(), :full | :off) ::
+          {:ok, :staged | :already_staged} | {:error, term()}
+  defp write_folder_rollback_checkpoint(path, synchronous) do
+    rollback_path = folder_rollback_path_for_record(path)
+
+    case File.lstat(rollback_path) do
+      {:ok, _stat} ->
+        {:ok, :already_staged}
+
+      {:error, :enoent} ->
+        with {:ok, contents} <- previous_bytes_for_rollback(path),
+             :ok <- ensure_private_dir(Path.dirname(rollback_path)),
+             {:ok, :durable} <-
+               atomic_write_private_result(rollback_path, contents, nil, synchronous) do
+          {:ok, :staged}
+        else
+          {:error, reason, _phase} -> {:error, reason}
+          {:error, _reason} = error -> error
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec previous_bytes_for_rollback(String.t()) :: {:ok, String.t()} | {:error, term()}
+  defp previous_bytes_for_rollback(path) do
+    case File.read(path) do
+      {:ok, json} -> {:ok, json}
+      {:error, :enoent} -> {:ok, JSON.encode!(%{"no_previous_record" => true})}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec remove_folder_rollback_file(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp remove_folder_rollback_file(path, synchronous) do
+    rollback_path = folder_rollback_path_for_record(path)
+
+    case File.rm(rollback_path) do
+      :ok -> sync_existing_directory(Path.dirname(rollback_path), synchronous)
+      {:error, :enoent} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
   @doc "Opens a saved record, distinguishing a draft-only record from a missing conversation."
   @spec load_recoverable(String.t(), String.t() | nil, keyword()) ::
           {:ok, session_data() | :draft_only} | {:error, term()}
@@ -1772,7 +1924,7 @@ defmodule MingaAgent.SessionStore do
     path = session_record_path(session_id, config_dir)
 
     with :ok <- validate_presentation_id(session_id),
-         :ok <- validate_artifact_opts(opts) do
+         :ok <- validate_artifact_opts(opts, [:ignore_folder_rollback]) do
       with_record_workflow(path, fn -> load_record(path, session_id, opts) end)
     end
   end
@@ -1862,14 +2014,7 @@ defmodule MingaAgent.SessionStore do
   @spec read_record(String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   defp read_record(session_id, config_dir) do
     path = Path.join(sessions_dir(config_dir), "#{session_id}.json")
-
-    with {:ok, json} <- File.read(path),
-         {:ok, data} when is_map(data) <- decode_json(json) do
-      {:ok, data}
-    else
-      {:ok, _other} -> {:error, :invalid_session_record}
-      {:error, reason} -> {:error, reason}
-    end
+    decode_effective_record(path, [])
   end
 
   @spec validate_versioned_record(map(), String.t()) :: :ok | {:error, atom()}
@@ -2219,11 +2364,9 @@ defmodule MingaAgent.SessionStore do
   @spec project_listed_record(String.t(), (map(), String.t() -> item | nil)) :: item | nil
         when item: term()
   defp project_listed_record(path, project) do
-    with {:ok, json} <- File.read(path),
-         {:ok, record} when is_map(record) <- decode_json(json) do
-      project.(record, path)
-    else
-      _ -> nil
+    case decode_effective_record(path, []) do
+      {:ok, record} -> project.(record, path)
+      {:error, _reason} -> nil
     end
   end
 
@@ -2375,10 +2518,12 @@ defmodule MingaAgent.SessionStore do
 
   @spec remove_session_record(String.t(), :full | :off) :: :ok | {:error, term()}
   defp remove_session_record(path, synchronous) do
-    case File.rm(path) do
-      :ok -> sync_directory(Path.dirname(path), synchronous)
-      {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
-      {:error, _reason} = error -> error
+    with :ok <- remove_folder_rollback_file(path, synchronous) do
+      case File.rm(path) do
+        :ok -> sync_directory(Path.dirname(path), synchronous)
+        {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -3247,19 +3392,10 @@ defmodule MingaAgent.SessionStore do
   @spec inspect_scratch_record_file(String.t(), String.t()) ::
           {:ok, :resumable | :unused} | {:error, term()}
   defp inspect_scratch_record_file(path, scratch_dir) do
-    case File.read(path) do
-      {:ok, json} ->
-        case decode_json(json) do
-          {:ok, record} when is_map(record) -> record_scratch_claim(record, scratch_dir)
-          {:ok, _other} -> {:error, :invalid_session_record}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:error, :enoent} ->
-        {:ok, :unused}
-
-      {:error, reason} ->
-        {:error, reason}
+    case decode_effective_record(path, []) do
+      {:ok, record} -> record_scratch_claim(record, scratch_dir)
+      {:error, :enoent} -> {:ok, :unused}
+      {:error, reason} -> {:error, reason}
     end
   end
 

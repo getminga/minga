@@ -8418,12 +8418,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec persist_session_transition(state()) :: {:ok, state()} | {:error, term()}
-  defp persist_session_transition(state) do
+  @spec persist_session_transition(state(), keyword()) :: {:ok, state()} | {:error, term()}
+  defp persist_session_transition(state, store_opts \\ []) do
     if Persistence.enabled?(state.persistence) do
       candidate = durable_save_candidate(state)
 
-      case save_to_disk(candidate) do
+      case save_to_disk(candidate, :preserve, store_opts) do
         :ok -> {:ok, finish_synchronous_save(candidate)}
         {:error, reason} -> {:error, reason}
       end
@@ -16545,9 +16545,9 @@ defmodule MingaAgent.Session do
 
   defp saved_selection_intent(state), do: %{"model" => state.provider.model_name}
 
-  @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
+  @spec save_to_disk(state(), snapshot_write_mode(), keyword()) :: :ok | {:error, term()}
 
-  defp save_to_disk(state, draft_revision \\ :preserve) do
+  defp save_to_disk(state, draft_revision \\ :preserve, store_opts \\ []) do
     # A session that can only show a conversation does not write its record.
     # What it adds to the transcript, the line that says where the conversation belongs and a refused prompt,
     # is said here and not kept.
@@ -16598,7 +16598,11 @@ defmodule MingaAgent.Session do
 
         case draft_revision do
           :preserve ->
-            SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
+            SessionStore.save(
+              data,
+              state.session_store_dir,
+              store_opts ++ artifact_store_opts(state)
+            )
 
           :queue_transition ->
             opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
@@ -18594,17 +18598,15 @@ defmodule MingaAgent.Session do
          new_root,
          opts
        ) do
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-    candidate = append_system_message(restarted, notice, :info)
-
     with :ok <- validate_move_binding_for_change(new_folder, opts),
          {:ok, transfer_rollback} <- run_before_commit(opts) do
       finalize_folder_commit(%{
         previous: previous,
         restarted: restarted,
-        candidate: candidate,
+        candidate: restarted,
         previous_running?: previous_running?,
         new_folder: new_folder,
+        new_root: new_root,
         transfer_rollback: transfer_rollback,
         opts: opts
       })
@@ -18621,17 +18623,15 @@ defmodule MingaAgent.Session do
           candidate: state(),
           previous_running?: boolean(),
           new_folder: MingaAgent.WorkingFolder.t(),
+          new_root: String.t(),
           transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
           opts: keyword()
         }) :: {:reply, :ok | {:error, term()}, state()}
   defp finalize_folder_commit(ctx) do
     with :ok <- validate_move_binding_for_change(ctx.new_folder, ctx.opts),
-         {:ok, persisted} <- persist_session_transition(ctx.candidate) do
-      verify_persisted_folder_commit(ctx, persisted)
+         {:ok, stage_result} <- stage_persisted_folder_rollback(ctx.candidate) do
+      persist_staged_folder_candidate(ctx, stage_result)
     else
-      {:error, {:snapshot_commit_uncertain, _sync_reason} = uncertain_reason} ->
-        handle_uncertain_folder_commit(ctx, uncertain_reason)
-
       {:error, reason} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
 
@@ -18642,6 +18642,74 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec persist_staged_folder_candidate(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          :staged | :already_staged | :disabled
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp persist_staged_folder_candidate(ctx, stage_result) do
+    case persist_session_transition(ctx.candidate, keep_folder_rollback: true) do
+      {:ok, persisted} ->
+        verify_persisted_folder_commit(ctx, persisted)
+
+      {:error, {:snapshot_commit_uncertain, _sync_reason} = uncertain_reason} ->
+        handle_uncertain_folder_commit(ctx, uncertain_reason, stage_result)
+
+      {:error, reason} ->
+        if stage_result == :staged, do: clear_persisted_folder_rollback(ctx.candidate)
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        restored =
+          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+        reply_folder_change_failure(restored, rollback_reason)
+    end
+  end
+
+  @spec stage_persisted_folder_rollback(state()) ::
+          {:ok, :staged | :already_staged | :disabled} | {:error, term()}
+  defp stage_persisted_folder_rollback(state) do
+    if Persistence.enabled?(state.persistence) and
+         not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
+      SessionStore.stage_folder_rollback(
+        state.session_id,
+        state.session_store_dir,
+        artifact_store_opts(state)
+      )
+    else
+      {:ok, :disabled}
+    end
+  end
+
+  @spec clear_persisted_folder_rollback(state()) :: :ok
+  defp clear_persisted_folder_rollback(state) do
+    if Persistence.enabled?(state.persistence) and
+         not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
+      case SessionStore.clear_folder_rollback(state.session_id, state.session_store_dir) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Minga.Log.warning(
+            :agent,
+            "[Agent.Session] failed to clear folder rollback checkpoint for #{state.session_id}: #{inspect(reason)}"
+          )
+
+          :ok
+      end
+    else
+      :ok
+    end
+  end
+
   @spec handle_uncertain_folder_commit(
           %{
             previous: state(),
@@ -18649,12 +18717,14 @@ defmodule MingaAgent.Session do
             candidate: state(),
             previous_running?: boolean(),
             new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
             transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
             opts: keyword()
           },
-          {:snapshot_commit_uncertain, term()}
+          {:snapshot_commit_uncertain, term()},
+          :staged | :already_staged | :disabled
         ) :: {:reply, {:error, term()}, state()}
-  defp handle_uncertain_folder_commit(ctx, uncertain_reason) do
+  defp handle_uncertain_folder_commit(ctx, uncertain_reason, stage_result) do
     rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
     previous_folder = previous_stored_folder(ctx.previous)
 
@@ -18662,17 +18732,21 @@ defmodule MingaAgent.Session do
       SessionStore.load_recoverable(
         ctx.candidate.session_id,
         ctx.candidate.session_store_dir,
-        artifact_store_opts(ctx.candidate)
+        [{:ignore_folder_rollback, true} | artifact_store_opts(ctx.candidate)]
       )
 
     case loaded do
       {:error, :enoent} ->
+        if stage_result == :staged, do: clear_persisted_folder_rollback(ctx.candidate)
+
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
 
         reply_folder_change_failure(restored, rollback_reason)
 
       {:ok, %{stored_working_folder: disk_folder}} when disk_folder == previous_folder ->
+        if stage_result == :staged, do: clear_persisted_folder_rollback(ctx.candidate)
+
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
 
@@ -18709,6 +18783,7 @@ defmodule MingaAgent.Session do
             candidate: state(),
             previous_running?: boolean(),
             new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
             transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
             opts: keyword()
           },
@@ -18717,10 +18792,20 @@ defmodule MingaAgent.Session do
   defp verify_persisted_folder_commit(ctx, persisted) do
     case validate_move_binding_for_change(ctx.new_folder, ctx.opts) do
       :ok ->
+        clear_persisted_folder_rollback(persisted)
+        notice = "Working folder changed to #{Minga.Project.collapse_home(ctx.new_root)}."
+        noticed = append_system_message(persisted, notice, :info)
+
+        committed =
+          case persist_session_transition(noticed) do
+            {:ok, saved} -> saved
+            {:error, _reason} -> schedule_save(noticed)
+          end
+
         final =
-          persisted
+          committed
           |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, ctx.new_folder})
+          |> broadcast({:working_folder_changed, committed.session_id, ctx.new_folder})
 
         {:reply, :ok, final}
 

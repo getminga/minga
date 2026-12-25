@@ -2641,6 +2641,141 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session_fail) == scratch_fail_folder
       assert File.read!(Path.join(scratch_fail, "notes.txt")) == "fail rollback save"
+
+      assert {:ok, reopened_fail_record} =
+               SessionStore.load_recoverable(session_id_fail, store_dir)
+
+      assert reopened_fail_record.stored_working_folder ==
+               WorkingFolder.stored(scratch_fail_folder)
+
+      refute Enum.any?(reopened_fail_record.messages, fn
+               %{content: content} when is_binary(content) ->
+                 content =~ "Working folder changed to"
+
+               _ ->
+                 false
+             end)
+
+      reopened_fail =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: scratch_fail_folder, project_root: scratch_fail]
+        )
+
+      assert :ok = Session.load_session(reopened_fail, session_id_fail)
+      assert Session.working_folder(reopened_fail) == scratch_fail_folder
+    end
+
+    test "reopening stays on last accepted folder and omits success notice when late verification rejects move and compensating save fails",
+         %{tmp_dir: dir} do
+      session_id = "session-late-reject-rollback-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-late-rollback-fail-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "draft.txt"), "keep durable")
+
+      proj_a = Path.join(dir, "late-rb-proj-a")
+      proj_b = Path.join(dir, "late-rb-proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      link = Path.join(dir, "late-rb-alias")
+      File.ln_s!(proj_a, link)
+      {:ok, binding} = MoveBinding.pin(link)
+
+      swap_on_candidate_persist? = :atomics.new(1, [])
+      fail_compensating_save? = :atomics.new(1, [])
+
+      injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.compare_exchange(swap_on_candidate_persist?, 1, 1, 2) == :ok do
+            File.rm!(link)
+            File.ln_s!(proj_b, link)
+            :atomics.put(fail_compensating_save?, 1, 1)
+          end
+
+          :ok
+
+        :before_session_snapshot_rename ->
+          if :atomics.get(fail_compensating_save?, 1) == 1 do
+            {:error, :compensating_save_failed}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial saved turn")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      # Arm the injector inside move_fn so the candidate snapshot commits proj_a to
+      # primary storage, :after_session_snapshot_rename swaps the destination symlink,
+      # verify_persisted_folder_commit rejects the move, and the compensating save fails.
+      arm_late_swap_after_transfer = fn src, dst ->
+        result = File.rename(src, dst)
+        :atomics.put(swap_on_candidate_persist?, 1, 1)
+        result
+      end
+
+      assert {:error, {:rollback_persist_failed, :move_target_changed, :compensating_save_failed}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: arm_late_swap_after_transfer
+               )
+
+      assert {:ok, primary_rejected} =
+               SessionStore.load_recoverable(session_id, store_dir, ignore_folder_rollback: true)
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      assert primary_rejected.stored_working_folder == WorkingFolder.stored({:project, canon_a})
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "draft.txt")) == "keep durable"
+
+      refute Enum.any?(Session.messages(session), fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
+
+      assert {:ok, stored} = SessionStore.load_recoverable(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+
+      refute Enum.any?(stored.messages, fn
+               %{content: content} when is_binary(content) ->
+                 content =~ "Working folder changed to"
+
+               _ ->
+                 false
+             end)
+
+      assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_dir, store_dir)
+
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.load_session(reopened, session_id)
+      assert Session.working_folder(reopened) == scratch
+
+      refute Enum.any?(Session.messages(reopened), fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
     end
 
     test "destination swap after transfer preserves {:retain_target_failure, ...} and surfaces retained path",
@@ -2686,17 +2821,123 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       collapsed = Minga.Project.collapse_home(canon_dest)
       formatted = ProjectMove.format_error(elem(result, 1))
       assert formatted =~ collapsed
-      assert formatted =~ "remain in #{collapsed}"
+      assert formatted =~ "last known destination path is #{collapsed}"
 
       notified =
         make_state(dir)
         |> ProjectMove.receive_event({:moved, session_id, binding, :tool, result})
 
       assert notified.shell_runtime.state.notice.message =~ collapsed
-      assert notified.shell_runtime.state.notice.message =~ "remain in #{collapsed}"
+
+      assert notified.shell_runtime.state.notice.message =~
+               "last known destination path is #{collapsed}"
+
       assert File.read!(Path.join(aside, "keep-me.txt")) == "transferred payload"
       assert File.ls!(canon_dest) == [".git"]
       assert Session.working_folder(session) == scratch
+    end
+
+    test "propagates :retain_target from early transfer error and cross-volume cleanup swap", %{
+      tmp_dir: dir
+    } do
+      # Case A: early transfer error in transfer_single_entry after dest was swapped away.
+      session_id_a = "session-early-retain-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      aside_a = Path.join(dir, "early-aside")
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      on_exit(fn -> File.rm_rf(aside_a) end)
+      File.write!(Path.join(scratch_a, "a.txt"), "first payload")
+      File.write!(Path.join(scratch_a, "b.txt"), "second payload")
+
+      dest_a = Path.join(dir, "early-retain-dest")
+      File.mkdir_p!(Path.join(dest_a, ".git"))
+      {:ok, binding_a} = MoveBinding.pin(dest_a)
+      canon_a = binding_a.canonical_path
+
+      session_a =
+        start_session(
+          session_id: session_id_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      swap_after_first_entry = fn src, dst ->
+        res = File.rename(src, dst)
+        File.rename!(canon_a, aside_a)
+        File.mkdir_p!(Path.join(canon_a, ".git"))
+        res
+      end
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_a}} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a,
+                 move_fn: swap_after_first_entry
+               )
+
+      assert File.read!(Path.join(aside_a, "a.txt")) == "first payload"
+      assert File.read!(Path.join(scratch_a, "b.txt")) == "second payload"
+      assert Session.working_folder(session_a) == scratch_a_folder
+
+      # Case B: cross-volume (:exdev) cleanup swap in do_delete_exdev_sources after a renamed entry.
+      session_id_b = "session-exdev-cleanup-retain-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      aside_b = Path.join(dir, "exdev-cleanup-aside")
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+      on_exit(fn -> File.rm_rf(aside_b) end)
+      File.write!(Path.join(scratch_b, "a.txt"), "renamed payload")
+      File.write!(Path.join(scratch_b, "b.txt"), "exdev payload")
+
+      dest_b = Path.join(dir, "exdev-cleanup-dest")
+      File.mkdir_p!(Path.join(dest_b, ".git"))
+      {:ok, binding_b} = MoveBinding.pin(dest_b)
+      canon_b = binding_b.canonical_path
+
+      session_b =
+        start_session(
+          session_id: session_id_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      move_mixed = fn src, dst ->
+        case Path.basename(src) do
+          "a.txt" -> File.rename(src, dst)
+          _other -> {:error, :exdev}
+        end
+      end
+
+      File.write!(Path.join(scratch_b, "c.txt"), "second exdev payload")
+
+      rm_after_first_exdev = fn path ->
+        res = File.rm_rf(path)
+
+        if Path.basename(path) == "b.txt" and String.starts_with?(path, scratch_b) do
+          File.rename!(canon_b, aside_b)
+          File.mkdir_p!(Path.join(canon_b, ".git"))
+        end
+
+        res
+      end
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_b}} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b,
+                 move_fn: move_mixed,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_after_first_exdev
+               )
+
+      assert File.read!(Path.join(aside_b, "a.txt")) == "renamed payload"
+      assert File.read!(Path.join(scratch_b, "c.txt")) == "second exdev payload"
+      assert Session.working_folder(session_b) == scratch_b_folder
     end
   end
 end
