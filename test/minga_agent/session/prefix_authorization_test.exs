@@ -1623,9 +1623,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     assert :ok = Project.close()
 
-    previous_git_module = Application.get_env(:minga, :git_module)
-    Application.put_env(:minga, :git_module, Minga.Git.System)
-    on_exit(fn -> Application.put_env(:minga, :git_module, previous_git_module) end)
+    Minga.Test.RealGit.use!()
 
     git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
     assert git_status_spec != nil
