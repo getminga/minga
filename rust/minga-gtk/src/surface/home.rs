@@ -215,7 +215,7 @@ pub enum ProviderDisplay {
     ConnectProvider(String),
     /// `provider_status == 1`: clickable `"● Model · Thinking ▾"` emitting `pick_model`.
     Connected(String),
-    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `EmptyStatePickModel`.
+    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `pick_model`.
     Installing(String),
 }
 

@@ -644,7 +644,7 @@ fn child() {
     );
 
     // 6. Clicking the Home provider control during :installing (checking models or background install)
-    // emits EmptyStatePickModel so GTK users can open the model picker just like on macOS.
+    // emits surface_action pick_model so GTK users can open the model picker just like on macOS.
     sent_actions.borrow_mut().clear();
     let mut installing_home = home_payload(b"Checking draft");
     installing_home.provider_status = PROVIDER_INSTALLING;
@@ -666,6 +666,11 @@ fn child() {
     });
     assert_eq!(
         sent_actions.borrow().as_slice(),
-        &[GuiAction::EmptyStatePickModel]
+        &[GuiAction::SurfaceAction {
+            surface_id: 192,
+            offer: 1,
+            action_id: b"pick_model".to_vec(),
+            row_id: 0,
+        }]
     );
 }

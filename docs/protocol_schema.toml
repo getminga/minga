@@ -171,8 +171,8 @@ version = "2.0.0"
 # protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
 # protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
 # protocol_version 129 (#6181) extends gui_onboarding (0xBE) with Step 3 onboarding_ai_section (official plugins, Apple Intelligence default selection, ChatGPT OAuth status, Direct API key providers and BEAM-masked saved keys, company gateway draft and existing-gateway guidance, truthful credentials.json + oauth.json footnotes) and a top-level shared onboarding_finish_result (phase, apply_outcome, status/recovery/restart text, can_retry/can_open_home/can_continue_to_home), plus outbound onboarding gui_action sub-opcodes (0xA3..0xB0). Zero raw secret fields appear anywhere in gui_onboarding.
-# protocol_version 129 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
-protocol_version = 129
+# protocol_version 130 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
+protocol_version = 130
 description = "Minga port protocol opcode registry"
 
 # Directions:
