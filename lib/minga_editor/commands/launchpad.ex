@@ -177,7 +177,7 @@ defmodule MingaEditor.Commands.Launchpad do
         |> put_home(Launchpad.mark_pending_submit(home))
         |> NoticeWorkflow.publish("Checking available models…")
 
-      provider_status(state, home) == :none ->
+      not Launchpad.send_ready?(state, home) ->
         reason = Launchpad.unavailable_reason(state)
 
         state
@@ -257,7 +257,7 @@ defmodule MingaEditor.Commands.Launchpad do
     home = state.workspace.launchpad
 
     if Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or
-         provider_status(state, home) != :none do
+         Launchpad.send_ready?(state, home) do
       MingaEditor.UI.Picker.AgentModelSource.open_home(state)
     else
       open_provider_setup(state, home.composer_text)
@@ -342,9 +342,6 @@ defmodule MingaEditor.Commands.Launchpad do
   end
 
   # ── Private helpers ──────────────────────────────────────────────────
-
-  @spec provider_status(state(), Launchpad.t()) :: :none | :connected | :installing
-  defp provider_status(state, %Launchpad{} = home), do: Launchpad.provider_status(state, home)
 
   @spec open_unavailable_picker(state(), Launchpad.t()) :: state()
   defp open_unavailable_picker(state, home) do

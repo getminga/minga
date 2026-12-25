@@ -120,14 +120,30 @@ defmodule MingaAgent.ModelDiscovery do
   @spec cached_shared_credentials() :: {:ok, Credentials.Snapshot.t()} | :unavailable
   def cached_shared_credentials do
     case :ets.lookup(@table, :shared_credentials) do
-      [{:shared_credentials, generation, versions, snapshot}] ->
+      [{:shared_credentials, generation, versions, %Credentials.Snapshot{} = snapshot}] ->
         if credential_versions(generation) == versions, do: {:ok, snapshot}, else: :unavailable
 
-      [] ->
+      _other ->
         :unavailable
     end
   rescue
     ArgumentError -> :unavailable
+  end
+
+  @doc "Reads a terminal shared credential-read failure without touching files or blocking."
+  @spec shared_credentials_error() :: {:error, String.t()} | :ok
+  def shared_credentials_error do
+    case :ets.lookup(@table, :shared_credentials) do
+      [{:shared_credentials, generation, versions, {:error, message}}] ->
+        if credential_versions(generation) == versions,
+          do: {:error, message},
+          else: :ok
+
+      _other ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "Reads the resident resolution for the configured shared model string without blocking."
@@ -745,6 +761,7 @@ defmodule MingaAgent.ModelDiscovery do
         dirty?: false,
         ready?: false,
         build_failed?: false,
+        credentials_failed?: false,
         route_revision: route_revision(opts),
         route_version: 0
       }
@@ -811,8 +828,11 @@ defmodule MingaAgent.ModelDiscovery do
         verified_routes: if(api_changed?, do: %{}, else: context.verified_routes),
         dirty?: false,
         ready?: false,
+        credentials_failed?: false,
         notice: if(oauth_changed?, do: nil, else: context.notice)
     }
+
+    if key == :shared, do: :ets.delete(@table, :shared_credentials)
 
     state = state |> put_context(key, context) |> publish_context(key)
     sync_shared_status(state, key)
@@ -891,12 +911,28 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   defp install(state, key, context, :credentials, _error) do
+    message = "Could not read model credentials."
+
+    if key == :shared do
+      versions = {context.version, context.oauth_version, context.api_version}
+      :ets.insert(@table, {:shared_credentials, context.generation, versions, {:error, message}})
+    end
+
+    configured =
+      if key == :shared do
+        resolve_terminal_configured(context, message)
+      else
+        context.configured
+      end
+
     context = %{
       context
       | refreshed: System.monotonic_time(:millisecond),
         ready?: true,
+        credentials_failed?: true,
         candidates: reject_credentials(context.candidates, true, true),
-        notice: "Could not read model credentials.",
+        configured: configured,
+        notice: message,
         route_version: revision_value(context.route_revision)
     }
 
@@ -979,11 +1015,20 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   defp install(state, key, context, :build, _error) do
+    message = "Could not prepare available models."
+
+    configured =
+      if key == :shared do
+        resolve_terminal_configured(context, message)
+      else
+        nil
+      end
+
     context = %{
       context
       | candidates: [],
-        configured: nil,
-        notice: "Could not prepare available models.",
+        configured: configured,
+        notice: message,
         route_version: revision_value(context.route_revision),
         ready?: true,
         build_failed?: true
@@ -1005,6 +1050,7 @@ defmodule MingaAgent.ModelDiscovery do
         file_revisions: revisions,
         oauth_ref: snapshot.oauth_ref,
         codex: codex,
+        credentials_failed?: false,
         refreshed: System.monotonic_time(:millisecond)
     }
 
@@ -1190,6 +1236,11 @@ defmodule MingaAgent.ModelDiscovery do
     context = Map.fetch!(state.contexts, key)
 
     cond do
+      is_nil(context.snapshot) and key == :shared and
+          Map.get(context, :credentials_failed?, false) ->
+        configured = resolve_terminal_configured(context, "Could not read model credentials.")
+        state |> put_context(key, %{context | configured: configured}) |> publish_context(key)
+
       is_nil(context.snapshot) ->
         state
 
@@ -1272,6 +1323,20 @@ defmodule MingaAgent.ModelDiscovery do
 
     {UsageLimits.annotate(usage, candidates, DateTime.utc_now()), notice, route_version,
      route_guards, configured}
+  end
+
+  @spec resolve_terminal_configured(context(), String.t()) ::
+          {String.t(), {:error, ModelResolver.resolution_error()}} | nil
+  defp resolve_terminal_configured(context, message) do
+    opts = resolver_opts(context)
+    config = Keyword.get_lazy(opts, :config, &Config.resolve/0)
+
+    if is_binary(config.model) and config.model != "" and
+         config.model != Config.unconfigured_model() do
+      {config.model, {:error, {:route_unavailable, message}}}
+    else
+      nil
+    end
   end
 
   @spec resolve_shared_configured(keyword(), context()) ::

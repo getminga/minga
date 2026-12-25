@@ -1073,6 +1073,187 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.conversations == %{}
   end
 
+  test "configured Native model whose first :credentials job fails stops pending, preserves draft, explains failure, and opens setup",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    {:ok, _} = Options.set(:agent_model, "anthropic:claude-sonnet-4-20250514")
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    cred_ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      cred_version = {context.generation, 1, context.version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_credentials)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | snapshot: nil,
+          candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          apple: {:error, :unsupported}
+      }
+
+      %{
+        state
+        | contexts: Map.put(state.contexts, :shared, updated_context),
+          jobs: Map.put(state.jobs, cred_ref, {:shared, :credentials, cred_version})
+      }
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Configured creds fail"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+    assert Launchpad.discovery_loading?(editor_state(editor))
+
+    send(discovery_pid, {cred_ref, {:error, :enoent}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    assert MingaAgent.ModelDiscovery.shared_ready?()
+
+    assert {:error, "Could not read model credentials."} =
+             MingaAgent.ModelDiscovery.shared_credentials_error()
+
+    refute Launchpad.discovery_loading?(settled)
+    refute Launchpad.send_ready?(settled)
+    assert settled.workspace.launchpad.composer_text == "Configured creds fail"
+    refute settled.workspace.launchpad.pending_submit?
+    assert settled.shell_runtime.state.notice.message =~ "Could not read model credentials."
+    assert settled.conversations == %{}
+  end
+
+  test "Home choice differing from global default routes Send while an unrelated extension installs, and unready Home stays on Home",
+       ctx do
+    global_ext = "ext-global-#{System.unique_integer([:positive])}"
+    chosen_ext = "ext-chosen-#{System.unique_integer([:positive])}"
+    global_source = {:extension, String.to_atom(global_ext)}
+    chosen_source = {:extension, String.to_atom(chosen_ext)}
+
+    assert :ok =
+             MingaAgent.ProviderRegistry.register(
+               id: global_ext,
+               source: global_source,
+               module: Minga.Test.ScriptedProvider,
+               display_name: "Global Ext"
+             )
+
+    assert :ok =
+             MingaAgent.ProviderRegistry.register(
+               id: chosen_ext,
+               source: chosen_source,
+               module: Minga.Test.ScriptedProvider,
+               display_name: "Chosen Ext"
+             )
+
+    prev_provider = Options.get(:agent_provider)
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_provider, prev_provider)
+      MingaAgent.ProviderRegistry.unregister_source(global_source)
+      MingaAgent.ProviderRegistry.unregister_source(chosen_source)
+    end)
+
+    {:ok, _} = Options.set(:agent_provider, global_ext)
+
+    install_job = %Minga.Extension.InstallJob{
+      Minga.Extension.InstallJob.new(:unrelated_ext, :hex, make_ref())
+      | stage: :compiling
+    }
+
+    install_event = Minga.Extension.InstallChangedEvent.new(install_job, [install_job])
+
+    editor =
+      open_home(ctx,
+        agent_provider_module: nil,
+        agent_session_manager: self()
+      )
+
+    send(editor.editor, {:minga_event, :extension_install_changed, install_event})
+
+    chosen_choice = {:provider_model, chosen_ext, "chosen-model", "Chosen Model"}
+
+    Call.replace_state(editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(st, chosen_choice)
+    end)
+
+    before_send = editor_state(editor)
+    assert home_empty_state(before_send).provider_status == :installing
+    assert Launchpad.send_ready?(before_send)
+    assert Launchpad.resolved_model_choice(before_send) == chosen_choice
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Install-time send"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    assert_receive {:"$gen_call", _from, {:start_session, started_opts}}
+    assert Keyword.get(started_opts, :provider_id) == chosen_ext
+    assert Keyword.get(started_opts, :model_name) == "chosen-model"
+    assert editor_state(editor).workspace.launchpad.composer_text == ""
+
+    # When no provider/model is runnable while an unrelated extension installs, Send keeps draft on Home.
+    MingaAgent.ProviderRegistry.unregister_source(global_source)
+    MingaAgent.ProviderRegistry.unregister_source(chosen_source)
+    isolated_creds = Path.join(Minga.Test.TempDir.create!(), "missing-credentials.json")
+    {:ok, _} = Options.set(:agent_provider, :native)
+
+    unready_editor =
+      open_home(ctx,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [credentials_path: isolated_creds, env: %{}]
+        ]
+      )
+
+    send(unready_editor.editor, {:minga_event, :extension_install_changed, install_event})
+    unready_state = editor_state(unready_editor)
+    assert home_empty_state(unready_state).provider_status == :installing
+    refute Launchpad.send_ready?(unready_state)
+
+    send(
+      unready_editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unready install draft"}}}
+    )
+
+    send(unready_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    after_unready_send = editor_state(unready_editor)
+    assert after_unready_send.workspace.launchpad.composer_text == "Unready install draft"
+    assert after_unready_send.conversations == %{}
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+             after_unready_send.shell_runtime.state.modal
+  end
+
   defp hold_shared_cold_discovery(opts) do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)

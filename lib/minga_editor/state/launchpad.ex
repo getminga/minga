@@ -522,12 +522,27 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec resolved_model_choice(map(), t() | nil) :: model_choice() | nil
   defp resolved_model_choice(state, home) do
-    if provider_status(state, home) == :connected do
+    if send_ready?(state, home) do
       cached_or_computed_resolved_choice(state, home)
     else
       nil
     end
   end
+
+  @doc """
+  Returns true when Home has a runnable configured or selected model/provider for Send, independent of background extension installation progress.
+  """
+  @spec send_ready?(map()) :: boolean()
+  def send_ready?(state), do: send_ready?(state, state.workspace.launchpad)
+
+  @spec send_ready?(map(), t() | nil) :: boolean()
+  def send_ready?(_state, %__MODULE__{overrides: %{provider_status: status}})
+      when status in [:none, :installing],
+      do: false
+
+  def send_ready?(_state, %__MODULE__{overrides: %{provider_status: :connected}}), do: true
+
+  def send_ready?(state, home), do: configured_provider_status(state, home) == :connected
 
   @spec cached_or_computed_resolved_choice(map(), t() | nil) :: model_choice() | nil
   defp cached_or_computed_resolved_choice(
@@ -1220,13 +1235,24 @@ defmodule MingaEditor.State.Launchpad do
         error
 
       :unavailable ->
+        resolve_unavailable_shared(options_server)
+    end
+  end
+
+  @spec resolve_unavailable_shared(Minga.Config.Options.server()) :: configured_resolution()
+  defp resolve_unavailable_shared(options_server) do
+    case ModelDiscovery.shared_credentials_error() do
+      {:error, message} ->
+        if ModelDiscovery.shared_loading?(),
+          do: {:pending, :discovery},
+          else: {:error, {:route_unavailable, message}}
+
+      :ok ->
         _ = ModelDiscovery.preload()
 
-        if shared_discovery_pending?(options_server) do
-          {:pending, :discovery}
-        else
-          {:error, :no_available_model}
-        end
+        if shared_discovery_pending?(options_server),
+          do: {:pending, :discovery},
+          else: {:error, :no_available_model}
     end
   end
 
