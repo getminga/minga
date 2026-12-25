@@ -888,7 +888,11 @@ struct AgentPromptPresentationTests {
         #expect(attachment.scrollView(in: window) === scroll)
         #expect(attachment.scrollView(in: nil) == nil)
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentHelp(visible: false)
+                + CoreFrameHarness.fileTree(treeState: FileTreeVisibilityState.hidden.rawValue, rootPath: "/project")
+        )
         try #require(await helpChanges.next() == false)
         hostingView.layoutSubtreeIfNeeded()
         #expect(editor.window === window)

@@ -25,6 +25,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
   alias MingaEditor.RenderModel.UI.SearchStateBuilder
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderModel.UI.SplitSeparatorsBuilder
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
   alias MingaEditor.RenderModel.UI.SubagentPeekBuilder
@@ -64,7 +65,7 @@ defmodule MingaEditor.RenderModel.UI.Builder do
       onboarding: OnboardingBuilder.build(ctx),
       edit_timeline: EditTimelineBuilder.build(ctx),
       tasks_drawer: ctx.intent.frame.tasks_drawer || Minga.RenderModel.UI.TasksDrawer.hidden(),
-      structured_lists: ctx.intent.frame.structured_lists,
+      structured_lists: build_structured_lists(ctx),
       install_output_drawer:
         ctx.intent.frame.install_output_drawer || RenderModel.UI.InstallOutputDrawer.hidden(),
       task_review: ctx.workspace.task_review,
@@ -137,6 +138,31 @@ defmodule MingaEditor.RenderModel.UI.Builder do
 
   defp build_status_bar(status_bar_data, ctx) do
     StatusBarBuilder.build(status_bar_data, ctx.intent.frame.theme)
+  end
+
+  @spec build_structured_lists(Context.t()) :: [Minga.RenderModel.UI.StructuredList.t()]
+  defp build_structured_lists(%Context{} = ctx) do
+    base = ctx.intent.frame.structured_lists || []
+    sidebar_table = MingaEditor.Extension.Sidebar.table_for(ctx)
+    active_left = MingaEditor.Extension.Sidebar.active_left(sidebar_table)
+
+    observatory =
+      if StructuredListBuilder.observatory_displayed?(sidebar_table) do
+        focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+
+        StructuredListBuilder.build_observatory(
+          ctx.intent.frame.shell_state,
+          focused?,
+          sidebar_table
+        )
+      else
+        Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
+      end
+
+    edit_timeline = StructuredListBuilder.build_edit_timeline(ctx)
+    extension_sidebars = StructuredListBuilder.build_extension_sidebars(ctx)
+
+    base ++ [observatory, edit_timeline | extension_sidebars]
   end
 
   defp gui_only(%Context{gui?: true}, value), do: value

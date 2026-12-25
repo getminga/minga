@@ -351,8 +351,8 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
-          | {:surface_action, 0 | 1 | 2 | 3 | 128 | 129 | 130 | 131 | 192 | 193 | 194,
-             pos_integer(), binary(), non_neg_integer()}
+          | {:surface_action, 0..5 | 7 | 128 | 129 | 130 | 131 | 192 | 193 | 194, pos_integer(),
+             binary(), non_neg_integer()}
           | {:surface_action_payload, 0..7 | 128..131 | 192 | 193 | 194, pos_integer(), binary(),
              non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
@@ -1081,6 +1081,51 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
       true ->
         {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
     end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 4 and offer > 0 and action_len > 0 do
+    cond do
+      action_id == "close" and row_id != 0 ->
+        :error
+
+      action_id in ["inspect", "toggle", "visit"] and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 5 and offer > 0 and action_len > 0 do
+    cond do
+      action_id == "browse_files" and row_id != 0 ->
+        :error
+
+      action_id in ["visit", "review_file", "navigate"] and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 7 and offer > 0 and action_len > 0 do
+    {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
   end
 
   def decode_gui_action(

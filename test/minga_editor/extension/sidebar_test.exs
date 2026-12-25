@@ -277,6 +277,334 @@ defmodule MingaEditor.Extension.SidebarTest do
     end
   end
 
+  test "publish_snapshot normalizes legacy SDK structs missing :controls", %{table: table} do
+    source = {:extension, unique_name(:legacy_snap)}
+    assert :ok = Sidebar.register(table, source, %{id: "legacy", display_name: "Legacy"})
+
+    legacy =
+      Map.delete(
+        %Snapshot{
+          rows: [%{id: "1", text: "Item"}],
+          status: :ready,
+          structural_fingerprint: 1,
+          selection_fingerprint: 2
+        },
+        :controls
+      )
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "legacy", legacy)
+
+    assert %Snapshot{controls: [], rows: [%{id: "1", text: "Item"}]} =
+             Sidebar.get(table, "legacy").snapshot
+  end
+
+  test "find_by_offer matches only the active_left extension winner", %{table: table} do
+    assert :ok =
+             Sidebar.register(table, {:extension, unique_name(:low)}, %{
+               id: "ext_low",
+               display_name: "Low",
+               priority: 50,
+               visible?: true,
+               focused?: false
+             })
+
+    assert :ok =
+             Sidebar.register(table, {:extension, unique_name(:high)}, %{
+               id: "ext_high",
+               display_name: "High",
+               priority: 10,
+               visible?: true,
+               focused?: false
+             })
+
+    low_offer = Sidebar.get(table, "ext_low").offer
+    high_offer = Sidebar.get(table, "ext_high").offer
+
+    assert Sidebar.find_by_offer(table, low_offer) == nil
+    assert %{id: "ext_high"} = Sidebar.find_by_offer(table, high_offer)
+
+    assert :ok = Sidebar.focus_left(table, "ext_low")
+    focused_low_offer = Sidebar.get(table, "ext_low").offer
+    assert focused_low_offer != low_offer
+    assert Sidebar.find_by_offer(table, low_offer) == nil
+    assert %{id: "ext_low"} = Sidebar.find_by_offer(table, focused_low_offer)
+    assert Sidebar.find_by_offer(table, high_offer) == nil
+  end
+
+  test "reordering rows on SDK snapshots with default structural_fingerprint bumps offer and rejects stale actions",
+       %{table: table} do
+    test_pid = self()
+    state = base_state()
+    source = :config
+
+    assert :ok =
+             Sidebar.register(table, source, %{
+               id: "reorder_ext",
+               display_name: "Reorder",
+               visible?: true,
+               focused?: true,
+               action_handler: fn editor_state, action, context ->
+                 send(test_pid, {:reorder_action, action, context})
+                 editor_state
+               end
+             })
+
+    first = %Snapshot{
+      rows: [%{id: "a", text: "Alpha"}, %{id: "b", text: "Beta"}],
+      structural_fingerprint: 0,
+      selection_fingerprint: 0
+    }
+
+    reordered = %Snapshot{
+      rows: [%{id: "b", text: "Beta"}, %{id: "a", text: "Alpha"}],
+      structural_fingerprint: 0,
+      selection_fingerprint: 0
+    }
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "reorder_ext", first)
+    entry_before = Sidebar.get(table, "reorder_ext")
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "reorder_ext", reordered)
+    entry_after = Sidebar.get(table, "reorder_ext")
+
+    assert entry_after.offer != entry_before.offer
+
+    assert entry_after.snapshot.structural_fingerprint !=
+             entry_before.snapshot.structural_fingerprint
+
+    # Delayed action with the old offer must not dispatch against row 1 ("b").
+    assert Sidebar.find_by_offer(table, entry_before.offer) == nil
+    refute_receive {:reorder_action, _, _}
+
+    # Verify the core action handler path also ignores the stale offer.
+    handler_state = %{
+      state
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             handler_state,
+             {:surface_action, 7, entry_before.offer, "visit", 1}
+           ) == handler_state
+
+    refute_receive {:reorder_action, _, _}
+  end
+
+  test "Entry.publish_snapshot bumps offer when normalized structure differs despite matching structural_fingerprint" do
+    alias MingaEditor.Extension.Sidebar.Entry
+
+    snap_a = %Snapshot{
+      rows: [%{id: "a", text: "Alpha"}],
+      structural_fingerprint: 42,
+      selection_fingerprint: 1
+    }
+
+    snap_b = %Snapshot{
+      rows: [%{id: "b", text: "Beta"}],
+      structural_fingerprint: 42,
+      selection_fingerprint: 1
+    }
+
+    initial = %Entry{
+      source: :config,
+      id: "collision_test",
+      display_name: "Collision",
+      semantic_kind: "collision",
+      offer: 10,
+      snapshot: snap_a
+    }
+
+    updated = Entry.publish_snapshot(initial, snap_b)
+    assert updated.offer != initial.offer
+  end
+
+  test "reopening a hidden extension sidebar issues a fresh offer and invalidates the old offer",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "reopen_me",
+               display_name: "Reopen Me",
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "Item"}])
+             })
+
+    offer1 = Sidebar.get(table, "reopen_me").offer
+    assert Sidebar.find_by_offer(table, offer1) != nil
+
+    assert :ok = Sidebar.set_visible(table, :config, "reopen_me", false)
+    assert Sidebar.find_by_offer(table, offer1) == nil
+
+    assert :ok = Sidebar.set_visible(table, :config, "reopen_me", true)
+    reopened = Sidebar.get(table, "reopen_me")
+    assert reopened.offer != offer1
+    assert Sidebar.find_by_offer(table, offer1) == nil
+    assert Sidebar.find_by_offer(table, reopened.offer).id == "reopen_me"
+  end
+
+  test "rotating active left sidebar A -> B -> A rotates A's offer and rejects stale close",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_a",
+               display_name: "Sidebar A",
+               priority: 20,
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "A1"}])
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_b",
+               display_name: "Sidebar B",
+               priority: 10,
+               visible?: true,
+               focused?: false,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "B1"}])
+             })
+
+    old_a_offer = Sidebar.get(table, "ext_a").offer
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    # Switch A -> B -> A via focus_left.
+    assert :ok = Sidebar.focus_left(table, "ext_b")
+    assert Sidebar.active_left(table).id == "ext_b"
+    assert :ok = Sidebar.focus_left(table, "ext_a")
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    rotated_a_offer = Sidebar.get(table, "ext_a").offer
+    assert rotated_a_offer != old_a_offer
+    assert Sidebar.find_by_offer(table, old_a_offer) == nil
+    assert Sidebar.find_by_offer(table, rotated_a_offer).id == "ext_a"
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, old_a_offer, "close", 0}
+           ) == state
+
+    assert Sidebar.get(table, "ext_a").visible?
+
+    # Also rotate when switching away via set_focused and returning by unregistering higher-priority B.
+    assert :ok = Sidebar.set_focused(table, :config, "ext_a", false)
+    assert Sidebar.active_left(table).id == "ext_b"
+    assert :ok = Sidebar.unregister(table, :config, "ext_b")
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    final_a_offer = Sidebar.get(table, "ext_a").offer
+    assert final_a_offer != rotated_a_offer
+    assert Sidebar.find_by_offer(table, rotated_a_offer) == nil
+    assert Sidebar.find_by_offer(table, final_a_offer).id == "ext_a"
+  end
+
+  test "close_by_offer closes only the current active extension offer and rotates the promoted sidebar",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_a",
+               display_name: "Close A",
+               priority: 10,
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "A1"}])
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_b",
+               display_name: "Close B",
+               priority: 20,
+               visible?: true,
+               focused?: false,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "B1"}])
+             })
+
+    offer_a = Sidebar.get(table, "close_a").offer
+    offer_b = Sidebar.get(table, "close_b").offer
+
+    # Inactive sidebar offer returns :stale.
+    assert Sidebar.close_by_offer(table, offer_b) == :stale
+    assert Sidebar.get(table, "close_b").visible?
+
+    # Stale offer after A -> B -> A returns :stale and leaves A open.
+    assert :ok = Sidebar.focus_left(table, "close_b")
+    assert :ok = Sidebar.focus_left(table, "close_a")
+    assert Sidebar.close_by_offer(table, offer_a) == :stale
+    assert Sidebar.get(table, "close_a").visible?
+
+    # Current offer closes A, promotes B, and rotates B's offer.
+    current_a_offer = Sidebar.get(table, "close_a").offer
+    assert Sidebar.close_by_offer(table, current_a_offer) == :ok
+    refute Sidebar.get(table, "close_a").visible?
+    assert Sidebar.active_left(table).id == "close_b"
+    promoted_b_offer = Sidebar.get(table, "close_b").offer
+    assert promoted_b_offer != offer_b
+    assert Sidebar.find_by_offer(table, offer_b) == nil
+    assert Sidebar.find_by_offer(table, promoted_b_offer).id == "close_b"
+  end
+
+  test "dispatch_action_for_entry runs the validated entry handler even after replacement",
+       %{table: table} do
+    test_pid = self()
+
+    handler_a = fn editor_state, action, context ->
+      send(test_pid, {:handler_a, action, context})
+      editor_state
+    end
+
+    handler_b = fn editor_state, action, context ->
+      send(test_pid, {:handler_b, action, context})
+      editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "shared_id",
+               display_name: "Sidebar A",
+               visible?: true,
+               focused?: true,
+               action_handler: handler_a,
+               snapshot: Snapshot.new(rows: [%{id: "row_from_a", text: "From A"}])
+             })
+
+    offer_a = Sidebar.get(table, "shared_id").offer
+    entry_a = Sidebar.find_by_offer(table, offer_a)
+    assert entry_a != nil
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "shared_id",
+               display_name: "Sidebar B",
+               visible?: true,
+               focused?: true,
+               action_handler: handler_b,
+               snapshot: Snapshot.new(rows: [%{id: "row_from_b", text: "From B"}])
+             })
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert Sidebar.dispatch_action_for_entry(state, entry_a, "visit", %{item_id: "row_from_a"}) ==
+             state
+
+    assert_receive {:handler_a, "visit", %{item_id: "row_from_a"}}
+    refute_receive {:handler_b, _, _}
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, offer_a, "visit", 1}
+           ) == state
+
+    refute_receive {:handler_b, _, _}
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

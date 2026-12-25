@@ -102,10 +102,6 @@ targets:
       - path: Sources/Views/Sidebar
       - path: Sources/Views/Shared/ChromeTokens.swift
         type: file
-      - path: Sources/Views/Shared/EditTimelineState.swift
-        type: file
-      - path: Sources/Views/Shared/EditTimelineView.swift
-        type: file
       - path: Sources/Views/Shared/FrontendViewAction.swift
         type: file
       - path: Sources/Views/Shared/EditorGeometry.swift
@@ -190,8 +186,6 @@ targets:
           - "Views/Settings/**"
           - "Views/Sidebar/**"
           - "Views/Shared/ChromeTokens.swift"
-          - "Views/Shared/EditTimelineState.swift"
-          - "Views/Shared/EditTimelineView.swift"
           - "Views/Shared/FrontendViewAction.swift"
           - "Views/Shared/GUIFramePresentationMetrics.swift"
           - "Views/Shared/GUIFrameCorrelation.swift"

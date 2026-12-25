@@ -911,9 +911,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("SidebarHostState", "Sources/Views/Sidebar/SidebarHostState.swift", [
                 "@ObservationIgnored private var warnedUnknownKinds: Set<String> = []",
             ]),
-            ("ObservatoryState", "Sources/Views/Sidebar/ObservatoryState.swift", []),
             ("GitStatusState", "Sources/Views/Sidebar/GitStatusState.swift", []),
-            ("EditTimelineState", "Sources/Views/Shared/EditTimelineState.swift", []),
             ("FocusOwnerState", "Sources/Views/Shared/FocusOwnerState.swift", []),
             ("CompletionState", "Sources/Views/Overlays/CompletionState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",

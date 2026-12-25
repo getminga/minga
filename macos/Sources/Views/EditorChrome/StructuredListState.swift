@@ -10,6 +10,21 @@ nonisolated public protocol StructuredListRowBacking: Sendable {
     func row(at index: Int) -> Wire.StructuredListRow
 }
 
+/// One keyboard-focusable control inside a sidebar or strip `StructuredListView`.
+public struct StructuredListKeyboardTarget: Equatable, Hashable, Sendable {
+    public let stableID: String
+    public let actionID: String
+    public let rowID: UInt64
+    public let accessibilityLabel: String
+
+    public init(stableID: String, actionID: String, rowID: UInt64, accessibilityLabel: String) {
+        self.stableID = stableID
+        self.actionID = actionID
+        self.rowID = rowID
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
 /// The BEAM's committed structured list offer, with its rows kept separate so append and metadata-only frames avoid copying unchanged rows.
 @Observable
 public final class StructuredListState {
@@ -112,6 +127,9 @@ public final class StructuredListState {
     public let surface: Wire.StructuredListSurface
     public private(set) var list: Wire.StructuredList
     public private(set) var rows: Rows
+    public var focusedKeyboardTarget: StructuredListKeyboardTarget?
+    public var lastScrolledRowID: UInt64?
+    package var lastScrolledControlID: String?
     @ObservationIgnored let viewport = ListDrawerViewport()
 
     public init(surface: Wire.StructuredListSurface) {
@@ -138,9 +156,57 @@ public final class StructuredListState {
         viewport.reset()
         list = .hidden(surface: surface)
         rows = .empty
+        focusedKeyboardTarget = nil
+        lastScrolledRowID = nil
+        lastScrolledControlID = nil
     }
 
     public func contains(id: UInt64) -> Bool { rows.contains(id: id) }
     public func row(id: UInt64) -> Wire.StructuredListRow? { rows.row(id: id) }
     public func clampedAnchor(_ id: UInt64) -> UInt64? { rows.clampedAnchor(id) }
+}
+
+/// Observable collection of multi-instance structured list surfaces (e.g., `extension_sidebar`).
+@Observable
+public final class StructuredListCollectionState {
+    public let surface: Wire.StructuredListSurface
+    private var statesByInstance: [UInt64: StructuredListState] = [:]
+    public private(set) var orderedStates: [StructuredListState] = []
+
+    public init(surface: Wire.StructuredListSurface) {
+        self.surface = surface
+    }
+
+    /// Replaces the visible instances, reusing `StructuredListState` objects per `instanceID`.
+    public func update(_ entries: [(list: Wire.StructuredList, rows: StructuredListState.Rows?)]) {
+        var nextByID: [UInt64: StructuredListState] = [:]
+        var nextOrder: [StructuredListState] = []
+        nextOrder.reserveCapacity(entries.count)
+        for entry in entries where entry.list.offer != 0 {
+            let state = statesByInstance[entry.list.instanceID] ?? StructuredListState(surface: surface)
+            if let rows = entry.rows {
+                state.update(entry.list, rows: rows)
+            } else {
+                state.update(entry.list, rows: nil)
+            }
+            nextByID[entry.list.instanceID] = state
+            nextOrder.append(state)
+        }
+        statesByInstance = nextByID
+        orderedStates = nextOrder
+    }
+
+    /// Hides and clears every visible instance.
+    public func hideAll() {
+        for state in orderedStates {
+            state.hide()
+        }
+        statesByInstance.removeAll()
+        orderedStates.removeAll()
+    }
+
+    /// Returns the preferred active instance (focused first, then first visible).
+    public var activeState: StructuredListState? {
+        orderedStates.first(where: { $0.list.focused }) ?? orderedStates.first
+    }
 }

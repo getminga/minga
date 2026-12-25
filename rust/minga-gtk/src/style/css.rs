@@ -2863,6 +2863,13 @@ button.minga-structured-list-pill:active {{ background-color: alpha(@minga_text,
   background-color: alpha(@minga_surface_raised, {selected_fill});
   box-shadow: inset {edge}px 0 @minga_focus;
 }}
+.minga-structured-list-row-container.minga-structured-list-current {{
+  box-shadow: inset {edge}px 0 @minga_focus;
+}}
+button.minga-structured-list-row.minga-structured-list-current .minga-structured-list-row-title {{
+  color: @minga_focus;
+  font-weight: 600;
+}}
 .minga-structured-list-row-container.minga-structured-list-failing {{
   background-color: alpha(@minga_failure, {tint_fill});
   box-shadow: inset {edge}px 0 @minga_failure;
@@ -2940,6 +2947,47 @@ button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga
 .minga-structured-list-empty {{ padding: {lg}px {xl}px; }}
 .minga-structured-list-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-structured-list-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-structured-list-sidebar {{
+    background-color: @minga_surface;
+    box-shadow: inset -{pixel}px 0 @minga_border;
+}}
+.minga-sidebar-divider {{ background-color: transparent; }}
+.minga-sidebar-divider:hover {{ box-shadow: inset -{pixel}px 0 @minga_focus; }}
+.minga-structured-list-strip {{
+    background-color: @minga_surface;
+    box-shadow: inset 0 {pixel}px @minga_border;
+    padding: 0 {sm}px;
+}}
+button.minga-structured-list-strip-pill {{
+    background-color: alpha(@minga_text, {chip_fill});
+    border-radius: {sm_radius}px;
+    padding: {hairline}px {md}px;
+    min-height: 20px;
+}}
+button.minga-structured-list-strip-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
+.minga-structured-list-section-header {{ opacity: 0.72; font-weight: 600; }}
+button.minga-structured-list-chevron {{
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0;
+    background: transparent;
+    color: @minga_text_muted;
+}}
+button.minga-structured-list-row-action {{
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0 {hairline}px;
+    border-radius: {sm_radius}px;
+    background: transparent;
+    color: @minga_text_muted;
+}}
+button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.1); }}
+.minga-structured-list-sparkline.minga-structured-list-tone-success {{ color: @minga_done; }}
+.minga-structured-list-sparkline.minga-structured-list-tone-warning {{ color: @minga_warning; }}
+.minga-structured-list-sparkline.minga-structured-list-tone-error {{ color: @minga_failure; }}
+.minga-structured-list-tone-success {{ color: @minga_done; }}
+.minga-structured-list-tone-accent {{ color: @minga_focus; }}
+.minga-structured-list-tone-muted {{ color: @minga_text_muted; }}
 ",
         header_height = drawer::HEADER_HEIGHT_PX,
         header_fill = drawer::FILL_HEADER,
