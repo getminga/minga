@@ -2280,6 +2280,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           transfer_ops()
         ) ::
           :ok | :retain_target
+  defp restore_partial_directory_from_copy(_dst, _src, nil, _expected_digest, _ops),
+    do: :retain_target
+
   defp restore_partial_directory_from_copy(dst, src, dst_id, expected_digest, ops) do
     with {:ok, ^dst_id} <- capture_entry_identity(dst),
          {:ok, ^expected_digest} <- entry_digest(dst),
@@ -2287,6 +2290,8 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- sync_transferred_tree(src),
          :ok <- sync_directory(Path.dirname(src)),
          {:ok, ^expected_digest} <- entry_digest(src),
+         {:ok, ^dst_id} <- capture_entry_identity(dst),
+         {:ok, ^expected_digest} <- entry_digest(dst),
          :ok <- normalize_file_result(ops.rm_rf_fn.(dst)) do
       :ok
     else
@@ -2386,10 +2391,18 @@ defmodule MingaEditor.Agent.ProjectMove do
         :ok
 
       {:error, :exdev} ->
-        with :ok <- copy_preserving_modes(dst, src, ops),
+        with {:ok, dst_id} <- capture_entry_identity(dst),
+             {:ok, pre_copy_digest} <- entry_digest(dst),
+             :ok <- copy_preserving_modes(dst, src, ops),
              :ok <- sync_transferred_tree(src),
-             :ok <- sync_directory(Path.dirname(src)) do
+             :ok <- sync_directory(Path.dirname(src)),
+             {:ok, ^pre_copy_digest} <- entry_digest(src),
+             {:ok, ^dst_id} <- capture_entry_identity(dst),
+             {:ok, ^pre_copy_digest} <- entry_digest(dst) do
           normalize_file_result(ops.rm_rf_fn.(dst))
+        else
+          {:ok, _mismatched} -> {:error, :destination_entry_changed}
+          {:error, _reason} = err -> err
         end
 
       {:error, reason} ->

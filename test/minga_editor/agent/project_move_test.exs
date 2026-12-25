@@ -5549,5 +5549,195 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_del) ==
                {:unavailable, {:interrupted_move, scratch_del, canon_del}}
     end
+
+    test "partial-directory rollback re-verifies dst after merge and retains both copies if dst changed during merge",
+         %{tmp_dir: dir} do
+      session_id = "session-partial-dir-dst-edited-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_subdir = Path.join(scratch_dir, "bundle")
+      File.mkdir_p!(src_subdir)
+      File.write!(Path.join(src_subdir, "a.txt"), "original a")
+      File.write!(Path.join(src_subdir, "b.txt"), "original b")
+
+      dest = Path.join(dir, "partial-dir-dst-edited")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon = binding.canonical_path
+      dst_b = Path.join(canon, "bundle/b.txt")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      partial_delete = fn path ->
+        if path == src_subdir do
+          File.rm!(Path.join(src_subdir, "a.txt"))
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      cp_mutate_dst_during_merge = fn src, dst ->
+        result = File.cp_r(src, dst)
+
+        if String.starts_with?(src, canon) and Path.basename(src) == "a.txt" do
+          File.write!(dst_b, "edited destination b during merge")
+        end
+
+        result
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, ^src_subdir, {:eacces, ^src_subdir}},
+               ^canon}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: cp_mutate_dst_during_merge,
+                 rm_rf_fn: partial_delete
+               )
+
+      assert File.read!(Path.join(src_subdir, "a.txt")) == "original a"
+      assert File.read!(Path.join(src_subdir, "b.txt")) == "original b"
+      assert File.read!(Path.join(canon, "bundle/a.txt")) == "original a"
+      assert File.read!(dst_b) == "edited destination b during merge"
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon}}
+    end
+
+    test "Session refuses to reverse transferred files when rollback checkpoint is missing or token differs",
+         %{tmp_dir: dir} do
+      # Case 1: missing checkpoint prevents file reversal and retains destination.
+      id_missing = "session-mark-rb-missing-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_m} = scratch_m_folder = WorkingFolder.scratch(id_missing)
+      store_m = Path.join(dir, "store-mark-rb-missing-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_m)
+      on_exit(fn -> File.rm_rf(scratch_m) end)
+
+      File.write!(Path.join(scratch_m, "a.txt"), "stay in destination when missing")
+
+      dest_m = Path.join(dir, "dest-mark-rb-missing")
+      other_m = Path.join(dir, "other-mark-rb-missing")
+      File.mkdir_p!(Path.join(dest_m, ".git"))
+      File.mkdir_p!(Path.join(other_m, ".git"))
+      link_m = Path.join(dir, "link-mark-rb-missing")
+      File.ln_s!(dest_m, link_m)
+      {:ok, binding_m} = MoveBinding.pin(link_m)
+      canon_m = binding_m.canonical_path
+
+      session_m =
+        start_native_scratch_session(dir, store_m,
+          session_id: id_missing,
+          provider_opts: [working_folder: scratch_m_folder, project_root: scratch_m]
+        )
+
+      Session.subscribe(session_m)
+      assert :ok = Session.send_prompt(session_m, "Turn before missing rollback checkpoint")
+      assert_receive {:agent_event, ^session_m, {:status_changed, :idle}}
+
+      rb_path_m =
+        Path.join([SessionStore.sessions_dir(store_m), ".folder_rollback", "#{id_missing}.json"])
+
+      move_and_delete_checkpoint = fn src, dst ->
+        res = File.rename(src, dst)
+        File.rm!(rb_path_m)
+        File.rm!(link_m)
+        File.ln_s!(other_m, link_m)
+        res
+      end
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_m}} =
+               ProjectMove.execute_move_io(
+                 session_m,
+                 scratch_m_folder,
+                 binding_m.target,
+                 true,
+                 move_binding: binding_m,
+                 session_id: id_missing,
+                 move_fn: move_and_delete_checkpoint
+               )
+
+      assert File.read!(Path.join(canon_m, "a.txt")) == "stay in destination when missing"
+      refute File.exists?(Path.join(scratch_m, "a.txt"))
+
+      assert Session.working_folder(session_m) ==
+               {:unavailable, {:interrupted_move, scratch_m, canon_m}}
+
+      # Case 2: mismatched rollback_token in checkpoint prevents file reversal and retains destination.
+      id_mismatch = "session-mark-rb-mismatch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_mm} = scratch_mm_folder = WorkingFolder.scratch(id_mismatch)
+      store_mm = Path.join(dir, "store-mark-rb-mismatch-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_mm)
+      on_exit(fn -> File.rm_rf(scratch_mm) end)
+
+      File.write!(Path.join(scratch_mm, "a.txt"), "stay in destination when mismatched")
+
+      dest_mm = Path.join(dir, "dest-mark-rb-mismatch")
+      other_mm = Path.join(dir, "other-mark-rb-mismatch")
+      File.mkdir_p!(Path.join(dest_mm, ".git"))
+      File.mkdir_p!(Path.join(other_mm, ".git"))
+      link_mm = Path.join(dir, "link-mark-rb-mismatch")
+      File.ln_s!(dest_mm, link_mm)
+      {:ok, binding_mm} = MoveBinding.pin(link_mm)
+      canon_mm = binding_mm.canonical_path
+
+      session_mm =
+        start_native_scratch_session(dir, store_mm,
+          session_id: id_mismatch,
+          provider_opts: [working_folder: scratch_mm_folder, project_root: scratch_mm]
+        )
+
+      Session.subscribe(session_mm)
+      assert :ok = Session.send_prompt(session_mm, "Turn before mismatched rollback checkpoint")
+      assert_receive {:agent_event, ^session_mm, {:status_changed, :idle}}
+
+      rb_path_mm =
+        Path.join([
+          SessionStore.sessions_dir(store_mm),
+          ".folder_rollback",
+          "#{id_mismatch}.json"
+        ])
+
+      move_and_overwrite_checkpoint = fn src, dst ->
+        res = File.rename(src, dst)
+
+        File.write!(
+          rb_path_mm,
+          JSON.encode!(%{"rollback_token" => "wrong-token", "no_previous_record" => true})
+        )
+
+        File.rm!(link_mm)
+        File.ln_s!(other_mm, link_mm)
+        res
+      end
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_mm}} =
+               ProjectMove.execute_move_io(
+                 session_mm,
+                 scratch_mm_folder,
+                 binding_mm.target,
+                 true,
+                 move_binding: binding_mm,
+                 session_id: id_mismatch,
+                 move_fn: move_and_overwrite_checkpoint
+               )
+
+      assert File.read!(Path.join(canon_mm, "a.txt")) == "stay in destination when mismatched"
+      refute File.exists?(Path.join(scratch_mm, "a.txt"))
+
+      assert Session.working_folder(session_mm) ==
+               {:unavailable, {:interrupted_move, scratch_mm, canon_mm}}
+    end
   end
 end

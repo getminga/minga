@@ -3713,6 +3713,13 @@ defmodule MingaAgent.SessionStoreTest do
               {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
                SessionStore.stage_folder_rollback(id_missing, dir)
 
+      assert {:error, :enoent} =
+               SessionStore.mark_folder_rollback_in_progress(id_missing, dir,
+                 expected_rollback_token: token1
+               )
+
+      assert {:error, :enoent} = SessionStore.mark_folder_rollback_in_progress(id_missing, dir)
+
       # Case 2: mismatched rollback_token in checkpoint for a folder_commit_pending primary.
       id_mismatch = "pending-mismatched-checkpoint"
       initial2 = sample_data(id_mismatch) |> Map.put(:working_folder, {:scratch, scratch_dir})
@@ -3752,6 +3759,11 @@ defmodule MingaAgent.SessionStoreTest do
       assert {:error,
               {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
                SessionStore.stage_folder_rollback(id_mismatch, dir)
+
+      assert {:error, :rollback_token_mismatch} =
+               SessionStore.mark_folder_rollback_in_progress(id_mismatch, dir,
+                 expected_rollback_token: token2
+               )
     end
   end
 

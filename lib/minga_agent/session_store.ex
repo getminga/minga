@@ -1619,6 +1619,14 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @move_token_opt_keys [
+    :folder_commit_pending,
+    :supersede_folder_rollback,
+    :rolled_back_move_token,
+    :folder_rollback_write_token,
+    :expected_rollback_token
+  ]
+
   @spec validate_artifact_opts(term(), [atom()]) :: :ok | {:error, :invalid_artifact_options}
   defp validate_artifact_opts(opts, extra_keys \\ []) do
     allowed = [:artifact_runtime, :fault_injector | extra_keys]
@@ -1627,10 +1635,7 @@ defmodule MingaAgent.SessionStore do
          boolean_opt?(opts, :confirm_queue_commit) and
          boolean_opt?(opts, :keep_folder_rollback) and
          boolean_opt?(opts, :ignore_folder_rollback) and
-         valid_pending_token?(Keyword.get(opts, :folder_commit_pending)) and
-         valid_pending_token?(Keyword.get(opts, :supersede_folder_rollback)) and
-         valid_pending_token?(Keyword.get(opts, :rolled_back_move_token)) and
-         valid_pending_token?(Keyword.get(opts, :folder_rollback_write_token)) and
+         Enum.all?(@move_token_opt_keys, &valid_pending_token?(Keyword.get(opts, &1))) and
          valid_transfer_manifest?(Keyword.get(opts, :transfer_manifest)) and
          valid_destination_binding?(Keyword.get(opts, :destination_binding)) do
       :ok
@@ -2508,9 +2513,16 @@ defmodule MingaAgent.SessionStore do
     path = session_record_path(session_id, config_dir)
 
     with :ok <- validate_presentation_id(session_id),
-         :ok <- validate_artifact_opts(opts) do
+         :ok <- validate_artifact_opts(opts, [:expected_rollback_token]) do
+      expected_token = Keyword.get(opts, :expected_rollback_token)
+
       with_record_workflow(path, fn ->
-        persist_rollback_in_progress(path, fault_injector(opts), synchronous_mode(opts))
+        persist_rollback_in_progress(
+          path,
+          expected_token,
+          fault_injector(opts),
+          synchronous_mode(opts)
+        )
       end)
     end
   end
@@ -2541,13 +2553,20 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec persist_rollback_in_progress(String.t(), FaultInjector.t(), :full | :off) ::
+  @spec persist_rollback_in_progress(
+          String.t(),
+          String.t() | nil,
+          FaultInjector.t(),
+          :full | :off
+        ) ::
           :ok | {:error, term()}
-  defp persist_rollback_in_progress(path, fault_injector, synchronous) do
+  defp persist_rollback_in_progress(path, expected_token, fault_injector, synchronous) do
     rollback_path = folder_rollback_path_for_record(path)
 
     with {:ok, json} <- File.read(rollback_path),
-         {:ok, envelope} when is_map(envelope) <- decode_json(json),
+         {:ok, %{"rollback_token" => token} = envelope} when is_map(envelope) <-
+           decode_json(json),
+         :ok <- verify_expected_rollback_token(token, expected_token),
          :ok <- FaultInjector.run(fault_injector, :before_folder_rollback_mark) do
       updated = Map.put(envelope, "rollback_in_progress", true)
 
@@ -2561,11 +2580,16 @@ defmodule MingaAgent.SessionStore do
         {:error, reason, _phase} -> {:error, reason}
       end
     else
-      {:error, :enoent} -> :ok
       {:ok, _other} -> {:error, :invalid_session_record}
       {:error, _reason} = error -> error
     end
   end
+
+  @spec verify_expected_rollback_token(term(), String.t() | nil) ::
+          :ok | {:error, :rollback_token_mismatch}
+  defp verify_expected_rollback_token(token, nil) when is_binary(token) and token != "", do: :ok
+  defp verify_expected_rollback_token(token, token) when is_binary(token) and token != "", do: :ok
+  defp verify_expected_rollback_token(_token, _expected), do: {:error, :rollback_token_mismatch}
 
   @spec write_folder_rollback_checkpoint(String.t(), map() | nil, map() | nil, :full | :off) ::
           {:ok, {:staged | :already_staged, String.t()}} | {:error, term()}

@@ -18844,14 +18844,15 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec mark_persisted_folder_rollback_in_progress(state()) :: :ok | {:error, term()}
-  defp mark_persisted_folder_rollback_in_progress(state) do
+  @spec mark_persisted_folder_rollback_in_progress(state(), String.t()) :: :ok | {:error, term()}
+  defp mark_persisted_folder_rollback_in_progress(state, expected_token)
+       when is_binary(expected_token) do
     if Persistence.enabled?(state.persistence) and
          not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
       SessionStore.mark_folder_rollback_in_progress(
         state.session_id,
         state.session_store_dir,
-        artifact_store_opts(state)
+        [{:expected_rollback_token, expected_token} | artifact_store_opts(state)]
       )
     else
       :ok
@@ -18877,8 +18878,8 @@ defmodule MingaAgent.Session do
   defp begin_rollback_with_transfer(ctx, :disabled, reason),
     do: rollback_with_transfer(ctx.transfer_rollback, reason)
 
-  defp begin_rollback_with_transfer(ctx, {_mode, _token}, reason) do
-    case mark_persisted_folder_rollback_in_progress(ctx.candidate) do
+  defp begin_rollback_with_transfer(ctx, {_mode, token}, reason) when is_binary(token) do
+    case mark_persisted_folder_rollback_in_progress(ctx.candidate, token) do
       :ok -> rollback_with_transfer(ctx.transfer_rollback, reason)
       {:error, _mark_reason} -> {:retain_target_failure, reason}
     end
