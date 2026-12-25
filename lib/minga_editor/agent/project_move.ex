@@ -41,6 +41,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :read_only
           | :no_session
           | :session_unavailable
+          | :session_timeout
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -478,8 +479,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     live_matches? = resolve_local_session(state, session_id) == worker_session
     current? = EditorState.current_project_move?(state, session_id, ref)
 
-    if live_matches? and current? and
-         result in [{:error, :session_unavailable}, {:error, :no_session}] do
+    if live_matches? and current? and result == {:error, :session_unavailable} do
       state
     else
       state = EditorState.clear_preparing_project_move(state, session_id, ref, worker_session)
@@ -823,6 +823,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
   def format_error(:session_unavailable), do: "Open a local agent chat to move it to a project."
+
+  def format_error(:session_timeout),
+    do: "Could not move chat to project: the chat session timed out."
+
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
   def format_error({:collision, path}),
@@ -957,20 +961,29 @@ defmodule MingaEditor.Agent.ProjectMove do
          _target_path,
          {:committed_with_error, canonical, reason}
        ) do
+    message = format_post_commit_error(canonical, reason)
+
     state
-    |> NoticeWorkflow.publish(format_post_commit_error(canonical, reason))
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
     |> MingaEditor.schedule_render(16)
   end
 
   defp publish_watched_scratch_outcome(state, target_path, {:error_with_folder, _folder, reason}) do
+    message = format_scratch_watch_error(target_path, reason)
+
     state
-    |> NoticeWorkflow.publish(format_scratch_watch_error(target_path, reason))
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
     |> MingaEditor.schedule_render(16)
   end
 
   defp publish_watched_scratch_outcome(state, target_path, {:error, reason}) do
+    message = format_scratch_watch_error(target_path, reason)
+
     state
-    |> NoticeWorkflow.publish(format_scratch_watch_error(target_path, reason))
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
     |> MingaEditor.schedule_render(16)
   end
 
@@ -1472,7 +1485,20 @@ defmodule MingaEditor.Agent.ProjectMove do
          _committed_target,
          {:committed_with_error, canonical, reason}
        ) do
-    NoticeWorkflow.publish(state, format_post_commit_error(canonical, reason))
+    message = format_post_commit_error(canonical, reason)
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_reconciled_with_watch_result(
+         state,
+         target_path,
+         committed_target,
+         {:error_with_folder, _folder, reason}
+       ) do
+    publish_reconciled_watch_failure(state, target_path, committed_target, reason)
   end
 
   defp publish_reconciled_with_watch_result(
@@ -1481,14 +1507,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          committed_target,
          {:error, reason}
        ) do
-    if is_binary(committed_target) do
-      NoticeWorkflow.publish(state, format_post_commit_error(committed_target, reason))
-    else
-      NoticeWorkflow.publish(
-        state,
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted: #{format_error(reason)}"
-      )
-    end
+    publish_reconciled_watch_failure(state, target_path, committed_target, reason)
   end
 
   defp publish_reconciled_with_watch_result(state, target_path, committed_target, _other) do
@@ -1500,6 +1519,25 @@ defmodule MingaEditor.Agent.ProjectMove do
         "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
       )
     end
+  end
+
+  @spec publish_reconciled_watch_failure(
+          EditorState.t(),
+          String.t(),
+          String.t() | nil,
+          move_error()
+        ) :: EditorState.t()
+  defp publish_reconciled_watch_failure(state, target_path, committed_target, reason) do
+    message =
+      if is_binary(committed_target) do
+        format_post_commit_error(committed_target, reason)
+      else
+        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted: #{format_error(reason)}"
+      end
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
   end
 
   @spec maybe_publish_resolved_watch(
@@ -2176,6 +2214,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       true -> {:ok, folder}
     end
   catch
+    :exit, {:timeout, _call} -> {:error, :session_timeout}
     :exit, _reason -> {:error, :session_unavailable}
   end
 

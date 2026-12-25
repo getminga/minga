@@ -692,6 +692,27 @@ defmodule MingaEditor.State do
     {entries, %{state | agent_connection: connection}}
   end
 
+  @doc "Records a dropped replacement pid for `session_id` when no live replacement could be attached."
+  @spec record_unattached_restart_pid(t(), String.t(), pid()) :: t()
+  def record_unattached_restart_pid(%__MODULE__{} = state, session_id, pid) do
+    connection =
+      AgentConnection.record_unattached_restart_pid(state.agent_connection, session_id, pid)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `pid` was previously recorded as an unattached restart target for `session_id`."
+  @spec unattached_restart_pid?(t(), String.t(), pid()) :: boolean()
+  def unattached_restart_pid?(%__MODULE__{} = state, session_id, pid),
+    do: AgentConnection.unattached_restart_pid?(state.agent_connection, session_id, pid)
+
+  @doc "Clears recorded unattached restart pids for `session_id` after attachment or termination."
+  @spec clear_unattached_restart_pids(t(), String.t()) :: t()
+  def clear_unattached_restart_pids(%__MODULE__{} = state, session_id) do
+    connection = AgentConnection.clear_unattached_restart_pids(state.agent_connection, session_id)
+    %{state | agent_connection: connection}
+  end
+
   @doc "Reconciles preparing, executing, scratch-transfer, and retained confirmation state across a session restart."
   @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
           {reference() | nil, t()}

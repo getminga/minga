@@ -75,7 +75,8 @@ defmodule MingaEditor.State.AgentConnection do
           },
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
-          }
+          },
+          unattached_restart_pids: %{optional(String.t()) => [pid()]}
         }
 
   defstruct agent_ingest: nil,
@@ -103,7 +104,8 @@ defmodule MingaEditor.State.AgentConnection do
             preparing_project_moves: %{},
             restart_pending_project_moves: %{},
             scratch_transfer_watches: %{},
-            conversation_event_generations: %{}
+            conversation_event_generations: %{},
+            unattached_restart_pids: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -732,6 +734,40 @@ defmodule MingaEditor.State.AgentConnection do
          preparing_project_moves: remaining_preparing,
          restart_pending_project_moves: remaining_restart
      }}
+  end
+
+  @doc "Records a dropped replacement pid for `session_id` when no live replacement could be attached."
+  @spec record_unattached_restart_pid(t(), String.t(), pid()) :: t()
+  def record_unattached_restart_pid(%__MODULE__{} = connection, session_id, pid)
+      when is_binary(session_id) and is_pid(pid) do
+    existing = Map.get(connection.unattached_restart_pids, session_id, [])
+
+    if pid in existing do
+      connection
+    else
+      %{
+        connection
+        | unattached_restart_pids:
+            Map.put(connection.unattached_restart_pids, session_id, [pid | existing])
+      }
+    end
+  end
+
+  @doc "Returns true when `pid` was previously recorded as an unattached restart target for `session_id`."
+  @spec unattached_restart_pid?(t(), String.t(), pid()) :: boolean()
+  def unattached_restart_pid?(%__MODULE__{} = connection, session_id, pid)
+      when is_binary(session_id) and is_pid(pid) do
+    pid in Map.get(connection.unattached_restart_pids, session_id, [])
+  end
+
+  @doc "Clears recorded unattached restart pids for `session_id` after attachment or termination."
+  @spec clear_unattached_restart_pids(t(), String.t()) :: t()
+  def clear_unattached_restart_pids(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | unattached_restart_pids: Map.delete(connection.unattached_restart_pids, session_id)
+    }
   end
 
   @doc "Reconciles preparing, executing, scratch-transfer, and retained confirmation state across a session restart."

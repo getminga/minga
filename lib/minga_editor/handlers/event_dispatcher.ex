@@ -586,7 +586,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
        }}
       when reason == :noconnection or
              (is_tuple(reason) and elem(reason, 0) in [:noconnection, :nodedown]) ->
-        if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
+        retire_remote_driver(driver)
         disconnected = RemoteSession.set_connection_status(remote, :disconnected)
 
         state
@@ -598,9 +598,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         |> SessionEventWorkflow.session_unreachable(pid, :unavailable)
 
       {:ok, %Conversation{session: ^pid, ui: ui, remote_driver: driver}} ->
-        if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
-
+        retire_remote_driver(driver)
         finish_conversation(state, id, pid, ui, reason)
+
+      {:ok, %Conversation{remote_session: nil, ui: ui, remote_driver: driver}} ->
+        maybe_finish_unattached_restart(state, id, pid, ui, driver, reason)
 
       :error ->
         MingaEditor.Commands.BufferManagement.handle_agent_session_down(state, pid, reason)
@@ -608,6 +610,31 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       _detached ->
         state
     end
+  end
+
+  @spec maybe_finish_unattached_restart(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          UIState.t(),
+          pid() | nil,
+          term()
+        ) :: EditorState.t()
+  defp maybe_finish_unattached_restart(state, id, pid, ui, driver, reason) do
+    if EditorState.unattached_restart_pid?(state, id, pid) do
+      retire_remote_driver(driver)
+      finish_conversation(state, id, pid, ui, reason)
+    else
+      state
+    end
+  end
+
+  @spec retire_remote_driver(pid() | nil) :: :ok
+  defp retire_remote_driver(nil), do: :ok
+
+  defp retire_remote_driver(driver) do
+    MingaEditor.Remote.SessionClient.Attachment.retire(driver)
+    :ok
   end
 
   @spec finish_conversation(EditorState.t(), String.t(), pid(), UIState.t(), term()) ::
@@ -623,6 +650,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     ui = UIState.restore_chat(ui, lifecycle)
     state = Conversations.ended(state, id, status)
     state = EditorState.note_conversation_status_event(state, id)
+    state = EditorState.clear_unattached_restart_pids(state, id)
     state = MingaEditor.Agent.ProjectMove.session_stopped(state, id)
 
     if state.last_conversation == id do
@@ -688,10 +716,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           SessionManager.SessionRestartedEvent.t()
         ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp restart_conversation(state, old, %{session_id: id} = event) do
+    unattached_restart? = EditorState.unattached_restart_pid?(state, id, event.old_pid)
+
     case safe_session_lookup(state.agent_connection.session_manager, id) do
       {:ok, live_pid}
       when is_pid(live_pid) and live_pid != old and
-             (old == event.old_pid or live_pid == event.new_pid) ->
+             (old == event.old_pid or live_pid == event.new_pid or unattached_restart?) ->
         apply_conversation_restart(state, old, live_pid, event)
 
       {:ok, _current_pid} ->
@@ -699,6 +729,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         {:stale, state}
 
       outcome ->
+        state =
+          if old == event.old_pid or unattached_restart?,
+            do: EditorState.record_unattached_restart_pid(state, id, event.new_pid),
+            else: state
+
         log_stale_agent_session_restart(event, outcome)
         {:stale, state}
     end
@@ -715,6 +750,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       :ok ->
         state =
           state
+          |> EditorState.clear_unattached_restart_pids(id)
           |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, live_pid))
           |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
           |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
@@ -728,6 +764,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         {:ok, state, old, live_pid}
 
       :stale ->
+        state =
+          state
+          |> EditorState.record_unattached_restart_pid(id, event.new_pid)
+          |> EditorState.record_unattached_restart_pid(id, live_pid)
+
         {:stale, state}
     end
   end
