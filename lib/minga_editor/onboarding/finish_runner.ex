@@ -45,6 +45,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
     cred_opts = Keyword.get(opts, :credential_opts, [])
     after_credential_hook = Keyword.get(opts, :after_credential_hook)
+    claim_gateway_fun = Keyword.get(opts, :claim_gateway_fun, &Secret.claim_new_gateway/4)
     reload_fun = Keyword.get(opts, :reload_fun)
     restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
 
@@ -78,6 +79,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
            claim_gateway_or_rollback(
              gateway_commit,
              cred_opts,
+             claim_gateway_fun,
              writer_server,
              overlay_comp,
              config_path,
@@ -211,6 +213,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec claim_gateway_or_rollback(
           gateway_commit() | nil,
           keyword(),
+          (Secret.t(), ModelGateway.t(), [String.t()], keyword() ->
+             {:ok, String.t()} | {:error, term()}),
           GenServer.server(),
           Writer.overlay_compensation() | nil,
           String.t(),
@@ -219,6 +223,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   defp claim_gateway_or_rollback(
          nil,
          _cred_opts,
+         _claim_gateway_fun,
          _writer_server,
          _overlay_comp,
          _config_path,
@@ -229,12 +234,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   defp claim_gateway_or_rollback(
          %{gateway: gateway, token: token, discovered_ids: ids},
          cred_opts,
+         claim_gateway_fun,
          writer_server,
          overlay_comp,
          config_path,
          config_snap
        ) do
-    case Secret.claim_new_gateway(token, gateway, ids, cred_opts) do
+    case claim_gateway_fun.(token, gateway, ids, cred_opts) do
       {:ok, connection_id} ->
         {:ok, connection_id}
 

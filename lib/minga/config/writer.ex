@@ -260,7 +260,7 @@ defmodule Minga.Config.Writer do
         {:reply, :ok, %{cancel_timer(state) | values: reconciled, dirty?: false}}
 
       {:error, reason} ->
-        {:reply, {:error, reason}, %{state | values: reconciled, dirty?: true}}
+        {:reply, {:error, reason}, schedule_flush(%{state | values: reconciled, dirty?: true})}
     end
   end
 

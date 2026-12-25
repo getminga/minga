@@ -870,7 +870,7 @@ impl OnboardingSurface {
         let finish_banner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
-            .css_classes(["minga-onboarding-error-banner"])
+            .css_classes(["minga-onboarding-card"])
             .visible(false)
             .build();
         let finish_status_label = gtk::Label::builder()
@@ -1955,6 +1955,13 @@ impl OnboardingInner {
 
         if finish.phase != OnboardingFinishPhase::Idle {
             self.error_banner.set_visible(false);
+            if finish.phase == OnboardingFinishPhase::Failed {
+                self.finish_banner
+                    .add_css_class("minga-onboarding-error-banner");
+            } else {
+                self.finish_banner
+                    .remove_css_class("minga-onboarding-error-banner");
+            }
             let status_text = {
                 let s = decode_utf8(&finish.status_text);
                 if s.is_empty() && running {

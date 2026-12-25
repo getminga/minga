@@ -494,7 +494,7 @@ defmodule MingaEditor do
   @spec format_status(map()) :: map()
   def format_status(status) do
     # The OTP debug log may retain an earlier attachment fetch even after its picker closes.
-    status = Map.replace(status, :log, :redacted)
+    status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
 
     cond do
       private_attachment_modal?(Map.get(status, :state)) or
@@ -516,6 +516,20 @@ defmodule MingaEditor do
     end
   end
 
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg),
+          do: :redacted,
+          else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
   @spec sensitive_onboarding_modal?(term()) :: boolean()
   defp sensitive_onboarding_modal?(%EditorState{
          shell_runtime: %{
@@ -527,6 +541,16 @@ defmodule MingaEditor do
   defp sensitive_onboarding_modal?(_state), do: false
 
   @spec sensitive_onboarding_message?(term()) :: boolean()
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_gateway_update, {:set_token, _}}}}
+       ),
+       do: true
+
   defp sensitive_onboarding_message?({:minga_input, {:onboarding_api_key_save, _, _}}), do: true
 
   defp sensitive_onboarding_message?(
@@ -536,6 +560,7 @@ defmodule MingaEditor do
 
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
   defp sensitive_onboarding_message?(_message), do: false
 
   @spec private_attachment_modal?(term()) :: boolean()

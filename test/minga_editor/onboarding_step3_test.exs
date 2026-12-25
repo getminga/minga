@@ -484,9 +484,8 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute MapSet.member?(Credentials.gateway_credential_names(cred_opts), "acme")
       assert MapSet.member?(Credentials.gateway_credential_names(cred_opts), "corp")
 
-      # Direction 2: credential already exists (created after verify) rejects and rolls back config & overlay.
-      :ok = Credentials.store_gateway(new_gw, "raced-token", ["r1"], cred_opts)
-
+      # Direction 2: credential claim fails AFTER config.exs and overlay writes;
+      # both roll back while an unrelated Writer edit accepted concurrently survives and flushes.
       assert {:error, result2, _msg2} =
                FinishRunner.run(
                  %{
@@ -503,13 +502,24 @@ defmodule MingaEditor.OnboardingStep3Test do
                  writer_server: writer,
                  loader_server: nil,
                  route_registry: nil,
-                 credential_opts: cred_opts
+                 credential_opts: cred_opts,
+                 claim_gateway_fun: fn tok, gw, ids, opts ->
+                   # Confirm config.exs and overlay were already written/cleared before claim fails.
+                   assert File.read!(config_path) =~ "acme"
+                   refute File.read!(gui_path) =~ "set :theme"
+                   :ok = Writer.persist(writer, :font_size, 23)
+                   :ok = Credentials.store_gateway(gw, "raced-token", ids, opts)
+                   Secret.claim_new_gateway(tok, gw, ids, opts)
+                 end
                )
 
       assert result2.phase == :failed
       assert result2.apply_outcome == :pending
       assert File.read!(config_path) == original_config
-      assert File.read!(gui_path) =~ ":astrodark"
+      :ok = Writer.flush(writer)
+      gui_after_race = File.read!(gui_path)
+      assert gui_after_race =~ "set :theme, :astrodark"
+      assert gui_after_race =~ "set :font_size, 23"
       {:ok, raced_cred} = Credentials.route_credential("gateway-acme", cred_opts)
       assert {:ok, "raced-token"} = ModelGateway.bound_token(new_gw, raced_cred)
     end
@@ -1194,11 +1204,18 @@ defmodule MingaEditor.OnboardingStep3Test do
       msg_status =
         MingaEditor.format_status(%{
           state: st,
-          message: {:minga_input, {:onboarding_api_key_save, "anthropic", "sk-ant-secret"}},
+          message:
+            {:minga_input,
+             {:gui_action, {:onboarding_api_key_save, "anthropic", "sk-ant-secret"}}},
+          queue: [
+            {:minga_input,
+             {:gui_action, {:onboarding_gateway_update, {:set_token, "gw-tok-secret"}}}}
+          ],
           reason: :normal
         })
 
       assert msg_status.message == :onboarding_redacted
+      assert msg_status.queue == [:redacted]
 
       # Changing the endpoint clears the old draft token.
       changed_url = Onboarding.set_gateway_base_url(same_url, "https://other.example/v1")
