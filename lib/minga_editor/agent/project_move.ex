@@ -1583,20 +1583,91 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp handle_execute_timeout(state, session_id, target_path, ref, false, live_session) do
     current? = EditorState.current_project_move?(state, session_id, ref)
+    recorded = conversation_project_root(state, session_id)
+
+    confirmed_for_attempt? =
+      not EditorState.folder_unconfirmed?(state, session_id) and
+        EditorState.confirmed_folder_for_attempt?(state, session_id, ref) and
+        is_binary(recorded) and same_canonical_target?(recorded, target_path)
+
     state = EditorState.finish_project_move(state, session_id, ref)
 
-    if current? do
-      state
-      |> sync_active_workspace_to_conversation(session_id)
-      |> settle_deferred_checks_after_error(session_id, target_path)
-      |> NoticeWorkflow.publish(format_error(:session_timeout))
-      |> MingaEditor.schedule_render(16)
+    if confirmed_for_attempt? do
+      handle_confirmed_chat_only_timeout(state, session_id, ref, recorded, current?, live_session)
     else
-      state
-      |> run_pending_for_session(session_id, live_session)
-      |> settle_deferred_checks_after_error(session_id, target_path)
-      |> MingaEditor.schedule_render(16)
+      handle_unconfirmed_chat_only_timeout(
+        state,
+        session_id,
+        target_path,
+        current?,
+        live_session
+      )
     end
+  end
+
+  @spec handle_confirmed_chat_only_timeout(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          String.t(),
+          boolean(),
+          pid() | nil
+        ) :: EditorState.t()
+  defp handle_confirmed_chat_only_timeout(
+         state,
+         session_id,
+         ref,
+         recorded,
+         current?,
+         live_session
+       ) do
+    {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
+
+    state =
+      state
+      |> retire_unresolved_failure(session_id, ref)
+      |> maybe_clear_stale_early_exit_scratch_check(
+        session_id,
+        ref,
+        recorded,
+        EditorState.scratch_transferred?(state, session_id)
+      )
+      |> settle_retained_on_move_success(session_id, {:project, recorded}, displaced_resync)
+
+    state =
+      if current? do
+        state
+        |> sync_active_workspace_to_conversation(session_id)
+        |> NoticeWorkflow.publish(success_message(recorded, false, false))
+      else
+        run_pending_for_session(state, session_id, live_session)
+      end
+
+    state
+    |> resolve_displaced_resync(session_id, displaced_resync)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec handle_unconfirmed_chat_only_timeout(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          boolean(),
+          pid() | nil
+        ) :: EditorState.t()
+  defp handle_unconfirmed_chat_only_timeout(state, session_id, target_path, true, _live_session) do
+    state
+    |> sync_active_workspace_to_conversation(session_id)
+    |> settle_deferred_checks_after_error(session_id, target_path)
+    |> NoticeWorkflow.publish(format_error(:session_timeout))
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp handle_unconfirmed_chat_only_timeout(state, session_id, target_path, false, live_session) do
+    state
+    |> run_pending_for_session(session_id, live_session)
+    |> settle_deferred_checks_after_error(session_id, target_path)
+    |> MingaEditor.schedule_render(16)
   end
 
   @spec spill_early_exit_scratch_check(

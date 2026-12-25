@@ -10746,6 +10746,27 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert after_chat_only.shell_runtime.state.notice.message ==
                "Moved chat to #{Project.collapse_home(canon_a)}."
+
+      # Sub-case: if working_folder_changed(canon_a) confirms the chat-only retry and the worker call
+      # subsequently delivers :session_timeout, settle deferred checks and report success (not timeout).
+      {ref_chat_to, _epoch_chat_to} =
+        Map.fetch!(during_chat_only.agent_connection.project_move_requests, id)
+
+      after_chat_only_timeout =
+        ProjectMove.receive_event(
+          during_chat_only,
+          {:moved, id, canon_a, :tool, ref_chat_to, session_3, 0, {:error, :session_timeout}}
+        )
+
+      assert after_chat_only_timeout.agent_connection.pending_folder_resyncs == %{}
+      assert after_chat_only_timeout.agent_connection.early_exit_scratch_checks == %{}
+      assert after_chat_only_timeout.feedback.notifications.items == []
+
+      assert after_chat_only_timeout.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_a)}."
+
+      refute after_chat_only_timeout.shell_runtime.state.notice.message =~ "Could not move chat"
+      refute after_chat_only_timeout.shell_runtime.state.notice.message =~ "timed out"
     end
 
     test "delayed timeout on surviving watch after transfer to B and terminal session stop does not claim files remain in Scratch and cleans up state",

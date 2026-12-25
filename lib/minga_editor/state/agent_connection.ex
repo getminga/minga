@@ -908,6 +908,17 @@ defmodule MingaEditor.State.AgentConnection do
     end
   end
 
+  @doc "Returns true when `session_id`'s latest confirmed folder sequence matches `ref`'s attempt sequence."
+  @spec confirmed_folder_for_attempt?(t(), String.t(), reference()) :: boolean()
+  def confirmed_folder_for_attempt?(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    case {Map.fetch(connection.confirmed_folder_seqs, session_id),
+          Map.fetch(connection.project_move_attempt_seqs, ref)} do
+      {{:ok, confirmed_seq}, {:ok, attempt_seq}} -> confirmed_seq == attempt_seq
+      _other -> false
+    end
+  end
+
   @doc "Records `seq` as the newest confirmed folder sequence for `session_id` when it is strictly newer."
   @spec record_confirmed_folder_seq(t(), String.t(), pos_integer()) :: t()
   def record_confirmed_folder_seq(%__MODULE__{} = connection, session_id, seq)

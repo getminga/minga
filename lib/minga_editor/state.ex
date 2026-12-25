@@ -809,6 +809,11 @@ defmodule MingaEditor.State do
   def watched_move_stale?(%__MODULE__{} = state, session_id, ref),
     do: AgentConnection.watched_move_stale?(state.agent_connection, session_id, ref)
 
+  @doc "Returns true when `session_id`'s latest confirmed folder sequence matches `ref`'s attempt sequence."
+  @spec confirmed_folder_for_attempt?(t(), String.t(), reference()) :: boolean()
+  def confirmed_folder_for_attempt?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.confirmed_folder_for_attempt?(state.agent_connection, session_id, ref)
+
   @doc "Records `seq` as the newest confirmed folder sequence for `session_id` when strictly newer."
   @spec record_confirmed_folder_seq(t(), String.t(), pos_integer()) :: t()
   def record_confirmed_folder_seq(%__MODULE__{} = state, session_id, seq) do
