@@ -1403,7 +1403,8 @@ defmodule Minga.Config.Writer do
     stamp = WriteTarget.regular_stamp(stat)
 
     with {:ok, content} <- File.read(path),
-         {:ok, %File.Stat{type: :regular} = post_stat} <- File.stat(path, time: :posix) do
+         {:ok, %File.Stat{type: :regular} = post_stat} <- File.stat(path, time: :posix),
+         {:ok, values} <- parse_strict_overlay_values(content, :unsupported_overlay) do
       revision =
         if WriteTarget.regular_stamp(post_stat) == stamp do
           {stamp, :crypto.hash(:sha256, content)}
@@ -1411,19 +1412,19 @@ defmodule Minga.Config.Writer do
           nil
         end
 
-      {:ok, parse_existing_values(content), revision}
+      {:ok, values, revision}
     end
   end
 
-  @spec parse_strict_overlay_values(String.t()) ::
-          {:ok, %{option_name() => term()}} | {:error, :write_target_changed}
-  defp parse_strict_overlay_values(content) do
+  @spec parse_strict_overlay_values(String.t(), atom()) ::
+          {:ok, %{option_name() => term()}} | {:error, atom()}
+  defp parse_strict_overlay_values(content, error_reason \\ :write_target_changed) do
     content
     |> String.split(~r/\r?\n/)
     |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->
       case parse_strict_overlay_line(line, acc) do
         {:ok, next_acc} -> {:cont, {:ok, next_acc}}
-        :error -> {:halt, {:error, :write_target_changed}}
+        :error -> {:halt, {:error, error_reason}}
       end
     end)
   end
@@ -1443,25 +1444,20 @@ defmodule Minga.Config.Writer do
   @spec parse_strict_set_line(String.t(), %{option_name() => term()}) ::
           {:ok, %{option_name() => term()}} | :error
   defp parse_strict_set_line(trimmed, acc) do
-    case Regex.run(~r/^set\s+:([a-zA-Z0-9_!?]+)\s*,\s*(.+)$/, trimmed) do
-      [_full, name_text, value_text] ->
-        validate_and_put_strict_option(acc, name_text, value_text)
-
-      nil ->
-        :error
-    end
-  end
-
-  @spec validate_and_put_strict_option(map(), String.t(), String.t()) :: {:ok, map()} | :error
-  defp validate_and_put_strict_option(acc, name_text, value_text) do
-    with {:ok, name} <- existing_option_name(name_text),
-         {:ok, ast} <- Code.string_to_quoted(value_text),
-         {:ok, value} <- literal_value(ast),
+    with {:ok, {:set, _meta, [name, value_ast]}} when is_atom(name) <-
+           Code.string_to_quoted(trimmed, existing_atoms_only: true),
+         :ok <- verify_valid_option_name(name),
+         {:ok, value} <- literal_value(value_ast),
          :ok <- Options.validate_option(name, value) do
       {:ok, Map.put(acc, name, value)}
     else
       _invalid -> :error
     end
+  end
+
+  @spec verify_valid_option_name(atom()) :: :ok | :error
+  defp verify_valid_option_name(name) do
+    if name in Options.valid_names(), do: :ok, else: :error
   end
 
   @spec literal_value(Macro.t()) :: {:ok, term()} | :error
@@ -1515,37 +1511,10 @@ defmodule Minga.Config.Writer do
 
   @spec parse_existing_values(String.t()) :: %{option_name() => term()}
   defp parse_existing_values(content) do
-    ~r/^\s*set\s+:([a-zA-Z0-9_!?]+)\s*,\s*(.+?)\s*$/m
-    |> Regex.scan(content)
-    |> Enum.reduce(%{}, fn [_line, name, value_text], acc ->
-      put_existing_value(acc, name, value_text)
-    end)
-  end
-
-  @spec put_existing_value(map(), String.t(), String.t()) :: map()
-  defp put_existing_value(acc, name_text, value_text) do
-    with {:ok, name} <- existing_option_name(name_text),
-         {value, _binding} <- Code.eval_string(value_text),
-         :ok <- Options.validate_option(name, value) do
-      Map.put(acc, name, value)
-    else
-      _ -> acc
+    case parse_strict_overlay_values(content, :unsupported_overlay) do
+      {:ok, values} -> values
+      {:error, _reason} -> %{}
     end
-  rescue
-    _ -> acc
-  end
-
-  @spec existing_option_name(String.t()) :: {:ok, option_name()} | :error
-  defp existing_option_name(name_text) do
-    name = String.to_existing_atom(name_text)
-
-    if name in Options.valid_names() do
-      {:ok, name}
-    else
-      :error
-    end
-  rescue
-    ArgumentError -> :error
   end
 
   @spec parent_dir_or_missing?(String.t()) :: boolean()

@@ -544,25 +544,44 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert msg_symlink =~ "still holds your previous settings"
     end
 
-    test "caps huge paths and reasons safely below the 65535-byte wire limit and encodes cleanly" do
-      huge_path = "/" <> String.duplicate("very_long_segment/", 4_000) <> "config.exs"
+    test "caps huge paths and reasons safely below the 65535-byte wire limit and preserves Recovery text" do
+      huge_config = "/" <> String.duplicate("very_long_segment/", 4_000) <> "config.exs"
+      huge_gui = "/" <> String.duplicate("another_long_dir/", 4_000) <> "gui_settings.exs"
       huge_reason = {:unexpected_failure, String.duplicate("x", 80_000)}
 
-      err = OnboardingWriter.format_error(huge_path, huge_reason)
-      assert byte_size(err) < 65_535
+      err = OnboardingWriter.format_error(huge_config, huge_reason)
+      assert byte_size(err) <= 4_096
+      assert err =~ "config.exs"
       assert String.valid?(err)
 
       rollback_err =
         OnboardingWriter.format_rollback_error(
-          huge_path,
+          huge_config,
           :missing,
           huge_reason,
-          huge_path,
+          huge_gui,
           huge_reason
         )
 
-      assert byte_size(rollback_err) < 65_535
+      assert byte_size(rollback_err) <= 4_096
+      assert rollback_err =~ "Recovery:"
+      assert rollback_err =~ "config.exs"
+      assert rollback_err =~ "gui_settings.exs"
       assert String.valid?(rollback_err)
+
+      ambig_cfg =
+        OnboardingWriter.format_ambiguous_config_error(huge_config, huge_gui, huge_reason)
+
+      assert byte_size(ambig_cfg) <= 4_096
+      assert ambig_cfg =~ "Recovery:"
+      assert ambig_cfg =~ "config.exs"
+
+      ambig_settings =
+        OnboardingWriter.format_ambiguous_settings_error(huge_config, huge_gui, huge_reason)
+
+      assert byte_size(ambig_settings) <= 4_096
+      assert ambig_settings =~ "Recovery:"
+      assert ambig_settings =~ "gui_settings.exs"
 
       onb =
         MingaEditor.State.Onboarding.new(

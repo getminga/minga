@@ -85,10 +85,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
       }) do
     keys = OnboardingWriter.managed_keys()
 
-    with {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path),
-         {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
-         :ok <-
-           reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
+    with {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
+         {:ok, gui_target_info} <- inspect_gui_target(gui_settings_path),
+         :ok <- reject_shared_target(config_target_info, gui_target_info, gui_settings_path),
+         {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path) do
       ctx = %{
         config_path: config_path,
         gui_settings_path: gui_settings_path,
@@ -262,6 +262,18 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
       {:error, reason} ->
         {:error, {:save_error, OnboardingWriter.format_error(config_path, reason)}}
+    end
+  end
+
+  @spec inspect_gui_target(String.t()) ::
+          {:ok, Writer.target_info()} | {:error, {:save_error, String.t()}}
+  defp inspect_gui_target(gui_settings_path) do
+    case Writer.inspect_target(gui_settings_path) do
+      {:ok, target_info} ->
+        {:ok, target_info}
+
+      {:error, reason} ->
+        {:error, {:save_error, OnboardingWriter.format_error(gui_settings_path, reason)}}
     end
   end
 

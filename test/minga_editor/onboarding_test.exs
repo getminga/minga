@@ -814,6 +814,60 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(gui_path) == original_gui
     end
 
+    test "Finish preserves parenthesized set(:wrap, true) and declines unsupported hand-written gui_settings.exs" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+
+      # Valid parenthesized directive already in gui_settings.exs at Writer startup is preserved.
+      config1 = Path.join(dir, "config1.exs")
+      gui1 = Path.join(dir, "gui1.exs")
+      File.write!(config1, "use Minga.Config\n")
+      File.write!(gui1, "use Minga.Config\n\nset(:theme, :catppuccin_latte)\nset(:wrap, true)\n")
+      writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :p1)
+
+      st1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer1)
+
+      assert current_onboarding(st1) == nil
+      assert File.read!(config1) =~ "set :theme, :astrodark"
+      assert File.read!(gui1) =~ "set :wrap, true"
+      refute File.read!(gui1) =~ "set :theme"
+
+      # Unsupported hand-written directive in gui_settings.exs is declined before touching config.exs.
+      config2 = Path.join(dir, "config2.exs")
+      gui2 = Path.join(dir, "gui2.exs")
+      original_config2 = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+
+      original_gui2 =
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nbind :normal, \"SPC x\", :custom_cmd\n"
+
+      File.write!(config2, original_config2)
+      config2_inode = File.stat!(config2).inode
+      File.write!(gui2, original_gui2)
+      writer2 = start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :p2)
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer2)
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "hand-written or unsupported"
+      assert File.stat!(config2).inode == config2_inode
+      assert File.read!(config2) == original_config2
+      assert File.read!(gui2) == original_gui2
+    end
+
     test "Finish preflights writer_server before touching config.exs when writer is stopped or path diverges" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")

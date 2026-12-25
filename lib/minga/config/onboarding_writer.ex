@@ -18,7 +18,8 @@ defmodule Minga.Config.OnboardingWriter do
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @end_marker "# END minga onboarding"
   @max_save_error_bytes 4096
-  @max_detail_bytes 1024
+  @max_detail_bytes 512
+  @max_display_path_bytes 240
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
@@ -750,7 +751,7 @@ defmodule Minga.Config.OnboardingWriter do
   @doc "Returns a short human-readable message for a config write failure, bounded for the wire protocol."
   @spec format_error(String.t(), term()) :: String.t()
   def format_error(path, reason) when is_binary(path) do
-    cap_wire_error("Could not write #{display_path(path)}: #{error_detail(reason)}")
+    cap_wire_error("Could not write #{bounded_display_path(path)}: #{error_detail(reason)}")
   end
 
   @doc "Returns an actionable message with recovery steps when clearing GUI settings fails and config rollback also fails, bounded for the wire protocol."
@@ -763,8 +764,8 @@ defmodule Minga.Config.OnboardingWriter do
         clear_reason
       )
       when is_binary(config_path) and is_binary(gui_settings_path) do
-    gui_display = display_path(gui_settings_path)
-    config_display = display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    config_display = bounded_display_path(config_path)
     clear_msg = error_detail(clear_reason)
     rollback_msg = error_detail(rollback_reason)
 
@@ -774,10 +775,10 @@ defmodule Minga.Config.OnboardingWriter do
           "Recovery: remove #{config_display} or edit it manually; #{gui_display} was not updated."
 
         {:missing_target, target_path} ->
-          "Recovery: remove #{display_path(target_path)} (linked from #{config_display}) or edit it manually; #{gui_display} was not updated."
+          "Recovery: remove #{bounded_display_path(target_path)} (linked from #{config_display}) or edit it manually; #{gui_display} was not updated."
 
         {:existing, %{symlink?: true, target_path: target_path}} ->
-          "Recovery: review or revert the # BEGIN minga onboarding block in #{display_path(target_path)} (linked from #{config_display}); #{gui_display} still holds your previous settings."
+          "Recovery: review or revert the # BEGIN minga onboarding block in #{bounded_display_path(target_path)} (linked from #{config_display}); #{gui_display} still holds your previous settings."
 
         {:existing, _info} ->
           "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
@@ -792,8 +793,8 @@ defmodule Minga.Config.OnboardingWriter do
   @spec format_ambiguous_config_error(String.t(), String.t(), term()) :: String.t()
   def format_ambiguous_config_error(config_path, gui_settings_path, reason)
       when is_binary(config_path) and is_binary(gui_settings_path) do
-    config_display = display_path(config_path)
-    gui_display = display_path(gui_settings_path)
+    config_display = bounded_display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
     detail = error_detail(reason)
 
     cap_wire_error(
@@ -805,13 +806,30 @@ defmodule Minga.Config.OnboardingWriter do
   @spec format_ambiguous_settings_error(String.t(), String.t(), term()) :: String.t()
   def format_ambiguous_settings_error(config_path, gui_settings_path, reason)
       when is_binary(config_path) and is_binary(gui_settings_path) do
-    gui_display = display_path(gui_settings_path)
-    config_display = display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    config_display = bounded_display_path(config_path)
     detail = error_detail(reason)
 
     cap_wire_error(
       "Wrote #{config_display}, but could not confirm #{gui_display} (#{detail}). Recovery: check #{gui_display} and remove any duplicate onboarding keys before restarting."
     )
+  end
+
+  @spec bounded_display_path(String.t(), pos_integer()) :: String.t()
+  defp bounded_display_path(path, max_bytes \\ @max_display_path_bytes) do
+    display = display_path(path)
+
+    if byte_size(display) <= max_bytes do
+      display
+    else
+      tail =
+        display
+        |> String.reverse()
+        |> Encoding.utf8_prefix_bytes(max(max_bytes - 3, 1))
+        |> String.reverse()
+
+      "..." <> tail
+    end
   end
 
   @spec cap_wire_error(String.t()) :: String.t()
@@ -830,6 +848,9 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:not_regular_file), do: "target is not a regular file"
   defp error_detail(:hard_link_unsupported), do: "target has multiple hard links"
   defp error_detail(:write_target_changed), do: "target changed during write"
+
+  defp error_detail(:unsupported_overlay),
+    do: "settings overlay contains hand-written or unsupported directives"
 
   defp error_detail(:rollback_conflict),
     do: "config file was modified externally while saving; newer changes were preserved"

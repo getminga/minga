@@ -837,6 +837,45 @@ defmodule Minga.Config.WriterTest do
       assert content =~ "set :wrap, true"
       refute content =~ "set :theme"
     end
+
+    test "preserves parenthesized set(:wrap, true) and declines unsupported hand-written overlays at startup" do
+      root = tmp_dir("writer-hand-edited-startup")
+
+      # Valid parenthesized overlay directive is loaded and preserved when clearing :theme.
+      paren_gui = Path.join(root, "paren_gui_settings.exs")
+
+      File.write!(
+        paren_gui,
+        "use Minga.Config\n\nset(:theme, :catppuccin_latte)\nset(:wrap, true)\n"
+      )
+
+      paren_writer =
+        start_supervised!({Writer, name: nil, path: paren_gui, debounce_ms: 10_000}, id: :paren)
+
+      assert :ok = Writer.clear_options(paren_writer, [:theme])
+      paren_content = File.read!(paren_gui)
+      assert paren_content =~ "set :wrap, true"
+      refute paren_content =~ "set :theme"
+
+      # Hand-written or unsupported directive at startup is declined rather than discarded.
+      hand_gui = Path.join(root, "hand_gui_settings.exs")
+
+      hand_original =
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nbind :normal, \"SPC x\", :custom_cmd\n"
+
+      File.write!(hand_gui, hand_original)
+
+      hand_writer =
+        start_supervised!({Writer, name: nil, path: hand_gui, debounce_ms: 10_000}, id: :hand)
+
+      assert {:error, :unsupported_overlay} =
+               Writer.preflight_clear(hand_writer, [:theme], hand_gui)
+
+      assert {:error, :unsupported_overlay} = Writer.clear_options(hand_writer, [:theme])
+      assert :ok = Writer.persist(hand_writer, :wrap, true)
+      assert :ok = Writer.flush(hand_writer)
+      assert File.read!(hand_gui) == hand_original
+    end
   end
 
   defp tmp_dir(prefix) do
