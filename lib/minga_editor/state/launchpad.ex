@@ -678,28 +678,27 @@ defmodule MingaEditor.State.Launchpad do
   @spec header_git_update(t(), map(), String.t(), String.t(), String.t()) ::
           {:ok, git()} | :ignore
   defp header_git_update(
-         %__MODULE__{root: root},
-         _event,
-         _scope_root,
-         _scope_canonical,
-         _git_canonical
-       )
-       when not is_binary(root),
-       do: :ignore
-
-  defp header_git_update(
-         %__MODULE__{root: root, canonical_root: canonical_root, root_git_root: known_git_root},
+         %__MODULE__{
+           place: :project,
+           root: root,
+           canonical_root: canonical_root,
+           root_git_root: known_git_root
+         },
          event,
          scope_root,
          scope_canonical,
          git_canonical
-       ) do
+       )
+       when is_binary(root) do
     if owns_git_target?(root, canonical_root, known_git_root, event.git_root, git_canonical) do
       project_git_facts(root, canonical_root, event, scope_root, scope_canonical)
     else
       :ignore
     end
   end
+
+  defp header_git_update(_home, _event, _scope_root, _scope_canonical, _git_canonical),
+    do: :ignore
 
   @type task :: {String.t(), MingaEditor.Agent.Tasks.Entry.t(), String.t() | nil}
 
@@ -850,29 +849,30 @@ defmodule MingaEditor.State.Launchpad do
           {git() | nil, %{String.t() => String.t()}, %{String.t() => String.t()},
            String.t() | nil}
   defp git_of(:project, root, canonical_root, recents, registry) when is_binary(root) do
-    {git, root_git_root} =
+    {git, root_git_root, requested} =
       case resident_git_status(root) do
         {:ok, %{branch: branch} = snapshot} when is_binary(branch) ->
-          seed_header_git(root, canonical_root, snapshot, registry)
+          {header_git, git_root} = seed_header_git(root, canonical_root, snapshot, registry)
+          {header_git, git_root, MapSet.new()}
 
         {:ok, snapshot} ->
           maybe_widen_snapshot_for_root(root, canonical_root, snapshot, registry)
-          {nil, nil}
+          {nil, nil, MapSet.new()}
 
         status when status in [:not_tracked, :pending] ->
           request_git_status(root, registry)
-          {nil, nil}
+          {nil, nil, MapSet.new([root])}
       end
 
     {statuses, status_roots} =
-      seed_recent_git_statuses(recents, root, canonical_root, registry)
+      seed_recent_git_statuses(recents, root, canonical_root, registry, requested)
 
     {git, statuses, status_roots, root_git_root}
   end
 
   defp git_of(:folder, root, canonical_root, recents, registry) when is_binary(root) do
     {statuses, status_roots} =
-      seed_recent_git_statuses(recents, root, canonical_root, registry)
+      seed_recent_git_statuses(recents, root, canonical_root, registry, MapSet.new())
 
     {nil, statuses, status_roots, nil}
   end
@@ -922,11 +922,12 @@ defmodule MingaEditor.State.Launchpad do
           [String.t()],
           String.t(),
           String.t() | nil,
-          Minga.Events.registry()
+          Minga.Events.registry(),
+          MapSet.t(String.t())
         ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp seed_recent_git_statuses([], _root, _canonical_root, _registry), do: {%{}, %{}}
+  defp seed_recent_git_statuses([], _root, _canonical_root, _registry, _requested), do: {%{}, %{}}
 
-  defp seed_recent_git_statuses(recents, root, canonical_root, registry) do
+  defp seed_recent_git_statuses(recents, root, canonical_root, registry, requested) do
     candidate_lists = Enum.map(recents, &recent_candidates(&1, root, canonical_root))
 
     all_targets =
@@ -939,7 +940,7 @@ defmodule MingaEditor.State.Launchpad do
       status_roots: %{},
       all_targets: all_targets,
       repo_cache: %{},
-      requested: MapSet.new()
+      requested: requested
     }
 
     final =
@@ -976,13 +977,38 @@ defmodule MingaEditor.State.Launchpad do
         )
 
       :not_tracked ->
-        maybe_request_nested_git(
-          Path.dirname(primary),
+        request_untracked_recent_git(
+          primary,
           root,
           canonical_root || canonical(root),
           registry,
           acc
         )
+    end
+  end
+
+  @spec request_untracked_recent_git(
+          String.t(),
+          String.t(),
+          String.t(),
+          Minga.Events.registry(),
+          map()
+        ) :: map()
+  defp request_untracked_recent_git(primary, stop_root, stop_canonical, registry, acc) do
+    dir = Path.dirname(primary)
+
+    case nearest_dot_git_dir(Path.expand(dir), Path.expand(stop_root)) ||
+           nearest_dot_git_dir(canonical(dir), stop_canonical) do
+      nil ->
+        key =
+          if path_in_git_root?(dir, canonical(dir), stop_root, stop_canonical),
+            do: stop_root,
+            else: dir
+
+        request_git_status_once(dir, key, registry, acc)
+
+      found ->
+        request_git_status_once(found, found, registry, acc)
     end
   end
 

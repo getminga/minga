@@ -293,6 +293,70 @@ defmodule MingaEditor.State.LaunchpadTest do
              expected
   end
 
+  test "a cold Folder Home inside a Git repository discovers and tracks its enclosing repo for recent file badges",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "repo")
+    docs = Path.join(repo, "docs")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs)
+    File.write!(Path.join(docs, "guide.md"), "# Guide\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+
+    registry = :"folder_home_git_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/guide.md", status: :modified, staged: false}
+    ])
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["guide.md"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert folder_home.place == :folder
+    assert folder_home.git == nil
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{git_root: ^canonical_repo} = event}
+
+    updated = Launchpad.accept_git(folder_home, event)
+    assert updated.git == nil
+    assert updated.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+
+    reopened =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["guide.md"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert reopened.git == nil
+    assert reopened.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+  end
+
   describe "accept_git/2" do
     test "takes the branch and change count of the repository the root is in" do
       event = %Minga.Events.GitStatusEvent{

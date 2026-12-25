@@ -221,6 +221,72 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert [%{filename: "a.ex", line_hint: "Ln 12"}] = recent.items
   end
 
+  test "opening a file symlink within the project preserves its known cursor line on Home after moving and closing",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "symlink-file-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule Sym.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..20, "\n", &"line_#{&1}")
+    real_file = Path.join(root, "lib/real.ex")
+    alias_file = Path.join(root, "alias.ex")
+    File.write!(real_file, lines <> "\n")
+    File.ln_s!(real_file, alias_file)
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_real = Path.join(canonical_root, "lib/real.ex")
+    canonical_alias = Path.join(canonical_root, "alias.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/real.ex"]})
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_alias)
+    :ok = Minga.Project.record_file(project, canonical_alias)
+    assert ["lib/real.ex"] = Minga.Project.recent_files(project)
+
+    send_keys_sync(ctx, "12G")
+
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :kill_buffer))
+
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+    assert state.buffer_lifecycle.recent_cursors[canonical_real] == 11
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "real.ex", line_hint: "Ln 12"}] = recent.items
+  end
+
   test "opening Home does not wait on a stalled background buffer and still updates the active buffer line",
        %{tmp_dir: tmp} do
     root = Path.join(tmp, "stalled-bg")

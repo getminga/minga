@@ -77,10 +77,13 @@ defmodule MingaEditor.TabWorkflow do
        when is_reference(home_ref) do
     if Process.whereis(Minga.Eval.TaskSupervisor) do
       editor = self()
+      identities = state.buffer_lifecycle.file_identities
 
-      for {pid, {:local, %{path: path}}} <- state.buffer_lifecycle.file_identities.by_pid,
-          is_pid(pid) and is_binary(path) do
-        spawn_cursor_snapshot_task(editor, home_ref, pid, path)
+      for {pid, _source} <- identities.by_pid,
+          is_pid(pid),
+          paths = MingaEditor.State.BufferLifecycle.FileIdentities.local_paths(identities, pid),
+          paths != [] do
+        spawn_cursor_snapshot_task(editor, home_ref, pid, paths)
       end
     end
 
@@ -89,11 +92,11 @@ defmodule MingaEditor.TabWorkflow do
 
   defp collect_buffer_cursors_async(state), do: state
 
-  @spec spawn_cursor_snapshot_task(pid(), reference(), pid(), String.t()) :: :ok
-  defp spawn_cursor_snapshot_task(editor, home_ref, pid, path) do
+  @spec spawn_cursor_snapshot_task(pid(), reference(), pid(), [String.t()]) :: :ok
+  defp spawn_cursor_snapshot_task(editor, home_ref, pid, paths) do
     Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
       if line = safe_buffer_cursor_line(pid) do
-        send(editor, {:home_cursor_snapshot, home_ref, path, line})
+        send(editor, {:home_cursor_snapshot, home_ref, paths, line})
       end
     end)
 

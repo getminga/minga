@@ -83,6 +83,18 @@ defmodule MingaEditor.State.BufferLifecycle.FileIdentities do
     end
   end
 
+  @doc "Returns distinct local paths (visited path and canonical key) for a locally backed buffer."
+  @spec local_paths(t(), pid()) :: [String.t()]
+  def local_paths(%__MODULE__{by_pid: by_pid}, pid) do
+    case Map.get(by_pid, pid) do
+      {:local, %{path: path, key: key}} ->
+        [path, key] |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+      _other ->
+        []
+    end
+  end
+
   @doc "Returns whether a tracked path belongs to a named remote buffer, not a local file."
   @spec remote_path?(t(), pid()) :: boolean()
   def remote_path?(%__MODULE__{by_pid: by_pid}, pid),

@@ -554,8 +554,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         %ShellState{tab_bar: %TabBar{tabs: tabs}} ->
           for %{context: %{windows: %{map: map}}} when is_map(map) <- tabs,
               {_id, %{content: {:buffer, pid}, cursor: {line, _col}}} <- map,
-              path = FileIdentities.local_path(identities, pid),
-              is_binary(path),
+              path <- FileIdentities.local_paths(identities, pid),
               into: %{},
               do: {Path.expand(path), line}
 

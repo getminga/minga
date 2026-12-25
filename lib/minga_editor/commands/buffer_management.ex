@@ -1701,6 +1701,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp destroy_released_buffer(state, buf) do
     {buf_name, source} = close_source(buf)
     cursor_line = close_cursor_line(state, buf, source)
+    cursor_paths = close_cursor_paths(state, buf, source)
 
     :ok = complete_active_wait_on_close(state)
 
@@ -1723,7 +1724,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     state =
       state
       |> BufferRegistry.remove_retired_buffer(buf)
-      |> maybe_record_closed_cursor(source, cursor_line)
+      |> maybe_record_closed_cursor(cursor_paths, cursor_line)
 
     case state.workspace.buffers.list do
       [] ->
@@ -2887,13 +2888,31 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  @spec maybe_record_closed_cursor(state(), String.t() | nil, non_neg_integer() | nil) :: state()
-  defp maybe_record_closed_cursor(state, path, line)
-       when is_binary(path) and is_integer(line) and line >= 0 do
-    EditorState.record_recent_cursors(state, [{path, line}])
+  @spec close_cursor_paths(state(), pid(), String.t() | nil) :: [String.t()]
+  defp close_cursor_paths(state, buf, source) do
+    case FileIdentities.local_paths(state.buffer_lifecycle.file_identities, buf) do
+      [_ | _] = paths -> paths
+      [] -> fallback_cursor_paths(source)
+    end
   end
 
-  defp maybe_record_closed_cursor(state, _path, _line), do: state
+  @spec fallback_cursor_paths(String.t() | nil) :: [String.t()]
+  defp fallback_cursor_paths(source) when is_binary(source) do
+    case Minga.Project.Root.canonical_path(source) do
+      {:ok, canonical} when canonical != source -> [source, canonical]
+      _same_or_error -> [source]
+    end
+  end
+
+  defp fallback_cursor_paths(_source), do: []
+
+  @spec maybe_record_closed_cursor(state(), [String.t()], non_neg_integer() | nil) :: state()
+  defp maybe_record_closed_cursor(state, [_ | _] = paths, line)
+       when is_integer(line) and line >= 0 do
+    EditorState.record_recent_cursors(state, Enum.map(paths, &{&1, line}))
+  end
+
+  defp maybe_record_closed_cursor(state, _paths, _line), do: state
 
   @doc "Shows project Home when the last file buffer closes."
   @spec restore_after_last_buffer(state()) :: state()

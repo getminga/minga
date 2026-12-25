@@ -936,8 +936,7 @@ defmodule MingaEditor.State do
   defp record_open_window_cursors(%__MODULE__{} = state) do
     entries =
       for {_id, %{content: {:buffer, pid}, cursor: {line, _col}}} <- state.workspace.windows.map,
-          path = FileIdentities.local_path(state.buffer_lifecycle.file_identities, pid),
-          is_binary(path),
+          path <- FileIdentities.local_paths(state.buffer_lifecycle.file_identities, pid),
           do: {path, line}
 
     record_recent_cursors_if_absent(state, entries)
@@ -947,8 +946,7 @@ defmodule MingaEditor.State do
   defp record_window_cursors_for_buffer(lifecycle, windows_map, pid) do
     entries =
       for {_id, %{content: {:buffer, ^pid}, cursor: {line, _col}}} <- windows_map,
-          path = FileIdentities.local_path(lifecycle.file_identities, pid),
-          is_binary(path),
+          path <- FileIdentities.local_paths(lifecycle.file_identities, pid),
           do: {path, line}
 
     BufferLifecycle.record_cursors(lifecycle, entries)
