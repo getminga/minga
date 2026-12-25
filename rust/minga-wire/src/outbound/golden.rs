@@ -543,6 +543,56 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "empty_state_activate" => GuiAction::EmptyStateActivate {
             item_id: bytes(v, "ItemID"),
         },
+        "onboarding_toggle_ai_plugin" => GuiAction::OnboardingToggleAiPlugin {
+            plugin_id: bytes(v, "PluginID"),
+            selected: flag(v, "Selected"),
+        },
+        "onboarding_set_apple_intelligence" => GuiAction::OnboardingSetAppleIntelligence {
+            selected: flag(v, "Selected"),
+        },
+        "onboarding_oauth_start" => GuiAction::OnboardingOauthStart,
+        "onboarding_oauth_cancel" => GuiAction::OnboardingOauthCancel,
+        "onboarding_oauth_sign_out" => GuiAction::OnboardingOauthSignOut,
+        "onboarding_api_key_save" => GuiAction::OnboardingApiKeySave {
+            provider_id: bytes(v, "ProviderID"),
+            api_key: bytes(v, "ApiKey"),
+        },
+        "onboarding_api_key_delete" => GuiAction::OnboardingApiKeyDelete {
+            provider_id: bytes(v, "ProviderID"),
+        },
+        "onboarding_gateway_toggle" => GuiAction::OnboardingGatewayToggle {
+            expanded: flag(v, "Expanded"),
+        },
+        "onboarding_gateway_update" => GuiAction::OnboardingGatewayUpdate(match uint(v, "Kind") {
+            0 => OnboardingGatewayUpdate::SetName {
+                name: bytes(v, "Name"),
+            },
+            1 => OnboardingGatewayUpdate::SetBaseUrl {
+                base_url: bytes(v, "BaseURL"),
+            },
+            2 => OnboardingGatewayUpdate::SetToken {
+                token: bytes(v, "Token"),
+            },
+            3 => OnboardingGatewayUpdate::ToggleModel {
+                model_id: bytes(v, "ModelID"),
+                selected: flag(v, "Selected"),
+            },
+            4 => OnboardingGatewayUpdate::UpsertManualModel {
+                model_id: bytes(v, "ModelID"),
+                tools: flag(v, "Tools"),
+                context_window: u32_of(v, "ContextWindow"),
+                max_output: u32_of(v, "MaxOutput"),
+            },
+            5 => OnboardingGatewayUpdate::RemoveManualModel {
+                model_id: bytes(v, "ModelID"),
+            },
+            other => panic!("unknown onboarding gateway update Kind {other}"),
+        }),
+        "onboarding_gateway_verify" => GuiAction::OnboardingGatewayVerify,
+        "onboarding_gateway_discard_draft" => GuiAction::OnboardingGatewayDiscardDraft,
+        "onboarding_ai_input_focus" => GuiAction::OnboardingAiInputFocus {
+            focused: flag(v, "Focused"),
+        },
         "onboarding_retry_failed" => GuiAction::OnboardingRetryFailed,
         "onboarding_open_home" => GuiAction::OnboardingOpenHome,
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,

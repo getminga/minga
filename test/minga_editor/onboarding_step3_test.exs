@@ -19,9 +19,9 @@ defmodule MingaEditor.OnboardingStep3Test do
   alias MingaEditor.State.Onboarding
 
   describe "per-platform step gating (AC 1)" do
-    test "keeps :macos and :gtk4 on [:keys, :appearance] until native Step 3 UIs opt in" do
+    test "enables :ai on :gtk4 and keeps :macos on [:keys, :appearance] until #6173 opts in" do
       assert Onboarding.enabled_steps(:macos) == [:keys, :appearance]
-      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance]
+      assert Onboarding.enabled_steps(:gtk4) == [:keys, :appearance, :ai]
 
       ctx = start_editor("")
       st = open_step3(state(ctx))

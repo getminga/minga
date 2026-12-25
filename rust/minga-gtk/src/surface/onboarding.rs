@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::pango::prelude::FontFamilyExt;
 use gtk::prelude::*;
@@ -13,15 +14,20 @@ use gtk::{cairo, gdk, glib, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
-    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingFinishPhase, OnboardingTone,
-    OnboardingTwistKind,
+    OnboardingAiCliStatus, OnboardingAppleIntelligenceStatus, OnboardingCustomFontStatus,
+    OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
+    OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
-    GuiOnboarding, OnboardingAppearanceSection, OnboardingConfigPreviewLine,
-    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingHeader,
-    OnboardingKeysSection, OnboardingNav, OnboardingStep, OnboardingThemeOption,
+    GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
+    OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
+    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
+    OnboardingGatewayModel, OnboardingHeader, OnboardingKeysSection, OnboardingNav,
+    OnboardingOauthState, OnboardingSavedApiKey, OnboardingStep, OnboardingThemeOption,
 };
-use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_ONBOARDING};
+use minga_wire::outbound::{
+    GuiAction, OnboardingGatewayUpdate, SINGLETON_OFFER, SURFACE_ONBOARDING,
+};
 
 use super::home::{ShortcutSegment, build_orbit_mark, shortcut_segments};
 use super::which_key::is_light_rgb;
@@ -423,6 +429,116 @@ pub fn set_available_fonts_action(families: &[String]) -> GuiAction {
     onboarding_surface_action_payload(b"set_available_fonts", encode_available_fonts(families))
 }
 
+/// Outbound `0xA3`: toggle a curated official AI plugin.
+pub fn toggle_ai_plugin_action(plugin_id: impl Into<Vec<u8>>, selected: bool) -> GuiAction {
+    GuiAction::OnboardingToggleAiPlugin {
+        plugin_id: plugin_id.into(),
+        selected,
+    }
+}
+
+/// Outbound `0xA5`: start or retry a fresh ChatGPT OAuth browser sign-in flow.
+pub fn oauth_start_action() -> GuiAction {
+    GuiAction::OnboardingOauthStart
+}
+
+/// Outbound `0xA6`: cancel an in-flight waiting ChatGPT OAuth attempt.
+pub fn oauth_cancel_action() -> GuiAction {
+    GuiAction::OnboardingOauthCancel
+}
+
+/// Outbound `0xA7`: sign out of ChatGPT OAuth and revoke `oauth.json`.
+pub fn oauth_sign_out_action() -> GuiAction {
+    GuiAction::OnboardingOauthSignOut
+}
+
+/// Outbound `0xA8`: immediately store a Direct API key (write-only).
+pub fn api_key_save_action(
+    provider_id: impl Into<Vec<u8>>,
+    api_key: impl Into<Vec<u8>>,
+) -> GuiAction {
+    GuiAction::OnboardingApiKeySave {
+        provider_id: provider_id.into(),
+        api_key: api_key.into(),
+    }
+}
+
+/// Outbound `0xA9`: revoke a saved Direct API key from `credentials.json`.
+pub fn api_key_delete_action(provider_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingApiKeyDelete {
+        provider_id: provider_id.into(),
+    }
+}
+
+/// Outbound `0xAA`: expand or collapse the company gateway card.
+pub fn gateway_toggle_action(expanded: bool) -> GuiAction {
+    GuiAction::OnboardingGatewayToggle { expanded }
+}
+
+/// Outbound `0xAB` (kind 0): set the draft gateway name.
+pub fn gateway_set_name_action(name: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::SetName { name: name.into() })
+}
+
+/// Outbound `0xAB` (kind 1): set the draft gateway HTTPS base URL.
+pub fn gateway_set_base_url_action(base_url: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::SetBaseUrl {
+        base_url: base_url.into(),
+    })
+}
+
+/// Outbound `0xAB` (kind 2): set or explicitly clear the write-only draft gateway bearer token.
+pub fn gateway_set_token_action(token: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::SetToken {
+        token: token.into(),
+    })
+}
+
+/// Outbound `0xAB` (kind 3): toggle selection of a discovered gateway model.
+pub fn gateway_toggle_model_action(model_id: impl Into<Vec<u8>>, selected: bool) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::ToggleModel {
+        model_id: model_id.into(),
+        selected,
+    })
+}
+
+/// Outbound `0xAB` (kind 4): add or update a manual gateway model entry.
+pub fn gateway_upsert_manual_model_action(
+    model_id: impl Into<Vec<u8>>,
+    tools: bool,
+    context_window: u32,
+    max_output: u32,
+) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::UpsertManualModel {
+        model_id: model_id.into(),
+        tools,
+        context_window,
+        max_output,
+    })
+}
+
+/// Outbound `0xAB` (kind 5): remove a manual gateway model entry.
+pub fn gateway_remove_manual_model_action(model_id: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::RemoveManualModel {
+        model_id: model_id.into(),
+    })
+}
+
+/// Outbound `0xAC`: verify the current new-gateway draft against `/models`.
+pub fn gateway_verify_action() -> GuiAction {
+    GuiAction::OnboardingGatewayVerify
+}
+
+/// Outbound `0xAD`: discard the unsaved new-gateway draft.
+pub fn gateway_discard_draft_action() -> GuiAction {
+    GuiAction::OnboardingGatewayDiscardDraft
+}
+
+/// Outbound `0xAE`: report focus or blur on a Step 3 text/password field.
+pub fn ai_input_focus_action(focused: bool) -> GuiAction {
+    GuiAction::OnboardingAiInputFocus { focused }
+}
+
 /// Outbound `0xAF`: retry a failed Finish (re-running only Apply when config was already saved).
 pub fn retry_failed_action() -> GuiAction {
     GuiAction::OnboardingRetryFailed
@@ -431,6 +547,49 @@ pub fn retry_failed_action() -> GuiAction {
 /// Outbound `0xB0`: close onboarding to Home once Finish permits it.
 pub fn open_home_action() -> GuiAction {
     GuiAction::OnboardingOpenHome
+}
+
+/// Builds the ordered outbound actions for clicking `Verify /models`: sends `set_token` immediately before `verify` only when the user entered a new non-empty local token.
+pub fn gateway_verify_actions(local_token: &str) -> Vec<GuiAction> {
+    if local_token.is_empty() {
+        vec![gateway_verify_action()]
+    } else {
+        vec![
+            gateway_set_token_action(local_token.as_bytes().to_vec()),
+            gateway_verify_action(),
+        ]
+    }
+}
+
+/// Returns true when the Apple Intelligence row should be displayed (always false on Linux GTK4).
+pub fn should_show_apple_intelligence(apple: &OnboardingAppleIntelligence) -> bool {
+    apple.visible != 0
+}
+
+/// Returns true when the `Save key` button should be enabled.
+pub fn is_save_key_enabled(api_key_text: &str, finish_running: bool) -> bool {
+    !finish_running && !api_key_text.trim().is_empty()
+}
+
+/// Returns true when the `Verify /models` button should be enabled.
+pub fn is_gateway_verify_enabled(gateway: &OnboardingGateway, finish_running: bool) -> bool {
+    !finish_running
+        && gateway.verify_status != OnboardingGatewayVerifyStatus::Verifying
+        && gateway.can_verify != 0
+}
+
+/// Returns the target scroll offset for the first active Twist line inside `lines`, if any.
+pub fn active_twist_scroll_offset(
+    lines: &[OnboardingConfigPreviewLine],
+    line_height: f64,
+    viewport_height: f64,
+) -> Option<f64> {
+    let idx = lines
+        .iter()
+        .position(|l| l.is_active_step != 0 || l.twist_kind != OnboardingTwistKind::None)?;
+    let top = (idx as f64) * line_height;
+    let margin = (viewport_height * 0.2).max(0.0);
+    Some((top - margin).max(0.0))
 }
 
 /// Returns the outbound action for the primary footer button or `Return` key.
@@ -745,7 +904,9 @@ fn build_code_lines_box(
             .spacing(metrics::spacing::MD as i32)
             .valign(gtk::Align::Center)
             .build();
-        if dim_inactive && line.is_active_step == 0 {
+        if dim_inactive && line.is_active_step != 0 {
+            row.add_css_class("minga-onboarding-code-row-active");
+        } else if dim_inactive && line.is_active_step == 0 {
             row.add_css_class("minga-onboarding-code-row-inactive");
         }
         if has_twist {
@@ -757,6 +918,9 @@ fn build_code_lines_box(
             .single_line_mode(true)
             .css_classes(["minga-onboarding-line-num"])
             .build();
+        if dim_inactive && line.is_active_step != 0 {
+            num.add_css_class("minga-onboarding-line-num-active");
+        }
         row.append(&num);
 
         let tokens_box = gtk::Box::builder()
@@ -822,6 +986,44 @@ struct OnboardingInner {
     custom_font_status_label: gtk::Label,
     sample_card_host: gtk::Box,
     config_card_host: gtk::Box,
+    // Step 3: AI and models persistent controls
+    ai_grid: gtk::Grid,
+    ai_left: gtk::Box,
+    ai_right: gtk::Box,
+    ai_plugins_box: gtk::Box,
+    ai_apple_host: gtk::Box,
+    ai_oauth_host: gtk::Box,
+    ai_api_keys_summary_label: gtk::Label,
+    ai_api_key_provider_dropdown: gtk::DropDown,
+    ai_api_key_password_entry: gtk::PasswordEntry,
+    ai_api_key_save_btn: gtk::Button,
+    ai_saved_keys_box: gtk::Box,
+    ai_credentials_note_label: gtk::Label,
+    ai_gateway_card: gtk::Box,
+    ai_gateway_toggle_btn: gtk::Button,
+    ai_gateway_checkbox_host: gtk::Box,
+    ai_gateway_existing_notice: gtk::Label,
+    ai_gateway_body: gtk::Box,
+    ai_gateway_name_entry: gtk::Entry,
+    ai_gateway_url_entry: gtk::Entry,
+    ai_gateway_token_entry: gtk::PasswordEntry,
+    ai_gateway_clear_token_btn: gtk::Button,
+    ai_gateway_validation_label: gtk::Label,
+    ai_gateway_verify_btn: gtk::Button,
+    ai_gateway_verify_box: gtk::Box,
+    ai_gateway_discard_btn: gtk::Button,
+    ai_gateway_status_host: gtk::Box,
+    ai_gateway_models_host: gtk::Box,
+    ai_gateway_manual_id_entry: gtk::Entry,
+    ai_gateway_manual_ctx_entry: gtk::Entry,
+    ai_gateway_manual_out_entry: gtk::Entry,
+    ai_gateway_manual_tools_btn: gtk::Button,
+    ai_gateway_manual_tools_host: gtk::Box,
+    ai_gateway_manual_add_btn: gtk::Button,
+    ai_gateway_manual_list_host: gtk::Box,
+    ai_config_scroller: gtk::ScrolledWindow,
+    ai_config_card_host: gtk::Box,
+    ai_config_footnote_label: gtk::Label,
     // Bottom pinned zone
     footer_hints: gtk::Box,
     back_btn: gtk::Button,
@@ -835,6 +1037,15 @@ struct OnboardingInner {
     applying_custom_text: Cell<bool>,
     applying_font_size: Cell<bool>,
     applying_fonts: Cell<bool>,
+    applying_ai_text: Cell<bool>,
+    applying_ai_providers: Cell<bool>,
+    copy_feedback_gen: Cell<u64>,
+    copy_feedback_active: Cell<bool>,
+    copy_buttons: RefCell<Vec<glib::WeakRef<gtk::Button>>>,
+    ai_manual_tools: Cell<bool>,
+    last_ai_provider_ids: RefCell<Vec<String>>,
+    last_ai_provider_labels: RefCell<Vec<String>>,
+    last_ai_twist_key: RefCell<String>,
     last_font_labels: RefCell<Vec<String>>,
     last_font_values: RefCell<Vec<String>>,
     last_font_size: Cell<u8>,
@@ -1214,6 +1425,423 @@ impl OnboardingSurface {
             false,
         );
 
+        // Step 3: AI and models 12-column grid (7:5 wide, stacked below 840 px)
+        let ai_grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(0)
+            .row_spacing(metrics::onboarding::COLUMN_GAP_PX as i32)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let ai_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::LG as i32)
+            .hexpand(true)
+            .build();
+        let ai_right = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .build();
+
+        let ai_head_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        ai_head_box.append(
+            &gtk::Label::builder()
+                .label("Connect your AI models")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-heading"])
+                .build(),
+        );
+        ai_head_box.append(
+            &gtk::Label::builder()
+                .label("Pick any mix of your existing subscriptions, a company proxy, or direct credentials. You can skip and connect later from Home.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-lead"])
+                .build(),
+        );
+        ai_left.append(&ai_head_box);
+
+        ai_left.append(
+            &gtk::Label::builder()
+                .label("SUBSCRIPTIONS VIA OFFICIAL PLUGINS")
+                .xalign(0.0)
+                .css_classes(["minga-onboarding-ai-section-label"])
+                .build(),
+        );
+        let ai_plugins_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .homogeneous(true)
+            .hexpand(true)
+            .build();
+        ai_left.append(&ai_plugins_box);
+
+        ai_left.append(
+            &gtk::Label::builder()
+                .label("BUILT-IN AND ON-DEVICE PROVIDERS")
+                .xalign(0.0)
+                .css_classes(["minga-onboarding-ai-section-label"])
+                .build(),
+        );
+        let ai_apple_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+        ai_left.append(&ai_apple_host);
+
+        let ai_oauth_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        ai_left.append(&ai_oauth_host);
+
+        // Persistent Direct API keys card
+        let api_keys_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        let api_keys_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let api_keys_title_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        api_keys_title_col.append(
+            &gtk::Label::builder()
+                .label("Direct API keys")
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let ai_api_keys_summary_label = gtk::Label::builder()
+            .label("No keys saved yet")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .build();
+        api_keys_title_col.append(&ai_api_keys_summary_label);
+        api_keys_hdr.append(&api_keys_title_col);
+        api_keys_card.append(&api_keys_hdr);
+
+        let api_key_form = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let ai_api_key_provider_dropdown = gtk::DropDown::from_strings(&["Anthropic"]);
+        ai_api_key_provider_dropdown.add_css_class("minga-onboarding-ai-dropdown");
+        ai_api_key_provider_dropdown
+            .update_property(&[gtk::accessible::Property::Label("API key provider")]);
+        let ai_api_key_password_entry = gtk::PasswordEntry::builder()
+            .placeholder_text("Anthropic API key")
+            .show_peek_icon(true)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-ai-password"])
+            .build();
+        ai_api_key_password_entry
+            .update_property(&[gtk::accessible::Property::Label("API key secret")]);
+        let ai_api_key_save_btn = gtk::Button::builder()
+            .label("Save key")
+            .sensitive(false)
+            .css_classes(["minga-onboarding-ai-action"])
+            .build();
+        ai_api_key_save_btn.update_property(&[gtk::accessible::Property::Label("Save API key")]);
+        api_key_form.append(&ai_api_key_provider_dropdown);
+        api_key_form.append(&ai_api_key_password_entry);
+        api_key_form.append(&ai_api_key_save_btn);
+        api_keys_card.append(&api_key_form);
+
+        let ai_saved_keys_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .visible(false)
+            .build();
+        api_keys_card.append(&ai_saved_keys_box);
+
+        let ai_credentials_note_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-meta"])
+            .visible(false)
+            .build();
+        api_keys_card.append(&ai_credentials_note_label);
+        ai_left.append(&api_keys_card);
+
+        // Persistent Add a company gateway card (starts collapsed)
+        let ai_gateway_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        let ai_gateway_toggle_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-ai-gateway-toggle"])
+            .build();
+        ai_gateway_toggle_btn
+            .update_property(&[gtk::accessible::Property::Label("Add a company gateway")]);
+        let gw_toggle_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let ai_gateway_checkbox_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .build();
+        ai_gateway_checkbox_host.append(&build_checkbox_box(false));
+        gw_toggle_row.append(&ai_gateway_checkbox_host);
+        gw_toggle_row.append(
+            &gtk::Label::builder()
+                .label("Add a company gateway")
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        ai_gateway_toggle_btn.set_child(Some(&gw_toggle_row));
+        ai_gateway_card.append(&ai_gateway_toggle_btn);
+
+        let ai_gateway_existing_notice = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-notice"])
+            .visible(false)
+            .build();
+        ai_gateway_card.append(&ai_gateway_existing_notice);
+
+        let ai_gateway_body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .visible(false)
+            .build();
+        let gw_fields_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .build();
+        let ai_gateway_name_entry = gtk::Entry::builder()
+            .placeholder_text("work")
+            .width_chars(10)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        ai_gateway_name_entry.update_property(&[gtk::accessible::Property::Label("Gateway name")]);
+        let ai_gateway_url_entry = gtk::Entry::builder()
+            .placeholder_text("https://llm-proxy.company.internal/v1")
+            .hexpand(true)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        ai_gateway_url_entry
+            .update_property(&[gtk::accessible::Property::Label("Gateway HTTPS base URL")]);
+        gw_fields_row.append(&ai_gateway_name_entry);
+        gw_fields_row.append(&ai_gateway_url_entry);
+        ai_gateway_body.append(&gw_fields_row);
+
+        let gw_token_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let ai_gateway_token_entry = gtk::PasswordEntry::builder()
+            .placeholder_text("Bearer token")
+            .show_peek_icon(true)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-ai-password"])
+            .build();
+        ai_gateway_token_entry
+            .update_property(&[gtk::accessible::Property::Label("Gateway bearer token")]);
+        let ai_gateway_clear_token_btn = gtk::Button::builder()
+            .label("Clear token")
+            .css_classes(["minga-onboarding-ai-action"])
+            .visible(false)
+            .build();
+        gw_token_row.append(&ai_gateway_token_entry);
+        gw_token_row.append(&ai_gateway_clear_token_btn);
+        ai_gateway_body.append(&gw_token_row);
+
+        let ai_gateway_validation_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-ai-inline-error"])
+            .visible(false)
+            .build();
+        ai_gateway_body.append(&ai_gateway_validation_label);
+
+        let gw_actions_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        gw_actions_row.append(
+            &gtk::Label::builder()
+                .label("New gateway draft: bearer token saved in credentials.json")
+                .xalign(0.0)
+                .wrap(true)
+                .hexpand(true)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        let ai_gateway_discard_btn = gtk::Button::builder()
+            .label("Discard draft")
+            .css_classes(["minga-onboarding-ai-action"])
+            .visible(false)
+            .build();
+        let ai_gateway_verify_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-ai-action"])
+            .sensitive(false)
+            .build();
+        let ai_gateway_verify_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        ai_gateway_verify_box.append(
+            &gtk::Label::builder()
+                .label("Verify /models")
+                .single_line_mode(true)
+                .build(),
+        );
+        ai_gateway_verify_btn.set_child(Some(&ai_gateway_verify_box));
+        ai_gateway_verify_btn
+            .update_property(&[gtk::accessible::Property::Label("Verify gateway models")]);
+        gw_actions_row.append(&ai_gateway_discard_btn);
+        gw_actions_row.append(&ai_gateway_verify_btn);
+        ai_gateway_body.append(&gw_actions_row);
+
+        let ai_gateway_status_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .visible(false)
+            .build();
+        ai_gateway_body.append(&ai_gateway_status_host);
+
+        let ai_gateway_models_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .visible(false)
+            .build();
+        ai_gateway_body.append(&ai_gateway_models_host);
+
+        // Manual model settings entry row
+        let manual_section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .build();
+        manual_section.append(
+            &gtk::Label::builder()
+                .label("Manual model settings")
+                .xalign(0.0)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        let manual_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let ai_gateway_manual_id_entry = gtk::Entry::builder()
+            .placeholder_text("model-id")
+            .hexpand(true)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        ai_gateway_manual_id_entry
+            .update_property(&[gtk::accessible::Property::Label("Manual model id")]);
+        let ai_gateway_manual_ctx_entry = gtk::Entry::builder()
+            .placeholder_text("ctx")
+            .width_chars(7)
+            .input_purpose(gtk::InputPurpose::Digits)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        ai_gateway_manual_ctx_entry
+            .update_property(&[gtk::accessible::Property::Label("Context window")]);
+        let ai_gateway_manual_out_entry = gtk::Entry::builder()
+            .placeholder_text("max out")
+            .width_chars(7)
+            .input_purpose(gtk::InputPurpose::Digits)
+            .css_classes(["minga-onboarding-ai-entry"])
+            .build();
+        ai_gateway_manual_out_entry
+            .update_property(&[gtk::accessible::Property::Label("Max output tokens")]);
+        let ai_gateway_manual_tools_btn = gtk::Button::builder()
+            .css_classes(["minga-onboarding-ai-gateway-toggle"])
+            .build();
+        ai_gateway_manual_tools_btn
+            .update_property(&[gtk::accessible::Property::Label("Model supports tools")]);
+        let tools_btn_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let ai_gateway_manual_tools_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .build();
+        ai_gateway_manual_tools_host.append(&build_checkbox_box(true));
+        tools_btn_row.append(&ai_gateway_manual_tools_host);
+        tools_btn_row.append(
+            &gtk::Label::builder()
+                .label("tools")
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        ai_gateway_manual_tools_btn.set_child(Some(&tools_btn_row));
+        let ai_gateway_manual_add_btn = gtk::Button::builder()
+            .label("Add model")
+            .css_classes(["minga-onboarding-ai-action"])
+            .build();
+        manual_row.append(&ai_gateway_manual_id_entry);
+        manual_row.append(&ai_gateway_manual_ctx_entry);
+        manual_row.append(&ai_gateway_manual_out_entry);
+        manual_row.append(&ai_gateway_manual_tools_btn);
+        manual_row.append(&ai_gateway_manual_add_btn);
+        manual_section.append(&manual_row);
+
+        let ai_gateway_manual_list_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::XS as i32)
+            .visible(false)
+            .build();
+        manual_section.append(&ai_gateway_manual_list_host);
+        ai_gateway_body.append(&manual_section);
+
+        ai_gateway_card.append(&ai_gateway_body);
+        ai_left.append(&ai_gateway_card);
+
+        // Right column: scrollable config.exs Twist preview + truthful unboxed footnote
+        let ai_config_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .propagate_natural_width(false)
+            .max_content_height(460)
+            .hexpand(true)
+            .build();
+        let ai_config_card_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        ai_config_scroller.set_child(Some(&ai_config_card_host));
+        let ai_config_footnote_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["minga-onboarding-config-footnote"])
+            .visible(false)
+            .build();
+        ai_right.append(&ai_config_scroller);
+        ai_right.append(&ai_config_footnote_label);
+
+        place_two_columns(&ai_grid, &ai_left, &ai_right, false, false);
+
         let fallback_step_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::MD as i32)
@@ -1222,6 +1850,7 @@ impl OnboardingSurface {
 
         body_inner.append(&keys_grid);
         body_inner.append(&appearance_grid);
+        body_inner.append(&ai_grid);
         body_inner.append(&fallback_step_box);
         body_outer.append(&body_inner);
         scroller.set_child(Some(&body_outer));
@@ -1328,6 +1957,43 @@ impl OnboardingSurface {
             custom_font_status_label,
             sample_card_host,
             config_card_host,
+            ai_grid,
+            ai_left,
+            ai_right,
+            ai_plugins_box,
+            ai_apple_host,
+            ai_oauth_host,
+            ai_api_keys_summary_label,
+            ai_api_key_provider_dropdown,
+            ai_api_key_password_entry,
+            ai_api_key_save_btn,
+            ai_saved_keys_box,
+            ai_credentials_note_label,
+            ai_gateway_card,
+            ai_gateway_toggle_btn,
+            ai_gateway_checkbox_host,
+            ai_gateway_existing_notice,
+            ai_gateway_body,
+            ai_gateway_name_entry,
+            ai_gateway_url_entry,
+            ai_gateway_token_entry,
+            ai_gateway_clear_token_btn,
+            ai_gateway_validation_label,
+            ai_gateway_verify_btn,
+            ai_gateway_verify_box,
+            ai_gateway_discard_btn,
+            ai_gateway_status_host,
+            ai_gateway_models_host,
+            ai_gateway_manual_id_entry,
+            ai_gateway_manual_ctx_entry,
+            ai_gateway_manual_out_entry,
+            ai_gateway_manual_tools_btn,
+            ai_gateway_manual_tools_host,
+            ai_gateway_manual_add_btn,
+            ai_gateway_manual_list_host,
+            ai_config_scroller,
+            ai_config_card_host,
+            ai_config_footnote_label,
             footer_hints,
             back_btn,
             back_box,
@@ -1339,6 +2005,15 @@ impl OnboardingSurface {
             applying_custom_text: Cell::new(false),
             applying_font_size: Cell::new(false),
             applying_fonts: Cell::new(false),
+            applying_ai_text: Cell::new(false),
+            applying_ai_providers: Cell::new(false),
+            copy_feedback_gen: Cell::new(0),
+            copy_feedback_active: Cell::new(false),
+            copy_buttons: RefCell::new(Vec::new()),
+            ai_manual_tools: Cell::new(true),
+            last_ai_provider_ids: RefCell::new(Vec::new()),
+            last_ai_provider_labels: RefCell::new(Vec::new()),
+            last_ai_twist_key: RefCell::new(String::new()),
             last_font_labels: RefCell::new(Vec::new()),
             last_font_values: RefCell::new(Vec::new()),
             last_font_size: Cell::new(13),
@@ -1418,9 +2093,121 @@ fn entry_has_focus(entry: &gtk::Entry) -> bool {
     entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
 }
 
+fn password_entry_has_focus(entry: &gtk::PasswordEntry) -> bool {
+    entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
+}
+
 fn set_entry_text_preserving_end(entry: &gtk::Entry, text: &str) {
     EditableExt::set_text(entry, text);
     EditableExt::set_position(entry, text.chars().count() as i32);
+}
+
+fn build_checkbox_box(checked: bool) -> gtk::Box {
+    let size = metrics::onboarding::AI_CHECKBOX_SIZE_PX as i32;
+    let bx = gtk::Box::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .width_request(size)
+        .height_request(size)
+        .css_classes(["minga-onboarding-ai-checkbox"])
+        .build();
+    if checked {
+        bx.add_css_class("minga-onboarding-ai-checkbox-checked");
+        let area = gtk::DrawingArea::builder()
+            .content_width(size)
+            .content_height(size)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        area.set_draw_func(|widget, cr, w, h| {
+            let c = widget.color();
+            cr.set_source_rgba(
+                f64::from(c.red()),
+                f64::from(c.green()),
+                f64::from(c.blue()),
+                f64::from(c.alpha()),
+            );
+            cr.set_line_width(1.8);
+            cr.set_line_cap(cairo::LineCap::Round);
+            cr.set_line_join(cairo::LineJoin::Round);
+            let fw = f64::from(w);
+            let fh = f64::from(h);
+            cr.move_to(fw * 0.22, fh * 0.52);
+            cr.line_to(fw * 0.42, fh * 0.72);
+            cr.line_to(fw * 0.79, fh * 0.30);
+            let _ = cr.stroke();
+        });
+        bx.append(&area);
+    }
+    bx
+}
+
+fn build_ai_plugin_icon(plugin_id: &[u8]) -> gtk::Box {
+    let size = metrics::onboarding::AI_ICON_WELL_SIZE_PX as i32;
+    let well = gtk::Box::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .width_request(size)
+        .height_request(size)
+        .css_classes(["minga-onboarding-ai-icon-well"])
+        .build();
+    let is_claude = plugin_id == b"claude_bridge";
+    let area = gtk::DrawingArea::builder()
+        .content_width(16)
+        .content_height(16)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(move |widget, cr, w, h| {
+        let c = widget.color();
+        cr.set_source_rgba(
+            f64::from(c.red()),
+            f64::from(c.green()),
+            f64::from(c.blue()),
+            f64::from(c.alpha()),
+        );
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        let fw = f64::from(w);
+        let fh = f64::from(h);
+        if is_claude {
+            // Crisp monochrome terminal prompt mark (`>_`)
+            cr.move_to(fw * 0.18, fh * 0.28);
+            cr.line_to(fw * 0.48, fh * 0.50);
+            cr.line_to(fw * 0.18, fh * 0.72);
+            let _ = cr.stroke();
+            cr.move_to(fw * 0.54, fh * 0.72);
+            cr.line_to(fw * 0.84, fh * 0.72);
+            let _ = cr.stroke();
+        } else {
+            // Crisp monochrome orbital spark mark for Antigravity / plugins
+            let (cx, cy) = (fw / 2.0, fh / 2.0);
+            cr.arc(cx, cy, fw * 0.30, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            cr.arc(cx, cy, fw * 0.09, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            cr.move_to(cx, fh * 0.08);
+            cr.line_to(cx, fh * 0.18);
+            cr.move_to(cx, fh * 0.82);
+            cr.line_to(cx, fh * 0.92);
+            let _ = cr.stroke();
+        }
+    });
+    well.append(&area);
+    well
+}
+
+fn format_token_count(count: u32) -> String {
+    if count >= 1_000_000 && count.is_multiple_of(1_000_000) {
+        format!("{}M", count / 1_000_000)
+    } else if count >= 1_000 && count.is_multiple_of(1_000) {
+        format!("{}k", count / 1_000)
+    } else {
+        count.to_string()
+    }
 }
 
 fn place_two_columns(
@@ -1473,13 +2260,22 @@ impl OnboardingInner {
         self.last_payload.borrow_mut().take();
     }
 
-    fn dropdown_popover_open(&self) -> bool {
-        let mut child = self.font_dropdown.first_child();
+    fn dropdown_is_open(dropdown: &gtk::DropDown) -> bool {
+        let mut child = dropdown.first_child();
         while let Some(widget) = child {
             if widget.is::<gtk::Popover>() && widget.is_visible() {
                 return true;
             }
             child = widget.next_sibling();
+        }
+        false
+    }
+
+    fn dropdown_popover_open(&self) -> bool {
+        if Self::dropdown_is_open(&self.font_dropdown)
+            || Self::dropdown_is_open(&self.ai_api_key_provider_dropdown)
+        {
+            return true;
         }
         self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
             w.is::<gtk::Popover>()
@@ -1488,6 +2284,33 @@ impl OnboardingInner {
                 || w.ancestor(gtk::Popover::static_type()).is_some()
                 || w.ancestor(gtk::ListView::static_type()).is_some()
                 || w.ancestor(gtk::ListBase::static_type()).is_some()
+        })
+    }
+
+    fn any_ai_editable_has_focus(&self) -> bool {
+        password_entry_has_focus(&self.ai_api_key_password_entry)
+            || entry_has_focus(&self.ai_gateway_name_entry)
+            || entry_has_focus(&self.ai_gateway_url_entry)
+            || password_entry_has_focus(&self.ai_gateway_token_entry)
+            || entry_has_focus(&self.ai_gateway_manual_id_entry)
+            || entry_has_focus(&self.ai_gateway_manual_ctx_entry)
+            || entry_has_focus(&self.ai_gateway_manual_out_entry)
+    }
+
+    fn any_editable_has_focus(&self) -> bool {
+        if entry_has_focus(&self.custom_font_entry)
+            || entry_has_focus(&self.font_size_entry)
+            || self.any_ai_editable_has_focus()
+        {
+            return true;
+        }
+        self.root.root().and_then(|r| r.focus()).is_some_and(|w| {
+            w.is::<gtk::Editable>()
+                || w.is::<gtk::Entry>()
+                || w.is::<gtk::PasswordEntry>()
+                || w.is::<gtk::Text>()
+                || w.ancestor(gtk::Entry::static_type()).is_some()
+                || w.ancestor(gtk::PasswordEntry::static_type()).is_some()
         })
     }
 
@@ -1506,7 +2329,7 @@ impl OnboardingInner {
     }
 
     fn release_entry_focus(&self) {
-        if (entry_has_focus(&self.custom_font_entry) || entry_has_focus(&self.font_size_entry))
+        if self.any_editable_has_focus()
             && let Some(root) = self.root.root()
         {
             self.applying_focus.set(true);
@@ -1717,6 +2540,278 @@ impl OnboardingInner {
             }
         });
         self.custom_font_entry.add_controller(custom_focus);
+
+        self.connect_ai_signals();
+    }
+
+    fn connect_ai_signals(self: &Rc<Self>) {
+        // Attach focus/blur notifications reporting `0xAE` for every Step 3 editable widget.
+        let attach_ai_focus = |widget: &gtk::Widget, this: &Rc<Self>| {
+            let focus_ctrl = gtk::EventControllerFocus::new();
+            let weak = Rc::downgrade(this);
+            focus_ctrl.connect_enter(move |_| {
+                if let Some(inner) = weak.upgrade()
+                    && !inner.applying_focus.get()
+                {
+                    inner.sink.action(ai_input_focus_action(true));
+                }
+            });
+            let weak = Rc::downgrade(this);
+            focus_ctrl.connect_leave(move |_| {
+                if let Some(inner) = weak.upgrade()
+                    && !inner.applying_focus.get()
+                {
+                    inner.sink.action(ai_input_focus_action(false));
+                }
+            });
+            widget.add_controller(focus_ctrl);
+        };
+
+        attach_ai_focus(self.ai_api_key_password_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_name_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_url_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_token_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_manual_id_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_manual_ctx_entry.upcast_ref(), self);
+        attach_ai_focus(self.ai_gateway_manual_out_entry.upcast_ref(), self);
+
+        // API key provider dropdown updates placeholder text.
+        let weak = Rc::downgrade(self);
+        self.ai_api_key_provider_dropdown
+            .connect_selected_notify(move |dd| {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if inner.applying_ai_providers.get() {
+                    return;
+                }
+                let idx = dd.selected() as usize;
+                let placeholder = inner.last_payload.borrow().as_ref().and_then(|p| {
+                    p.ai.api_key_providers
+                        .get(idx)
+                        .map(|prov| decode_utf8(&prov.placeholder))
+                });
+                if let Some(ph) = placeholder {
+                    inner
+                        .ai_api_key_password_entry
+                        .set_placeholder_text(Some(&ph));
+                }
+            });
+
+        // API key PasswordEntry: raw secret stays local until Save key (never sent on keystroke/blur).
+        let weak = Rc::downgrade(self);
+        self.ai_api_key_password_entry
+            .connect_changed(move |entry| {
+                if let Some(inner) = weak.upgrade() {
+                    let running = inner
+                        .last_payload
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.finish.phase == OnboardingFinishPhase::Running);
+                    let enabled = is_save_key_enabled(entry.text().as_str(), running);
+                    inner.ai_api_key_save_btn.set_sensitive(enabled);
+                }
+            });
+        let weak = Rc::downgrade(self);
+        self.ai_api_key_password_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_api_key();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.ai_api_key_save_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_api_key();
+            }
+        });
+
+        // Gateway expand/collapse toggle (`0xAA`).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_toggle_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let expanded = inner
+                    .last_payload
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.ai.gateway.expanded != 0);
+                inner.sink.action(gateway_toggle_action(!expanded));
+            }
+        });
+
+        // Gateway name & base URL draft entries (`0xAB` kinds 0 & 1).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_name_entry.connect_changed(move |entry| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.applying_ai_text.get() {
+                return;
+            }
+            inner
+                .sink
+                .action(gateway_set_name_action(entry.text().as_bytes().to_vec()));
+        });
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_url_entry.connect_changed(move |entry| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.applying_ai_text.get() {
+                return;
+            }
+            inner.sink.action(gateway_set_base_url_action(
+                entry.text().as_bytes().to_vec(),
+            ));
+        });
+
+        // Gateway token PasswordEntry stays purely local until Verify /models (never sent per keystroke or blur).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_token_entry.connect_changed(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let has_local = !inner.ai_gateway_token_entry.text().is_empty();
+                let show_discard = has_local
+                    || inner
+                        .last_payload
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.ai.gateway.has_draft != 0);
+                inner.ai_gateway_discard_btn.set_visible(show_discard);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_token_entry.connect_activate(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_gateway_verify();
+            }
+        });
+
+        // Explicit clear-token button sends `set_token("")`.
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_clear_token_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                EditableExt::set_text(&inner.ai_gateway_token_entry, "");
+                inner.sink.action(gateway_set_token_action(Vec::new()));
+            }
+        });
+
+        // Verify /models button (`set_token` immediately before `verify` only when local token is non-empty).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_verify_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_gateway_verify();
+            }
+        });
+
+        // Discard unsaved draft button (`0xAD`).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_discard_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                EditableExt::set_text(&inner.ai_gateway_token_entry, "");
+                inner.applying_ai_text.set(true);
+                EditableExt::set_text(&inner.ai_gateway_manual_id_entry, "");
+                EditableExt::set_text(&inner.ai_gateway_manual_ctx_entry, "");
+                EditableExt::set_text(&inner.ai_gateway_manual_out_entry, "");
+                inner.applying_ai_text.set(false);
+                inner.sink.action(gateway_discard_draft_action());
+            }
+        });
+
+        // Manual model tools checkbox toggle.
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_manual_tools_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let next = !inner.ai_manual_tools.get();
+                inner.ai_manual_tools.set(next);
+                clear_box(&inner.ai_gateway_manual_tools_host);
+                inner
+                    .ai_gateway_manual_tools_host
+                    .append(&build_checkbox_box(next));
+            }
+        });
+
+        // Manual model add/upsert button (`0xAB` kind 4).
+        let weak = Rc::downgrade(self);
+        self.ai_gateway_manual_add_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.submit_manual_model();
+            }
+        });
+    }
+
+    fn submit_api_key(&self) {
+        let running = self
+            .last_payload
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.finish.phase == OnboardingFinishPhase::Running);
+        let key_text = self.ai_api_key_password_entry.text();
+        if !is_save_key_enabled(key_text.as_str(), running) {
+            return;
+        }
+        let idx = self.ai_api_key_provider_dropdown.selected() as usize;
+        let provider_id = self
+            .last_ai_provider_ids
+            .borrow()
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| "anthropic".to_owned());
+        let secret_bytes = key_text.as_bytes().to_vec();
+        EditableExt::set_text(&self.ai_api_key_password_entry, "");
+        self.ai_api_key_save_btn.set_sensitive(false);
+        self.sink
+            .action(api_key_save_action(provider_id.into_bytes(), secret_bytes));
+    }
+
+    fn submit_gateway_verify(&self) {
+        let can_run = self.last_payload.borrow().as_ref().is_some_and(|p| {
+            is_gateway_verify_enabled(
+                &p.ai.gateway,
+                p.finish.phase == OnboardingFinishPhase::Running,
+            )
+        });
+        if !can_run {
+            return;
+        }
+        let local_token = self.ai_gateway_token_entry.text();
+        let actions = gateway_verify_actions(local_token.as_str());
+        if !local_token.is_empty() {
+            EditableExt::set_text(&self.ai_gateway_token_entry, "");
+        }
+        for action in actions {
+            self.sink.action(action);
+        }
+    }
+
+    fn submit_manual_model(&self) {
+        let id = self.ai_gateway_manual_id_entry.text();
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let ctx: u32 = self
+            .ai_gateway_manual_ctx_entry
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let max_out: u32 = self
+            .ai_gateway_manual_out_entry
+            .text()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let tools = self.ai_manual_tools.get();
+        self.applying_ai_text.set(true);
+        EditableExt::set_text(&self.ai_gateway_manual_id_entry, "");
+        EditableExt::set_text(&self.ai_gateway_manual_ctx_entry, "");
+        EditableExt::set_text(&self.ai_gateway_manual_out_entry, "");
+        self.applying_ai_text.set(false);
+        self.sink.action(gateway_upsert_manual_model_action(
+            trimmed.as_bytes().to_vec(),
+            tools,
+            ctx,
+            max_out,
+        ));
     }
 
     fn commit_font_size_entry(&self) {
@@ -1780,6 +2875,13 @@ impl OnboardingInner {
                 collapsed,
                 true,
             );
+            place_two_columns(
+                &self.ai_grid,
+                &self.ai_left,
+                &self.ai_right,
+                collapsed,
+                true,
+            );
         }
     }
 
@@ -1825,8 +2927,23 @@ impl OnboardingInner {
             return Some(glib::Propagation::Proceed);
         }
 
+        // Strict text-input focus isolation for any Step 3 editable (Entry or PasswordEntry).
+        if self.any_ai_editable_has_focus() {
+            if keyval == gdk::Key::Escape {
+                self.sink.action(ai_input_focus_action(false));
+                self.release_entry_focus();
+                return Some(glib::Propagation::Stop);
+            }
+            return Some(glib::Propagation::Proceed);
+        }
+
         // Preserve keyboard Tab traversal across buttons and Orca navigation.
         if matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            return Some(glib::Propagation::Proceed);
+        }
+
+        // Fallback editable guard so no wizard shortcut fires while any GtkEditable holds focus.
+        if self.any_editable_has_focus() {
             return Some(glib::Propagation::Proceed);
         }
 
@@ -1917,8 +3034,9 @@ impl OnboardingInner {
         let step_id = active_step_id(onboarding);
         self.keys_grid.set_visible(step_id == "keys");
         self.appearance_grid.set_visible(step_id == "appearance");
+        self.ai_grid.set_visible(step_id == "ai");
         self.fallback_step_box
-            .set_visible(step_id != "keys" && step_id != "appearance");
+            .set_visible(step_id != "keys" && step_id != "appearance" && step_id != "ai");
 
         match step_id.as_str() {
             "keys" => {
@@ -1926,11 +3044,22 @@ impl OnboardingInner {
                 self.render_keys_step(&onboarding.keys);
             }
             "appearance" => {
+                if self.any_ai_editable_has_focus() {
+                    self.release_entry_focus();
+                }
                 self.render_appearance_step(
                     &onboarding.appearance,
                     &onboarding.header,
                     &onboarding.config_preview_lines,
                 );
+            }
+            "ai" => {
+                if entry_has_focus(&self.custom_font_entry)
+                    || entry_has_focus(&self.font_size_entry)
+                {
+                    self.release_entry_focus();
+                }
+                self.render_ai_step(onboarding);
             }
             _ => {
                 self.release_entry_focus();
@@ -2774,6 +3903,935 @@ impl OnboardingInner {
         card
     }
 
+    fn render_ai_step(self: &Rc<Self>, onboarding: &GuiOnboarding) {
+        let ai: &OnboardingAiSection = &onboarding.ai;
+        let running = onboarding.finish.phase == OnboardingFinishPhase::Running;
+
+        // 1. Official plugins (`Claude Code`, `Antigravity`)
+        clear_box(&self.ai_plugins_box);
+        for plugin in &ai.plugins {
+            self.ai_plugins_box
+                .append(&self.build_ai_plugin_card(plugin, running));
+        }
+
+        // 2. Apple Intelligence (completely omitted when `visible == 0`, always false on Linux)
+        clear_box(&self.ai_apple_host);
+        if should_show_apple_intelligence(&ai.apple_intelligence) {
+            self.ai_apple_host
+                .append(&self.build_ai_apple_row(&ai.apple_intelligence, running));
+            self.ai_apple_host.set_visible(true);
+        } else {
+            self.ai_apple_host.set_visible(false);
+        }
+
+        // 3. ChatGPT OAuth
+        clear_box(&self.ai_oauth_host);
+        self.ai_oauth_host
+            .append(&self.build_ai_oauth_row(&ai.oauth, running));
+
+        // 4. Direct API keys (persistent provider dropdown + PasswordEntry + Save key)
+        self.render_ai_api_keys(
+            &ai.api_key_providers,
+            &ai.saved_api_keys,
+            &ai.credentials_note,
+            running,
+        );
+
+        // 5. Add a company gateway (persistent form, starts collapsed)
+        self.render_ai_gateway(&ai.gateway, running);
+
+        // 6. Right column: config.exs Twist preview with auto-scroll + truthful unboxed footnote
+        let effective_family = effective_preview_font_family(&onboarding.appearance);
+        let family_list = code_font_family_list(&effective_family);
+        let size = clamp_font_size(i32::from(onboarding.appearance.font_size));
+        let lig_enabled = onboarding.appearance.font_ligatures != 0;
+
+        clear_box(&self.ai_config_card_host);
+        if !onboarding.config_preview_lines.is_empty() {
+            self.ai_config_card_host
+                .append(&self.build_config_preview_card(
+                    &onboarding.header,
+                    &onboarding.config_preview_lines,
+                    &family_list,
+                    size,
+                    lig_enabled,
+                ));
+            let twist_key = onboarding
+                .config_preview_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.is_active_step != 0 || l.twist_kind != OnboardingTwistKind::None)
+                .map(|(i, l)| format!("{i}:{}", l.line_number))
+                .collect::<Vec<_>>()
+                .join(",");
+            if !twist_key.is_empty() && *self.last_ai_twist_key.borrow() != twist_key {
+                *self.last_ai_twist_key.borrow_mut() = twist_key;
+                let lines = onboarding.config_preview_lines.clone();
+                let scroller = self.ai_config_scroller.clone();
+                glib::idle_add_local_once(move || {
+                    let vadj = scroller.vadjustment();
+                    let line_h = f64::from(size) + 8.0;
+                    if let Some(target) =
+                        active_twist_scroll_offset(&lines, line_h, vadj.page_size())
+                    {
+                        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+                        vadj.set_value(target.clamp(0.0, max_val));
+                    }
+                });
+            }
+        }
+
+        let footnote = decode_utf8(&ai.config_preview_footnote);
+        self.ai_config_footnote_label.set_label(&footnote);
+        self.ai_config_footnote_label
+            .set_visible(!footnote.is_empty());
+    }
+
+    fn build_ai_plugin_card(
+        self: &Rc<Self>,
+        plugin: &OnboardingAiPlugin,
+        running: bool,
+    ) -> gtk::Box {
+        let selected = plugin.selected != 0;
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::SM as i32)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        if selected {
+            card.add_css_class("minga-onboarding-ai-card-active");
+        }
+
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        top.append(&build_ai_plugin_icon(&plugin.id));
+
+        let name_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        name_col.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&plugin.name))
+                .xalign(0.0)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let desc = decode_utf8(&plugin.description);
+        if !desc.is_empty() {
+            name_col.append(
+                &gtk::Label::builder()
+                    .label(&desc)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .css_classes(["minga-onboarding-ai-meta"])
+                    .build(),
+            );
+        }
+        top.append(&name_col);
+
+        let toggle_label = if selected { "Added" } else { "+ Add" };
+        let toggle_btn = gtk::Button::builder()
+            .label(toggle_label)
+            .sensitive(!running)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-action"])
+            .build();
+        if selected {
+            toggle_btn.add_css_class("minga-onboarding-ai-action-added");
+        }
+        let plugin_id = plugin.id.clone();
+        let next_selected = !selected;
+        let weak = Rc::downgrade(self);
+        toggle_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(toggle_ai_plugin_action(plugin_id.clone(), next_selected));
+            }
+        });
+        top.append(&toggle_btn);
+        card.append(&top);
+
+        // CLI detection status row
+        let status_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        match plugin.cli_status {
+            OnboardingAiCliStatus::Detected => {
+                let text = decode_utf8(&plugin.cli_status_text);
+                status_row.append(
+                    &gtk::Label::builder()
+                        .label(format!("● {text}"))
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .css_classes(["minga-onboarding-ai-status-done", "minga-onboarding-mono"])
+                        .build(),
+                );
+            }
+            OnboardingAiCliStatus::Missing => {
+                let guidance = decode_utf8(&plugin.install_guidance);
+                let text = if guidance.is_empty() {
+                    decode_utf8(&plugin.cli_status_text)
+                } else {
+                    guidance
+                };
+                status_row.append(
+                    &gtk::Label::builder()
+                        .label(format!("○ {text}"))
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .css_classes(["minga-onboarding-ai-meta"])
+                        .build(),
+                );
+            }
+            OnboardingAiCliStatus::Unknown => {
+                status_row.append(&build_orbit_indicator(11));
+                let text = decode_utf8(&plugin.cli_status_text);
+                status_row.append(
+                    &gtk::Label::builder()
+                        .label(&text)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .css_classes(["minga-onboarding-ai-meta", "minga-onboarding-mono"])
+                        .build(),
+                );
+            }
+        }
+        card.append(&status_row);
+
+        let restart_hint = decode_utf8(&plugin.restart_hint);
+        if !restart_hint.is_empty() {
+            card.append(
+                &gtk::Label::builder()
+                    .label(&restart_hint)
+                    .halign(gtk::Align::Start)
+                    .single_line_mode(true)
+                    .css_classes(["minga-onboarding-ai-tag", "minga-onboarding-ai-tag-warning"])
+                    .build(),
+            );
+        }
+
+        card
+    }
+
+    fn build_ai_apple_row(
+        self: &Rc<Self>,
+        apple: &OnboardingAppleIntelligence,
+        running: bool,
+    ) -> gtk::Box {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        let label = {
+            let s = decode_utf8(&apple.label);
+            if s.is_empty() {
+                "Use Apple Intelligence as default".to_owned()
+            } else {
+                s
+            }
+        };
+        col.append(
+            &gtk::Label::builder()
+                .label(&label)
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+        let subtitle = match apple.status {
+            OnboardingAppleIntelligenceStatus::Checking => "Checking availability…".to_owned(),
+            OnboardingAppleIntelligenceStatus::Available => {
+                let src = decode_utf8(&apple.source_label);
+                if src.is_empty() {
+                    "Available on this device".to_owned()
+                } else {
+                    src
+                }
+            }
+            OnboardingAppleIntelligenceStatus::Unavailable => {
+                let reason = decode_utf8(&apple.reason);
+                if reason.is_empty() {
+                    "Unavailable".to_owned()
+                } else {
+                    reason
+                }
+            }
+        };
+        col.append(
+            &gtk::Label::builder()
+                .label(&subtitle)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["minga-onboarding-ai-meta"])
+                .build(),
+        );
+        card.append(&col);
+
+        if apple.can_toggle != 0 {
+            let selected = apple.selected != 0;
+            let btn = gtk::Button::builder()
+                .label(if selected { "Selected" } else { "Use default" })
+                .sensitive(!running)
+                .css_classes(["minga-onboarding-ai-action"])
+                .build();
+            if selected {
+                btn.add_css_class("minga-onboarding-ai-action-added");
+            }
+            let weak = Rc::downgrade(self);
+            btn.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner
+                        .sink
+                        .action(GuiAction::OnboardingSetAppleIntelligence {
+                            selected: !selected,
+                        });
+                }
+            });
+            card.append(&btn);
+        } else {
+            card.append(
+                &gtk::Label::builder()
+                    .label("Unavailable")
+                    .css_classes(["minga-onboarding-ai-meta"])
+                    .build(),
+            );
+        }
+        card
+    }
+
+    fn build_ai_oauth_row(
+        self: &Rc<Self>,
+        oauth: &OnboardingOauthState,
+        running: bool,
+    ) -> gtk::Box {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-ai-card"])
+            .build();
+        match oauth.status {
+            OnboardingOauthStatus::Waiting => card.add_css_class("minga-onboarding-ai-card-active"),
+            OnboardingOauthStatus::SignedIn => {
+                card.add_css_class("minga-onboarding-ai-card-verified")
+            }
+            OnboardingOauthStatus::Failed => card.add_css_class("minga-onboarding-ai-card-error"),
+            OnboardingOauthStatus::Idle => {}
+        }
+
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let text_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .build();
+        text_col.append(
+            &gtk::Label::builder()
+                .label("ChatGPT OAuth")
+                .xalign(0.0)
+                .single_line_mode(true)
+                .css_classes(["minga-onboarding-ai-title"])
+                .build(),
+        );
+
+        let status_line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        let status_text = decode_utf8(&oauth.status_label);
+        match oauth.status {
+            OnboardingOauthStatus::Idle => {
+                let lbl = if status_text.is_empty() {
+                    "Not connected".to_owned()
+                } else {
+                    status_text
+                };
+                status_line.append(
+                    &gtk::Label::builder()
+                        .label(&lbl)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-meta"])
+                        .build(),
+                );
+            }
+            OnboardingOauthStatus::Waiting => {
+                let lbl = if status_text.is_empty() {
+                    "Waiting for browser sign-in…".to_owned()
+                } else {
+                    status_text
+                };
+                status_line.append(&build_orbit_indicator(11));
+                status_line.append(
+                    &gtk::Label::builder()
+                        .label(&lbl)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-meta"])
+                        .build(),
+                );
+            }
+            OnboardingOauthStatus::SignedIn => {
+                let lbl = if status_text.is_empty() {
+                    "Signed in".to_owned()
+                } else {
+                    status_text
+                };
+                status_line.append(
+                    &gtk::Label::builder()
+                        .label(format!("✓ {lbl}"))
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-status-done"])
+                        .build(),
+                );
+            }
+            OnboardingOauthStatus::Failed => {
+                let lbl = if status_text.is_empty() {
+                    "Sign-in failed".to_owned()
+                } else {
+                    status_text
+                };
+                status_line.append(
+                    &gtk::Label::builder()
+                        .label(&lbl)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-status-error"])
+                        .build(),
+                );
+            }
+        }
+        text_col.append(&status_line);
+        top.append(&text_col);
+
+        let raw_action_label = decode_utf8(&oauth.action_label);
+        let action_label = if raw_action_label.is_empty() {
+            match oauth.status {
+                OnboardingOauthStatus::Idle => "Sign in".to_owned(),
+                OnboardingOauthStatus::Waiting => "Cancel".to_owned(),
+                OnboardingOauthStatus::SignedIn => "Sign out".to_owned(),
+                OnboardingOauthStatus::Failed => "Retry sign-in".to_owned(),
+            }
+        } else {
+            raw_action_label
+        };
+        let action_btn = gtk::Button::builder()
+            .label(&action_label)
+            .sensitive(!running)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-action"])
+            .build();
+        let action = match oauth.status {
+            OnboardingOauthStatus::Idle | OnboardingOauthStatus::Failed => oauth_start_action(),
+            OnboardingOauthStatus::Waiting => oauth_cancel_action(),
+            OnboardingOauthStatus::SignedIn => oauth_sign_out_action(),
+        };
+        let weak = Rc::downgrade(self);
+        action_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(action.clone());
+            }
+        });
+        top.append(&action_btn);
+        card.append(&top);
+
+        if oauth.status == OnboardingOauthStatus::Failed {
+            let err_text = {
+                let s = decode_utf8(&oauth.error);
+                if s.is_empty() {
+                    "Browser sign-in timed out or was cancelled. Try again to open your browser."
+                        .to_owned()
+                } else {
+                    s
+                }
+            };
+            let banner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::SM as i32)
+                .css_classes(["minga-onboarding-ai-inline-error"])
+                .build();
+            banner.append(
+                &gtk::Label::builder()
+                    .label(&err_text)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .hexpand(true)
+                    .build(),
+            );
+            card.append(&banner);
+        }
+
+        card
+    }
+
+    fn render_ai_api_keys(
+        self: &Rc<Self>,
+        providers: &[OnboardingApiKeyProvider],
+        saved_keys: &[OnboardingSavedApiKey],
+        credentials_note: &[u8],
+        running: bool,
+    ) {
+        if saved_keys.is_empty() {
+            self.ai_api_keys_summary_label
+                .set_label("No keys saved yet");
+            self.ai_api_keys_summary_label
+                .remove_css_class("minga-onboarding-ai-status-done");
+            self.ai_api_keys_summary_label
+                .add_css_class("minga-onboarding-ai-meta");
+        } else {
+            let names: Vec<String> = saved_keys
+                .iter()
+                .map(|k| decode_utf8(&k.provider_label))
+                .collect();
+            self.ai_api_keys_summary_label
+                .set_label(&format!("● {} saved", names.join(", ")));
+            self.ai_api_keys_summary_label
+                .remove_css_class("minga-onboarding-ai-meta");
+            self.ai_api_keys_summary_label
+                .add_css_class("minga-onboarding-ai-status-done");
+        }
+
+        let ids: Vec<String> = providers.iter().map(|p| decode_utf8(&p.id)).collect();
+        let labels: Vec<String> = providers.iter().map(|p| decode_utf8(&p.label)).collect();
+        if !labels.is_empty() && *self.last_ai_provider_labels.borrow() != labels {
+            let current_id = self
+                .last_ai_provider_ids
+                .borrow()
+                .get(self.ai_api_key_provider_dropdown.selected() as usize)
+                .cloned();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let model = gtk::StringList::new(&refs);
+            self.applying_ai_providers.set(true);
+            self.ai_api_key_provider_dropdown.set_model(Some(&model));
+            let next_idx = current_id
+                .and_then(|cid| ids.iter().position(|id| id == &cid))
+                .unwrap_or(0) as u32;
+            self.ai_api_key_provider_dropdown.set_selected(next_idx);
+            self.applying_ai_providers.set(false);
+            *self.last_ai_provider_ids.borrow_mut() = ids;
+            *self.last_ai_provider_labels.borrow_mut() = labels;
+        }
+        let selected_idx = self.ai_api_key_provider_dropdown.selected() as usize;
+        if let Some(prov) = providers.get(selected_idx) {
+            self.ai_api_key_password_entry
+                .set_placeholder_text(Some(&decode_utf8(&prov.placeholder)));
+        }
+        self.ai_api_key_provider_dropdown.set_sensitive(!running);
+        self.ai_api_key_password_entry.set_sensitive(!running);
+        self.ai_api_key_save_btn.set_sensitive(is_save_key_enabled(
+            self.ai_api_key_password_entry.text().as_str(),
+            running,
+        ));
+
+        clear_box(&self.ai_saved_keys_box);
+        for saved in saved_keys {
+            self.ai_saved_keys_box
+                .append(&self.build_saved_api_key_chip(saved, running));
+        }
+        self.ai_saved_keys_box.set_visible(!saved_keys.is_empty());
+
+        let note = decode_utf8(credentials_note);
+        self.ai_credentials_note_label.set_label(&note);
+        self.ai_credentials_note_label.set_visible(!note.is_empty());
+    }
+
+    fn build_saved_api_key_chip(
+        self: &Rc<Self>,
+        saved: &OnboardingSavedApiKey,
+        running: bool,
+    ) -> gtk::Box {
+        let chip = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-chip"])
+            .build();
+        chip.append(
+            &gtk::Box::builder()
+                .valign(gtk::Align::Center)
+                .css_classes(["minga-onboarding-ai-chip-dot"])
+                .build(),
+        );
+        let provider_label = decode_utf8(&saved.provider_label);
+        let masked = decode_utf8(&saved.masked_value);
+        chip.append(
+            &gtk::Label::builder()
+                .label(format!("{provider_label} · {masked}"))
+                .single_line_mode(true)
+                .build(),
+        );
+        let remove_btn = gtk::Button::builder()
+            .label("×")
+            .sensitive(!running)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-chip-remove"])
+            .build();
+        remove_btn.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Remove {provider_label} API key"
+        ))]);
+        let provider_id = saved.provider_id.clone();
+        let weak = Rc::downgrade(self);
+        remove_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(api_key_delete_action(provider_id.clone()));
+            }
+        });
+        chip.append(&remove_btn);
+        chip
+    }
+
+    fn render_ai_gateway(self: &Rc<Self>, gw: &OnboardingGateway, running: bool) {
+        let expanded = gw.expanded != 0;
+        clear_box(&self.ai_gateway_checkbox_host);
+        self.ai_gateway_checkbox_host
+            .append(&build_checkbox_box(expanded));
+        self.ai_gateway_toggle_btn.set_sensitive(!running);
+
+        self.ai_gateway_card
+            .remove_css_class("minga-onboarding-ai-card-active");
+        self.ai_gateway_card
+            .remove_css_class("minga-onboarding-ai-card-verified");
+        self.ai_gateway_card
+            .remove_css_class("minga-onboarding-ai-card-error");
+        if expanded {
+            match gw.verify_status {
+                OnboardingGatewayVerifyStatus::Verified => self
+                    .ai_gateway_card
+                    .add_css_class("minga-onboarding-ai-card-verified"),
+                OnboardingGatewayVerifyStatus::Failed => self
+                    .ai_gateway_card
+                    .add_css_class("minga-onboarding-ai-card-error"),
+                _ => self
+                    .ai_gateway_card
+                    .add_css_class("minga-onboarding-ai-card-active"),
+            }
+        }
+
+        let existing_guidance = decode_utf8(&gw.existing_guidance);
+        self.ai_gateway_existing_notice
+            .set_label(&existing_guidance);
+        self.ai_gateway_existing_notice
+            .set_visible(gw.has_existing != 0 && !existing_guidance.is_empty());
+
+        self.ai_gateway_body.set_visible(expanded);
+        if !expanded {
+            return;
+        }
+
+        // Keep focused inputs untouched by stale BEAM echoes.
+        let name = decode_utf8(&gw.name);
+        if !entry_has_focus(&self.ai_gateway_name_entry)
+            && self.ai_gateway_name_entry.text().as_str() != name
+        {
+            self.applying_ai_text.set(true);
+            set_entry_text_preserving_end(&self.ai_gateway_name_entry, &name);
+            self.applying_ai_text.set(false);
+        }
+        let base_url = decode_utf8(&gw.base_url);
+        if !entry_has_focus(&self.ai_gateway_url_entry)
+            && self.ai_gateway_url_entry.text().as_str() != base_url
+        {
+            self.applying_ai_text.set(true);
+            set_entry_text_preserving_end(&self.ai_gateway_url_entry, &base_url);
+            self.applying_ai_text.set(false);
+        }
+        let token_placeholder = if gw.has_token != 0 {
+            "Token entered (leave blank to keep)"
+        } else {
+            "Bearer token"
+        };
+        self.ai_gateway_token_entry
+            .set_placeholder_text(Some(token_placeholder));
+        self.ai_gateway_clear_token_btn
+            .set_visible(gw.has_token != 0);
+        self.ai_gateway_clear_token_btn.set_sensitive(!running);
+
+        self.ai_gateway_name_entry.set_sensitive(!running);
+        self.ai_gateway_url_entry.set_sensitive(!running);
+        self.ai_gateway_token_entry.set_sensitive(!running);
+        self.ai_gateway_manual_id_entry.set_sensitive(!running);
+        self.ai_gateway_manual_ctx_entry.set_sensitive(!running);
+        self.ai_gateway_manual_out_entry.set_sensitive(!running);
+        self.ai_gateway_manual_tools_btn.set_sensitive(!running);
+        self.ai_gateway_manual_add_btn.set_sensitive(!running);
+
+        let val_err = decode_utf8(&gw.validation_error);
+        self.ai_gateway_validation_label.set_label(&val_err);
+        self.ai_gateway_validation_label
+            .set_visible(!val_err.is_empty());
+
+        let has_local_token = !self.ai_gateway_token_entry.text().is_empty();
+        self.ai_gateway_discard_btn
+            .set_visible(gw.has_draft != 0 || has_local_token);
+        self.ai_gateway_discard_btn.set_sensitive(!running);
+
+        // Verify /models button state
+        self.ai_gateway_verify_btn
+            .set_sensitive(is_gateway_verify_enabled(gw, running));
+        self.ai_gateway_verify_btn
+            .remove_css_class("minga-onboarding-ai-action-verified");
+        clear_box(&self.ai_gateway_verify_box);
+        match gw.verify_status {
+            OnboardingGatewayVerifyStatus::Idle => {
+                self.ai_gateway_verify_box.append(
+                    &gtk::Label::builder()
+                        .label("Verify /models")
+                        .single_line_mode(true)
+                        .build(),
+                );
+            }
+            OnboardingGatewayVerifyStatus::Verifying => {
+                self.ai_gateway_verify_box
+                    .append(&build_orbit_indicator(11));
+                self.ai_gateway_verify_box.append(
+                    &gtk::Label::builder()
+                        .label("Verifying /models…")
+                        .single_line_mode(true)
+                        .build(),
+                );
+            }
+            OnboardingGatewayVerifyStatus::Verified => {
+                self.ai_gateway_verify_btn
+                    .add_css_class("minga-onboarding-ai-action-verified");
+                let count = gw.discovered_models.len();
+                self.ai_gateway_verify_box.append(
+                    &gtk::Label::builder()
+                        .label(format!("✓ {count} models"))
+                        .single_line_mode(true)
+                        .build(),
+                );
+            }
+            OnboardingGatewayVerifyStatus::Failed => {
+                self.ai_gateway_verify_box.append(
+                    &gtk::Label::builder()
+                        .label("Retry verify")
+                        .single_line_mode(true)
+                        .build(),
+                );
+            }
+        }
+
+        // Verification progress / error detail banner
+        clear_box(&self.ai_gateway_status_host);
+        match gw.verify_status {
+            OnboardingGatewayVerifyStatus::Verifying => {
+                let target = if base_url.is_empty() {
+                    "GET /models".to_owned()
+                } else {
+                    format!("GET {}/models", base_url.trim_end_matches('/'))
+                };
+                self.ai_gateway_status_host.append(
+                    &gtk::Label::builder()
+                        .label(&target)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["minga-onboarding-ai-meta", "minga-onboarding-mono"])
+                        .build(),
+                );
+                self.ai_gateway_status_host.set_visible(true);
+            }
+            OnboardingGatewayVerifyStatus::Failed => {
+                let err_text = {
+                    let s = decode_utf8(&gw.verify_error);
+                    if s.is_empty() {
+                        "Model gateways require https:// and a reachable /models endpoint."
+                            .to_owned()
+                    } else {
+                        s
+                    }
+                };
+                let banner = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(metrics::spacing::SM as i32)
+                    .css_classes(["minga-onboarding-ai-inline-error"])
+                    .build();
+                banner.append(
+                    &gtk::Label::builder()
+                        .label(&err_text)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .hexpand(true)
+                        .build(),
+                );
+                self.ai_gateway_status_host.append(&banner);
+                self.ai_gateway_status_host.set_visible(true);
+            }
+            _ => {
+                self.ai_gateway_status_host.set_visible(false);
+            }
+        }
+
+        // Discovered models
+        clear_box(&self.ai_gateway_models_host);
+        if !gw.discovered_models.is_empty() {
+            self.ai_gateway_models_host.append(
+                &gtk::Label::builder()
+                    .label("Discovered models")
+                    .xalign(0.0)
+                    .css_classes(["minga-onboarding-ai-meta"])
+                    .build(),
+            );
+            for model in &gw.discovered_models {
+                self.ai_gateway_models_host
+                    .append(&self.build_gateway_model_row(model, running));
+            }
+            self.ai_gateway_models_host.set_visible(true);
+        } else {
+            self.ai_gateway_models_host.set_visible(false);
+        }
+
+        // Manual models list
+        clear_box(&self.ai_gateway_manual_list_host);
+        if !gw.manual_models.is_empty() {
+            for model in &gw.manual_models {
+                self.ai_gateway_manual_list_host
+                    .append(&self.build_gateway_manual_model_row(model, running));
+            }
+            self.ai_gateway_manual_list_host.set_visible(true);
+        } else {
+            self.ai_gateway_manual_list_host.set_visible(false);
+        }
+    }
+
+    fn build_gateway_model_row(
+        self: &Rc<Self>,
+        model: &OnboardingGatewayModel,
+        running: bool,
+    ) -> gtk::Button {
+        let selected = model.selected != 0;
+        let btn = gtk::Button::builder()
+            .sensitive(!running)
+            .css_classes(["minga-onboarding-ai-model-row"])
+            .build();
+        if selected {
+            btn.add_css_class("minga-onboarding-ai-model-selected");
+        }
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        row.append(&build_checkbox_box(selected));
+        row.append(
+            &gtk::Label::builder()
+                .label(decode_utf8(&model.id))
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-onboarding-mono"])
+                .build(),
+        );
+        if model.tools != 0 {
+            row.append(
+                &gtk::Label::builder()
+                    .label("tools")
+                    .css_classes(["minga-onboarding-ai-tag"])
+                    .build(),
+            );
+        }
+        if model.context_window > 0 {
+            row.append(
+                &gtk::Label::builder()
+                    .label(format!(
+                        "{} / {}",
+                        format_token_count(model.context_window),
+                        format_token_count(model.max_output)
+                    ))
+                    .css_classes(["minga-onboarding-ai-meta", "minga-onboarding-mono"])
+                    .build(),
+            );
+        }
+        btn.set_child(Some(&row));
+
+        let model_id = model.id.clone();
+        let next_selected = !selected;
+        let weak = Rc::downgrade(self);
+        btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(gateway_toggle_model_action(model_id.clone(), next_selected));
+            }
+        });
+        btn
+    }
+
+    fn build_gateway_manual_model_row(
+        self: &Rc<Self>,
+        model: &OnboardingGatewayModel,
+        running: bool,
+    ) -> gtk::Box {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-onboarding-ai-chip"])
+            .build();
+        let id = decode_utf8(&model.id);
+        let tools_label = if model.tools != 0 {
+            "tools"
+        } else {
+            "no tools"
+        };
+        row.append(
+            &gtk::Label::builder()
+                .label(format!(
+                    "{id} · ctx {} · out {} · {tools_label}",
+                    format_token_count(model.context_window),
+                    format_token_count(model.max_output)
+                ))
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build(),
+        );
+        let remove_btn = gtk::Button::builder()
+            .label("×")
+            .sensitive(!running)
+            .css_classes(["minga-onboarding-ai-chip-remove"])
+            .build();
+        let model_id = model.id.clone();
+        let weak = Rc::downgrade(self);
+        remove_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .sink
+                    .action(gateway_remove_manual_model_action(model_id.clone()));
+            }
+        });
+        row.append(&remove_btn);
+        row
+    }
+
     fn build_config_preview_card(
         self: &Rc<Self>,
         header: &OnboardingHeader,
@@ -2810,17 +4868,27 @@ impl OnboardingInner {
                 .css_classes(["minga-onboarding-card-meta", "minga-onboarding-mono"])
                 .build(),
         );
+        let copied_now = self.copy_feedback_active.get();
         let copy_btn = gtk::Button::builder()
-            .label("Copy")
+            .label(if copied_now { "Copied ✓" } else { "Copy" })
             .css_classes(["minga-onboarding-copy-btn"])
             .build();
+        if copied_now {
+            copy_btn.add_css_class("minga-onboarding-copy-copied");
+        }
         copy_btn.update_property(&[gtk::accessible::Property::Label("Copy config.exs preview")]);
+        {
+            let mut buttons = self.copy_buttons.borrow_mut();
+            buttons.retain(|w| w.upgrade().is_some());
+            buttons.push(copy_btn.downgrade());
+        }
         let plain = config_preview_plain_text(lines);
         let weak = Rc::downgrade(self);
         copy_btn.connect_clicked(move |btn| {
             btn.clipboard().set_text(&plain);
             if let Some(inner) = weak.upgrade() {
                 inner.sink.action(copy_config_preview_action());
+                inner.trigger_copy_feedback();
             }
         });
         hdr.append(&copy_btn);
@@ -2839,6 +4907,43 @@ impl OnboardingInner {
         ));
         card.append(&horizontal_code_scroller(&body));
         card
+    }
+
+    fn trigger_copy_feedback(self: &Rc<Self>) {
+        let next_gen = self.copy_feedback_gen.get().wrapping_add(1);
+        self.copy_feedback_gen.set(next_gen);
+        self.copy_feedback_active.set(true);
+        self.apply_copy_button_state(true);
+
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(
+            Duration::from_millis(metrics::onboarding::COPY_FEEDBACK_MS),
+            move || {
+                if let Some(inner) = weak.upgrade()
+                    && inner.copy_feedback_gen.get() == next_gen
+                {
+                    inner.copy_feedback_active.set(false);
+                    inner.apply_copy_button_state(false);
+                }
+            },
+        );
+    }
+
+    fn apply_copy_button_state(&self, copied: bool) {
+        let mut buttons = self.copy_buttons.borrow_mut();
+        buttons.retain(|weak_btn| {
+            let Some(btn) = weak_btn.upgrade() else {
+                return false;
+            };
+            if copied {
+                btn.set_label("Copied ✓");
+                btn.add_css_class("minga-onboarding-copy-copied");
+            } else {
+                btn.set_label("Copy");
+                btn.remove_css_class("minga-onboarding-copy-copied");
+            }
+            true
+        });
     }
 
     fn render_footer(&self, nav: &OnboardingNav, finish: &OnboardingFinishResult) {
@@ -3333,5 +5438,105 @@ mod tests {
         payload.finish.can_retry = 0;
         payload.finish.can_open_home = 1;
         assert_eq!(primary_action(&payload), GuiAction::OnboardingOpenHome);
+    }
+
+    #[test]
+    fn step3_outbound_actions_and_guards() {
+        assert_eq!(
+            toggle_ai_plugin_action("claude_bridge", true),
+            GuiAction::OnboardingToggleAiPlugin {
+                plugin_id: b"claude_bridge".to_vec(),
+                selected: true,
+            }
+        );
+        assert_eq!(oauth_start_action(), GuiAction::OnboardingOauthStart);
+        assert_eq!(oauth_cancel_action(), GuiAction::OnboardingOauthCancel);
+        assert_eq!(oauth_sign_out_action(), GuiAction::OnboardingOauthSignOut);
+        assert_eq!(
+            api_key_save_action("anthropic", "sk-test"),
+            GuiAction::OnboardingApiKeySave {
+                provider_id: b"anthropic".to_vec(),
+                api_key: b"sk-test".to_vec(),
+            }
+        );
+        assert_eq!(
+            api_key_delete_action("anthropic"),
+            GuiAction::OnboardingApiKeyDelete {
+                provider_id: b"anthropic".to_vec(),
+            }
+        );
+        assert_eq!(
+            gateway_toggle_action(true),
+            GuiAction::OnboardingGatewayToggle { expanded: true }
+        );
+        assert_eq!(
+            gateway_discard_draft_action(),
+            GuiAction::OnboardingGatewayDiscardDraft
+        );
+        assert_eq!(
+            ai_input_focus_action(true),
+            GuiAction::OnboardingAiInputFocus { focused: true }
+        );
+
+        // Local token empty -> Verify alone (never sends set_token("") on retry).
+        assert_eq!(gateway_verify_actions(""), vec![gateway_verify_action()]);
+        // Local token non-empty -> SetToken immediately before Verify.
+        assert_eq!(
+            gateway_verify_actions("tok-123"),
+            vec![gateway_set_token_action("tok-123"), gateway_verify_action()]
+        );
+
+        let apple_hidden = OnboardingAppleIntelligence {
+            visible: 0,
+            ..Default::default()
+        };
+        assert!(!should_show_apple_intelligence(&apple_hidden));
+        let apple_shown = OnboardingAppleIntelligence {
+            visible: 1,
+            ..Default::default()
+        };
+        assert!(should_show_apple_intelligence(&apple_shown));
+
+        assert!(!is_save_key_enabled("", false));
+        assert!(!is_save_key_enabled("   ", false));
+        assert!(is_save_key_enabled("sk-ant-1", false));
+        assert!(!is_save_key_enabled("sk-ant-1", true));
+
+        let mut gw = OnboardingGateway {
+            can_verify: 1,
+            verify_status: OnboardingGatewayVerifyStatus::Idle,
+            ..Default::default()
+        };
+        assert!(is_gateway_verify_enabled(&gw, false));
+        assert!(!is_gateway_verify_enabled(&gw, true));
+        gw.verify_status = OnboardingGatewayVerifyStatus::Verifying;
+        assert!(!is_gateway_verify_enabled(&gw, false));
+
+        assert_eq!(format_token_count(200_000), "200k");
+        assert_eq!(format_token_count(1_000_000), "1M");
+        assert_eq!(format_token_count(8_192), "8192");
+
+        let lines = vec![
+            OnboardingConfigPreviewLine {
+                line_number: 1,
+                is_active_step: 0,
+                twist_kind: OnboardingTwistKind::None,
+                tokens: Vec::new(),
+            },
+            OnboardingConfigPreviewLine {
+                line_number: 2,
+                is_active_step: 0,
+                twist_kind: OnboardingTwistKind::None,
+                tokens: Vec::new(),
+            },
+            OnboardingConfigPreviewLine {
+                line_number: 3,
+                is_active_step: 1,
+                twist_kind: OnboardingTwistKind::Head,
+                tokens: Vec::new(),
+            },
+        ];
+        assert_eq!(active_twist_scroll_offset(&lines, 20.0, 100.0), Some(20.0));
+        assert_eq!(active_twist_scroll_offset(&[], 20.0, 100.0), None);
     }
 }
