@@ -88,6 +88,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     def handle_call(request, _from, state)
         when request in [:continue, {:compact, nil, :start}],
         do: {:reply, {:error, {:conversation_read_only, @line}}, state}
+
+    @impl GenServer
+    def handle_cast({:compact, _focus, _reply_to}, state), do: {:noreply, state}
   end
 
   defp start_session(dir, opts \\ []) do
@@ -1220,6 +1223,80 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       assert {:ok, ^state} = SlashCommand.execute(state, "/compact")
       assert {:ok, ^state} = SlashCommand.execute(state, "/continue")
+    end
+  end
+
+  describe "non-blocking /context, /compact, and in-flight move guards" do
+    test "/context and /compact cast without blocking and apply their async events through Events.dispatch",
+         %{tmp_dir: dir} do
+      session = start_session(dir)
+      state = mock_state(session: session, id: "async-slash")
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/context")
+      assert_receive {:agent_event, ^session, {:context_usage_report, usage} = context_event}
+      updated_context = MingaEditor.Agent.Events.dispatch(state, session, context_event)
+      assert updated_context.shell_runtime.state.notice.message =~ "Context:"
+
+      assert Enum.any?(Session.messages(session), fn
+               {:system, text, :info} -> String.contains?(text, "Context: #{usage.tokens}")
+               _other -> false
+             end)
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/compact")
+      assert_receive {:agent_event, ^session, {:compact_error, reason} = compact_event}
+      updated_compact = MingaEditor.Agent.Events.dispatch(state, session, compact_event)
+      assert updated_compact.shell_runtime.state.notice.message == reason
+    end
+
+    test "synchronous Session-backed slash commands and /model completions refuse without calling Session during an active move" do
+      test_pid = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            other -> send(test_pid, {:unexpected_session_message, other})
+          end
+        end)
+
+      state = mock_state(session: session, id: "moving-session")
+
+      workspace =
+        MingaEditor.Session.State.put_feature_state(
+          state.workspace,
+          :builtin,
+          :project_move_active_attempt,
+          %{"moving-session" => make_ref()}
+        )
+
+      moving_state = %{state | workspace: workspace}
+
+      for cmd <- [
+            "/continue",
+            "/export",
+            "/export html",
+            "/skill:plan-check",
+            "/skill:off:plan-check",
+            "/trust list",
+            "/trust revoke 1",
+            "/trust clear",
+            "/budget",
+            "/budget 5.00",
+            "/branches",
+            "/branch 1",
+            "/switch 1"
+          ] do
+        assert {:error, "Wait for the project move to finish before running this command."} =
+                 SlashCommand.execute(moving_state, cmd)
+      end
+
+      assert {:ok, _mcp_state} = SlashCommand.execute(moving_state, "/mcp")
+
+      assert_receive {:unexpected_session_message,
+                      {:"$gen_cast", {:add_system_message, _, :info}}}
+
+      assert [] = SlashCommand.completion_candidates(moving_state, "model claude")
+      refute_receive {:unexpected_session_message, {:"$gen_call", _, _}}, 50
+      refute_receive {:unexpected_session_message, _}, 50
     end
   end
 

@@ -93,14 +93,17 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "Editor review snapshot passed to off-editor eligibility and commit checks."
   @type review_context :: %{
-          displayed_pending?: boolean(),
-          buffers: [pid()],
-          events_registry: Minga.Events.registry(),
-          acquire_opts: keyword()
+          required(:displayed_pending?) => boolean(),
+          optional(:displayed_pending_paths) => [String.t()],
+          required(:buffers) => [pid()],
+          required(:events_registry) => Minga.Events.registry(),
+          required(:acquire_opts) => keyword()
         }
 
   @typedoc "Identity of a project-creation request."
   @type create_attempt :: {:modal, reference()} | :prompt
+
+  @typep task_attempt :: create_attempt() | {:move, String.t(), reference()} | nil
 
   @typedoc "Identity and idle-generation snapshot of one preparation or execution attempt."
   @type move_attempt :: %{
@@ -188,7 +191,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           nil
         )
 
-      unreviewed_edits?(state, pending.session_id) ->
+      unreviewed_edits?(state, pending.session_id, pending.source) ->
         NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
 
       true ->
@@ -311,6 +314,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish(format_error(reason))
         |> MingaEditor.schedule_render(16)
 
+      _stale when current_attempt? ->
+        pop_matching_attempt(state, session_id, attempt.ref)
+
       _stale ->
         state
     end
@@ -371,7 +377,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           conversation_busy?(state, session_id) ->
             handle_busy_move(state, session_id, session, elem(target, 1), origin, prep_gen)
 
-          unreviewed_edits?(state, session_id) ->
+          unreviewed_edits?(state, session_id, source) ->
             state
             |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
             |> MingaEditor.schedule_render(16)
@@ -392,7 +398,7 @@ defmodule MingaEditor.Agent.ProjectMove do
               prep_gen
             )
 
-          unreviewed_edits?(state, session_id) ->
+          unreviewed_edits?(state, session_id, pending.source) ->
             state
             |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
             |> MingaEditor.schedule_render(16)
@@ -697,6 +703,32 @@ defmodule MingaEditor.Agent.ProjectMove do
     TaskReviewWorkflow.pending_for_task?(state.workspace, session_id)
   end
 
+  @doc "Returns true when `session_id` has displayed unreviewed edits inside `source`."
+  @spec unreviewed_edits?(EditorState.t(), String.t(), WorkingFolder.t()) :: boolean()
+  def unreviewed_edits?(state, session_id, source) when is_binary(session_id) do
+    canon_prefixes = source_canon_prefixes(source)
+
+    state.workspace
+    |> TaskReviewWorkflow.pending_paths_for_task(session_id)
+    |> Enum.any?(&path_in_prefixes?(&1, canon_prefixes))
+  end
+
+  @doc "Returns true when `session` currently has an in-flight move-to-project preparation or commit."
+  @spec moving_session?(EditorState.t(), pid() | nil) :: boolean()
+  def moving_session?(state, session) when is_pid(session) do
+    case Conversations.id_for_session(state, session) do
+      session_id when is_binary(session_id) ->
+        state
+        |> feature_map(@active_attempt_key)
+        |> Map.has_key?(session_id)
+
+      _unknown ->
+        false
+    end
+  end
+
+  def moving_session?(_state, _session), do: false
+
   @doc "Formats any move or project-creation error as a single user-facing sentence."
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
@@ -781,7 +813,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     end
 
-    start_task(state, work, "Could not start move-to-project check.")
+    start_task(
+      state,
+      work,
+      "Could not start move-to-project check.",
+      {:move, session_id, attempt.ref}
+    )
   end
 
   @spec start_execute(
@@ -813,10 +850,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     end
 
-    start_task(state, work, "Could not start move to project.")
+    start_task(state, work, "Could not start move to project.", {:move, session_id, attempt.ref})
   end
 
-  @spec start_task(EditorState.t(), (-> term()), String.t(), create_attempt() | nil) ::
+  @spec start_task(EditorState.t(), (-> term()), String.t(), task_attempt()) ::
           EditorState.t()
   defp start_task(state, work, failure_message, attempt \\ nil) do
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -828,7 +865,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec handle_start_task_failure(EditorState.t(), String.t(), create_attempt() | nil) ::
+  @spec handle_start_task_failure(EditorState.t(), String.t(), task_attempt()) ::
           EditorState.t()
   defp handle_start_task_failure(state, failure_message, {:modal, _ref} = attempt) do
     if resolve_create_target(state, attempt) == :matching_modal do
@@ -842,6 +879,13 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       report_stale_create_error(state, failure_message)
     end
+  end
+
+  defp handle_start_task_failure(state, failure_message, {:move, session_id, ref}) do
+    state
+    |> pop_matching_attempt(session_id, ref)
+    |> NoticeWorkflow.publish(failure_message)
+    |> MingaEditor.schedule_render(16)
   end
 
   defp handle_start_task_failure(state, failure_message, _attempt) do
@@ -957,6 +1001,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp capture_review_context(state, session_id) do
     %{
       displayed_pending?: TaskReviewWorkflow.pending_for_task?(state.workspace, session_id),
+      displayed_pending_paths:
+        TaskReviewWorkflow.pending_paths_for_task(state.workspace, session_id),
       buffers: BufferRegistry.buffer_inventory(state),
       events_registry: state.extension_surfaces.events_registry,
       acquire_opts: MingaEditor.State.Session.swap_opts(state.session)
@@ -976,10 +1022,22 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec ensure_no_unreviewed_edits(String.t(), WorkingFolder.t(), review_context()) ::
           :ok | {:error, {:unreviewed_edits, String.t()} | {:review_unavailable, String.t()}}
   defp ensure_no_unreviewed_edits(session_id, source, review_context) do
-    if review_context.displayed_pending? do
+    if displayed_pending_in_source?(source, review_context) do
       {:error, {:unreviewed_edits, project_label(source)}}
     else
       check_task_inventory(session_id, source, review_context)
+    end
+  end
+
+  @spec displayed_pending_in_source?(WorkingFolder.t(), review_context()) :: boolean()
+  defp displayed_pending_in_source?(source, review_context) do
+    case Map.fetch(review_context, :displayed_pending_paths) do
+      {:ok, paths} when is_list(paths) ->
+        canon_prefixes = source_canon_prefixes(source)
+        Enum.any?(paths, &path_in_prefixes?(&1, canon_prefixes))
+
+      :error ->
+        Map.get(review_context, :displayed_pending?, false)
     end
   end
 
@@ -1003,7 +1061,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec check_open_buffers(String.t(), WorkingFolder.t(), [pid()], [TaskReject.option()]) ::
           :ok | {:error, {:unreviewed_edits, String.t()}}
   defp check_open_buffers(session_id, source, buffers, opts) do
-    if scope_blocks?(session_id, buffers, opts),
+    canon_prefixes = source_canon_prefixes(source)
+    scoped_buffers = filter_buffers_in_source(buffers, canon_prefixes)
+
+    if scope_blocks?(session_id, scoped_buffers, opts, canon_prefixes),
       do: {:error, {:unreviewed_edits, project_label(source)}},
       else: :ok
   end
@@ -1031,7 +1092,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp check_persisted_inventory(session_id, source, acquire_opts, opts) do
     case source_index_files(source, acquire_opts) do
       {:ok, files} ->
-        if scope_blocks?(session_id, files, opts),
+        if scope_blocks?(session_id, files, opts, source_canon_prefixes(source)),
           do: {:error, {:unreviewed_edits, project_label(source)}},
           else: :ok
 
@@ -1040,15 +1101,49 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec scope_blocks?(String.t(), [TaskReject.target()], [TaskReject.option()]) :: boolean()
-  defp scope_blocks?(_session_id, [], _opts), do: false
+  @spec scope_blocks?(String.t(), [TaskReject.target()], [TaskReject.option()], [String.t()]) ::
+          boolean()
+  defp scope_blocks?(_session_id, [], _opts, _canon_prefixes), do: false
 
-  defp scope_blocks?(session_id, targets, opts) do
+  defp scope_blocks?(session_id, targets, opts, canon_prefixes) do
     scope = TaskReject.scope({:minga, session_id}, targets, opts)
-    scope.changes > 0 or Enum.any?(scope.entries, &unavailable_entry_blocks?/1)
+    Enum.any?(scope.entries, &entry_blocks_in_source?(&1, canon_prefixes))
   end
 
-  @spec unavailable_entry_blocks?(TaskReject.entry()) :: boolean()
+  @spec entry_blocks_in_source?(TaskReject.entry(), [String.t()]) :: boolean()
+  defp entry_blocks_in_source?({:unavailable, {path, _reason}} = entry, canon_prefixes)
+       when is_binary(path) do
+    path_in_prefixes?(path, canon_prefixes) and unavailable_entry_blocks?(entry)
+  end
+
+  defp entry_blocks_in_source?({:unavailable, _reason} = entry, _canon_prefixes),
+    do: unavailable_entry_blocks?(entry)
+
+  defp entry_blocks_in_source?(%{path: path}, canon_prefixes) when is_binary(path),
+    do: path_in_prefixes?(path, canon_prefixes)
+
+  defp entry_blocks_in_source?(%{path: nil}, _canon_prefixes), do: true
+
+  @spec filter_buffers_in_source([pid()], [String.t()]) :: [pid()]
+  defp filter_buffers_in_source([], _canon_prefixes), do: []
+  defp filter_buffers_in_source(_buffers, []), do: []
+
+  defp filter_buffers_in_source(buffers, canon_prefixes) do
+    case Process.whereis(Minga.Buffer.Registry) do
+      pid when is_pid(pid) -> Enum.filter(buffers, &buffer_in_source?(&1, canon_prefixes))
+      nil -> buffers
+    end
+  end
+
+  @spec buffer_in_source?(pid(), [String.t()]) :: boolean()
+  defp buffer_in_source?(buf_pid, canon_prefixes) do
+    case Registry.keys(Minga.Buffer.Registry, buf_pid) do
+      [_ | _] = paths -> Enum.any?(paths, &path_in_prefixes?(&1, canon_prefixes))
+      [] -> true
+    end
+  end
+
+  @spec unavailable_entry_blocks?({:unavailable, TaskReject.result()}) :: boolean()
   defp unavailable_entry_blocks?({:unavailable, {nil, {:error, {:buffer_unavailable, :noproc}}}}),
     do: false
 
@@ -1058,7 +1153,6 @@ defmodule MingaEditor.Agent.ProjectMove do
        do: false
 
   defp unavailable_entry_blocks?({:unavailable, _reason}), do: true
-  defp unavailable_entry_blocks?(_offer), do: false
 
   @spec source_index_files(WorkingFolder.t(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
   defp source_index_files(source, acquire_opts) do
@@ -1885,13 +1979,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec live_registered_buffers_in(WorkingFolder.t(), MapSet.t(pid())) :: [pid()]
   defp live_registered_buffers_in(source, known_pids) do
-    with [_ | _] = roots <- source_roots(source),
+    with [_ | _] = canon_prefixes <- source_canon_prefixes(source),
          pid when is_pid(pid) <- Process.whereis(Minga.Buffer.Registry) do
-      canon_prefixes =
-        roots
-        |> Enum.map(&(String.trim_trailing(canonical_scope_path(&1), "/") <> "/"))
-        |> Enum.uniq()
-
       entries =
         Registry.select(Minga.Buffer.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
 
@@ -1900,12 +1989,27 @@ defmodule MingaEditor.Agent.ProjectMove do
           is_pid(buf_pid),
           not MapSet.member?(known_pids, buf_pid),
           Process.alive?(buf_pid),
-          canon_path = canonical_scope_path(path),
-          Enum.any?(canon_prefixes, &String.starts_with?(canon_path, &1)),
+          path_in_prefixes?(path, canon_prefixes),
           do: buf_pid
     else
       _none -> []
     end
+  end
+
+  @spec source_canon_prefixes(WorkingFolder.t()) :: [String.t()]
+  defp source_canon_prefixes(source) do
+    source
+    |> source_roots()
+    |> Enum.map(&(String.trim_trailing(canonical_scope_path(&1), "/") <> "/"))
+    |> Enum.uniq()
+  end
+
+  @spec path_in_prefixes?(String.t(), [String.t()]) :: boolean()
+  defp path_in_prefixes?(_path, []), do: false
+
+  defp path_in_prefixes?(path, canon_prefixes) do
+    canon_path = canonical_scope_path(path)
+    Enum.any?(canon_prefixes, &String.starts_with?(canon_path, &1))
   end
 
   @spec canonical_scope_path(String.t()) :: String.t()
@@ -2120,7 +2224,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish(@busy_message)
         |> MingaEditor.schedule_render(16)
 
-      unreviewed_edits?(state, session_id) ->
+      unreviewed_edits?(state, session_id, source) ->
         state
         |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
         |> MingaEditor.schedule_render(16)

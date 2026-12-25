@@ -2550,6 +2550,129 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
     end
 
+    test "ignores pending edits in open buffers outside source root (including sibling prefix dirs) while blocking edits inside source root and symlinked roots",
+         %{tmp_dir: dir} do
+      session_id = "session-open-scope-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "proj")
+      sibling_prefix = Path.join(dir, "proj-other")
+      elsewhere = Path.join(dir, "elsewhere")
+      target = Path.join(dir, "dest")
+      source_link = Path.join(dir, "proj-link")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(sibling_prefix, ".git"))
+      File.mkdir_p!(elsewhere)
+      File.mkdir_p!(Path.join(target, ".git"))
+      File.ln_s!(source, source_link)
+
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      {:ok, canon_sibling} = Minga.Project.Root.canonical_path(sibling_prefix)
+      {:ok, canon_elsewhere} = Minga.Project.Root.canonical_path(elsewhere)
+
+      sibling_file = Path.join(canon_sibling, "note.ex")
+      elsewhere_file = Path.join(canon_elsewhere, "other.ex")
+      inside_file = Path.join(canon_source, "app.ex")
+      inside_via_link = Path.join(source_link, "app.ex")
+      File.write!(sibling_file, "defmodule Note do end\n")
+      File.write!(elsewhere_file, "defmodule Other do end\n")
+      File.write!(inside_file, "defmodule App do end\n")
+
+      sibling_buf = start_supervised!({BufferProcess, file_path: sibling_file}, id: :sibling_buf)
+
+      elsewhere_buf =
+        start_supervised!({BufferProcess, file_path: elsewhere_file}, id: :elsewhere_buf)
+
+      for buf <- [sibling_buf, elsewhere_buf] do
+        :ok =
+          BufferProcess.apply_edit(
+            buf,
+            0,
+            0,
+            0,
+            0,
+            "# outside pending\n",
+            EditSource.minga(session_id, "outside-step")
+          )
+      end
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      outside_context = %{
+        displayed_pending?: true,
+        displayed_pending_paths: [sibling_file, elsewhere_file],
+        buffers: [sibling_buf, elsewhere_buf],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Open buffers and displayed review outside source (even sharing "proj" string prefix) must not block.
+      assert {:ok, {:project, ^canon_source}} =
+               ProjectMove.check_open_eligibility(session_id, session, outside_context)
+
+      # A clean open buffer inside source (even via symlink) and outside pending edits must not block moving.
+      inside_buf = start_supervised!({BufferProcess, file_path: inside_via_link}, id: :inside_buf)
+
+      assert {:ok, ^canon_target, false, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 review_context: %{
+                   outside_context
+                   | buffers: [sibling_buf, elsewhere_buf, inside_buf]
+                 }
+               )
+
+      assert Session.working_folder(session) == {:project, canon_target}
+
+      # Once source has a pending edit (via symlinked path), moving out of source_link is blocked.
+      session_2 =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, source_link}, project_root: source_link]
+        )
+
+      :ok =
+        BufferProcess.apply_edit(
+          inside_buf,
+          0,
+          0,
+          0,
+          0,
+          "# inside pending\n",
+          EditSource.minga(session_id, "inside-step")
+        )
+
+      blocked_context = %{
+        displayed_pending?: false,
+        displayed_pending_paths: [],
+        buffers: [sibling_buf, elsewhere_buf, inside_buf],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      assert {:error, {:unreviewed_edits, "proj-link"}} =
+               ProjectMove.check_open_eligibility(session_id, session_2, blocked_context)
+
+      assert {:error, {:unreviewed_edits, "proj-link"}} =
+               ProjectMove.execute_move_io(
+                 session_2,
+                 {:project, source_link},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 review_context: blocked_context
+               )
+
+      assert Session.working_folder(session_2) == {:project, source_link}
+    end
+
     test "ignores stale open_checked and prepared events on switched chat, replaced session pid, or open modal",
          %{tmp_dir: dir} do
       id_a = "session-stale-a-#{System.unique_integer([:positive])}"

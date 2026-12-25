@@ -220,6 +220,29 @@ defmodule MingaEditor.Agent.Events do
     end
   end
 
+  def dispatch(%EditorState{} = state, session_pid, {:compact_error, reason}) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      message = if is_binary(reason), do: reason, else: inspect(reason)
+
+      state
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(%EditorState{} = state, session_pid, {:context_usage_report, usage})
+      when is_map(usage) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Agent.SlashCommand.apply_context_usage(usage)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
   def dispatch(
         %EditorState{} = state,
         _session_pid,

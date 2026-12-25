@@ -1,7 +1,6 @@
 defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   use Minga.Test.EditorCase, async: true, rendering: :disabled
 
-  alias Minga.Project
   alias Minga.Test.Call
   alias Minga.Test.SessionCase
   alias Minga.Test.SessionSlowMockProvider
@@ -202,18 +201,34 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^session, :receive, {:"$gen_cast", :enter_plan}}
 
-      _ = send_keys_sync(ctx, "/exec <CR><Esc>")
+      _ = send_keys_sync(ctx, "/exec <CR>")
 
       assert_receive {:trace, ^session, :receive, {:"$gen_cast", :enter_exec}}
+
+      _ = send_keys_sync(ctx, "/compact <CR>")
+
+      assert_receive {:trace, ^session, :receive, {:"$gen_cast", {:compact, nil, ^editor}}}
+
+      _ = send_keys_sync(ctx, "/context <CR>")
+
+      assert_receive {:trace, ^session, :receive, {:"$gen_cast", {:context_usage, ^editor}}}
+
+      _ = send_keys_sync(ctx, "/continue <CR>")
+
+      assert Call.state(editor).shell_runtime.state.notice.message ==
+               "Wait for the project move to finish before running this command."
+
+      _ = send_keys_sync(ctx, "<Esc>")
     after
       :erlang.trace(session, false, [:receive])
     end
 
-    # Prove the editor GenServer still processes another input after /plan and /exec while scan stays held.
+    # Prove the editor GenServer still processes another input while the scan stays held.
     send_gui_action_sync(ctx, {:toggle_panel, 0})
     assert Call.state(editor).workspace.file_tree.visibility != initial_tree_visibility
 
-    # Release the held validation scan and verify move, toggle collapse, pin, and thinking level all complete.
+    # Release the held validation scan and verify move, toggle collapse, pin, thinking level,
+    # and async /context and /compact results all complete.
     :erlang.trace(editor, true, [:receive])
 
     try do
@@ -224,6 +239,12 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^editor, :receive,
                       {:agent_event, ^session, {:thinking_level_result, {:set, "high", :ok}}}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:agent_event, ^session, {:context_usage_report, _usage}}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:agent_event, ^session, {:compact_error, _reason}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -243,8 +264,12 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     assert Session.status(session) == :idle
     assert editor_state.workspace.agent_ui.panel.thinking_level == "high"
 
-    expected_notice = "Moved chat to #{Project.collapse_home(canon_target)}."
-    assert editor_state.shell_runtime.state.notice.message == expected_notice
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :info} -> String.starts_with?(text, "Context:")
+             _other -> false
+           end)
+
+    refute ProjectMove.moving_session?(editor_state, session)
   end
 
   test "drains a queued tool-requested move through EventDispatcher when a background conversation finishes",

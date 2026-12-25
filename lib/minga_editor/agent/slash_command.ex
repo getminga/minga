@@ -22,6 +22,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaEditor.Agent.ConnectionSetup
   alias MingaEditor.Agent.ErrorWords
   alias MingaEditor.Agent.ModelChoices
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.ProviderChoices
   alias MingaEditor.Agent.UIState
   alias MingaEditor.UI.Picker.ThinkingLevelSource
@@ -193,6 +194,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   ]
 
   @extension_group "Extensions"
+  @move_in_progress_message "Wait for the project move to finish before running this command."
 
   @doc "Returns the list of all registered slash commands (static and dynamic)."
   @spec commands() :: [command()]
@@ -297,23 +299,30 @@ defmodule MingaEditor.Agent.SlashCommand do
   defp cached_model_completions(state, input) do
     case Conversations.session(state) do
       session when is_pid(session) ->
-        entries =
-          case cached_model_entries(session) do
-            {:ok, entries, _token} -> entries
-            :unavailable -> []
-          end
-
-        model_completion_candidates(
-          input,
-          entries,
-          session,
-          remembered_levels(state),
-          active_provider(state)
-        )
+        if ProjectMove.moving_session?(state, session),
+          do: [],
+          else: build_model_completions(state, session, input)
 
       _no_session ->
         []
     end
+  end
+
+  @spec build_model_completions(state(), pid(), String.t()) :: [completion_candidate()]
+  defp build_model_completions(state, session, input) do
+    entries =
+      case cached_model_entries(session) do
+        {:ok, entries, _token} -> entries
+        :unavailable -> []
+      end
+
+    model_completion_candidates(
+      input,
+      entries,
+      session,
+      remembered_levels(state),
+      active_provider(state)
+    )
   end
 
   @doc """
@@ -897,7 +906,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec active_provider_mcp_status(state()) :: {:ok, [map()]} | :error
   defp active_provider_mcp_status(state) do
-    with {:ok, session} <- require_session(state),
+    with {:ok, session} <- require_unmoving_session(state),
          # minga:allow-blocking — Editor, user-run /mcp status; one-shot provider pid read
          provider when is_pid(provider) <- Session.get_provider(session),
          {:ok, %{mcp_status: status}} <- MingaAgent.Providers.Native.get_state(provider) do
@@ -955,13 +964,13 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_trust_parts([String.t()], state()) :: {:ok, state()} | {:error, String.t()}
   defp do_trust_parts(["list"], state) do
-    with {:ok, session} <- require_session(state) do
+    with {:ok, session} <- require_unmoving_session(state) do
       {:ok, emit_system_message(state, trust_list_message(trust_entries(session)))}
     end
   end
 
   defp do_trust_parts(["revoke", name], state) do
-    with {:ok, session} <- require_session(state) do
+    with {:ok, session} <- require_unmoving_session(state) do
       name = String.trim(name)
 
       case Integer.parse(name) do
@@ -972,7 +981,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   defp do_trust_parts(["clear"], state) do
-    with {:ok, session} <- require_session(state) do
+    with {:ok, session} <- require_unmoving_session(state) do
       :ok = Session.revoke_tool_trust(session, :all)
 
       {:ok,
@@ -1428,12 +1437,9 @@ defmodule MingaEditor.Agent.SlashCommand do
     :exit, _ -> ""
   end
 
-  @spec do_compact(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   @spec do_continue(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_continue(state) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
+    with {:ok, session} <- require_unmoving_session(state) do
       case Session.continue(session) do
         :ok ->
           {:ok, emit_system_message(state, "Continuing from interrupted response...")}
@@ -1445,16 +1451,12 @@ defmodule MingaEditor.Agent.SlashCommand do
         {:error, reason} ->
           {:error, "Could not continue: #{ErrorWords.describe(reason)}"}
       end
-    else
-      {:error, "No active agent session"}
     end
   end
 
   @spec do_export(state(), :markdown | :html) :: {:ok, state()} | {:error, String.t()}
   defp do_export(state, format) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
+    with {:ok, session} <- require_unmoving_session(state) do
       # minga:allow-blocking — Editor, user-run /export; one-shot transcript read
       messages = Session.messages(session)
       root = detect_project_root()
@@ -1472,8 +1474,6 @@ defmodule MingaEditor.Agent.SlashCommand do
         {:error, reason} ->
           {:error, reason}
       end
-    else
-      {:error, "No active agent session"}
     end
   end
 
@@ -1519,9 +1519,7 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec do_activate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_activate_skill(state, name) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
+    with {:ok, session} <- require_unmoving_session(state) do
       case Session.activate_skill(session, name) do
         {:ok, skill} ->
           {:ok, emit_system_message(state, "Loaded skill: #{skill.name} — #{skill.description}")}
@@ -1529,16 +1527,12 @@ defmodule MingaEditor.Agent.SlashCommand do
         {:error, reason} ->
           {:error, ErrorWords.describe(reason)}
       end
-    else
-      {:error, "No active agent session"}
     end
   end
 
   @spec do_deactivate_skill(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_deactivate_skill(state, name) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
+    with {:ok, session} <- require_unmoving_session(state) do
       case Session.deactivate_skill(session, name) do
         :ok ->
           {:ok, emit_system_message(state, "Deactivated skill: #{name}")}
@@ -1546,8 +1540,6 @@ defmodule MingaEditor.Agent.SlashCommand do
         {:error, reason} ->
           {:error, ErrorWords.describe(reason)}
       end
-    else
-      {:error, "No active agent session"}
     end
   end
 
@@ -1581,12 +1573,8 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec require_provider(state()) :: {:ok, pid()} | {:error, String.t()}
   defp require_provider(state) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
+    with {:ok, session} <- require_unmoving_session(state) do
       {:ok, get_provider(session)}
-    else
-      {:error, "No active agent session"}
     end
   end
 
@@ -1621,42 +1609,29 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   # The Session shows the running line, then the summary or the failure, in the transcript, so
-  # the editor only starts the compaction and never waits on the model.
+  # the editor only casts the compaction request and never waits on the session mailbox.
+  @spec do_compact(state(), String.t()) :: {:ok, state()} | {:error, String.t()}
   defp do_compact(state, args) do
-    session = MingaEditor.State.Conversations.session(state)
     focus = if String.trim(args) == "", do: nil, else: String.trim(args)
 
-    if is_pid(session) do
-      case Session.compact(session, focus: focus, await: false) do
-        :ok ->
-          {:ok, state}
-
-        # The conversation can only be read here. It has said so in its transcript and on its card.
-        {:error, {:conversation_read_only, _line}} ->
-          {:ok, state}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    else
-      {:error, "No active agent session"}
+    with {:ok, session} <- require_session(state) do
+      :ok = Session.request_compact(session, focus: focus, reply_to: self())
+      {:ok, state}
     end
-  catch
-    :exit, _reason -> {:error, "The agent session did not answer."}
   end
 
   @spec do_context(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_context(state) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if is_pid(session) do
-      # minga:allow-blocking — Editor, user-run slash command; the Session answers from its own state
-      {:ok, emit_system_message(state, context_report(Session.context_usage(session)))}
-    else
-      {:error, "No active agent session"}
+    with {:ok, session} <- require_session(state) do
+      :ok = Session.request_context_usage(session, self())
+      {:ok, state}
     end
-  catch
-    :exit, _reason -> {:error, "The agent session did not answer."}
+  end
+
+  @doc "Publishes a context usage report received asynchronously from the active session."
+  @spec apply_context_usage(state(), Session.context_usage()) :: state()
+  def apply_context_usage(state, usage) do
+    emit_system_message(state, context_report(usage))
   end
 
   @doc "Formats what `/context` prints: the total against the window, its reported and estimated parts, and the compaction threshold."
@@ -1746,16 +1721,19 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
-  @spec do_branches(state()) :: {:ok, state()}
+  @spec do_branches(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_branches(state) do
-    session = MingaEditor.State.Conversations.session(state)
+    case require_unmoving_session(state) do
+      {:ok, session} ->
+        # minga:allow-blocking — Editor, user-run /branches; one-shot read
+        {:ok, listing} = Session.list_branches(session)
+        {:ok, emit_system_message(state, "Branches:\n#{listing}")}
 
-    if is_pid(session) do
-      # minga:allow-blocking — Editor, user-run /branches; one-shot read
-      {:ok, listing} = Session.list_branches(session)
-      {:ok, emit_system_message(state, "Branches:\n#{listing}")}
-    else
-      {:ok, emit_system_message(state, "No active agent session")}
+      {:error, "No active agent session"} ->
+        {:ok, emit_system_message(state, "No active agent session")}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -1774,7 +1752,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec offer_branch_move(state(), Session.branch_target(), String.t() | nil) ::
           {:ok, state()} | {:error, String.t()}
   defp offer_branch_move(state, target, focus) do
-    with {:ok, session} <- require_session(state) do
+    with {:ok, session} <- require_unmoving_session(state) do
       # minga:allow-blocking — Editor, user-run /branch or /switch; one-shot read
       case {focus, Session.branch_leaving(session, target)} do
         {focus, _leaving} when is_binary(focus) ->
@@ -1800,7 +1778,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec move_branch(state(), Session.branch_target(), [Session.branch_option()]) ::
           {:ok, state()} | {:error, String.t()}
   def move_branch(state, target, opts) do
-    with {:ok, session} <- require_session(state) do
+    with {:ok, session} <- require_unmoving_session(state) do
       case {target, branch_move(session, target, opts)} do
         {_target, {:ok, :started}} -> {:ok, state}
         {{:turn, _turn}, {:ok, message}} -> {:ok, emit_system_message(state, message)}
@@ -1844,6 +1822,17 @@ defmodule MingaEditor.Agent.SlashCommand do
       {:ok, session}
     else
       {:error, "No active agent session"}
+    end
+  end
+
+  @spec require_unmoving_session(state()) :: {:ok, pid()} | {:error, String.t()}
+  defp require_unmoving_session(state) do
+    with {:ok, session} <- require_session(state) do
+      if ProjectMove.moving_session?(state, session) do
+        {:error, @move_in_progress_message}
+      else
+        {:ok, session}
+      end
     end
   end
 

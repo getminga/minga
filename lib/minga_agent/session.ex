@@ -1512,6 +1512,12 @@ defmodule MingaAgent.Session do
   @spec context_usage(GenServer.server()) :: context_usage()
   def context_usage(session), do: GenServer.call(session, :context_usage)
 
+  @doc "Requests a context usage report asynchronously, sending `:context_usage_report` to `reply_to`."
+  @spec request_context_usage(GenServer.server(), pid() | nil) :: :ok
+  def request_context_usage(session, reply_to \\ self()) do
+    GenServer.cast(session, {:context_usage, reply_to})
+  end
+
   @doc """
   Compacts the conversation now and answers when the compacted history is saved.
 
@@ -1529,6 +1535,15 @@ defmodule MingaAgent.Session do
     if Keyword.get(opts, :await, true),
       do: GenServer.call(session, {:compact, Keyword.get(opts, :focus)}, :infinity),
       else: GenServer.call(session, {:compact, Keyword.get(opts, :focus), :start}, 30_000)
+  end
+
+  @doc "Requests manual compaction asynchronously without waiting on the session."
+  @spec request_compact(GenServer.server(), keyword()) :: :ok
+  def request_compact(session, opts \\ []) when is_list(opts) do
+    GenServer.cast(
+      session,
+      {:compact, Keyword.get(opts, :focus), Keyword.get(opts, :reply_to)}
+    )
   end
 
   @doc "Continues from an interrupted stream response."
@@ -6885,6 +6900,31 @@ defmodule MingaAgent.Session do
 
   def handle_cast(:enter_exec, state) do
     {:noreply, maybe_enter_exec_mode(state)}
+  end
+
+  def handle_cast({:context_usage, reply_to}, state) do
+    if is_pid(reply_to) do
+      send(
+        reply_to,
+        {:agent_event, self(), {:context_usage_report, context_usage_report(state)}}
+      )
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:compact, focus, reply_to}, state) do
+    case request_compaction(state, focus, nil) do
+      {:reply, :ok, started} ->
+        {:noreply, started}
+
+      {:reply, {:error, {:conversation_read_only, _line}}, updated} ->
+        {:noreply, updated}
+
+      {:reply, {:error, reason}, unchanged} ->
+        maybe_send_compact_error(reply_to, reason)
+        {:noreply, unchanged}
+    end
   end
 
   def handle_cast({:toggle_tool_collapse, message_id}, state) do
@@ -18684,6 +18724,14 @@ defmodule MingaAgent.Session do
   end
 
   defp maybe_send_thinking_result(_reply_to, _payload), do: :ok
+
+  @spec maybe_send_compact_error(pid() | nil, term()) :: :ok
+  defp maybe_send_compact_error(reply_to, reason) when is_pid(reply_to) do
+    send(reply_to, {:agent_event, self(), {:compact_error, reason}})
+    :ok
+  end
+
+  defp maybe_send_compact_error(_reply_to, _reason), do: :ok
 
   @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
   defp finish_moved_session(persisted, new_folder) do
