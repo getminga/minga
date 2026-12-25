@@ -523,23 +523,13 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   def background_conversation_event(state, id, {:display_status_changed, status}) do
-    Conversations.update(state, id, fn entry ->
-      entry = Conversation.set_status(entry, status)
-
-      if status == :idle,
-        do: Conversation.clear_pending_home_draft(entry, entry.session),
-        else: entry
-    end)
+    Conversations.update(state, id, &Conversation.set_status(&1, status))
   end
 
   def background_conversation_event(state, id, {:status_changed, status}) do
     Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
       activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
-      entry = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
-
-      if status == :idle,
-        do: Conversation.clear_pending_home_draft(entry, entry.session),
-        else: entry
+      Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
     end)
   end
 

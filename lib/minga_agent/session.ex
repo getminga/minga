@@ -8573,6 +8573,7 @@ defmodule MingaAgent.Session do
       state
       |> notify_hooks(:complete, completion_notification(state))
       |> dispatch_stop()
+      |> broadcast(:turn_completed)
       |> announce_turn_status(execution)
 
     %{state | turn_execution: execution}
@@ -8591,7 +8592,7 @@ defmodule MingaAgent.Session do
   defp release_finished_turn(state, completing, {:send_next, contents, execution}) do
     dispatch_notification(state, :complete, completion_notification(state))
     authored_text = TurnExecution.queued_authored_text(completing, :next_turn)
-    state = dispatch_stop(state)
+    state = state |> dispatch_stop() |> broadcast(:turn_completed)
 
     case compact_before_queue(state, completing) do
       {:ok, compacting} -> compacting

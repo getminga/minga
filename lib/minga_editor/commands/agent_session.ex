@@ -419,10 +419,9 @@ defmodule MingaEditor.Commands.AgentSession do
     end)
   end
 
-  @doc "Returns true when `event` proves the initial Home request settled or produced work."
+  @doc "Returns true when `event` proves the initial Home request completed or produced work."
   @spec settles_pending_home_draft?(term()) :: boolean()
-  def settles_pending_home_draft?({:display_status_changed, :idle}), do: true
-  def settles_pending_home_draft?({:status_changed, :idle}), do: true
+  def settles_pending_home_draft?(:turn_completed), do: true
 
   def settles_pending_home_draft?(
         {:tool_started, %MingaAgent.Event.ToolStart{execution: :running}}

@@ -26,10 +26,6 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
           EditorState.t()
   def status_changed(%EditorState{} = state, session_pid, status) do
     state
-    |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(
-      session_pid,
-      {:status_changed, status}
-    )
     |> transition_status(status)
     |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
     |> MingaEditor.schedule_render(16)
@@ -40,13 +36,6 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec display_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::
           EditorState.t()
   def display_status_changed(%EditorState{} = state, session, status) when is_pid(session) do
-    state =
-      MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(
-        state,
-        session,
-        {:display_status_changed, status}
-      )
-
     state = sync_shell_agent_status(state, session, status)
     id = Conversations.id_for_session(state, session)
     state = Conversations.update(state, id, &Conversation.set_status(&1, status))

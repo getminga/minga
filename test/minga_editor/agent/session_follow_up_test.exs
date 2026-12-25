@@ -405,7 +405,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
          %{state: state} do
       test_pid = self()
 
-      for scenario <- [:idle_before_ok, :error_before_ok] do
+      for scenario <- [:completed_before_ok, :idle_before_error, :error_before_ok] do
         id = unique_id("race-#{scenario}")
 
         stand_in =
@@ -438,32 +438,55 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         # Deliver the session event through MingaEditor before the :ok reply arrives.
         event =
           case scenario do
-            :idle_before_ok -> {:status_changed, :idle}
+            :completed_before_ok -> :turn_completed
+            :idle_before_error -> {:status_changed, :idle}
             :error_before_ok -> {:error, "Service refused early"}
           end
 
         {:noreply, after_event} =
           MingaEditor.handle_info({:agent_event, stand_in, event}, armed)
 
-        assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(after_event, id)
+        case scenario do
+          :completed_before_ok ->
+            assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(after_event, id)
+            assert PromptBuffer.prompt_text(after_event.workspace.agent_ui) == ""
 
-        if scenario == :error_before_ok do
-          assert PromptBuffer.prompt_text(after_event.workspace.agent_ui) == "Home race"
-        else
-          assert PromptBuffer.prompt_text(after_event.workspace.agent_ui) == ""
+          :idle_before_error ->
+            assert {:ok, %{pending_home_draft: "Home race"}} =
+                     Conversations.fetch(after_event, id)
+
+            assert PromptBuffer.prompt_text(after_event.workspace.agent_ui) == ""
+
+          :error_before_ok ->
+            assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(after_event, id)
+            assert PromptBuffer.prompt_text(after_event.workspace.agent_ui) == "Home race"
         end
 
         GenServer.reply(call_from, :ok)
         settled = settle_through_editor(after_event)
 
-        assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(settled, id)
-
         case scenario do
           :error_before_ok ->
+            assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(settled, id)
             assert PromptBuffer.prompt_text(settled.workspace.agent_ui) == "Home race"
 
-          :idle_before_ok ->
+          :idle_before_error ->
+            # An :idle status before completion keeps the draft armed so a later refusal restores it.
+            assert {:ok, %{pending_home_draft: "Home race"}} = Conversations.fetch(settled, id)
+
+            {:noreply, later} =
+              MingaEditor.handle_info(
+                {:agent_event, stand_in, {:error, "Service refused after idle"}},
+                settled
+              )
+
+            assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(later, id)
+            assert PromptBuffer.prompt_text(later.workspace.agent_ui) == "Home race"
+
+          :completed_before_ok ->
             # Late :ok never re-arms pending_home_draft, so a later error does not restore the draft.
+            assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(settled, id)
+
             {:noreply, later} =
               MingaEditor.handle_info(
                 {:agent_event, stand_in, {:error, "Later turn error"}},
@@ -801,6 +824,149 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert PromptBuffer.prompt_text(after_arrival.workspace.agent_ui) == "Sent before restart"
     end
 
+    test "same-Session Arrival.ready with :idle while TurnExecution is :starting keeps pending_home_draft armed across a subsequent provider error" do
+      {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+      base = persisted_state()
+
+      state = %{
+        base
+        | agent_connection: %{base.agent_connection | agent_ingest: ingest}
+      }
+
+      manager = state.agent_connection.session_manager
+      id = unique_id("starting-arrival-home")
+
+      {:ok, ^id, session} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id,
+          provider: HoldingTurnProvider,
+          persist?: false
+        )
+
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+      sent_state =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionFollowUp.run(id, session, {:home_prompt, "Starting draft"})
+        |> settle_through_editor()
+
+      assert {:ok, %{pending_home_draft: "Starting draft", pending_home_draft_session: ^session}} =
+               Conversations.fetch(sent_state, id)
+
+      snapshot = MingaAgent.Session.editor_snapshot(session)
+      transcript = MingaAgent.Session.editor_transcript(session, :snapshot)
+      assert snapshot.display_status == :idle
+
+      token = make_ref()
+
+      arriving =
+        MingaEditor.State.install_agent_arrival(sent_state, %MingaEditor.Agent.Arrival{
+          token: token,
+          conversation: id,
+          session: session,
+          phase: :forwarded
+        })
+
+      after_arrival =
+        MingaEditor.Agent.Arrival.ready(arriving, session, token, {snapshot, transcript})
+
+      assert {:ok, %{pending_home_draft: "Starting draft", pending_home_draft_session: ^session}} =
+               Conversations.fetch(after_arrival, id)
+
+      {:noreply, after_error} =
+        MingaEditor.handle_info(
+          {:agent_event, session, {:error, "Provider refused while starting"}},
+          after_arrival
+        )
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_error, id)
+
+      assert PromptBuffer.prompt_text(after_error.workspace.agent_ui) == "Starting draft"
+    end
+
+    test "early :idle events keep pending_home_draft armed while :turn_completed settles it so normal stop does not resurrect an answered prompt" do
+      state = persisted_state()
+      manager = state.agent_connection.session_manager
+      id = unique_id("turn-completed-home")
+
+      {:ok, ^id, session} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id,
+          provider: HoldingTurnProvider,
+          persist?: false
+        )
+
+      Session.subscribe(session)
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+      sent_state =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionFollowUp.run(id, session, {:home_prompt, "Answered prompt"})
+        |> settle_through_editor()
+
+      {:noreply, after_display_idle} =
+        MingaEditor.handle_info(
+          {:agent_event, session, {:display_status_changed, :idle}},
+          sent_state
+        )
+
+      {:noreply, after_status_idle} =
+        MingaEditor.handle_info(
+          {:agent_event, session, {:status_changed, :idle}},
+          after_display_idle
+        )
+
+      assert {:ok, %{pending_home_draft: "Answered prompt", pending_home_draft_session: ^session}} =
+               Conversations.fetch(after_status_idle, id)
+
+      request = Minga.Test.Call.state(session).continuation.active_request
+
+      outcome =
+        MingaAgent.Session.Outcome.new(
+          request,
+          Enum.concat(request.messages, [ReqLLM.Context.assistant("Answer")])
+        )
+
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.TextDelta{
+        delta: "Answer"
+      })
+
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentEnd{
+        usage: nil,
+        outcome: outcome
+      })
+
+      assert_receive {:agent_event, ^session, :turn_completed} = completed_msg
+
+      {:noreply, after_completed} = MingaEditor.handle_info(completed_msg, after_status_idle)
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_completed, id)
+
+      stopped_event = %MingaAgent.SessionManager.SessionStoppedEvent{
+        session_id: id,
+        pid: session,
+        reason: :normal
+      }
+
+      after_stop =
+        MingaEditor.Handlers.EventDispatcher.dispatch(
+          after_completed,
+          :agent_session_stopped,
+          stopped_event,
+          {:minga_event, :agent_session_stopped, stopped_event}
+        )
+
+      assert PromptBuffer.prompt_text(after_stop.workspace.agent_ui) == ""
+    end
+
     test "background_conversation_event clears pending_home_draft on tool_executing, approval_pending, and question_requested",
          %{state: state} do
       alias MingaAgent.Question
@@ -979,10 +1145,17 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     assert_receive {:home_deferred_llm_request, "system", messages}
     assert Enum.any?(messages, &(&1.role == :user))
 
+    assert_receive {:agent_event, ^session, :turn_completed}
     assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
-    {:noreply, final_state} =
+    {:noreply, after_idle} =
       MingaEditor.handle_info({:agent_event, session, {:status_changed, :idle}}, settled)
+
+    assert {:ok, %{pending_home_draft: "Deferred Home draft"}} =
+             Conversations.fetch(after_idle, id)
+
+    {:noreply, final_state} =
+      MingaEditor.handle_info({:agent_event, session, :turn_completed}, after_idle)
 
     assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(final_state, id)
   end
