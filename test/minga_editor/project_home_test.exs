@@ -2325,7 +2325,7 @@ defmodule MingaEditor.ProjectHomeTest do
       end)
     end
 
-    test "implicit Codex OAuth-only or Apple-only setup stays :none until a model is picked, while keeping the picker available",
+    test "implicit Codex OAuth-only or Apple-only setup shows :connected with empty label until a model is picked, while keeping the picker available",
          ctx do
       oauth_dir = Minga.Test.TempDir.create!()
       oauth_path = Path.join(oauth_dir, "oauth.json")
@@ -2355,8 +2355,9 @@ defmodule MingaEditor.ProjectHomeTest do
         )
 
       codex_model = home_empty_state(editor_state(codex_only))
-      assert codex_model.provider_status == :none
+      assert codex_model.provider_status == :connected
       assert codex_model.model_label == ""
+      refute MingaEditor.State.Launchpad.send_ready?(editor_state(codex_only))
       assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(codex_only))
 
       send(
@@ -2406,8 +2407,9 @@ defmodule MingaEditor.ProjectHomeTest do
         )
 
       apple_model = home_empty_state(editor_state(apple_only))
-      assert apple_model.provider_status == :none
+      assert apple_model.provider_status == :connected
       assert apple_model.model_label == ""
+      refute MingaEditor.State.Launchpad.send_ready?(editor_state(apple_only))
       assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(apple_only))
 
       send(

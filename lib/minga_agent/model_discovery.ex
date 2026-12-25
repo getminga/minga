@@ -500,11 +500,14 @@ defmodule MingaAgent.ModelDiscovery do
          | apple_version: apple_version,
            apple: nil,
            candidates:
-             Enum.reject(context.candidates, &(&1.selection.route.request_provider == :apple))
+             Enum.reject(context.candidates, &(&1.selection.route.request_provider == :apple)),
+           configured: clear_apple_configured(context.configured)
        }
 
-       state = state |> put_context(key, context) |> publish_context(key)
-       start_job(state, key, :apple, fn -> probe_apple(context) end)
+       state
+       |> put_context(key, context)
+       |> start_job(key, :apple, fn -> probe_apple(context) end)
+       |> publish_context(key)
      end)}
   end
 
@@ -1446,7 +1449,15 @@ defmodule MingaAgent.ModelDiscovery do
             error
         end
 
-      {config.model, result}
+      if match?({:error, _}, result) and
+           not is_nil(context.snapshot) and
+           not is_nil(context.snapshot.oauth_ref) and
+           context.codex == {:error, :not_loaded} and
+           probe_codex?(context) do
+        nil
+      else
+        {config.model, result}
+      end
     else
       nil
     end
@@ -1670,13 +1681,36 @@ defmodule MingaAgent.ModelDiscovery do
 
   defp sync_shared_status(_state, _key), do: false
 
+  @spec clear_apple_configured(
+          {String.t(), {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
+          | nil
+        ) ::
+          {String.t(), {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
+          | nil
+  defp clear_apple_configured(
+         {_spec, {:ok, %ModelSelection{route: %{request_provider: :apple}}}}
+       ),
+       do: nil
+
+  defp clear_apple_configured({"apple:" <> _rest, _result}), do: nil
+  defp clear_apple_configured(other), do: other
+
   @spec shared_loading_context?(state(), context(), MapSet.t(String.t())) :: boolean()
   defp shared_loading_context?(state, context, pending_route_ids) do
     not context.ready? or context.dirty? or
       running?(state, :shared, :credentials) or
       running?(state, :shared, :build) or
       (is_nil(context.apple) and running?(state, :shared, :apple)) or
+      codex_inventory_loading?(state, context) or
       MapSet.size(pending_route_ids) > 0
+  end
+
+  @spec codex_inventory_loading?(state(), context()) :: boolean()
+  defp codex_inventory_loading?(state, context) do
+    not is_nil(context.snapshot) and
+      not is_nil(context.snapshot.oauth_ref) and
+      context.codex == {:error, :not_loaded} and
+      running?(state, :shared, :codex)
   end
 
   @spec initial_pending_route_ids(state(), context()) :: MapSet.t(String.t())

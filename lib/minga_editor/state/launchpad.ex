@@ -612,9 +612,23 @@ defmodule MingaEditor.State.Launchpad do
       discovery_loading?(state, home) ->
         :installing
 
+      model_selection_needed?(state, home) ->
+        :connected
+
       true ->
         :none
     end
+  end
+
+  @spec model_selection_needed?(map(), t() | nil) :: boolean()
+  defp model_selection_needed?(state, home) do
+    provider_opts = state.agent_connection.agent_provider_opts
+    configured = safe_configured_model(state.interaction.options_server)
+
+    is_nil(home_model_choice(home)) and is_nil(configured) and
+      (not shared_discovery_path?(provider_opts) or
+         ModelDiscovery.shared_terminal_error() == :ok) and
+      any_provider_ready?(state)
   end
 
   @doc """
@@ -751,10 +765,8 @@ defmodule MingaEditor.State.Launchpad do
   @spec native_default_unavailable_reason(map(), Minga.Config.Options.server(), keyword()) ::
           String.t()
   defp native_default_unavailable_reason(state, options_server, provider_opts) do
-    configured = safe_configured_model(options_server)
-
-    cond do
-      is_binary(configured) and configured != "" ->
+    case safe_configured_model(options_server) do
+      configured when is_binary(configured) and configured != "" ->
         configured_model_unavailable_reason(
           state.workspace.launchpad,
           configured,
@@ -762,25 +774,40 @@ defmodule MingaEditor.State.Launchpad do
           provider_opts
         )
 
-      oauth_only_for_default?(provider_opts) ->
-        "Choose a model offered by your Codex account in /model."
-
-      any_provider_ready?(state) ->
-        "Choose a model in /model before sending."
-
-      shared_discovery_path?(provider_opts) ->
-        shared_terminal_unavailable_reason()
-
-      true ->
-        "No Agent provider is configured yet."
+      _unconfigured ->
+        unconfigured_unavailable_reason(state, provider_opts)
     end
   end
 
-  @spec shared_terminal_unavailable_reason() :: String.t()
-  defp shared_terminal_unavailable_reason do
-    case ModelDiscovery.shared_terminal_error() do
-      {:error, message} -> bound_remedy(message)
-      :ok -> "No Agent provider is configured yet."
+  @spec unconfigured_unavailable_reason(map(), keyword()) :: String.t()
+  defp unconfigured_unavailable_reason(state, provider_opts) do
+    case shared_terminal_unavailable_reason(provider_opts) do
+      {:error, message} ->
+        message
+
+      :ok ->
+        cond do
+          oauth_only_for_default?(provider_opts) ->
+            "Choose a model offered by your Codex account in /model."
+
+          any_provider_ready?(state) ->
+            "Choose a model in /model before sending."
+
+          true ->
+            "No Agent provider is configured yet."
+        end
+    end
+  end
+
+  @spec shared_terminal_unavailable_reason(keyword()) :: {:error, String.t()} | :ok
+  defp shared_terminal_unavailable_reason(provider_opts) do
+    if shared_discovery_path?(provider_opts) do
+      case ModelDiscovery.shared_terminal_error() do
+        {:error, message} -> {:error, bound_remedy(message)}
+        :ok -> :ok
+      end
+    else
+      :ok
     end
   end
 
