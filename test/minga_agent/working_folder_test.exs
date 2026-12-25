@@ -855,6 +855,20 @@ defmodule MingaAgent.WorkingFolderTest do
                WorkingFolder.validate_move_target(
                  Path.join([alias_dir, "missing-dir", "..", "wrong-sibling"])
                )
+
+      # A symlink to a regular file is not traversable through .. or child components.
+      plain_file = Path.join(real_parent, "plain.txt")
+      File.write!(plain_file, "not a dir")
+      file_link = Path.join(alias_dir, "file-link")
+      File.ln_s!(plain_file, file_link)
+
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(Path.join([file_link, "..", "sibling"]))
+
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(Path.join(file_link, "child"))
+
+      assert {:error, {:not_a_directory, _}} = WorkingFolder.validate_move_target(file_link)
     end
 
     test "stored and restored round-trip {:unavailable, {:uncertain_move, path}} as read-only", %{

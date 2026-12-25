@@ -754,16 +754,21 @@ defmodule MingaAgent.WorkingFolder do
 
   @spec resolve_symlink_target_component(String.t(), [String.t()]) ::
           {:ok, String.t()} | {:error, :invalid_path}
-  defp resolve_symlink_target_component(candidate, rest) do
+  defp resolve_symlink_target_component(candidate, []) do
     case Root.canonical_path(candidate) do
-      {:ok, resolved} ->
-        resolve_target_components(rest, resolved)
+      {:ok, resolved} -> {:ok, resolved}
+      {:error, :enoent} -> {:ok, candidate}
+      {:error, _reason} -> {:error, :invalid_path}
+    end
+  end
 
-      {:error, :enoent} ->
-        append_missing_target_tail(candidate, rest)
-
-      {:error, _reason} ->
-        {:error, :invalid_path}
+  defp resolve_symlink_target_component(candidate, rest) do
+    with {:ok, resolved} <- Root.canonical_path(candidate),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(resolved) do
+      resolve_target_components(rest, resolved)
+    else
+      {:error, :enoent} -> append_missing_target_tail(candidate, rest)
+      _non_dir_or_error -> {:error, :invalid_path}
     end
   end
 

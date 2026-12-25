@@ -1798,10 +1798,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           binary()
         ) :: :ok | {:error, {:entry_changed, String.t(), term()}}
   defp verify_copied_entry_state(src, src_id, dst, dst_id, expected_digest) do
-    with :ok <- verify_entry_identity(src, src_id, :source_changed),
-         :ok <- verify_entry_digest(src, expected_digest, :source_changed),
-         :ok <- verify_entry_identity(dst, dst_id, :destination_entry_changed) do
-      verify_entry_digest(dst, expected_digest, :destination_entry_changed)
+    with :ok <- verify_entry_identity(dst, dst_id, :destination_entry_changed),
+         :ok <- verify_entry_digest(dst, expected_digest, :destination_entry_changed),
+         :ok <- verify_entry_identity(src, src_id, :source_changed) do
+      verify_entry_digest(src, expected_digest, :source_changed)
     end
   end
 
