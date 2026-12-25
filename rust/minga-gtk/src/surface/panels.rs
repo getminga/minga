@@ -357,6 +357,18 @@ impl SidebarStructuredListView {
         self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
     }
 
+    fn text_entry_focused(&self) -> bool {
+        if !self.root.is_visible() {
+            return false;
+        }
+        self.observatory.query_entry_focused()
+            || self
+                .extensions
+                .borrow()
+                .values()
+                .any(|drawer| drawer.query_entry_focused())
+    }
+
     fn has_pending_focus(&self) -> bool {
         self.observatory.has_pending_focus()
             || self
@@ -896,6 +908,17 @@ impl Panel {
     pub fn dispatch_hint_key(&self, key_char: char) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => false,
+        }
+    }
+
+    /// Returns true while a sidebar inline filter entry owns GTK keyboard focus.
+    pub fn text_entry_focused(&self) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.text_entry_focused(),
             PanelInner::Home(_)
             | PanelInner::EditTimeline(_)
             | PanelInner::ExtensionCards(_)

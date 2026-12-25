@@ -76,25 +76,52 @@ fn main() {
 }
 
 type SentAction = (u8, u64, Vec<u8>, u64);
+type SentPayload = (u8, u64, Vec<u8>, u64, u64, Vec<u8>);
+type RecordedSink = (
+    IntentSink,
+    Rc<RefCell<Vec<SentAction>>>,
+    Rc<RefCell<Vec<SentPayload>>>,
+);
 
-fn recording_sink() -> (IntentSink, Rc<RefCell<Vec<SentAction>>>) {
+fn recording_sink() -> RecordedSink {
     let sent = Rc::new(RefCell::new(Vec::new()));
+    let payloads = Rc::new(RefCell::new(Vec::new()));
     let target = Rc::clone(&sent);
+    let payload_target = Rc::clone(&payloads);
     let sink = IntentSink::new(move |message| {
-        if let Outbound::GuiAction(GuiAction::SurfaceAction {
-            surface_id,
-            offer,
-            action_id,
-            row_id,
-        }) = message
-        {
-            target
-                .borrow_mut()
-                .push((*surface_id, *offer, action_id.clone(), *row_id));
+        match message {
+            Outbound::GuiAction(GuiAction::SurfaceAction {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+            }) => {
+                target
+                    .borrow_mut()
+                    .push((*surface_id, *offer, action_id.clone(), *row_id));
+            }
+            Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id,
+                aux_id,
+                payload,
+            }) => {
+                payload_target.borrow_mut().push((
+                    *surface_id,
+                    *offer,
+                    action_id.clone(),
+                    *row_id,
+                    *aux_id,
+                    payload.clone(),
+                ));
+            }
+            _ => {}
         }
         true
     });
-    (sink, sent)
+    (sink, sent, payloads)
 }
 
 fn settle(widget: &impl IsA<gtk::Widget>) {
@@ -162,6 +189,22 @@ struct Session {
     model: Model,
     chrome: Chrome,
     frame_seq: u32,
+}
+
+fn find_entry(root: &gtk::Widget) -> Option<gtk::Entry> {
+    if let Ok(entry) = root.clone().downcast::<gtk::Entry>()
+        && WidgetExt::is_visible(&entry)
+    {
+        return Some(entry);
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_entry(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 fn find_scrolled_window(root: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
@@ -246,7 +289,7 @@ fn exercise_surfaces() {
     let display = gdk::Display::default().expect("display");
     let _sheet = Stylesheet::install(&display, &roles);
 
-    let (sink, sent) = recording_sink();
+    let (sink, sent, payloads) = recording_sink();
     let file_tree = FileTree::new(sink.clone());
     let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
     let timeline = Rc::new(Panel::new(SurfaceKind::EditTimeline, sink));
@@ -287,6 +330,9 @@ fn exercise_surfaces() {
     let tl_ref = Rc::clone(&timeline);
     let ed_ref = editor.clone();
     keys.connect_key_pressed(move |_, keyval, _, state| {
+        if sb_ref.text_entry_focused() {
+            return glib::Propagation::Proceed;
+        }
         if let Some(propagation) = panels::route_panel_key_press(
             Some(sb_ref.as_ref()),
             Some(tl_ref.as_ref()),
@@ -2063,5 +2109,89 @@ fn exercise_surfaces() {
     assert!(
         has_label(beta_btn, "●"),
         "current extension row without icon must show accent dot marker"
+    );
+
+    // Inline set_query filter entry owns native typing input and emits SurfaceActionPayload (0x8A),
+    // and banner renders above rows with its own click action.
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 801,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Sessions".to_vec(),
+            controls: vec![StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                flags: 0x01,
+                label: b"Filter...".to_vec(),
+                action_id: b"set_query".to_vec(),
+                ..Default::default()
+            }],
+            banner: minga_wire::generated::messages::StructuredListBanner {
+                id: 1,
+                message: b"Read-only peek".to_vec(),
+                action_label: b"Switch project".to_vec(),
+                action_id: b"switch_project".to_vec(),
+                ..Default::default()
+            },
+            replace_rows: 1,
+            rows: vec![StructuredListRow {
+                id: 1,
+                flags: ROW_ACTIONABLE | 0x04 | 0x08,
+                glyph: minga_wire::generated::enums::StructuredListGlyph::Waiting,
+                tone: StructuredListTone::Warning,
+                title: b"Refactor picker".to_vec(),
+                badge: b"mix test --only integration".to_vec(),
+                actions: vec![StructuredListControl {
+                    kind: StructuredListControlKind::RowAction,
+                    key: b"y".to_vec(),
+                    label: b"Allow once".to_vec(),
+                    action_id: b"approve_once".to_vec(),
+                    tone: StructuredListTone::Success,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        widget_has_visible_label(&sidebar.widget(), "Read-only peek"),
+        "banner message must render above rows"
+    );
+    let entry = find_entry(&sidebar.widget()).expect("visible set_query GtkEntry");
+    entry.grab_focus();
+    settle(&window);
+    assert!(
+        sidebar.text_entry_focused(),
+        "focused set_query GtkEntry must bypass window capture interception"
+    );
+    sent.borrow_mut().clear();
+    payloads.borrow_mut().clear();
+    entry.set_text("picker");
+    settle(&window);
+    assert!(
+        payloads
+            .borrow()
+            .iter()
+            .any(|(surface_id, offer, action_id, row_id, aux_id, payload)| {
+                *surface_id == 7
+                    && *offer == 801
+                    && action_id == b"set_query"
+                    && *row_id == 0
+                    && *aux_id == 0
+                    && payload == b"picker"
+            }),
+        "typing into the sidebar filter entry must emit SurfaceActionPayload set_query, got: {:?}",
+        payloads.borrow()
     );
 }
