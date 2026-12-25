@@ -1936,7 +1936,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       state
       |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
-      |> spill_or_clear_displaced_resync(session_id)
+      |> spill_or_clear_displaced_resync(session_id, ref)
       |> EditorState.put_pending_folder_resync(
         session_id,
         {:timeout_pending, ref, target_path, true}
@@ -2750,7 +2750,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       state =
         state
         |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
-        |> spill_or_clear_displaced_resync(session_id)
+        |> spill_or_clear_displaced_resync(session_id, ref)
         |> EditorState.put_pending_folder_resync(
           session_id,
           {:timeout_pending, ref, target_path, true}
@@ -2857,7 +2857,7 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     state =
       state
-      |> spill_or_clear_displaced_resync(session_id)
+      |> spill_or_clear_displaced_resync(session_id, ref)
       |> EditorState.put_pending_folder_resync(
         session_id,
         {:timeout_pending, ref, target_path, false}
@@ -2907,9 +2907,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec spill_or_clear_displaced_resync(EditorState.t(), String.t()) :: EditorState.t()
-  defp spill_or_clear_displaced_resync(state, session_id) do
+  @spec spill_or_clear_displaced_resync(EditorState.t(), String.t(), reference() | nil) ::
+          EditorState.t()
+  defp spill_or_clear_displaced_resync(state, session_id, current_ref \\ nil) do
     case EditorState.pop_pending_folder_resync(state, session_id) do
+      {{:timeout_pending, older_ref, _older_target, _older_mf?}, next_state}
+      when older_ref == current_ref ->
+        next_state
+
       {{:timeout_pending, older_ref, older_target, older_mf?}, next_state} ->
         EditorState.retain_timeout_resync(
           next_state,

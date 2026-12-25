@@ -14338,6 +14338,102 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(scratch_dir)
     end
 
+    test "retains a single pending_folder_resyncs entry without duplicating into retained_timeout_resyncs when move_timed_out settles as :not_committed",
+         %{tmp_dir: dir} do
+      session_id = "session-timeout-not-committed-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule UncommittedNotes do end\n")
+
+      target_dir = Path.join(dir, "uncommitted-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:rollback_provider_restarting, self()})
+
+          receive do
+            :abort_restart -> {:error, :provider_aborted}
+          end
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:timeout_not_committed_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      ref = pending.request_id
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [timeout: 40, probe_timeout: 40]
+        )
+
+      assert_receive {:rollback_provider_restarting, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
+
+      assert {:timeout_pending, ^ref, ^canon_target, true} =
+               during_timeout.agent_connection.pending_folder_resyncs[session_id]
+
+      assert Map.get(during_timeout.agent_connection.retained_timeout_resyncs, session_id, []) ==
+               []
+
+      send(gate_pid, :abort_restart)
+
+      assert_receive {:project_move_event, {:settled, _, ^session_id, :not_committed} = settled}
+
+      after_settled = ProjectMove.receive_event(during_timeout, settled)
+
+      assert {:timeout_pending, ^ref, ^canon_target, true} =
+               after_settled.agent_connection.pending_folder_resyncs[session_id]
+
+      assert Map.get(after_settled.agent_connection.retained_timeout_resyncs, session_id, []) ==
+               []
+
+      assert Map.get(
+               after_settled.agent_connection.retained_early_exit_scratch_checks,
+               session_id,
+               []
+             ) == []
+
+      after_resync = await_event(after_settled)
+
+      assert after_resync.agent_connection.pending_folder_resyncs == %{}
+      assert after_resync.agent_connection.retained_timeout_resyncs == %{}
+      assert after_resync.agent_connection.early_exit_scratch_checks == %{}
+      assert Session.working_folder(session) == scratch
+      assert File.exists?(Path.join(scratch_dir, "notes.ex"))
+    end
+
     test "never deletes the destination directory when moving an empty scratch directory into itself by direct path or symlink",
          %{tmp_dir: dir} do
       for mode <- [:direct, :symlink] do
