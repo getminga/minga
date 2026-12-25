@@ -1,0 +1,80 @@
+defmodule MingaEditor.Input.SessionsSidebar do
+  @moduledoc """
+  Routes keys to the left Sessions sidebar while it holds keyboard focus.
+
+  Keys resolve through the `:sessions_sidebar` keymap scope (`Minga.Keymap.Scope.SessionsSidebar`). `SPC` yields to the global leader in Vim Normal mode so `SPC a l` toggles cleanly; unbound bare letters are dropped so they never edit the file behind the sidebar.
+  """
+
+  @behaviour MingaEditor.Input.Handler
+
+  alias Minga.Editing
+  alias Minga.Keymap
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.Input
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
+  alias MingaEditor.State, as: EditorState
+
+  @passthrough_keys [?\s]
+
+  @impl true
+  @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          Input.Handler.result()
+  def handle_key(%EditorState{} = state, cp, mods) do
+    if SessionsSidebarWorkflow.focused?(state) and not Input.key_sequence_pending?(state) and
+         Editing.binding_state(state) in [:normal, :cua] do
+      prefix = SessionsSidebarWorkflow.awaited_key(state)
+      state = if prefix, do: SessionsSidebarWorkflow.await_key(state, nil), else: state
+      state |> resolve(prefix, {cp, mods}) |> apply_binding(state, cp, mods)
+    else
+      {:passthrough, state}
+    end
+  end
+
+  @impl true
+  @spec handle_paste(EditorState.t(), String.t()) :: Input.Handler.result()
+  def handle_paste(state, _text) do
+    if not Editing.minibuffer_mode?(state) and
+         FocusOwner.derive(state).surface == :sessions_sidebar,
+       do: {:handled, state},
+       else: {:passthrough, state}
+  end
+
+  @spec resolve(
+          EditorState.t(),
+          Keymap.Bindings.node_t() | nil,
+          {non_neg_integer(), non_neg_integer()}
+        ) ::
+          {:prefix, Keymap.Bindings.node_t()} | {:command, atom()} | :not_found
+  defp resolve(state, nil, key) do
+    Keymap.resolve_scoped_key(:sessions_sidebar, Editing.binding_state(state), key,
+      keymap_server: state.interaction.keymap_server
+    )
+  end
+
+  defp resolve(_state, prefix, key), do: Keymap.Bindings.lookup(prefix, key)
+
+  @spec apply_binding(term(), EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          Input.Handler.result()
+  defp apply_binding({:command, command}, state, _cp, _mods),
+    do: {:handled, execute(state, command)}
+
+  defp apply_binding({:prefix, node}, state, _cp, _mods),
+    do: {:handled, SessionsSidebarWorkflow.await_key(state, node)}
+
+  defp apply_binding(_unbound, state, ?:, 0) do
+    if Editing.binding_state(state) == :normal, do: {:passthrough, state}, else: {:handled, state}
+  end
+
+  defp apply_binding(_unbound, state, cp, 0) when cp not in @passthrough_keys,
+    do: {:handled, state}
+
+  defp apply_binding(_unbound, state, _cp, _mods), do: {:passthrough, state}
+
+  @spec execute(EditorState.t(), atom()) :: EditorState.t()
+  defp execute(state, command) do
+    case Atom.to_string(command) do
+      "sessions_" <> _rest -> SessionsSidebarWorkflow.run(state, command)
+      _other -> MingaEditor.Commands.execute(state, command)
+    end
+  end
+end

@@ -485,17 +485,41 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: state
 
   defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
-    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+    sessions = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+
+    if sessions.visible? and offer == sessions.offer and offer > 0 do
+      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        offer,
+        action_id,
+        row_id
+      )
+    else
+      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+    end
   end
 
   defp dispatch_action(
          state,
          {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
        ) do
-    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
-      aux_id: aux_id,
-      payload: payload
-    })
+    sessions = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+
+    if sessions.visible? and offer == sessions.offer and offer > 0 do
+      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_surface_action_payload(
+        state,
+        offer,
+        action_id,
+        row_id,
+        aux_id,
+        payload
+      )
+    else
+      dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
+        aux_id: aux_id,
+        payload: payload
+      })
+    end
   end
 
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
@@ -677,7 +701,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: OutputDrawerWorkflow.click(state, offer, stream, action)
 
   defp dispatch_action(state, {:agent_notification_open, alert}),
-    do: MingaEditor.Shell.Traditional.TasksDrawerWorkflow.open_alert(state, alert)
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open_alert(state, alert)
 
   defp dispatch_action(state, {:agent_stop_turn, target}),
     do: AgentCommands.stop_displayed_turn(state, target)

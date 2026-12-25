@@ -12,6 +12,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
   alias MingaEditor.RenderModel.UI.InstallOutputDrawerBuilder
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
@@ -300,7 +301,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
         diagnostics_list(state, focus_owner.surface == :diagnostics),
         quickfix_list(state, focus_owner.surface == :quickfix),
         output_list(state),
-        install_output_list(state, focus_owner.surface == :install_output)
+        install_output_list(state, focus_owner.surface == :install_output),
+        SessionsSidebarBuilder.build_for_editor(state, focus_owner.surface == :sessions_sidebar)
       ],
       install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
       output_drawer: output_drawer(state),
@@ -637,8 +639,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
-  defp tasks_drawer(state, focused?),
-    do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
+  defp tasks_drawer(_state, _focused?),
+    do: Minga.RenderModel.UI.TasksDrawer.hidden()
 
   @spec diagnostics_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
   defp diagnostics_list(

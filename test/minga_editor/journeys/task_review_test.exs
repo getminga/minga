@@ -139,7 +139,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       assert Windows.active_struct(state.workspace.windows).cursor == {row, 0}
     end
 
-    assert TasksDrawerWorkflow.focused?(send_keys_sync(ctx, "<CR>"))
+    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(
+             send_keys_sync(ctx, "<CR>")
+           )
     send_keys_sync(ctx, "q")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
     send_keys_sync(ctx, "j<CR>")
@@ -159,7 +161,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       state = editor_state(ctx)
 
       if command == :agent_tasks do
-        assert TasksDrawerWorkflow.focused?(state)
+        assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state)
         send_keys_sync(ctx, "q")
       else
         assert minibuffer(ctx) =~ "New background agent ›"
@@ -168,7 +170,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     end
 
     send_keys_sync(ctx, "<SPC>al")
-    assert TasksDrawerWorkflow.focused?(editor_state(ctx))
+    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(editor_state(ctx))
     send_keys_sync(ctx, "q<SPC>at")
     assert minibuffer(ctx) =~ "New background agent ›"
     send_keys_sync(ctx, "<Esc>q")

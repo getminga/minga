@@ -23,6 +23,7 @@ defmodule Minga.RenderModel.UI.FocusOwner do
           | :install_output
           | :output
           | :queue
+          | :sessions_sidebar
           | :act_menu
 
   @enforce_keys [:responder, :surface, :window_id]

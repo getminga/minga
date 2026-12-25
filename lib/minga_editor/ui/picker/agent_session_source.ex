@@ -107,6 +107,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
       {:ok, %Conversation{session: ^session}} ->
         state
         |> Agent.open_session(id)
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
         |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.release()
         |> DraftWorkflow.recover_recall_conflict(session, id)
 
@@ -123,6 +124,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
       when kind in [:disk, :draft_only] do
     state
     |> Agent.open_session(session_id)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
     |> MingaEditor.Shell.Traditional.TasksDrawerWorkflow.release()
   end
 

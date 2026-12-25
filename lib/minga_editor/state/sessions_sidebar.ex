@@ -1,0 +1,212 @@
+defmodule MingaEditor.State.SessionsSidebar do
+  @moduledoc """
+  Single-writer presentation state for the left Sessions sidebar.
+
+  Owns visibility, focus, offer counter, scope tabs, project scope, filter query, cursor selection, stable logical-key to wire row-ID assignments, expanded subagents, collapsed project groups, pending inline rename key, pending key sequence prefix, read-only cross-project peek key, and notification arming deadline.
+  """
+
+  alias Minga.Keymap.Bindings
+
+  @typedoc "Filter tab controlling which sessions appear in the sidebar."
+  @type scope :: :all | :active | :archived
+
+  @typedoc "Whether the sidebar lists only the active project or all projects."
+  @type project_scope :: :current | :all
+
+  @type t :: %__MODULE__{
+          visible?: boolean(),
+          focused?: boolean(),
+          offer: non_neg_integer(),
+          scope: scope(),
+          project_scope: project_scope(),
+          filter_open?: boolean(),
+          query: String.t(),
+          selected_key: String.t() | nil,
+          peeking_key: String.t() | nil,
+          row_ids: %{String.t() => pos_integer()},
+          next_row_id: pos_integer(),
+          expanded_subagents: MapSet.t(String.t()),
+          collapsed_projects: MapSet.t(String.t()),
+          renaming_key: String.t() | nil,
+          awaited_key: Bindings.node_t() | nil,
+          armed_until_ms: integer() | nil
+        }
+
+  defstruct visible?: false,
+            focused?: false,
+            offer: 0,
+            scope: :all,
+            project_scope: :current,
+            filter_open?: false,
+            query: "",
+            selected_key: nil,
+            peeking_key: nil,
+            row_ids: %{},
+            next_row_id: 1,
+            expanded_subagents: MapSet.new(),
+            collapsed_projects: MapSet.new(),
+            renaming_key: nil,
+            awaited_key: nil,
+            armed_until_ms: nil
+
+  @scopes [:all, :active, :archived]
+
+  @doc "Opens and focuses the sidebar, advancing its offer identity."
+  @spec open(t(), keyword()) :: t()
+  def open(%__MODULE__{} = state, opts \\ []) do
+    selected_key = Keyword.get(opts, :selected_key, state.selected_key)
+    armed_until_ms = Keyword.get(opts, :armed_until_ms, state.armed_until_ms)
+
+    %{
+      state
+      | visible?: true,
+        focused?: true,
+        offer: next_offer(state.offer),
+        selected_key: selected_key,
+        awaited_key: nil,
+        armed_until_ms: armed_until_ms
+    }
+  end
+
+  @doc "Returns keyboard focus to the sidebar without closing it."
+  @spec focus(t()) :: t()
+  def focus(%__MODULE__{visible?: true} = state), do: %{state | focused?: true, awaited_key: nil}
+  def focus(%__MODULE__{} = state), do: state
+
+  @doc "Releases keyboard focus from the sidebar while leaving it visible."
+  @spec release_focus(t()) :: t()
+  def release_focus(%__MODULE__{} = state), do: %{state | focused?: false, awaited_key: nil}
+
+  @doc "Hides and unfocuses the sidebar and resets its active offer to 0."
+  @spec close(t()) :: t()
+  def close(%__MODULE__{} = state) do
+    %{
+      state
+      | visible?: false,
+        focused?: false,
+        offer: 0,
+        filter_open?: false,
+        renaming_key: nil,
+        awaited_key: nil,
+        armed_until_ms: nil
+    }
+  end
+
+  @doc "Sets the scope tab (`:all`, `:active`, or `:archived`)."
+  @spec set_scope(t(), scope()) :: t()
+  def set_scope(%__MODULE__{scope: scope} = state, scope), do: state
+
+  def set_scope(%__MODULE__{} = state, scope) when scope in @scopes do
+    %{state | scope: scope, offer: bump_if_visible(state)}
+  end
+
+  @doc "Cycles the scope tab forward (`1`) or backward (`-1`)."
+  @spec cycle_scope(t(), -1 | 1) :: t()
+  def cycle_scope(%__MODULE__{scope: current} = state, delta) when delta in [-1, 1] do
+    idx = Enum.find_index(@scopes, &(&1 == current)) || 0
+    next = Enum.at(@scopes, Integer.mod(idx + delta, length(@scopes)))
+    set_scope(state, next)
+  end
+
+  @doc "Toggles between current-project and all-projects scope."
+  @spec toggle_project_scope(t()) :: t()
+  def toggle_project_scope(%__MODULE__{project_scope: :current} = state),
+    do: %{state | project_scope: :all, offer: bump_if_visible(state)}
+
+  def toggle_project_scope(%__MODULE__{project_scope: :all} = state),
+    do: %{state | project_scope: :current, offer: bump_if_visible(state)}
+
+  @doc "Sets whether the inline filter query field is shown."
+  @spec set_filter_open(t(), boolean()) :: t()
+  def set_filter_open(%__MODULE__{} = state, open?) when is_boolean(open?),
+    do: %{state | filter_open?: open?, offer: bump_if_visible(state)}
+
+  @doc "Updates the live filter query string."
+  @spec set_query(t(), String.t()) :: t()
+  def set_query(%__MODULE__{query: query} = state, query), do: state
+
+  def set_query(%__MODULE__{} = state, query) when is_binary(query) do
+    %{state | query: query, offer: bump_if_visible(state)}
+  end
+
+  @doc "Clears the filter query and closes the filter bar."
+  @spec clear_filter(t()) :: t()
+  def clear_filter(%__MODULE__{} = state) do
+    %{state | filter_open?: false, query: "", offer: bump_if_visible(state)}
+  end
+
+  @doc "Moves cursor selection to a logical row key."
+  @spec select(t(), String.t() | nil) :: t()
+  def select(%__MODULE__{selected_key: key} = state, key), do: state
+
+  def select(%__MODULE__{} = state, key) when is_binary(key) or is_nil(key),
+    do: %{state | selected_key: key}
+
+  @doc "Records which session key is currently being peeked (read-only cross-project indicator)."
+  @spec set_peeking(t(), String.t() | nil) :: t()
+  def set_peeking(%__MODULE__{peeking_key: key} = state, key), do: state
+
+  def set_peeking(%__MODULE__{} = state, key) when is_binary(key) or is_nil(key),
+    do: %{state | peeking_key: key}
+
+  @doc "Toggles expanded state for a parent session's subagents."
+  @spec toggle_subagents(t(), String.t()) :: t()
+  def toggle_subagents(%__MODULE__{expanded_subagents: set} = state, parent_key)
+      when is_binary(parent_key) do
+    next =
+      if MapSet.member?(set, parent_key),
+        do: MapSet.delete(set, parent_key),
+        else: MapSet.put(set, parent_key)
+
+    %{state | expanded_subagents: next, offer: bump_if_visible(state)}
+  end
+
+  @doc "Toggles collapsed state for a project group header."
+  @spec toggle_project(t(), String.t()) :: t()
+  def toggle_project(%__MODULE__{collapsed_projects: set} = state, project_key)
+      when is_binary(project_key) do
+    next =
+      if MapSet.member?(set, project_key),
+        do: MapSet.delete(set, project_key),
+        else: MapSet.put(set, project_key)
+
+    %{state | collapsed_projects: next, offer: bump_if_visible(state)}
+  end
+
+  @doc "Sets the row key currently awaiting rename input, or nil."
+  @spec set_renaming(t(), String.t() | nil) :: t()
+  def set_renaming(%__MODULE__{} = state, key) when is_binary(key) or is_nil(key),
+    do: %{state | renaming_key: key}
+
+  @doc "Stores or clears a pending multi-key sequence prefix."
+  @spec await_key(t(), Bindings.node_t() | nil) :: t()
+  def await_key(%__MODULE__{} = state, node), do: %{state | awaited_key: node}
+
+  @doc "Returns true when notification arming suppresses bare single-letter actions."
+  @spec armed?(t(), integer()) :: boolean()
+  def armed?(%__MODULE__{armed_until_ms: nil}, _now_ms), do: false
+  def armed?(%__MODULE__{armed_until_ms: deadline}, now_ms), do: now_ms < deadline
+
+  @doc "Assigns stable ascending non-zero numeric row IDs to a list of logical keys."
+  @spec assign_row_ids(t(), [String.t()]) :: {t(), %{String.t() => pos_integer()}}
+  def assign_row_ids(%__MODULE__{} = state, keys) when is_list(keys) do
+    {row_ids, next_id} =
+      Enum.reduce(keys, {state.row_ids, state.next_row_id}, fn key, {acc, next} ->
+        if Map.has_key?(acc, key) do
+          {acc, next}
+        else
+          {Map.put(acc, key, next), next + 1}
+        end
+      end)
+
+    {%{state | row_ids: row_ids, next_row_id: next_id}, row_ids}
+  end
+
+  @spec next_offer(non_neg_integer()) :: pos_integer()
+  defp next_offer(current) when is_integer(current) and current >= 0,
+    do: max(current + 1, System.unique_integer([:positive, :monotonic]))
+
+  @spec bump_if_visible(t()) :: non_neg_integer()
+  defp bump_if_visible(%__MODULE__{visible?: true, offer: offer}), do: next_offer(offer)
+  defp bump_if_visible(%__MODULE__{offer: offer}), do: offer
+end

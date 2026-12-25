@@ -151,7 +151,7 @@ defmodule Minga.Keymap.Defaults do
     # ── Agent (SPC a): global keys across views; mode-local actions live under SPC m
     {~k('), :agent_session_history, "Switch agent"},
     {~k(a a), :agent_session_history, "Switch agent"},
-    {~k(a l), :agent_tasks, "Agents"},
+    {~k(a l), :agent_tasks, "Sessions"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
     {~k(a n), :agent_new_session, "New agent"},
     {~k(a t), :agent_new_task, "New background agent"},

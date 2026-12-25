@@ -63,7 +63,51 @@ defmodule Minga.RenderModel.UI.StructuredList do
   @row_expanded 0x40
   @row_section_header 0x80
 
+  # Control flags (`docs/protocol_schema.toml`, `structured_list_control`).
+  @control_active 0x01
+  @control_disabled 0x02
+
   @subsystem_names {"Editor", "LSP", "Parser", "Git", "Render", "Agent", "Zig", "GUI"}
+
+  @doc "Row flag highlighting the title in the accent color."
+  @spec row_title_accent() :: byte()
+  def row_title_accent, do: @row_title_accent
+
+  @doc "Row flag truncating the title from the head instead of the tail."
+  @spec row_title_truncate_head() :: byte()
+  def row_title_truncate_head, do: @row_title_truncate_head
+
+  @doc "Row flag applying a soft tonal background fill."
+  @spec row_tinted() :: byte()
+  def row_tinted, do: @row_tinted
+
+  @doc "Row flag rendering a leading semantic edge bar."
+  @spec row_edge_mark() :: byte()
+  def row_edge_mark, do: @row_edge_mark
+
+  @doc "Row flag marking a row as interactive/actionable."
+  @spec row_actionable() :: byte()
+  def row_actionable, do: @row_actionable
+
+  @doc "Row flag marking a row or section header as expandable/collapsible."
+  @spec row_expandable() :: byte()
+  def row_expandable, do: @row_expandable
+
+  @doc "Row flag marking an expandable row or section header as currently expanded."
+  @spec row_expanded() :: byte()
+  def row_expanded, do: @row_expanded
+
+  @doc "Row flag marking a row as a section or group header."
+  @spec row_section_header() :: byte()
+  def row_section_header, do: @row_section_header
+
+  @doc "Control flag marking a toolbar or filter control as active."
+  @spec control_active() :: byte()
+  def control_active, do: @control_active
+
+  @doc "Control flag marking a toolbar or filter control as disabled."
+  @spec control_disabled() :: byte()
+  def control_disabled, do: @control_disabled
 
   @doc "Surface flag requiring focus before pointer hit testing."
   @spec flag_requires_focus_for_hit_testing() :: byte()
@@ -96,22 +140,6 @@ defmodule Minga.RenderModel.UI.StructuredList do
   @doc "Surface flag indicating active filters differ from the preset defaults."
   @spec flag_filters_changed() :: byte()
   def flag_filters_changed, do: @flag_filters_changed
-
-  @doc "Row flag marking a row as actionable (supports primary click/visit)."
-  @spec row_actionable() :: byte()
-  def row_actionable, do: @row_actionable
-
-  @doc "Row flag marking a tree row as expandable/collapsible."
-  @spec row_expandable() :: byte()
-  def row_expandable, do: @row_expandable
-
-  @doc "Row flag marking an expandable tree row as currently expanded."
-  @spec row_expanded() :: byte()
-  def row_expanded, do: @row_expanded
-
-  @doc "Row flag marking a non-interactive section header row."
-  @spec row_section_header() :: byte()
-  def row_section_header, do: @row_section_header
 
   @doc "Derives a deterministic non-zero u64 instance ID for an extension sidebar."
   @spec extension_sidebar_instance_id(String.t()) :: pos_integer()

@@ -1,0 +1,743 @@
+defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
+  @moduledoc """
+  Owns all transitions, approval gating, cross-project read-only peeks, and Act Menu actions for the left Sessions sidebar (`SPC a l`).
+
+  Surface actions arrive from the generic `StructuredList` sidebar via `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) on `surface_id: :extension_sidebar` (`7`), gated against the exact active `offer`.
+  """
+
+  alias MingaAgent.SessionStore
+  alias MingaEditor.Agent.TaskWorkflow
+  alias MingaEditor.Commands.Agent, as: AgentCommands
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Layout
+  alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
+  alias MingaEditor.Shell.Runtime
+
+  alias MingaEditor.Shell.Traditional.{
+    ActMenu,
+    ActMenuWorkflow,
+    NoticeWorkflow,
+    TaskReviewWorkflow
+  }
+
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.Sidebar.BuiltinSurfaces
+  alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.SessionsSidebar
+
+  @arming_ms 300
+
+  @typedoc "A command atom bound in `Minga.Keymap.Scope.SessionsSidebar`."
+  @type command ::
+          :sessions_next
+          | :sessions_prev
+          | :sessions_peek
+          | :sessions_open
+          | :sessions_prev_scope
+          | :sessions_next_scope
+          | :sessions_toggle_projects
+          | :sessions_filter
+          | :sessions_toggle_expand
+          | :sessions_new
+          | :sessions_rename
+          | :sessions_toggle_archive
+          | :sessions_review
+          | :sessions_approve
+          | :sessions_approve_session
+          | :sessions_approve_turn
+          | :sessions_approve_rule
+          | :sessions_show_diff
+          | :sessions_deny
+          | :sessions_act_menu
+          | :sessions_close
+          | :sessions_escape
+
+  @approval_decisions %{
+    sessions_approve: "y",
+    sessions_approve_session: "a",
+    sessions_approve_turn: "t",
+    sessions_approve_rule: "l",
+    sessions_deny: "n"
+  }
+
+  @single_letter_commands Map.keys(@approval_decisions) ++
+                            [
+                              :sessions_show_diff,
+                              :sessions_new,
+                              :sessions_rename,
+                              :sessions_toggle_archive,
+                              :sessions_review,
+                              :sessions_peek,
+                              :sessions_open
+                            ]
+
+  @doc "Returns true when the Sessions sidebar is visible and owns keyboard focus."
+  @spec focused?(EditorState.t()) :: boolean()
+  def focused?(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
+    do: TraditionalState.sessions_sidebar_focused?(shell)
+
+  def focused?(%EditorState{}), do: false
+
+  @doc "Returns the current `SessionsSidebar` state."
+  @spec state(EditorState.t()) :: SessionsSidebar.t()
+  def state(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
+    do: TraditionalState.sessions_sidebar(shell)
+
+  def state(%EditorState{}), do: %SessionsSidebar{}
+
+  @doc "Returns any pending multi-key prefix awaited by the sidebar."
+  @spec awaited_key(EditorState.t()) :: Minga.Keymap.Bindings.node_t() | nil
+  def awaited_key(%EditorState{} = editor), do: state(editor).awaited_key
+
+  @doc "Records or clears a pending multi-key prefix."
+  @spec await_key(EditorState.t(), Minga.Keymap.Bindings.node_t() | nil) :: EditorState.t()
+  def await_key(%EditorState{} = editor, node),
+    do: update(editor, &SessionsSidebar.await_key(&1, node))
+
+  @doc "`SPC a l`: toggles and focuses the Sessions sidebar."
+  @spec toggle(EditorState.t()) :: EditorState.t()
+  def toggle(%EditorState{} = editor) do
+    if focused?(editor), do: close(editor), else: open(editor)
+  end
+
+  @doc "Opens and focuses the Sessions sidebar, defaulting to the first Needs you row when newly opened."
+  @spec open(EditorState.t(), keyword()) :: EditorState.t()
+  def open(%EditorState{} = editor, opts \\ []) do
+    current = state(editor)
+    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+    saved = Keyword.get(opts, :saved_sessions, [])
+    idx = SessionsSidebarBuilder.index(editor, current, now, saved)
+
+    selected_key =
+      cond do
+        Keyword.has_key?(opts, :selected_key) ->
+          Keyword.get(opts, :selected_key)
+
+        not current.visible? ->
+          preferred_open_key(idx)
+
+        true ->
+          current.selected_key
+      end
+
+    open_opts =
+      [selected_key: selected_key]
+      |> maybe_put(:armed_until_ms, Keyword.get(opts, :armed_until_ms))
+
+    editor
+    |> update(fn sidebar ->
+      {sidebar, _ids} = SessionsSidebar.assign_row_ids(sidebar, Enum.map(idx.entries, & &1.key))
+      SessionsSidebar.open(sidebar, open_opts)
+    end)
+    |> sync_registry()
+    |> Layout.invalidate()
+  end
+
+  @doc "Opens the Sessions sidebar focused on a specific session PID with a 300 ms arming guard."
+  @spec open_on(EditorState.t(), pid()) :: EditorState.t()
+  def open_on(%EditorState{} = editor, session_pid) when is_pid(session_pid) do
+    now_ms = System.monotonic_time(:millisecond)
+    idx = current_index(editor)
+
+    target_key =
+      Enum.find_value(idx.entries, fn entry ->
+        if entry.pid == session_pid, do: entry.key
+      end)
+
+    open(editor, selected_key: target_key, armed_until_ms: now_ms + @arming_ms)
+  end
+
+  @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
+  @spec open_alert(EditorState.t(), binary()) :: EditorState.t()
+  def open_alert(%EditorState{} = editor, alert_id) when is_binary(alert_id) do
+    matching_pid =
+      Enum.find_value(editor.agent_connection.tasks.entries, fn {pid, entry} ->
+        if entry.alert == {:posted, alert_id}, do: pid
+      end)
+
+    if is_pid(matching_pid) do
+      open_on(editor, matching_pid)
+    else
+      open(editor)
+    end
+  end
+
+  @doc "Closes the Sessions sidebar and releases focus."
+  @spec close(EditorState.t()) :: EditorState.t()
+  def close(%EditorState{} = editor) do
+    editor
+    |> update(&SessionsSidebar.close/1)
+    |> sync_registry()
+    |> Layout.invalidate()
+  end
+
+  @doc "Releases keyboard focus from the sidebar without closing it."
+  @spec release(EditorState.t()) :: EditorState.t()
+  def release(%EditorState{} = editor) do
+    if focused?(editor) do
+      editor
+      |> update(&SessionsSidebar.release_focus/1)
+      |> sync_registry()
+    else
+      editor
+    end
+  end
+
+  @doc "Dispatches a keymap command inside `:sessions_sidebar`."
+  @spec run(EditorState.t(), command(), keyword()) :: EditorState.t()
+  def run(%EditorState{} = editor, command, opts \\ []) do
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    sidebar = state(editor)
+
+    if command in @single_letter_commands and SessionsSidebar.armed?(sidebar, now_ms) do
+      editor
+    else
+      dispatch_command(editor, sidebar, command, opts)
+    end
+  end
+
+  @doc "Handles a generic `surface_action` (`0x89`) targeting the Sessions sidebar."
+  @spec handle_surface_action(
+          EditorState.t(),
+          non_neg_integer(),
+          String.t(),
+          non_neg_integer(),
+          keyword()
+        ) ::
+          EditorState.t()
+  def handle_surface_action(%EditorState{} = editor, offer, action_id, row_id, opts \\ []) do
+    sidebar = state(editor)
+
+    if sidebar.visible? and offer == sidebar.offer and offer > 0 do
+      idx = current_index(editor, opts)
+      entry = if row_id > 0, do: Map.get(idx.by_id, row_id), else: nil
+      dispatch_surface_action(editor, sidebar, action_id, entry, idx, opts)
+    else
+      editor
+    end
+  end
+
+  @doc "Handles a generic `surface_action_payload` (`0x8A`) targeting the Sessions sidebar."
+  @spec handle_surface_action_payload(
+          EditorState.t(),
+          non_neg_integer(),
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t(),
+          keyword()
+        ) :: EditorState.t()
+  def handle_surface_action_payload(
+        %EditorState{} = editor,
+        offer,
+        action_id,
+        _row_id,
+        _aux_id,
+        payload,
+        _opts \\ []
+      ) do
+    sidebar = state(editor)
+
+    if sidebar.visible? and offer == sidebar.offer and offer > 0 and action_id == "set_query" do
+      editor
+      |> update(&SessionsSidebar.set_query(&1, payload))
+      |> sync_registry()
+    else
+      editor
+    end
+  end
+
+  @doc "Opens the neutral `gui_act_menu` (`0xB1`) for the given row key (or selected row)."
+  @spec open_act_menu(EditorState.t(), String.t() | :selected, keyword()) :: EditorState.t()
+  def open_act_menu(%EditorState{} = editor, target_key, opts \\ []) do
+    sidebar = state(editor)
+    idx = current_index(editor, opts)
+    key = if target_key == :selected, do: resolved_selected_key(sidebar, idx), else: target_key
+
+    case Map.get(idx.by_key, key) do
+      nil ->
+        editor
+
+      %{kind: kind} = entry when kind in [:session, :subagent] ->
+        {lead, choices} = act_menu_choices(entry)
+
+        menu =
+          ActMenu.new(
+            entry.title,
+            :neutral,
+            nil,
+            {:sessions_sidebar, entry.key, entry_meta(entry)},
+            lead,
+            choices
+          )
+
+        ActMenuWorkflow.replace(editor, menu)
+
+      _header ->
+        editor
+    end
+  end
+
+  @doc "Executes a chosen action from a Sessions sidebar Act Menu."
+  @spec run_act_menu_action(EditorState.t(), String.t(), map(), atom(), keyword()) ::
+          EditorState.t()
+  def run_act_menu_action(%EditorState{} = editor, row_key, meta, action, opts \\ []) do
+    idx = current_index(editor, opts)
+    entry = Map.get(idx.by_key, row_key) || meta_to_entry(meta, row_key)
+
+    case action do
+      :open -> open_entry(editor, entry, true)
+      :peek -> open_entry(editor, entry, false)
+      :open_split -> open_entry(editor, entry, true)
+      :review -> TaskReviewWorkflow.open(editor)
+      :rename -> start_rename(editor, entry)
+      :archive -> set_archived(editor, entry, true, opts)
+      :restore -> set_archived(editor, entry, false, opts)
+      :switch_project -> switch_project_for_entry(editor, entry)
+      :delete -> confirm_delete(editor, entry)
+      _other -> editor
+    end
+  end
+
+  # ── Command dispatch ────────────────────────────────────────────────────────
+
+  @spec dispatch_command(EditorState.t(), SessionsSidebar.t(), command(), keyword()) ::
+          EditorState.t()
+  defp dispatch_command(editor, _sidebar, :sessions_next, opts), do: move(editor, 1, opts)
+  defp dispatch_command(editor, _sidebar, :sessions_prev, opts), do: move(editor, -1, opts)
+
+  defp dispatch_command(editor, _sidebar, :sessions_prev_scope, _opts),
+    do: cycle_scope(editor, -1)
+
+  defp dispatch_command(editor, _sidebar, :sessions_next_scope, _opts), do: cycle_scope(editor, 1)
+
+  defp dispatch_command(editor, _sidebar, :sessions_toggle_projects, _opts) do
+    editor
+    |> update(&SessionsSidebar.toggle_project_scope/1)
+    |> sync_registry()
+  end
+
+  defp dispatch_command(editor, sidebar, :sessions_filter, _opts) do
+    editor
+    |> update(&SessionsSidebar.set_filter_open(&1, not sidebar.filter_open?))
+    |> sync_registry()
+  end
+
+  defp dispatch_command(editor, _sidebar, :sessions_new, _opts),
+    do: AgentCommands.new_agent_session(editor)
+
+  defp dispatch_command(editor, _sidebar, :sessions_review, _opts),
+    do: TaskReviewWorkflow.open(editor)
+
+  defp dispatch_command(editor, _sidebar, :sessions_close, _opts), do: close(editor)
+
+  defp dispatch_command(editor, sidebar, :sessions_escape, _opts) do
+    if sidebar.filter_open? or sidebar.query != "" do
+      editor
+      |> update(&SessionsSidebar.clear_filter/1)
+      |> sync_registry()
+    else
+      close(editor)
+    end
+  end
+
+  defp dispatch_command(editor, sidebar, :sessions_peek, opts),
+    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, false))
+
+  defp dispatch_command(editor, sidebar, :sessions_open, opts),
+    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, true))
+
+  defp dispatch_command(editor, sidebar, :sessions_toggle_expand, opts),
+    do: with_selected(editor, sidebar, opts, &toggle_expand(&1, &2))
+
+  defp dispatch_command(editor, sidebar, :sessions_rename, opts),
+    do: with_selected(editor, sidebar, opts, &start_rename(&1, &2))
+
+  defp dispatch_command(editor, sidebar, :sessions_toggle_archive, opts),
+    do: with_selected(editor, sidebar, opts, &set_archived(&1, &2, not &2.archived?, opts))
+
+  defp dispatch_command(editor, sidebar, :sessions_act_menu, opts),
+    do: open_act_menu(editor, resolved_selected_key(sidebar, current_index(editor, opts)), opts)
+
+  defp dispatch_command(editor, sidebar, :sessions_show_diff, opts) do
+    with_selected(editor, sidebar, opts, fn ed, entry ->
+      if entry.state == :needs_you and entry.approval != nil do
+        TaskReviewWorkflow.open(ed)
+      else
+        ed
+      end
+    end)
+  end
+
+  defp dispatch_command(editor, sidebar, command, opts)
+       when is_map_key(@approval_decisions, command) do
+    key = Map.fetch!(@approval_decisions, command)
+
+    with_selected(editor, sidebar, opts, fn ed, entry ->
+      answer_approval(ed, entry, key)
+    end)
+  end
+
+  # ── Surface action dispatch ─────────────────────────────────────────────────
+
+  @spec dispatch_surface_action(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          String.t(),
+          SessionsSidebarBuilder.row_entry() | nil,
+          SessionsSidebarBuilder.index(),
+          keyword()
+        ) :: EditorState.t()
+  defp dispatch_surface_action(editor, _sidebar, "close", _entry, _idx, _opts), do: close(editor)
+
+  defp dispatch_surface_action(editor, _sidebar, "new_session", _entry, _idx, _opts),
+    do: AgentCommands.new_agent_session(editor)
+
+  defp dispatch_surface_action(editor, sidebar, "toggle_filter", _entry, _idx, _opts) do
+    editor
+    |> update(&SessionsSidebar.set_filter_open(&1, not sidebar.filter_open?))
+    |> sync_registry()
+  end
+
+  defp dispatch_surface_action(editor, _sidebar, "clear_filter", _entry, _idx, _opts) do
+    editor
+    |> update(&SessionsSidebar.clear_filter/1)
+    |> sync_registry()
+  end
+
+  defp dispatch_surface_action(editor, _sidebar, "toggle_projects", _entry, _idx, _opts) do
+    editor
+    |> update(&SessionsSidebar.toggle_project_scope/1)
+    |> sync_registry()
+  end
+
+  defp dispatch_surface_action(editor, _sidebar, "scope_all", _entry, _idx, _opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :all)) |> sync_registry()
+
+  defp dispatch_surface_action(editor, _sidebar, "scope_active", _entry, _idx, _opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :active)) |> sync_registry()
+
+  defp dispatch_surface_action(editor, _sidebar, "scope_archived", _entry, _idx, _opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :archived)) |> sync_registry()
+
+  defp dispatch_surface_action(editor, _sidebar, "toggle_expand", %{} = entry, _idx, _opts),
+    do: toggle_expand(editor, entry)
+
+  defp dispatch_surface_action(editor, _sidebar, "visit", %{} = entry, _idx, _opts) do
+    if entry.kind in [:project_header, :section_header] do
+      toggle_expand(editor, entry)
+    else
+      editor
+      |> update(&SessionsSidebar.select(&1, entry.key))
+      |> open_entry(entry, false)
+    end
+  end
+
+  defp dispatch_surface_action(editor, _sidebar, "archive", %{} = entry, _idx, opts),
+    do: set_archived(editor, entry, true, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "restore", %{} = entry, _idx, opts),
+    do: set_archived(editor, entry, false, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "switch_project", %{} = entry, _idx, _opts),
+    do: switch_project_for_entry(editor, entry)
+
+  defp dispatch_surface_action(editor, _sidebar, "act_menu", %{} = entry, _idx, opts),
+    do: open_act_menu(editor, entry.key, opts)
+
+  defp dispatch_surface_action(editor, _sidebar, "view_diff", %{} = entry, _idx, _opts) do
+    if entry.state == :needs_you and entry.approval != nil do
+      TaskReviewWorkflow.open(editor)
+    else
+      editor
+    end
+  end
+
+  defp dispatch_surface_action(editor, _sidebar, "approve_once", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "y")
+
+  defp dispatch_surface_action(editor, _sidebar, "deny_once", %{} = entry, _idx, _opts),
+    do: answer_approval(editor, entry, "n")
+
+  defp dispatch_surface_action(editor, _sidebar, _unknown, _entry, _idx, _opts), do: editor
+
+  # ── Helpers ─────────────────────────────────────────────────────────────────
+
+  @spec move(EditorState.t(), -1 | 1, keyword()) :: EditorState.t()
+  defp move(editor, delta, opts) do
+    sidebar = state(editor)
+    idx = current_index(editor, opts)
+
+    case idx.selectable_keys do
+      [] ->
+        editor
+
+      keys ->
+        current = resolved_selected_key(sidebar, idx)
+        pos = Enum.find_index(keys, &(&1 == current)) || 0
+        next_pos = min(max(pos + delta, 0), length(keys) - 1)
+        next_key = Enum.at(keys, next_pos)
+
+        editor
+        |> update(fn s ->
+          {s, _ids} = SessionsSidebar.assign_row_ids(s, Enum.map(idx.entries, & &1.key))
+          SessionsSidebar.select(s, next_key)
+        end)
+        |> Layout.invalidate()
+    end
+  end
+
+  @spec cycle_scope(EditorState.t(), -1 | 1) :: EditorState.t()
+  defp cycle_scope(editor, delta) do
+    editor
+    |> update(&SessionsSidebar.cycle_scope(&1, delta))
+    |> sync_registry()
+  end
+
+  @spec toggle_expand(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp toggle_expand(editor, %{kind: :project_header, key: key}),
+    do: editor |> update(&SessionsSidebar.toggle_project(&1, key)) |> sync_registry()
+
+  defp toggle_expand(editor, %{key: key, child_count: count}) when count > 0,
+    do: editor |> update(&SessionsSidebar.toggle_subagents(&1, key)) |> sync_registry()
+
+  defp toggle_expand(editor, _entry), do: editor
+
+  @spec answer_approval(EditorState.t(), SessionsSidebarBuilder.row_entry(), String.t()) ::
+          EditorState.t()
+  defp answer_approval(
+         editor,
+         %{state: :needs_you, pid: pid, approval: %{approval: %{target: target}}},
+         key
+       )
+       when is_pid(pid) do
+    TaskWorkflow.answer_presented(editor, pid, target, key)
+  end
+
+  defp answer_approval(editor, _entry, _key), do: editor
+
+  @spec open_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean()) ::
+          EditorState.t()
+  defp open_entry(editor, %{session_id: nil}, _focus_chat?), do: editor
+
+  defp open_entry(editor, %{cross_project?: true} = entry, _focus_chat?) do
+    # Cross-project peeks remain read-only without switching the window's active project.
+    editor
+    |> update(&SessionsSidebar.set_peeking(&1, entry.key))
+    |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
+  end
+
+  defp open_entry(editor, %{session_id: id} = entry, focus_chat?) do
+    editor =
+      editor
+      |> update(&SessionsSidebar.set_peeking(&1, nil))
+      |> AgentCommands.open_session(id)
+
+    if focus_chat? do
+      editor
+      |> release()
+      |> maybe_focus_question(entry)
+    else
+      update(editor, &SessionsSidebar.select(&1, entry.key))
+    end
+  end
+
+  @spec maybe_focus_question(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
+          EditorState.t()
+  defp maybe_focus_question(editor, %{session_id: id, pid: pid}) when is_pid(pid) do
+    has_question? =
+      match?(
+        %{question: {_, _}},
+        Map.get(editor.agent_connection.tasks.entries, pid)
+      )
+
+    if has_question? and MingaEditor.State.Conversations.focused_id(editor) == id do
+      AgentCommands.scope_unfocus_input(editor)
+    else
+      editor
+    end
+  end
+
+  defp maybe_focus_question(editor, _entry), do: editor
+
+  @spec switch_project_for_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
+          EditorState.t()
+  defp switch_project_for_entry(editor, %{project: project, session_id: id}) when is_binary(id) do
+    editor
+    |> update(&SessionsSidebar.set_peeking(&1, nil))
+    |> NoticeWorkflow.publish("Switch to #{project} to continue this session.")
+  end
+
+  defp switch_project_for_entry(editor, _entry), do: editor
+
+  @spec start_rename(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp start_rename(editor, entry) do
+    editor
+    |> update(&SessionsSidebar.set_renaming(&1, entry.key))
+    |> NoticeWorkflow.publish("Rename \"#{entry.title}\"")
+  end
+
+  @spec set_archived(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean(), keyword()) ::
+          EditorState.t()
+  defp set_archived(editor, %{session_id: id} = _entry, archived?, opts) when is_binary(id) do
+    config_dir = Keyword.get(opts, :config_dir)
+
+    case SessionStore.set_archived(id, archived?, config_dir, []) do
+      :ok ->
+        word = if archived?, do: "Archived", else: "Restored"
+        editor |> sync_registry() |> NoticeWorkflow.publish("#{word} session.")
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not update session archive state.")
+    end
+  end
+
+  defp set_archived(editor, _entry, _archived?, _opts), do: editor
+
+  @spec confirm_delete(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp confirm_delete(editor, entry) do
+    NoticeWorkflow.publish(editor, "Confirm delete for \"#{entry.title}\".")
+  end
+
+  @spec act_menu_choices(SessionsSidebarBuilder.row_entry()) ::
+          {[ActMenu.choice()], [ActMenu.choice()]}
+  defp act_menu_choices(entry) do
+    lead_action = if entry.cross_project?, do: :peek, else: :open
+    lead_label = if entry.cross_project?, do: "Peek read-only", else: "Open session"
+    lead = [{"This session", "↩", lead_label, "↩", "", false, {:sessions_sidebar, lead_action}}]
+
+    cross =
+      if entry.cross_project?,
+        do: [
+          {"This session", "p", "Switch to #{entry.project}", "p",
+           "Opens project and continues session", false, {:sessions_sidebar, :switch_project}}
+        ],
+        else: []
+
+    review =
+      if entry.unreviewed?,
+        do: [
+          {"This session", "R", "Review changes", "R", "", false, {:sessions_sidebar, :review}}
+        ],
+        else: []
+
+    archive_choice =
+      if entry.archived?,
+        do: {"This session", "A", "Restore", "A", "", false, {:sessions_sidebar, :restore}},
+        else: {"This session", "A", "Archive", "A", "", false, {:sessions_sidebar, :archive}}
+
+    choices =
+      cross ++
+        [{"This session", "v", "Open in split", "v", "", false, {:sessions_sidebar, :open_split}}] ++
+        review ++
+        [
+          {"This session", "r", "Rename", "r", "", false, {:sessions_sidebar, :rename}},
+          archive_choice,
+          {"This session", "d", "Delete…", "d", "Removes saved transcript", true,
+           {:sessions_sidebar, :delete}}
+        ]
+
+    {lead, choices}
+  end
+
+  @spec entry_meta(SessionsSidebarBuilder.row_entry()) :: map()
+  defp entry_meta(entry) do
+    Map.take(entry, [:title, :project, :project_path, :cross_project?, :archived?, :session_id])
+  end
+
+  @spec meta_to_entry(map(), String.t()) :: SessionsSidebarBuilder.row_entry()
+  defp meta_to_entry(meta, key) do
+    %{
+      key: key,
+      kind: :session,
+      row_id: 1,
+      title: Map.get(meta, :title, "Session"),
+      project: Map.get(meta, :project, "minga"),
+      project_path: Map.get(meta, :project_path),
+      cross_project?: Map.get(meta, :cross_project?, false),
+      read_only?: Map.get(meta, :cross_project?, false),
+      archived?: Map.get(meta, :archived?, false),
+      state: :idle,
+      session_id: Map.get(meta, :session_id),
+      pid: nil,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: "",
+      detail: "",
+      meta: "",
+      icon: "",
+      bucket: :today,
+      sort_at: 0
+    }
+  end
+
+  @spec with_selected(
+          EditorState.t(),
+          SessionsSidebar.t(),
+          keyword(),
+          (EditorState.t(), SessionsSidebarBuilder.row_entry() -> EditorState.t())
+        ) :: EditorState.t()
+  defp with_selected(editor, sidebar, opts, fun) do
+    idx = current_index(editor, opts)
+    key = resolved_selected_key(sidebar, idx)
+
+    case Map.get(idx.by_key, key) do
+      nil -> editor
+      entry -> fun.(editor, entry)
+    end
+  end
+
+  @spec current_index(EditorState.t(), keyword()) :: SessionsSidebarBuilder.index()
+  defp current_index(editor, opts \\ []) do
+    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+    saved = Keyword.get(opts, :saved_sessions, [])
+    SessionsSidebarBuilder.index(editor, state(editor), now, saved)
+  end
+
+  @spec resolved_selected_key(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
+          String.t() | nil
+  defp resolved_selected_key(sidebar, idx) do
+    if is_binary(sidebar.selected_key) and sidebar.selected_key in idx.selectable_keys do
+      sidebar.selected_key
+    else
+      List.first(idx.selectable_keys)
+    end
+  end
+
+  @spec preferred_open_key(SessionsSidebarBuilder.index()) :: String.t() | nil
+  defp preferred_open_key(idx) do
+    Enum.find_value(idx.entries, List.first(idx.selectable_keys), fn entry ->
+      if entry.state == :needs_you, do: entry.key
+    end)
+  end
+
+  @spec update(EditorState.t(), (SessionsSidebar.t() -> SessionsSidebar.t())) :: EditorState.t()
+  defp update(
+         %EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell} = runtime} =
+           editor,
+         fun
+       ) do
+    next_sidebar = fun.(TraditionalState.sessions_sidebar(shell))
+    next_shell = TraditionalState.put_sessions_sidebar(shell, next_sidebar)
+    %{editor | shell_runtime: Runtime.install_traditional_state(runtime, next_shell)}
+  end
+
+  defp update(editor, _fun), do: editor
+
+  @spec sync_registry(EditorState.t()) :: EditorState.t()
+  defp sync_registry(%EditorState{} = editor) do
+    sidebar = state(editor)
+    badge = SessionsSidebarBuilder.needs_you_count(editor)
+    table = Sidebar.table_for(editor)
+    _ = BuiltinSurfaces.sync_sessions(sidebar.visible?, sidebar.focused?, badge, table)
+    editor
+  end
+
+  @spec maybe_put(keyword(), atom(), term()) :: keyword()
+  defp maybe_put(opts, _key, nil), do: opts
+  defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
+end

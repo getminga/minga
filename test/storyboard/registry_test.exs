@@ -465,43 +465,31 @@ defmodule Minga.Storyboard.RegistryTest do
   test "the composer keeps focus until you answer from the needs-you task row" do
     entry = Registry.fetch!("minga.question")
 
-    for activate <- [:keyboard, :pointer] do
-      Explorer.with_session(fn -> Session.start(entry.start) end, fn session ->
-        model = Session.model(session)
+    Explorer.with_session(fn -> Session.start(entry.start) end, fn session ->
+      model = Session.model(session)
 
-        assert %{input_focused: true, pending_question: %{focused: false, offer: offer}} =
-                 model.ui.agent_chat
+      assert %{input_focused: true, pending_question: %{focused: false, offer: offer}} =
+               model.ui.agent_chat
 
-        session = Session.click(session, hd(entry.click_reach))
-        drawer = Session.model(session).ui.tasks_drawer
-        assert drawer.focused?
+      session = Session.click(session, hd(entry.click_reach))
+      sidebar = Minga.Test.Storyboard.Model.sessions_sidebar(Session.model(session))
+      assert sidebar != nil and sidebar.focused?
 
-        assert %{state: :needs_you, actions: actions} =
-                 Minga.RenderModel.UI.TasksDrawer.selected(drawer)
+      session = Session.press(session, "↩")
+      model = Session.model(session)
+      assert Registry.classify(model) == entry.id
+      assert %{focused: true, offer: ^offer} = model.ui.agent_chat.pending_question
 
-        assert {"↩", "Answer"} in actions
+      model = session |> Session.press("esc") |> Session.model()
 
-        session =
-          case activate do
-            :keyboard -> Session.press(session, "↩")
-            :pointer -> Session.click(session, List.last(entry.click_reach))
-          end
+      assert %{input_focused: true, pending_question: %{focused: false, offer: ^offer}} =
+               model.ui.agent_chat
 
-        model = Session.model(session)
-        assert Registry.classify(model) == entry.id
-        assert %{focused: true, offer: ^offer} = model.ui.agent_chat.pending_question
-
-        model = session |> Session.press("esc") |> Session.model()
-
-        assert %{input_focused: true, pending_question: %{focused: false, offer: ^offer}} =
-                 model.ui.agent_chat
-
-        assert Enum.any?(
-                 Minga.Test.Storyboard.Model.modeline_segments(model),
-                 &match?(%{state: :needs_you}, &1)
-               )
-      end)
-    end
+      assert Enum.any?(
+               Minga.Test.Storyboard.Model.modeline_segments(model),
+               &match?(%{state: :needs_you}, &1)
+             )
+    end)
   end
 
   @tag scenario: "minga.question"
