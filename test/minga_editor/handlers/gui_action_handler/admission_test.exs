@@ -73,6 +73,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert Admission.admits?(picker_open, {:config_update, "theme", "catppuccin_frappe"})
     assert Admission.admits?(picker_open, {:picker_fit, 1, 10})
     assert Admission.admits?(picker_open, {:focus_window, 2, 1})
+    assert Admission.admits?(picker_open, {:scroll_to_line, 1, 1, 10})
+    assert Admission.admits?(picker_open, {:scroll_to_visual_rank, 1, 1, 10})
     assert Admission.admits?(picker_open, {:execute_command, "half_page_down"})
     assert Admission.admits?(picker_open, {:execute_command, "quit_all"})
 
@@ -147,6 +149,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert FocusOwner.exclusive_modal(conflict) == :conflict
     refute Admission.admits?(conflict, {:open_file, "/tmp/demo.ex"})
     refute Admission.admits?(conflict, {:execute_command, "open_file_dialog"})
+    refute Admission.admits?(conflict, {:scroll_to_line, 1, 1, 10})
+    refute Admission.admits?(conflict, {:scroll_to_visual_rank, 1, 1, 10})
 
     new_project =
       ModalWorkflow.transition(
@@ -157,6 +161,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert FocusOwner.exclusive_modal(new_project) == :new_project
     refute Admission.admits?(new_project, {:open_file, "/tmp/demo.ex"})
     refute Admission.admits?(new_project, {:execute_command, "open_file_dialog"})
+    refute Admission.admits?(new_project, {:scroll_to_line, 1, 1, 10})
+    refute Admission.admits?(new_project, {:scroll_to_visual_rank, 1, 1, 10})
     assert Admission.admits?(new_project, {:surface_action, 193, 1, "submit", 0})
     assert Admission.admits?(new_project, {:surface_action, 193, 1, "cancel", 0})
 

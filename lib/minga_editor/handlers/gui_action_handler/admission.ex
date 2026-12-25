@@ -102,8 +102,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
     do: :quit_command
 
   def action_scope({:focus_window, _, _}), do: :picker_background
-  def action_scope({:scroll_to_line, _}), do: :picker_background
-  def action_scope({:scroll_to_visual_rank, _}), do: :picker_background
+  def action_scope({:scroll_to_line, _, _, _}), do: :picker_background
+  def action_scope({:scroll_to_visual_rank, _, _, _}), do: :picker_background
 
   def action_scope({:execute_command, cmd})
       when cmd in [

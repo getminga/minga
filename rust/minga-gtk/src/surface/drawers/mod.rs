@@ -320,7 +320,6 @@ struct RowWidgets {
     sparkline_data: Rc<RefCell<Vec<u16>>>,
     badge: gtk::Label,
     meta: gtk::Label,
-    row_actions_box: gtk::Box,
     visit_button: gtk::Button,
     actions_box: gtk::Box,
     action_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
@@ -436,14 +435,6 @@ impl RowWidgets {
             .css_classes(["minga-structured-list-meta"])
             .build();
 
-        let row_actions_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(spacing::SM as i32)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .css_classes(["minga-structured-list-row-actions"])
-            .build();
-
         line.append(&lead);
         line.append(&title);
         line.append(&subtitle);
@@ -492,7 +483,6 @@ impl RowWidgets {
             .build();
         main_row.append(&chevron);
         main_row.append(&button);
-        main_row.append(&row_actions_box);
         main_row.append(&visit_button);
         main_row.append(&actions_box);
 
@@ -528,7 +518,6 @@ impl RowWidgets {
             sparkline_data,
             badge,
             meta,
-            row_actions_box,
             visit_button,
             actions_box,
             action_buttons: RefCell::new(Vec::new()),
@@ -773,39 +762,6 @@ impl RowWidgets {
             self.meta.set_visible(true);
         }
 
-        while let Some(child) = self.row_actions_box.first_child() {
-            self.row_actions_box.remove(&child);
-        }
-        if row.actions.is_empty() {
-            self.row_actions_box.set_visible(false);
-        } else {
-            for action in &row.actions {
-                let label = safe_text(&action.label);
-                let a11y = if action.accessibility_label.is_empty() {
-                    label.clone().into_owned()
-                } else {
-                    safe_text(&action.accessibility_label).into_owned()
-                };
-                let btn = gtk::Button::builder()
-                    .label(label.as_ref())
-                    .valign(gtk::Align::Center)
-                    .focus_on_click(false)
-                    .sensitive(state.allows_hits && (action.flags & CONTROL_DISABLED == 0))
-                    .css_classes(["minga-structured-list-row-action"])
-                    .build();
-                btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
-                let offer = entry.offer;
-                let row_id = row.id;
-                let action_id = action.action_id.clone();
-                let a = Rc::clone(actions);
-                btn.connect_clicked(move |_| {
-                    a.send_for_offer(offer, action_id.clone(), row_id);
-                });
-                self.row_actions_box.append(&btn);
-            }
-            self.row_actions_box.set_visible(true);
-        }
-
         self.visit_button
             .set_visible(state.is_output && (row.flags & ROW_ACTIONABLE != 0));
 
@@ -1045,7 +1001,6 @@ pub struct StructuredListDrawer {
     subtitle: gtk::Label,
     status_mark: gtk::Label,
     status_label: gtk::Label,
-    subtitle: gtk::Label,
     filters_box: gtk::Box,
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
@@ -1133,12 +1088,6 @@ impl StructuredListDrawer {
             .visible(false)
             .css_classes(["minga-structured-list-status-label"])
             .build();
-        let subtitle = gtk::Label::builder()
-            .visible(false)
-            .ellipsize(pango::EllipsizeMode::End)
-            .xalign(0.0)
-            .css_classes(["minga-structured-list-subtitle"])
-            .build();
         let filters_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::HEADER_GAP_PX as i32)
@@ -1165,7 +1114,6 @@ impl StructuredListDrawer {
         header.append(&subtitle);
         header.append(&status_mark);
         header.append(&status_label);
-        header.append(&subtitle);
         header.append(&filters_box);
         header.append(&spacer);
         header.append(&toolbar_box);
@@ -1502,7 +1450,6 @@ impl StructuredListDrawer {
             subtitle,
             status_mark,
             status_label,
-            subtitle,
             filters_box,
             toolbar_box,
             hints_box,
@@ -2009,22 +1956,13 @@ impl StructuredListDrawer {
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
         } else {
-            self.subtitle.set_label(subtitle_text.as_ref());
-            self.subtitle.set_visible(true);
-        }
-
-        if drawer.subtitle.is_empty() {
-            self.subtitle.set_visible(false);
-            self.subtitle.set_label("");
-        } else {
             let failed = state_mark_role_class(SpineState::Failed);
             toggle_class(
                 &self.subtitle,
                 &failed,
                 drawer.status == StructuredListStatus::Error,
             );
-            self.subtitle
-                .set_label(safe_text(&drawer.subtitle).as_ref());
+            self.subtitle.set_label(subtitle_text.as_ref());
             self.subtitle.set_visible(true);
         }
 
