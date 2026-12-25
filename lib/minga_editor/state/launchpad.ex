@@ -768,8 +768,19 @@ defmodule MingaEditor.State.Launchpad do
       any_provider_ready?(state) ->
         "Choose a model in /model before sending."
 
+      shared_discovery_path?(provider_opts) ->
+        shared_terminal_unavailable_reason()
+
       true ->
         "No Agent provider is configured yet."
+    end
+  end
+
+  @spec shared_terminal_unavailable_reason() :: String.t()
+  defp shared_terminal_unavailable_reason do
+    case ModelDiscovery.shared_terminal_error() do
+      {:error, message} -> bound_remedy(message)
+      :ok -> "No Agent provider is configured yet."
     end
   end
 
@@ -1470,8 +1481,11 @@ defmodule MingaEditor.State.Launchpad do
           {:ok, candidates, _notice, _token} ->
             Enum.any?(candidates, &default_selectable_candidate?(&1, route_snapshot))
 
-          _isolated_or_unavailable ->
+          :isolated ->
             ready_inference_route?(route_snapshot) or default_api_key_ready?(provider_opts)
+
+          :unavailable ->
+            false
         end
     end
   end

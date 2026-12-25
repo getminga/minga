@@ -1070,6 +1070,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute Launchpad.discovery_loading?(settled)
     assert settled.workspace.launchpad.composer_text == "Creds failed then apple"
     refute settled.workspace.launchpad.pending_submit?
+    assert settled.shell_runtime.state.notice.message =~ "Could not read model credentials."
     assert settled.conversations == %{}
   end
 
@@ -1684,6 +1685,136 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       refute MingaAgent.ModelDiscovery.shared_route_pending?(route_id)
       refute_receive {:fixture_route_request, ^model_id, _}, 100
     end
+  end
+
+  test "unconfigured cold Send with stored API key waits for held first :build and starts with resolved default model",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("anthropic", "sk-ant-held-build")
+    {:ok, _} = Options.set(:agent_model, nil)
+
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, real_candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    assert real_candidates != []
+
+    assert {:ok, %MingaAgent.Credentials.Snapshot{}} =
+             MingaAgent.ModelDiscovery.cached_shared_credentials()
+
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+    build_ref = make_ref()
+
+    # Keep :shared_credentials populated while deleting :shared to simulate the first :build still running.
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          apple: {:error, :unsupported}
+      }
+
+      %{
+        state
+        | contexts: Map.put(state.contexts, :shared, updated_context),
+          jobs: Map.put(state.jobs, build_ref, {:shared, :build, version})
+      }
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [],
+        agent_session_manager: self()
+      )
+
+    before_send = editor_state(editor)
+    assert home_empty_state(before_send).provider_status == :installing
+    refute Launchpad.send_ready?(before_send)
+    assert Launchpad.discovery_loading?(before_send)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Held first build draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    waiting = editor_state(editor)
+    assert waiting.workspace.launchpad.pending_submit?
+    assert waiting.workspace.launchpad.composer_text == "Held first build draft"
+    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+
+    # Complete the held first :build: Home resolves the default selection and starts the session with it.
+    expected_candidate = Launchpad.default_candidate(real_candidates)
+    assert expected_candidate != nil
+
+    send(discovery_pid, {build_ref, {real_candidates, nil, 0, %{}, nil}})
+
+    assert_receive {:"$gen_call", _from, {:start_session, started_opts}}
+
+    assert Keyword.get(started_opts, :model_name) ==
+             MingaAgent.ModelSelection.id(expected_candidate.selection)
+
+    assert Keyword.get(started_opts, :provider_name) ==
+             expected_candidate.selection.route.model_provider
+
+    assert Keyword.get(started_opts, :provider_id) == "native"
+    settled = editor_state(editor)
+    assert settled.workspace.launchpad.composer_text == ""
+    refute settled.workspace.launchpad.pending_submit?
+  end
+
+  test "unconfigured cold Send surfaces terminal :build failure in notice while preserving draft",
+       ctx do
+    {:ok, _} = Options.set(:agent_model, nil)
+    {discovery_pid, build_ref, _apple_ref} = hold_shared_cold_discovery(apple_ready?: false)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unconfigured build fail"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    assert [{:shared_status, :error}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    refute Launchpad.discovery_loading?(settled)
+    refute Launchpad.send_ready?(settled)
+    assert settled.workspace.launchpad.composer_text == "Unconfigured build fail"
+    refute settled.workspace.launchpad.pending_submit?
+
+    assert settled.shell_runtime.state.notice.message =~
+             "Could not prepare available models."
+
+    assert settled.conversations == %{}
   end
 
   defp await_shared_build_ready(discovery_pid) do

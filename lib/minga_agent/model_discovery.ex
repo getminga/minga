@@ -170,6 +170,36 @@ defmodule MingaAgent.ModelDiscovery do
     ArgumentError -> :ok
   end
 
+  @doc "Reads a terminal shared credential or catalog build failure without blocking."
+  @spec shared_terminal_error() :: {:error, String.t()} | :ok
+  def shared_terminal_error do
+    case shared_credentials_error() do
+      {:error, _message} = error ->
+        error
+
+      :ok ->
+        if Process.whereis(__MODULE__) != nil and
+             :ets.lookup(@table, :shared_status) == [{:shared_status, :error}] do
+          shared_build_error_message()
+        else
+          :ok
+        end
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @spec shared_build_error_message() :: {:error, String.t()}
+  defp shared_build_error_message do
+    case cached_shared() do
+      {:ok, _candidates, notice, _token} when is_binary(notice) and notice != "" ->
+        {:error, notice}
+
+      _other ->
+        {:error, "Could not prepare available models."}
+    end
+  end
+
   @doc "Reads the resident resolution for the configured shared model string without blocking."
   @spec cached_shared_configured(String.t()) ::
           {:ok, {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
