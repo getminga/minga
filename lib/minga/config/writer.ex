@@ -49,7 +49,14 @@ defmodule Minga.Config.Writer do
           required(:write_needed?) => boolean(),
           required(:expected_stamp) => WriteTarget.stamp() | nil,
           required(:expected_content_hash) => binary() | nil,
-          optional(:original_bytes) => binary() | nil
+          optional(:original_bytes) => binary() | nil,
+          optional(:writer_instance) => pos_integer(),
+          optional(:history_epoch) => pos_integer() | nil,
+          optional(:history_scope) => WriterHistory.scope(),
+          optional(:pre_dirty_values) => %{option_name() => term()},
+          optional(:pre_pending_options) => %{Options.server() => %{option_name() => term()}},
+          optional(:clear_seq) => pos_integer(),
+          optional(:started_seq) => integer() | nil
         }
   @type clear_receipt :: %{
           requested_path: String.t(),
@@ -87,6 +94,7 @@ defmodule Minga.Config.Writer do
           pending_options: %{Options.server() => %{option_name() => term()}},
           writer_instance: pos_integer(),
           key_versions: %{option_name() => pos_integer()},
+          persist_versions: %{option_name() => pos_integer()},
           history_ledger: WriterHistory.ledger(),
           history_scope: WriterHistory.scope(),
           timer: reference() | nil,
@@ -141,10 +149,16 @@ defmodule Minga.Config.Writer do
   end
 
   @doc "Checks that `server` is running, manages `expected_path` when given, and prepares native staging checks."
-  @spec preflight_clear(GenServer.server(), [option_name()], String.t() | nil) ::
+  @spec preflight_clear(GenServer.server(), [option_name()], String.t() | nil, keyword()) ::
           {:ok, preflight_result()} | {:error, term()}
-  def preflight_clear(server, names, expected_path \\ nil) when is_list(names) do
-    GenServer.call(server, {:preflight_clear, names, expected_path}, :infinity)
+  def preflight_clear(server, names, expected_path \\ nil, opts \\ [])
+      when is_list(names) and is_list(opts) do
+    request =
+      if opts == [],
+        do: {:preflight_clear, names, expected_path},
+        else: {:preflight_clear, names, expected_path, opts}
+
+    GenServer.call(server, request, :infinity)
   catch
     :exit, {:noproc, _call} -> {:error, :noproc}
     :exit, {reason, _call} -> {:error, reason}
@@ -294,7 +308,7 @@ defmodule Minga.Config.Writer do
     loaded_target_path =
       if load_error == nil do
         target_path =
-          case inspect_target(path) do
+          case resolve_target_location(path) do
             {:ok, %{target_path: resolved}} -> resolved
             _other -> abs_without_collapse(path)
           end
@@ -332,6 +346,7 @@ defmodule Minga.Config.Writer do
        pending_options: %{},
        writer_instance: System.unique_integer([:monotonic, :positive]),
        key_versions: %{},
+       persist_versions: %{},
        history_ledger: history_ledger,
        history_scope: history_scope,
        timer: nil,
@@ -347,13 +362,22 @@ defmodule Minga.Config.Writer do
     values = Map.put(state.values, name, value)
     dirty_values = Map.put(state.dirty_values, name, value)
     key_versions = Map.put(state.key_versions, name, next_seq)
+    persist_versions = Map.put(state.persist_versions, name, next_seq)
     WriterHistory.record_versions(state.history_ledger, state.history_scope, [name], next_seq)
+
+    WriterHistory.record_persist_versions(
+      state.history_ledger,
+      state.history_scope,
+      [name],
+      next_seq
+    )
 
     state = %{
       state
       | values: values,
         dirty_values: dirty_values,
         key_versions: key_versions,
+        persist_versions: persist_versions,
         dirty?: true
     }
 
@@ -363,16 +387,29 @@ defmodule Minga.Config.Writer do
   def handle_call({:persist_options, options_server, values}, _from, state) do
     apply_options(options_server, values)
     next_seq = System.unique_integer([:monotonic, :positive])
+    names = Map.keys(values)
 
     WriterHistory.record_versions(
       state.history_ledger,
       state.history_scope,
-      Map.keys(values),
+      names,
+      next_seq
+    )
+
+    WriterHistory.record_persist_versions(
+      state.history_ledger,
+      state.history_scope,
+      names,
       next_seq
     )
 
     key_versions =
       Enum.reduce(values, state.key_versions, fn {name, _value}, acc ->
+        Map.put(acc, name, next_seq)
+      end)
+
+    persist_versions =
+      Enum.reduce(values, state.persist_versions, fn {name, _value}, acc ->
         Map.put(acc, name, next_seq)
       end)
 
@@ -389,6 +426,7 @@ defmodule Minga.Config.Writer do
         dirty_values: Map.merge(state.dirty_values, values),
         pending_options: pending,
         key_versions: key_versions,
+        persist_versions: persist_versions,
         dirty?: true
     }
 
@@ -396,7 +434,11 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:preflight_clear, names, expected_path}, _from, state) do
-    run_preflight_clear(names, expected_path, state)
+    run_preflight_clear(names, expected_path, [], state)
+  end
+
+  def handle_call({:preflight_clear, names, expected_path, opts}, _from, state) do
+    run_preflight_clear(names, expected_path, opts, state)
   end
 
   def handle_call({:clear_options, names}, from, state) do
@@ -405,12 +447,15 @@ defmodule Minga.Config.Writer do
 
   def handle_call({:clear_options, names, opts}, _from, state) do
     state = merge_blocked_config_paths(state, opts)
+    started_seq = Keyword.get(opts, :started_seq)
+    expected_writer_instance = Keyword.get(opts, :expected_writer_instance)
+    keys_to_clear = keys_to_clear_for_seq(names, started_seq, state)
 
     clear_plan = %{
-      names: names,
-      remaining: Map.drop(state.values, names),
+      names: keys_to_clear,
+      remaining: Map.drop(state.values, keys_to_clear),
       dirty_values: state.dirty_values,
-      pending_options: drop_pending_options(state.pending_options, names),
+      pending_options: drop_pending_options(state.pending_options, keys_to_clear),
       pre_pending_options: state.pending_options,
       clear_seq: System.unique_integer([:monotonic, :positive]),
       writer_instance: state.writer_instance,
@@ -431,8 +476,10 @@ defmodule Minga.Config.Writer do
         :stamp_fn
       ])
       |> Keyword.put(:blocked_config_paths, state.blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
-    with :ok <- verify_loaded_overlay(state.load_error),
+    with :ok <- verify_expected_writer_instance(state.writer_instance, expected_writer_instance),
+         :ok <- verify_loaded_overlay(state.load_error),
          :ok <- verify_not_shared_config_target(state.path, state.blocked_config_paths),
          {:ok, target_info} <- inspect_target(state.path),
          {:ok, current_stamp, current_hash, original_bytes} <-
@@ -757,6 +804,7 @@ defmodule Minga.Config.Writer do
       target_info
       |> loaded_revision_write_opts(loaded_revision)
       |> Keyword.put(:blocked_config_paths, blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
     with {:ok, next_revision} <- write_target_values(target_info, values, native_opts) do
       {:ok, next_revision, values, []}
@@ -842,6 +890,7 @@ defmodule Minga.Config.Writer do
       target_info
       |> loaded_revision_write_opts(disk_revision)
       |> Keyword.put(:blocked_config_paths, blocked_config_paths)
+      |> Keyword.put(:reject_shared_config_target?, true)
 
     with {:ok, next_revision} <- write_target_values(target_info, rebased_values, native_opts) do
       {:ok, next_revision, rebased_values}
@@ -2177,8 +2226,12 @@ defmodule Minga.Config.Writer do
         disk_values = parse_existing_values(expected_bytes)
         clear_seq = get_in(preflight, [:clear_intent, :clear_seq])
 
+        effective_names =
+          get_in(preflight, [:clear_intent, :names]) ||
+            keys_to_clear_for_seq(names, Map.get(preflight, :started_seq), state)
+
         {remaining_dirty, pending_options} =
-          reconciled_dirty_and_pending(state, names, clear_seq)
+          reconciled_dirty_and_pending(state, effective_names, clear_seq)
 
         values = Map.merge(disk_values, remaining_dirty)
         effective_seq = clear_seq || System.unique_integer([:monotonic, :positive])
@@ -2186,7 +2239,7 @@ defmodule Minga.Config.Writer do
         WriterHistory.record_versions(
           state.history_ledger,
           state.history_scope,
-          names,
+          effective_names,
           effective_seq
         )
 
@@ -2202,7 +2255,7 @@ defmodule Minga.Config.Writer do
           | values: values,
             dirty_values: remaining_dirty,
             pending_options: pending_options,
-            key_versions: bump_key_versions(state.key_versions, names, effective_seq),
+            key_versions: bump_key_versions(state.key_versions, effective_names, effective_seq),
             loaded_revision: new_revision,
             loaded_target_path: preflight.target_info.target_path,
             loaded_identity:
@@ -2659,25 +2712,14 @@ defmodule Minga.Config.Writer do
          opts
        ) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
+    blocked = opts |> Keyword.get(:blocked_config_paths, []) |> MapSet.new()
 
     with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
-         :ok <- check_clear_receipt_on_disk(current, direct_receipt),
-         :ok <- ensure_writable_parent(current) do
+         :ok <- verify_target_not_shared_config_target(current, blocked),
+         :ok <- ensure_writable_parent(current),
+         :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
       record_pending_restore(clear_receipt, %{}, opts)
-
-      case File.rm(current.target_path) do
-        :ok ->
-          finish_restored_snapshot(clear_receipt, %{}, opts)
-          :ok
-
-        {:error, :enoent} ->
-          finish_restored_snapshot(clear_receipt, %{}, opts)
-          :ok
-
-        {:error, reason} ->
-          clear_pending_restore(clear_receipt, opts)
-          {:error, reason}
-      end
+      remove_verified_created_overlay(target_path, clear_receipt, direct_receipt, opts)
     else
       {:ok, _other} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
@@ -2706,8 +2748,9 @@ defmodule Minga.Config.Writer do
 
       restore_opts =
         opts
-        |> Keyword.take([:commit_observer])
+        |> Keyword.take([:commit_observer, :before_commit, :blocked_config_paths])
         |> Keyword.merge(
+          reject_shared_config_target?: true,
           expected_stamp: clear_stamp,
           expected_content_hash: clear_hash,
           expected_mode: clear_mode
@@ -3493,13 +3536,13 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec run_preflight_clear([option_name()], String.t() | nil, state()) ::
+  @spec run_preflight_clear([option_name()], String.t() | nil, keyword(), state()) ::
           {:reply, {:ok, preflight_result()} | {:error, term()}, state()}
-  defp run_preflight_clear(names, expected_path, state) do
+  defp run_preflight_clear(names, expected_path, opts, state) do
     case verify_expected_path(state.path, expected_path) do
       :ok ->
         case maybe_revalidate_overlay(state) do
-          {:ok, checked_state} -> finish_preflight_clear(names, checked_state)
+          {:ok, checked_state} -> finish_preflight_clear(names, opts, checked_state)
           {:error, reason, failed_state} -> {:reply, {:error, reason}, failed_state}
         end
 
@@ -3508,10 +3551,12 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec finish_preflight_clear([option_name()], state()) ::
+  @spec finish_preflight_clear([option_name()], keyword(), state()) ::
           {:reply, {:ok, preflight_result()} | {:error, term()}, state()}
-  defp finish_preflight_clear(names, state) do
-    remaining = Map.drop(state.values, names)
+  defp finish_preflight_clear(names, opts, state) do
+    started_seq = Keyword.get(opts, :started_seq)
+    keys_to_clear = keys_to_clear_for_seq(names, started_seq, state)
+    remaining = Map.drop(state.values, keys_to_clear)
     write_needed? = remaining != state.values or state.dirty?
     expected_bytes = render_values(remaining)
 
@@ -3535,7 +3580,14 @@ defmodule Minga.Config.Writer do
            write_needed?: write_needed?,
            expected_stamp: expected_stamp,
            expected_content_hash: expected_hash,
-           original_bytes: original_bytes
+           original_bytes: original_bytes,
+           writer_instance: state.writer_instance,
+           history_epoch: WriterHistory.epoch_or_nil(state.history_ledger),
+           history_scope: state.history_scope,
+           pre_dirty_values: state.dirty_values,
+           pre_pending_options: state.pending_options,
+           clear_seq: System.unique_integer([:monotonic, :positive]),
+           started_seq: started_seq
          }}
       end
 
@@ -3545,6 +3597,88 @@ defmodule Minga.Config.Writer do
 
       {:error, reason} ->
         {:reply, {:error, reason}, maybe_mark_overlay_repair(state, reason)}
+    end
+  end
+
+  @spec keys_to_clear_for_seq([option_name()], integer() | nil, state()) :: [option_name()]
+  defp keys_to_clear_for_seq(names, nil, _state), do: names
+
+  defp keys_to_clear_for_seq(names, started_seq, state) when is_integer(started_seq) do
+    ledger_alive? = WriterHistory.current_epoch(state.history_ledger) != :unavailable
+
+    Enum.reject(names, fn name ->
+      effective_persist_version(name, ledger_alive?, state) > started_seq
+    end)
+  end
+
+  @spec effective_persist_version(option_name(), boolean(), state()) :: non_neg_integer()
+  defp effective_persist_version(name, false, state) do
+    Map.get(state.persist_versions, name, 0)
+  end
+
+  defp effective_persist_version(name, true, state) do
+    max(
+      Map.get(state.persist_versions, name, 0),
+      WriterHistory.persist_version(state.history_ledger, state.history_scope, name)
+    )
+  end
+
+  @spec verify_expected_writer_instance(pos_integer(), pos_integer() | nil) ::
+          :ok | {:error, :writer_restarted}
+  defp verify_expected_writer_instance(_current, nil), do: :ok
+  defp verify_expected_writer_instance(current, current), do: :ok
+  defp verify_expected_writer_instance(_current, _expected), do: {:error, :writer_restarted}
+
+  @spec remove_verified_created_overlay(
+          String.t(),
+          clear_receipt(),
+          clear_receipt(),
+          keyword()
+        ) :: :ok | {:error, term()}
+  defp remove_verified_created_overlay(target_path, clear_receipt, direct_receipt, opts) do
+    with :ok <- run_before_commit(opts),
+         {:ok, %{exists?: true} = latest} <- inspect_target(target_path),
+         :ok <- check_clear_receipt_on_disk(latest, direct_receipt) do
+      do_remove_created_overlay(latest.target_path, clear_receipt, opts)
+    else
+      {:ok, _other} ->
+        clear_pending_restore(clear_receipt, opts)
+        {:error, :write_target_changed}
+
+      {:error, reason} ->
+        clear_pending_restore(clear_receipt, opts)
+        {:error, reason}
+    end
+  end
+
+  @spec do_remove_created_overlay(String.t(), clear_receipt(), keyword()) ::
+          :ok | {:error, term()}
+  defp do_remove_created_overlay(target_path, clear_receipt, opts) do
+    case File.rm(target_path) do
+      result when result in [:ok, {:error, :enoent}] ->
+        confirm_created_overlay_removed(target_path, clear_receipt, opts)
+
+      {:error, reason} ->
+        clear_pending_restore(clear_receipt, opts)
+        {:error, reason}
+    end
+  end
+
+  @spec confirm_created_overlay_removed(String.t(), clear_receipt(), keyword()) ::
+          :ok | {:error, term()}
+  defp confirm_created_overlay_removed(target_path, clear_receipt, opts) do
+    case File.lstat(target_path) do
+      {:error, :enoent} ->
+        finish_restored_snapshot(clear_receipt, %{}, opts)
+        :ok
+
+      {:ok, _stat} ->
+        clear_pending_restore(clear_receipt, opts)
+        {:error, :write_target_changed}
+
+      {:error, reason} ->
+        clear_pending_restore(clear_receipt, opts)
+        {:error, reason}
     end
   end
 
@@ -3710,7 +3844,7 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec all_blocked_config_paths(MapSet.t(String.t())) :: [String.t()]
+  @spec all_blocked_config_paths(Enumerable.t()) :: [String.t()]
   defp all_blocked_config_paths(blocked_config_paths) do
     loader_paths =
       case Process.whereis(Loader) do
@@ -3725,7 +3859,7 @@ defmodule Minga.Config.Writer do
           end
       end
 
-    (MapSet.to_list(blocked_config_paths) ++ loader_paths)
+    (Enum.to_list(blocked_config_paths) ++ loader_paths)
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
   end
@@ -3767,15 +3901,25 @@ defmodule Minga.Config.Writer do
   @spec verify_commit_not_shared_config_target(target_info(), keyword()) ::
           :ok | {:error, :shared_config_target}
   defp verify_commit_not_shared_config_target(target_info, opts) do
-    blocked = Keyword.get(opts, :blocked_config_paths, MapSet.new())
-    candidates = all_blocked_config_paths(blocked)
+    if Keyword.get(opts, :reject_shared_config_target?, false) do
+      candidates =
+        opts
+        |> Keyword.get(:blocked_config_paths, MapSet.new())
+        |> all_blocked_config_paths()
 
-    if candidates == [] do
-      :ok
+      verify_candidates_not_shared(target_info, candidates)
     else
-      with :ok <- check_resolved_info_not_shared(target_info, candidates) do
-        check_shared_candidates(target_info.requested_path, candidates)
-      end
+      :ok
+    end
+  end
+
+  @spec verify_candidates_not_shared(target_info(), [String.t()]) ::
+          :ok | {:error, :shared_config_target}
+  defp verify_candidates_not_shared(_target_info, []), do: :ok
+
+  defp verify_candidates_not_shared(target_info, candidates) do
+    with :ok <- check_resolved_info_not_shared(target_info, candidates) do
+      check_shared_candidates(target_info.requested_path, candidates)
     end
   end
 

@@ -173,24 +173,27 @@ defmodule Minga.Config.OnboardingWriter do
   def restore(path, snapshot, opts \\ [])
 
   def restore(path, :missing, opts) when is_binary(path) and is_list(opts) do
+    receipt = Keyword.get(opts, :expected_receipt)
+    before_commit = Keyword.get(opts, :before_commit)
+
     with {:ok, target_info} <- Writer.inspect_target(path),
-         :ok <- verify_restore_missing(target_info, Keyword.get(opts, :expected_receipt)),
-         :ok <- Writer.ensure_writable_parent(target_info) do
-      remove_created(target_info.target_path)
+         :ok <- Writer.ensure_writable_parent(target_info),
+         :ok <- verify_restore_missing(target_info, receipt),
+         :ok <- run_before_remove(before_commit) do
+      remove_verified_created(path, target_info.target_path, false, receipt)
     end
   end
 
   def restore(path, {:missing_target, expected_target_path}, opts)
       when is_binary(path) and is_binary(expected_target_path) and is_list(opts) do
+    receipt = Keyword.get(opts, :expected_receipt)
+    before_commit = Keyword.get(opts, :before_commit)
+
     with {:ok, target_info} <- Writer.inspect_target(path),
-         :ok <-
-           verify_restore_missing_target(
-             target_info,
-             expected_target_path,
-             Keyword.get(opts, :expected_receipt)
-           ),
-         :ok <- Writer.ensure_writable_parent(target_info) do
-      remove_created(expected_target_path)
+         :ok <- Writer.ensure_writable_parent(target_info),
+         :ok <- verify_restore_missing_target(target_info, expected_target_path, receipt),
+         :ok <- run_before_remove(before_commit) do
+      remove_verified_created(path, expected_target_path, true, receipt)
     end
   end
 
@@ -628,6 +631,60 @@ defmodule Minga.Config.OnboardingWriter do
       end
     else
       _changed -> {:error, :rollback_conflict}
+    end
+  end
+
+  @spec run_before_remove((-> term()) | nil) :: :ok | {:error, term()}
+  defp run_before_remove(fun) when is_function(fun, 0) do
+    case fun.() do
+      {:error, _reason} = error -> error
+      _other -> :ok
+    end
+  end
+
+  defp run_before_remove(_other), do: :ok
+
+  @spec remove_verified_created(String.t(), String.t(), boolean(), write_receipt() | nil) ::
+          :ok | {:error, term()}
+  defp remove_verified_created(path, expected_target_path, expected_symlink?, nil) do
+    case Writer.inspect_target(path) do
+      {:ok, %{exists?: false, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} ->
+        :ok
+
+      {:ok, %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} ->
+        remove_created(expected_target_path)
+
+      {:ok, _changed} ->
+        {:error, :write_target_changed}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp remove_verified_created(path, expected_target_path, expected_symlink?, receipt) do
+    with {:ok, %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} <-
+           Writer.inspect_target(path),
+         :ok <- verify_receipt_revision(expected_target_path, receipt) do
+      remove_created_checked(expected_target_path)
+    else
+      {:ok, _changed} -> {:error, :rollback_conflict}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec remove_created_checked(String.t()) :: :ok | {:error, term()}
+  defp remove_created_checked(path) do
+    case File.rm(path) do
+      result when result in [:ok, {:error, :enoent}] ->
+        case File.lstat(path) do
+          {:error, :enoent} -> :ok
+          {:ok, _stat} -> {:error, :rollback_conflict}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -1983,6 +2040,10 @@ defmodule Minga.Config.OnboardingWriter do
 
   defp error_detail({:atomic_save_unavailable, _reason}), do: "atomic save helper is unavailable"
   defp error_detail(:noproc), do: "settings writer process is not running"
+
+  defp error_detail(:writer_restarted),
+    do: "settings writer restarted before clearing gui_settings.exs"
+
   defp error_detail({:writer_exited, :noproc}), do: "settings writer process is not running"
 
   defp error_detail({:writer_exited, reason}) do

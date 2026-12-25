@@ -1879,40 +1879,16 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         spawn_link(fn ->
           receive do
             {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
-              GenServer.reply(from, Writer.preflight_clear(real_writer_a, names, expected_path))
+              handle_proxy_a_after_preflight(from, real_writer_a, names, expected_path, [])
 
-              receive do
-                {:"$gen_call", from2, {:clear_options, _names, opts}} ->
-                  expected_target = Keyword.fetch!(opts, :expected_target)
-                  expected_stamp = Keyword.fetch!(opts, :expected_stamp)
-                  expected_hash = Keyword.fetch!(opts, :expected_content_hash)
-
-                  :ok =
-                    Writer.write_target_preserving(
-                      expected_target,
-                      external_cleared,
-                      nil,
-                      expected_stamp: expected_stamp,
-                      expected_content_hash: expected_hash
-                    )
-
-                  # Emit an unmatching staged_identity (as from an aborted or different native stage)
-                  if match?({_pid, _token}, Keyword.get(opts, :commit_observer)) do
-                    {caller_pid, caller_token} = Keyword.get(opts, :commit_observer)
-
-                    send(
-                      caller_pid,
-                      {:staged_identity, caller_token, {0, 0, 999_999_999, :regular}}
-                    )
-                  end
-
-                  spawn_simulated_participant(
-                    Keyword.get(opts, :commit_observer),
-                    fn -> {:unconfirmed, :worker_lost} end
-                  )
-
-                  GenServer.reply(from2, {:error, :write_outcome_unconfirmed})
-              end
+            {:"$gen_call", from, {:preflight_clear, names, expected_path, preflight_opts}} ->
+              handle_proxy_a_after_preflight(
+                from,
+                real_writer_a,
+                names,
+                expected_path,
+                preflight_opts
+              )
           end
         end)
 
@@ -3695,6 +3671,287 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert :ok = Writer.flush(writer)
       assert File.read!(gui_a) =~ "set :tab_width, 8"
     end
+
+    test "normal Finish, first-run Skip, and config rollback succeed while Minga.Config.Loader is running" do
+      original_loader_state = :sys.get_state(Minga.Config.Loader)
+
+      on_exit(fn ->
+        :sys.replace_state(Minga.Config.Loader, fn _ -> original_loader_state end)
+      end)
+
+      # Case 1: Normal Finish with Loader.config_path() matching config1.
+      dir1 = tmp_dir()
+      cfg_home1 = Path.join(dir1, "minga")
+      File.mkdir_p!(cfg_home1)
+      File.chmod!(cfg_home1, 0o755)
+      config1 = Path.join(cfg_home1, "config.exs")
+      gui1 = Path.join(cfg_home1, "gui_settings.exs")
+      File.write!(config1, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.write!(gui1, "use Minga.Config\n\nset :theme, :catppuccin_frappe\nset :wrap, true\n")
+      File.chmod!(config1, 0o600)
+      File.chmod!(gui1, 0o600)
+
+      :sys.replace_state(Minga.Config.Loader, fn state ->
+        put_in(state.report.config_path, config1)
+      end)
+
+      assert Minga.Config.Loader.config_path() == config1
+
+      opts1 = start_supervised!({Options, name: nil}, id: :loader_opts1)
+      writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w_l1)
+      ctx = start_editor("")
+
+      base1 = %{
+        sync_state(ctx)
+        | interaction: %{sync_state(ctx).interaction | options_server: opts1}
+      }
+
+      st1 =
+        OnboardingCommands.open(base1,
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer1)
+
+      assert current_onboarding(st1) == nil
+      assert File.read!(config1) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert File.read!(gui1) =~ "set :wrap, true"
+      refute File.read!(gui1) =~ "set :theme"
+
+      # Case 2: Config rollback when clear_options fails while Loader.config_path() matches config1.
+      pre_rollback_cfg = File.read!(config1)
+      File.chmod!(gui1, 0o400)
+      on_exit(fn -> File.chmod(gui1, 0o600) end)
+
+      st_rb =
+        OnboardingCommands.open(base1,
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:catppuccin_frappe)
+        |> OnboardingCommands.finish(writer_server: writer1)
+
+      assert %Onboarding{} = onb_rb = current_onboarding(st_rb)
+      assert onb_rb.save_error =~ "permission denied"
+      assert File.read!(config1) == pre_rollback_cfg
+
+      # Case 3: First-run Skip when Loader.config_path() matches missing config2.
+      dir2 = tmp_dir()
+      cfg_home2 = Path.join(dir2, "minga")
+      File.mkdir_p!(cfg_home2)
+      File.chmod!(cfg_home2, 0o755)
+      config2 = Path.join(cfg_home2, "config.exs")
+      gui2 = Path.join(cfg_home2, "gui_settings.exs")
+
+      :sys.replace_state(Minga.Config.Loader, fn state ->
+        put_in(state.report.config_path, config2)
+      end)
+
+      assert Minga.Config.Loader.config_path() == config2
+
+      opts2 = start_supervised!({Options, name: nil}, id: :loader_opts2)
+
+      base2 = %{
+        sync_state(ctx)
+        | interaction: %{sync_state(ctx).interaction | options_server: opts2}
+      }
+
+      st_skip =
+        OnboardingCommands.open(base2,
+          origin: :first_run,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.skip()
+
+      assert current_onboarding(st_skip) == nil
+      assert File.exists?(config2)
+      assert File.read!(config2) =~ "use Minga.Config"
+    end
+
+    test "Settings edit accepted after Finish starts survives on both live Options and gui_settings.exs across restart" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_frappe\nset :font_size, 15\n"
+      )
+
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_path, 0o600)
+
+      real_writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      test_pid = self()
+
+      reg = :"onboarding_concurrent_settings_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg})
+      via = {:via, Registry, {reg, :writer}}
+
+      gate_proxy =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg, :writer, :ok)
+          send(test_pid, {:registered, self()})
+          proxy_paused_clear_after_preflight(test_pid, real_writer)
+        end)
+
+      assert_receive {:registered, ^gate_proxy}
+
+      on_exit(fn ->
+        if Process.alive?(gate_proxy), do: Process.exit(gate_proxy, :kill)
+      end)
+
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil}, id: :concurrent_opts)
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        %{st | interaction: %{st.interaction | options_server: opts}}
+        |> OnboardingCommands.open(
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(13)
+      end)
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.finish(st, writer_server: via)
+      end)
+
+      assert_receive {:paused_before_clear, ^gate_proxy}
+
+      # Simulate a Settings panel edit to :font_size accepted while Finish is in flight.
+      {:ok, 17} = Options.set(opts, :font_size, 17)
+      Options.mark_explicit(opts, :font_size)
+      :ok = Writer.persist(real_writer, :font_size, 17)
+
+      send(gate_proxy, :proceed_clear)
+      await_onboarding_closed(ctx.editor)
+
+      assert Options.get(opts, :font_size) == 17
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 13)"
+      gui_disk = File.read!(gui_path)
+      assert gui_disk =~ "set :font_size, 17"
+      refute gui_disk =~ "set :theme"
+
+      # Restarting Writer and loading config.exs + gui_settings.exs preserves font_size 17.
+      restarted_writer =
+        start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000},
+          id: :restarted_concurrent_writer
+        )
+
+      assert :sys.get_state(restarted_writer).values[:font_size] == 17
+    end
+
+    test "restarting Writer between preflight_clear and clear_options refuses :writer_restarted, rolls back config, and preserves or reports edits" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      original_cfg = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+
+      # Case 1: Replacement Writer runs on unchanged gui_settings.exs -> refuses clear, rolls back config, and replays :tab_width.
+      config1 = Path.join(dir, "config_restart_1.exs")
+      gui1 = Path.join(dir, "gui_restart_1.exs")
+      File.write!(config1, original_cfg)
+      File.write!(gui1, original_gui)
+      File.chmod!(config1, 0o600)
+      File.chmod!(gui1, 0o600)
+
+      {:ok, writer1_a} = GenServer.start(Writer, path: gui1, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer1_a), do: GenServer.stop(writer1_a, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer1_a, :tab_width, 4)
+
+      reg1 = :"onboarding_preflight_restart_replay_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg1})
+      via1 = {:via, Registry, {reg1, :writer}}
+
+      proxy1 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg1, :writer, :ok)
+          proxy_restart_between_preflight_and_clear(writer1_a, reg1, gui1)
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy1), do: Process.exit(proxy1, :kill)
+      end)
+
+      st1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via1)
+
+      assert %Onboarding{} = onb1 = current_onboarding(st1)
+      assert onb1.save_error =~ "settings writer restarted"
+      assert File.read!(config1) == original_cfg
+      assert File.read!(gui1) == original_gui
+
+      assert [{replacement1, _}] = Registry.lookup(reg1, :writer)
+      assert Writer.pending?(replacement1)
+      assert :ok = Writer.flush(replacement1)
+      flushed1 = File.read!(gui1)
+      assert flushed1 =~ "set :tab_width, 4"
+      assert flushed1 =~ "set :theme, :catppuccin_latte"
+      if Process.alive?(replacement1), do: GenServer.stop(replacement1, :normal, 1_000)
+
+      # Case 2: No replacement Writer available after preflight -> :tab_width loss is reported explicitly.
+      config2 = Path.join(dir, "config_restart_2.exs")
+      gui2 = Path.join(dir, "gui_restart_2.exs")
+      File.write!(config2, original_cfg)
+      File.write!(gui2, original_gui)
+      File.chmod!(config2, 0o600)
+      File.chmod!(gui2, 0o600)
+
+      {:ok, writer2} = GenServer.start(Writer, path: gui2, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer2), do: GenServer.stop(writer2, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer2, :tab_width, 4)
+
+      reg2 = :"onboarding_preflight_restart_lost_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg2})
+      via2 = {:via, Registry, {reg2, :writer}}
+
+      proxy2 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg2, :writer, :ok)
+          proxy_restart_between_preflight_and_clear(writer2, nil, gui2)
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy2), do: Process.exit(proxy2, :kill)
+      end)
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via2)
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ ":tab_width"
+      assert onb2.save_error =~ "could not be preserved"
+      assert File.read!(config2) == original_cfg
+      assert File.read!(gui2) == original_gui
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
@@ -3740,30 +3997,11 @@ defmodule MingaEditor.OnboardingPersistenceTest do
   defp gated_writer_loop(test_pid, gui_path) do
     receive do
       {:"$gen_call", from, {:preflight_clear, _names, _expected_path}} ->
-        reply =
-          with {:ok, target_info} <- Minga.Config.Writer.inspect_target(gui_path) do
-            {pre_stamp, pre_hash} =
-              case target_info do
-                %{exists?: true, target_path: target_path, stat: %File.Stat{} = stat} ->
-                  {Minga.Project.WriteTarget.regular_stamp(stat),
-                   :crypto.hash(:sha256, File.read!(target_path))}
+        reply_gated_preflight(from, gui_path)
+        gated_writer_loop(test_pid, gui_path)
 
-                _other ->
-                  {nil, nil}
-              end
-
-            {:ok,
-             %{
-               target_info: target_info,
-               expected_bytes:
-                 "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :wrap, true\n",
-               write_needed?: target_info.exists?,
-               expected_stamp: pre_stamp,
-               expected_content_hash: pre_hash
-             }}
-          end
-
-        GenServer.reply(from, reply)
+      {:"$gen_call", from, {:preflight_clear, _names, _expected_path, _opts}} ->
+        reply_gated_preflight(from, gui_path)
         gated_writer_loop(test_pid, gui_path)
 
       {:"$gen_call", from, {:clear_options, _names, opts}} ->
@@ -3788,10 +4026,41 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
   end
 
+  defp reply_gated_preflight(from, gui_path) do
+    reply =
+      with {:ok, target_info} <- Minga.Config.Writer.inspect_target(gui_path) do
+        {pre_stamp, pre_hash} =
+          case target_info do
+            %{exists?: true, target_path: target_path, stat: %File.Stat{} = stat} ->
+              {Minga.Project.WriteTarget.regular_stamp(stat),
+               :crypto.hash(:sha256, File.read!(target_path))}
+
+            _other ->
+              {nil, nil}
+          end
+
+        {:ok,
+         %{
+           target_info: target_info,
+           expected_bytes:
+             "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :wrap, true\n",
+           write_needed?: target_info.exists?,
+           expected_stamp: pre_stamp,
+           expected_content_hash: pre_hash
+         }}
+      end
+
+    GenServer.reply(from, reply)
+  end
+
   defp proxy_inplace_edit_writer_loop(real_writer, gui_path, edited_gui) do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_inplace_edit_writer_loop(real_writer, gui_path, edited_gui)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_inplace_edit_writer_loop(real_writer, gui_path, edited_gui)
 
       {:"$gen_call", from, {:clear_options, names, opts}} ->
@@ -3804,6 +4073,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_unconfirmed_committed_clear_loop(real_writer, on_clear)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_unconfirmed_committed_clear_loop(real_writer, on_clear)
 
       {:"$gen_call", from, {:clear_options, _names, opts}} ->
@@ -3853,6 +4126,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
         proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
 
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
       {:"$gen_call", from, {:clear_options, names, opts}} ->
         before_clear.()
         result = Writer.clear_options(real_writer, names, opts)
@@ -3892,6 +4169,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
         proxy_crash_on_restore_loop(real_writer, on_clear)
 
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        proxy_crash_on_restore_loop(real_writer, on_clear)
+
       {:"$gen_call", from, {:clear_options, names, opts}} ->
         result = Writer.clear_options(real_writer, names, opts)
         on_clear.()
@@ -3907,6 +4188,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer1, names, expected_path))
+        proxy_restart_on_restore_loop(reg_name, via_writer, real_writer1, gui_path, on_clear)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer1, names, expected_path, opts))
         proxy_restart_on_restore_loop(reg_name, via_writer, real_writer1, gui_path, on_clear)
 
       {:"$gen_call", from, {:clear_options, names, opts}} ->
@@ -3929,6 +4214,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
 
       {:"$gen_call", from, {:clear_options, names, opts}} ->
@@ -3959,6 +4248,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_abort_after_intent_with_replacement(real_writer, reg_name, gui_path)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_abort_after_intent_with_replacement(real_writer, reg_name, gui_path)
 
       {:"$gen_call", _from, {:clear_options, names, opts}} ->
@@ -4017,6 +4310,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
         proxy_abort_after_intent_without_replacement(real_writer)
 
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        proxy_abort_after_intent_without_replacement(real_writer)
+
       {:"$gen_call", _from, {:clear_options, names, opts}} ->
         observer = Keyword.get(opts, :commit_observer)
         state = :sys.get_state(real_writer)
@@ -4069,6 +4366,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_kill_inside_before_commit_loop(real_writer, reg_name, gui_path)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_kill_inside_before_commit_loop(real_writer, reg_name, gui_path)
 
       {:"$gen_call", _from, {:clear_options, names, opts}} ->
@@ -4128,6 +4429,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
         proxy_crash_committed_clear_loop(real_writer, after_commit, forward_receipt?)
 
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        proxy_crash_committed_clear_loop(real_writer, after_commit, forward_receipt?)
+
       {:"$gen_call", _from, {:clear_options, names, opts}} ->
         observer = Keyword.get(opts, :commit_observer)
         proxy_token = make_ref()
@@ -4151,6 +4456,10 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
         GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_queue_then_crash_clear_loop(real_writer, before_clear, after_commit)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
         proxy_queue_then_crash_clear_loop(real_writer, before_clear, after_commit)
 
       {:"$gen_call", _from, {:clear_options, names, opts}} ->
@@ -4245,6 +4554,127 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       _ = :sys.get_state(scheduler)
       _ = :sys.get_state(editor)
       wait_until_effect_idle(editor, scheduler)
+    end
+  end
+
+  defp handle_proxy_a_after_preflight(from, real_writer_a, names, expected_path, preflight_opts) do
+    external_cleared =
+      "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :wrap, true\n"
+
+    GenServer.reply(
+      from,
+      Writer.preflight_clear(real_writer_a, names, expected_path, preflight_opts)
+    )
+
+    receive do
+      {:"$gen_call", from2, {:clear_options, _names, opts}} ->
+        expected_target = Keyword.fetch!(opts, :expected_target)
+        expected_stamp = Keyword.fetch!(opts, :expected_stamp)
+        expected_hash = Keyword.fetch!(opts, :expected_content_hash)
+
+        :ok =
+          Writer.write_target_preserving(
+            expected_target,
+            external_cleared,
+            nil,
+            expected_stamp: expected_stamp,
+            expected_content_hash: expected_hash
+          )
+
+        if match?({_pid, _token}, Keyword.get(opts, :commit_observer)) do
+          {caller_pid, caller_token} = Keyword.get(opts, :commit_observer)
+          send(caller_pid, {:staged_identity, caller_token, {0, 0, 999_999_999, :regular}})
+        end
+
+        spawn_simulated_participant(
+          Keyword.get(opts, :commit_observer),
+          fn -> {:unconfirmed, :worker_lost} end
+        )
+
+        GenServer.reply(from2, {:error, :write_outcome_unconfirmed})
+    end
+  end
+
+  defp proxy_paused_clear_after_preflight(test_pid, real_writer) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_paused_clear_after_preflight(test_pid, real_writer)
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        proxy_paused_clear_after_preflight(test_pid, real_writer)
+
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        send(test_pid, {:paused_before_clear, self()})
+
+        receive do
+          :proceed_clear ->
+            GenServer.reply(from, Writer.clear_options(real_writer, names, opts))
+        end
+
+      {:"$gen_call", from, {:reconcile_cleared_options, names, preflight}} ->
+        GenServer.reply(from, Writer.reconcile_cleared_options(real_writer, names, preflight))
+        proxy_paused_clear_after_preflight(test_pid, real_writer)
+    end
+  end
+
+  defp proxy_restart_between_preflight_and_clear(real_writer, reg_name, gui_path) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        do_restart_after_preflight(
+          from,
+          real_writer,
+          names,
+          expected_path,
+          [],
+          reg_name,
+          gui_path
+        )
+
+      {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
+        do_restart_after_preflight(
+          from,
+          real_writer,
+          names,
+          expected_path,
+          opts,
+          reg_name,
+          gui_path
+        )
+    end
+  end
+
+  defp do_restart_after_preflight(
+         from,
+         real_writer,
+         names,
+         expected_path,
+         opts,
+         reg_name,
+         gui_path
+       ) do
+    history_scope = :sys.get_state(real_writer).history_scope
+    GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+
+    ref = Process.monitor(real_writer)
+    Process.exit(real_writer, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^real_writer, _reason} -> :ok
+    end
+
+    if reg_name != nil do
+      Registry.unregister(reg_name, :writer)
+
+      {:ok, _replacement} =
+        GenServer.start(
+          Writer,
+          [path: gui_path, debounce_ms: 10_000, history_scope: history_scope],
+          name: {:via, Registry, {reg_name, :writer}}
+        )
+    else
+      Process.exit(self(), :kill)
     end
   end
 end

@@ -2551,6 +2551,72 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.flush(writer)
       assert File.read!(gui_a) =~ "set :font_size, 15"
     end
+
+    test "preflight_clear captures writer_instance and queued edits and clear_options refuses :writer_restarted" do
+      root = tmp_dir("writer-preflight-fence")
+      gui_path = Path.join(root, "gui_settings.exs")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      )
+
+      File.chmod!(gui_path, 0o600)
+
+      {:ok, writer_a} = GenServer.start(Writer, path: gui_path, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer_a), do: GenServer.stop(writer_a, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer_a, :tab_width, 4)
+
+      assert {:ok, preflight} = Writer.preflight_clear(writer_a, [:theme], gui_path)
+      assert is_integer(preflight.writer_instance)
+      assert preflight.pre_dirty_values == %{tab_width: 4}
+
+      Process.exit(writer_a, :kill)
+      ref = Process.monitor(writer_a)
+      assert_receive {:DOWN, ^ref, :process, ^writer_a, _reason}
+
+      writer_b =
+        start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000},
+          id: :writer_fence_b
+        )
+
+      assert {:error, :writer_restarted} =
+               Writer.clear_options(writer_b, [:theme],
+                 expected_writer_instance: preflight.writer_instance,
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert File.read!(gui_path) =~ "set :theme, :catppuccin_latte"
+    end
+
+    test "restore_cleared_overlay_target for newly-created overlay refuses concurrent replacement before unlink" do
+      root = tmp_dir("writer-restore-created-race")
+      gui_path = Path.join(root, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :wrap, true)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_receipt, ^token, %{pre_exists?: false, created?: true} = receipt}
+
+      newer = "use Minga.Config\n\nset :font_size, 19\n"
+
+      assert {:error, :write_target_changed} =
+               Writer.restore_cleared_overlay_target(receipt,
+                 before_commit: fn ->
+                   {:ok, info} = Writer.inspect_target(gui_path)
+                   :ok = Writer.write_target_preserving(info, newer)
+                 end
+               )
+
+      assert File.read!(gui_path) == newer
+    end
   end
 
   defp tmp_dir(prefix) do

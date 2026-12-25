@@ -49,6 +49,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
            gui_settings_path: String.t(),
            draft: OnboardingWriter.options_map(),
            writer_server: GenServer.server(),
+           started_seq: integer() | nil,
            config_write_opts: keyword(),
            snapshot: OnboardingWriter.snapshot(),
            gui_preflight: Writer.preflight_result(),
@@ -91,13 +92,16 @@ defmodule MingaEditor.Effects.OnboardingSave do
         gui_settings_path: gui_settings_path,
         draft: draft,
         writer_server: writer_server,
+        started_seq: started_seq,
         config_write_opts: config_write_opts
       }) do
     keys = OnboardingWriter.managed_keys()
+    preflight_opts = if is_integer(started_seq), do: [started_seq: started_seq], else: []
 
     with {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
          :ok <- reject_shared_target_early(config_target_info, gui_settings_path),
-         {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path),
+         {:ok, gui_preflight} <-
+           preflight_gui_settings(writer_server, keys, gui_settings_path, preflight_opts),
          :ok <-
            reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
       ctx = %{
@@ -105,6 +109,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         gui_settings_path: gui_settings_path,
         draft: draft,
         writer_server: writer_server,
+        started_seq: started_seq,
         config_write_opts: config_write_opts,
         snapshot: snapshot,
         gui_preflight: gui_preflight,
@@ -252,10 +257,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @spec preflight_gui_settings(
           GenServer.server(),
           [OnboardingWriter.managed_key()],
-          String.t()
+          String.t(),
+          keyword()
         ) :: {:ok, Writer.preflight_result()} | {:error, {:save_error, String.t()}}
-  defp preflight_gui_settings(writer_server, keys, gui_settings_path) do
-    case Writer.preflight_clear(writer_server, keys, gui_settings_path) do
+  defp preflight_gui_settings(writer_server, keys, gui_settings_path, opts) do
+    case Writer.preflight_clear(writer_server, keys, gui_settings_path, opts) do
       {:ok, preflight} ->
         {:ok, preflight}
 
@@ -486,17 +492,19 @@ defmodule MingaEditor.Effects.OnboardingSave do
       end
     end
 
-    result =
-      Writer.clear_options(
-        writer_server,
-        keys,
+    clear_opts =
+      [
         blocked_config_paths: blocked_config_paths(ctx, receipt),
         expected_target: gui_preflight.target_info,
         expected_stamp: gui_preflight.expected_stamp,
         expected_content_hash: gui_preflight.expected_content_hash,
         before_commit: before_commit,
         commit_observer: {self(), commit_token}
-      )
+      ]
+      |> maybe_put_opt(:expected_writer_instance, Map.get(gui_preflight, :writer_instance))
+      |> maybe_put_opt(:started_seq, ctx.started_seq)
+
+    result = Writer.clear_options(writer_server, keys, clear_opts)
 
     case result do
       :ok ->
@@ -1502,7 +1510,12 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     retargeted? = receipt != nil and not target_still_active?(config_path, target_path)
     clear_intent = get_in(ctx.gui_preflight, [:clear_intent])
-    captured_edits = clear_intent || get_in(ctx.gui_preflight, [:pre_clear_edits])
+
+    captured_edits =
+      clear_intent ||
+        get_in(ctx.gui_preflight, [:pre_clear_edits]) ||
+        preflight_edits_snapshot(ctx.gui_preflight)
+
     clear_uncommitted_pending_clear(ctx, clear_intent)
 
     {status_kind, outcome_kind, rollback_reason} =
@@ -1521,6 +1534,26 @@ defmodule MingaEditor.Effects.OnboardingSave do
       target_snapshot
     )
     |> maybe_append_lost_edits_note(ctx.gui_settings_path, edits_recovery)
+  end
+
+  @spec maybe_put_opt(keyword(), atom(), term()) :: keyword()
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  @spec preflight_edits_snapshot(Writer.preflight_result()) :: map() | nil
+  defp preflight_edits_snapshot(gui_preflight) do
+    if Writer.queued_edit_keys(gui_preflight) != [] do
+      Map.take(gui_preflight, [
+        :pre_dirty_values,
+        :pre_pending_options,
+        :clear_seq,
+        :writer_instance,
+        :history_epoch,
+        :history_scope
+      ])
+    else
+      nil
+    end
   end
 
   @spec clear_uncommitted_pending_clear(save_context(), map() | nil) :: :ok

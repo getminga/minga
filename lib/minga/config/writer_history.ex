@@ -124,6 +124,32 @@ defmodule Minga.Config.WriterHistory do
     ArgumentError -> 0
   end
 
+  @doc "Records monotonic `seq` for explicit in-app persist updates in `scope`."
+  @spec record_persist_versions(ledger(), scope(), [option_name()], pos_integer()) :: :ok
+  def record_persist_versions(ledger, scope, keys, seq)
+      when is_list(keys) and is_integer(seq) do
+    if table_alive?(ledger) do
+      try do
+        Enum.each(keys, fn key ->
+          prev = lookup_persist_version(ledger, scope, key)
+          :ets.insert(ledger, {{:persist_version, scope, key}, max(prev, seq)})
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Returns the highest recorded explicit persist version for `key` in `scope`, or `0`."
+  @spec persist_version(ledger(), scope(), option_name()) :: non_neg_integer()
+  def persist_version(ledger, scope, key) do
+    if table_alive?(ledger), do: lookup_persist_version(ledger, scope, key), else: 0
+  rescue
+    ArgumentError -> 0
+  end
+
   @doc "Records the latest disk snapshot `{target_path, values}` for `scope`."
   @spec record_snapshot(ledger(), scope(), String.t(), %{option_name() => term()}) :: :ok
   def record_snapshot(ledger, scope, target_path, values)
@@ -535,6 +561,15 @@ defmodule Minga.Config.WriterHistory do
   defp lookup_version(ledger, scope, key) do
     case :ets.lookup(ledger, {:version, scope, key}) do
       [{{:version, ^scope, ^key}, seq}] when is_integer(seq) -> seq
+      _other -> 0
+    end
+  end
+
+  @spec lookup_persist_version(atom() | :ets.tid(), scope(), option_name()) ::
+          non_neg_integer()
+  defp lookup_persist_version(ledger, scope, key) do
+    case :ets.lookup(ledger, {:persist_version, scope, key}) do
+      [{{:persist_version, ^scope, ^key}, seq}] when is_integer(seq) -> seq
       _other -> 0
     end
   end

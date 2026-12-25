@@ -725,6 +725,63 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.read!(missing_target) == "keep me\n"
     end
 
+    test "restore/3 for :missing and {:missing_target, _} refuses and preserves a file replaced right before removal" do
+      root = tmp_dir("onboarding-missing-concurrent-replace")
+
+      # Regular file created during Setup then replaced right before rollback removal.
+      path = Path.join(root, "config.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(path)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      newer = "use Minga.Config\n# concurrent external save\nset :theme, :nord\n"
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, :missing,
+                 expected_receipt: receipt,
+                 before_commit: fn ->
+                   {:ok, info} = Minga.Config.Writer.inspect_target(path)
+                   :ok = Minga.Config.Writer.write_target_preserving(info, newer)
+                 end
+               )
+
+      assert File.read!(path) == newer
+
+      # Dangling symlink target created during Setup then replaced right before rollback removal.
+      target = Path.join(root, "real_config.exs")
+      link = Path.join(root, "link_config.exs")
+      File.ln_s!(target, link)
+      {:ok, %{target_path: resolved_target}} = Minga.Config.Writer.resolve_target_location(link)
+
+      assert {:ok, {:missing_target, ^resolved_target} = link_snap} =
+               OnboardingWriter.snapshot(link)
+
+      assert {:ok, link_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: link_snap
+               )
+
+      newer_link = "use Minga.Config\n# concurrent symlink save\nset :theme, :doom_one\n"
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(link, link_snap,
+                 expected_receipt: link_receipt,
+                 before_commit: fn ->
+                   {:ok, info} = Minga.Config.Writer.inspect_target(resolved_target)
+                   :ok = Minga.Config.Writer.write_target_preserving(info, newer_link)
+                 end
+               )
+
+      assert File.read!(resolved_target) == newer_link
+    end
+
     test "restore/3 with expected_receipt preserves a newer external edit on conflict" do
       root = tmp_dir("onboarding-newer-edit")
       path = Path.join(root, "config.exs")
