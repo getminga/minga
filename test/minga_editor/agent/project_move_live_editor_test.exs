@@ -557,7 +557,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event,
-                       {:prepared, _, ^session_id, ^canon_target_2, :tool, {:error, :no_session}}}}
+                       {:prepared, _, ^session_id, ^canon_target_2, :tool,
+                        {:error, :move_timed_out}}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -569,7 +570,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     assert {:error, "Wait for the project move to finish before running this command."} =
              SlashCommand.execute(state_after_move_2, "/export")
 
-    # Release Move 1 and confirm the move finishes cleanly and clears moving_session?.
+    # Release Move 1 and confirm the move finishes cleanly and clears moving_session? once settled.
     :erlang.trace(editor, true, [:receive])
 
     try do
@@ -579,6 +580,9 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
                       {:project_move_event,
                        {:moved, _, ^session_id, ^canon_target_1, :prompt,
                         {:ok, ^canon_target_1, false, false}}}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event, {:settled, _, ^session_id}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -586,6 +590,99 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     final_state = Call.state(editor)
     refute ProjectMove.moving_session?(final_state, session)
     assert Session.working_folder(session) == {:project, canon_target_1}
+  end
+
+  test "keeps moving_session? active and /export guarded after move times out while Session is still blocked in provider startup until Session settles",
+       %{tmp_dir: dir} = ctx do
+    source_proj = Path.join(dir, "timeout-guard-source")
+    target_proj = Path.join(dir, "timeout-guard-target")
+    swap_dir = Path.join(dir, "timeout-guard-swap")
+    File.mkdir_p!(Path.join(source_proj, ".git"))
+    File.mkdir_p!(Path.join(target_proj, ".git"))
+    File.mkdir_p!(swap_dir)
+    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+    ctx =
+      start_editor(ctx,
+        empty: true,
+        swap_dir: swap_dir,
+        project_root: canon_source
+      )
+
+    session_id = "session-timeout-guard-#{System.unique_integer([:positive])}"
+    test_pid = self()
+    starts = :atomics.new(1, [])
+
+    on_start = fn _opts ->
+      if :atomics.add_get(starts, 1, 1) == 2 do
+        send(test_pid, {:timeout_provider_restarting, self()})
+
+        receive do
+          :proceed_timeout_restart -> :ok
+        end
+      end
+    end
+
+    session =
+      start_supervised!(
+        {Session,
+         session_id: session_id,
+         provider: RestartGateProvider,
+         persist?: false,
+         model_name: "anthropic/claude-sonnet-4",
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+         provider_opts: [
+           working_folder: {:project, canon_source},
+           project_root: canon_source,
+           on_start: on_start
+         ]},
+        id: {:timeout_guard_session, System.unique_integer([:positive])}
+      )
+
+    editor = ctx.editor
+    :erlang.trace(editor, true, [:receive])
+
+    try do
+      :sys.replace_state(editor, fn state ->
+        entry =
+          Conversation.new(session_id, state.workspace.agent_ui)
+          |> Conversation.attach(session)
+
+        configured =
+          state
+          |> Conversations.open(entry)
+          |> Conversations.open_in_split(session_id)
+          |> AgentLifecycle.sync_transcript()
+          |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
+
+        ProjectMove.submit_target(configured, canon_target,
+          session_call_opts: [timeout: 40, probe_timeout: 40]
+        )
+      end)
+
+      assert_receive {:timeout_provider_restarting, gate_pid}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event,
+                       {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}}}}
+
+      state_during_timeout = Call.state(editor)
+      assert ProjectMove.moving_session?(state_during_timeout, session)
+
+      assert {:error, "Wait for the project move to finish before running this command."} =
+               SlashCommand.execute(state_during_timeout, "/export")
+
+      send(gate_pid, :proceed_timeout_restart)
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event, {:settled, _, ^session_id}}}
+    after
+      :erlang.trace(editor, false, [:receive])
+    end
+
+    settled_state = Call.state(editor)
+    refute ProjectMove.moving_session?(settled_state, session)
   end
 
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do

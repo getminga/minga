@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias Minga.Test.Call
+  alias Minga.Test.SessionMockProvider
   alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -35,6 +36,32 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
 
   @moduletag :tmp_dir
+
+  defmodule PostCommitHookProvider do
+    @moduledoc false
+    @behaviour MingaAgent.Provider
+
+    @impl MingaAgent.Provider
+    def start_link(opts) do
+      if hook = Keyword.get(opts, :on_start), do: hook.(opts)
+      SessionMockProvider.start_link(opts)
+    end
+
+    @impl MingaAgent.Provider
+    defdelegate send_prompt(pid, request), to: SessionMockProvider
+
+    @impl MingaAgent.Provider
+    defdelegate continue(pid, request), to: SessionMockProvider
+
+    @impl MingaAgent.Provider
+    defdelegate abort(pid, request_id), to: SessionMockProvider
+
+    @impl MingaAgent.Provider
+    defdelegate new_session(pid), to: SessionMockProvider
+
+    @impl MingaAgent.Provider
+    defdelegate get_state(pid), to: SessionMockProvider
+  end
 
   defp make_state(tmp_dir) do
     base = TestHelpers.base_state(rendering: :disabled)
@@ -3002,6 +3029,197 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute ProjectMove.moving_session?(after_commit_1, session)
     end
 
+    test "applies moves from a replacement Session pid under the same conversation ID even when its commit counter resets",
+         %{tmp_dir: dir} do
+      session_id = "session-replacement-#{System.unique_integer([:positive])}"
+      proj_a = Path.join(dir, "replace-proj-a")
+      proj_b = Path.join(dir, "replace-proj-b")
+      proj_c = Path.join(dir, "replace-proj-c")
+      proj_d = Path.join(dir, "replace-proj-d")
+
+      for proj <- [proj_a, proj_b, proj_c, proj_d] do
+        File.mkdir_p!(Path.join(proj, ".git"))
+      end
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+      {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
+      {:ok, canon_d} = Minga.Project.Root.canonical_path(proj_d)
+
+      session_1 =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session_1)
+      state_1 = state_0 |> ProjectMove.submit_target(canon_b) |> await_event() |> await_event()
+      assert state_1.workspace.file_tree.project_root == canon_b
+
+      state_2 = state_1 |> ProjectMove.submit_target(canon_c) |> await_event() |> await_event()
+      assert state_2.workspace.file_tree.project_root == canon_c
+      assert Session.move_commit_seq(session_1) == 2
+
+      stop_and_wait(session_1)
+
+      session_2 =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_c}, project_root: canon_c]
+        )
+
+      assert Session.move_commit_seq(session_2) == 0
+
+      state_reattached =
+        Conversations.update(state_2, session_id, &Conversation.attach(&1, session_2))
+
+      state_3 =
+        state_reattached |> ProjectMove.submit_target(canon_d) |> await_event() |> await_event()
+
+      assert Session.move_commit_seq(session_2) == 1
+      assert Session.working_folder(session_2) == {:project, canon_d}
+      assert state_3.workspace.file_tree.project_root == canon_d
+
+      assert state_3.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_d)}."
+    end
+
+    test "uses atomic working_folder_snapshot on timeout recovery and rejects unsequenced or stale recovered moves",
+         %{tmp_dir: dir} do
+      session_id = "session-atomic-reconcile-#{System.unique_integer([:positive])}"
+      proj_a = Path.join(dir, "atomic-proj-a")
+      proj_b = Path.join(dir, "atomic-proj-b")
+      proj_c = Path.join(dir, "atomic-proj-c")
+
+      for proj <- [proj_a, proj_b, proj_c] do
+        File.mkdir_p!(Path.join(proj, ".git"))
+      end
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+      {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Interleaved commit before timeout recovery runs: atomic snapshot returns {canon_c, 2},
+      # which differs from Move 1's canon_b so Move 1 never pairs canon_b with seq 2.
+      interleaved_shim =
+        spawn_link(fn ->
+          interleaved_timeout_shim_loop(%{
+            folder: {:project, canon_a},
+            seq: 0,
+            fence_token: :shim_token,
+            interleaved_folder: {:project, canon_c},
+            interleaved_seq: 2
+          })
+        end)
+
+      on_exit(fn -> Process.exit(interleaved_shim, :kill) end)
+
+      assert {:error, :move_timed_out} =
+               ProjectMove.execute_move_io(
+                 interleaved_shim,
+                 {:project, canon_a},
+                 {:existing, canon_b},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 20, probe_timeout: 500]
+               )
+
+      # Unsequenced or missing-receipt {:moved, ...} cannot overwrite a newer sequenced commit.
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      newer_moved =
+        {:moved,
+         %{ref: make_ref(), session: session, idle_gen: 0, commit_receipt: {:committed, 2}},
+         session_id, canon_c, :prompt, {:ok, canon_c, false, false}}
+
+      state_1 = ProjectMove.receive_event(state_0, newer_moved)
+      assert state_1.workspace.file_tree.project_root == canon_c
+
+      unsequenced_moved =
+        {:moved, %{ref: make_ref(), session: session, idle_gen: 0, commit_receipt: :reconciled},
+         session_id, canon_b, :prompt, {:ok, canon_b, false, false}}
+
+      state_2 = ProjectMove.receive_event(state_1, unsequenced_moved)
+      assert state_2.workspace.file_tree.project_root == canon_c
+
+      assert state_2.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_c)}."
+    end
+
+    test "activates the committed folder in sync with Session when post-commit scratch transfer fails",
+         %{tmp_dir: dir} do
+      session_id = "session-scratch-sync-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule ScratchNotes do end\n")
+
+      target_dir = Path.join(dir, "scratch-sync-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          File.write!(Path.join(canon_target, "notes.ex"), "existing collision\n")
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:scratch_sync_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      after_state =
+        prompted
+        |> ProjectMove.confirm_scratch_move(pending, true)
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert after_state.workspace.file_tree.project_root == canon_target
+
+      assert [%{level: :error, title: title, body: body}] =
+               after_state.feedback.notifications.items
+
+      assert title =~ "Moved chat to"
+      assert title =~ "scratch transfer failed"
+      assert body =~ "already exists"
+      refute ProjectMove.moving_session?(after_state, session)
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"
@@ -5386,10 +5604,35 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, Session.working_folder(session))
         timeout_shim_loop(session, test_pid)
 
+      {:"$gen_call", from, :working_folder_snapshot} ->
+        GenServer.reply(
+          from,
+          {Session.working_folder(session), Session.move_commit_seq(session)}
+        )
+
+        timeout_shim_loop(session, test_pid)
+
       {:"$gen_call", _from,
        {:change_working_folder, new_folder, fence, deadline_ms, _before, :receipt}} ->
         send(test_pid, {:deferred_move, new_folder, fence, deadline_ms})
         timeout_shim_loop(session, test_pid)
+    end
+  end
+
+  defp interleaved_timeout_shim_loop(state) do
+    receive do
+      {:"$gen_call", from, :move_eligibility_fence} ->
+        GenServer.reply(from, {:ok, {state.folder, state.fence_token}})
+        interleaved_timeout_shim_loop(state)
+
+      {:"$gen_call", from, :working_folder_snapshot} ->
+        GenServer.reply(from, {state.interleaved_folder, state.interleaved_seq})
+        interleaved_timeout_shim_loop(state)
+
+      {:"$gen_call", _from,
+       {:change_working_folder, _new_folder, _fence, _deadline, before, :receipt}} ->
+        :ok = before.()
+        interleaved_timeout_shim_loop(state)
     end
   end
 
@@ -5403,8 +5646,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, folder)
         delayed_shim_loop(state)
 
-      {:"$gen_call", from, :move_commit_seq} ->
-        GenServer.reply(from, 1)
+      {:"$gen_call", from, :working_folder_snapshot} ->
+        GenServer.reply(from, {folder, 1})
         delayed_shim_loop(state)
 
       {:"$gen_call", _from,

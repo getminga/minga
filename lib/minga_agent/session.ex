@@ -1393,6 +1393,12 @@ defmodule MingaAgent.Session do
   def move_commit_seq(session, timeout \\ 5_000),
     do: GenServer.call(session, :move_commit_seq, timeout)
 
+  @doc "Returns `{working_folder, move_commit_seq}` from a single Session call."
+  @spec working_folder_snapshot(GenServer.server(), timeout()) ::
+          {MingaAgent.WorkingFolder.t() | nil, non_neg_integer()}
+  def working_folder_snapshot(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder_snapshot, timeout)
+
   @doc "Returns the current working folder and move revision token when idle and writable."
   @spec move_eligibility_fence(GenServer.server()) ::
           {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
@@ -3438,6 +3444,11 @@ defmodule MingaAgent.Session do
 
   defp session_call(:move_commit_seq, _from, state) do
     {:reply, state.move_commit_seq, state}
+  end
+
+  defp session_call(:working_folder_snapshot, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    {:reply, {folder, state.move_commit_seq}, state}
   end
 
   defp session_call({:change_working_folder, new_folder}, _from, state) do

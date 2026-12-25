@@ -16,7 +16,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias MingaAgent.Session
-  alias MingaAgent.SessionStore
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Tasks
@@ -106,15 +105,17 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typedoc "Identity of a project-creation request."
   @type create_attempt :: {:modal, reference()} | :prompt
 
-  @typep task_attempt :: create_attempt() | {:move, String.t(), reference()} | nil
+  @typep task_attempt :: create_attempt() | {:move, String.t(), pid(), reference()} | nil
 
   @typedoc "Identity and idle-generation snapshot of one preparation or execution attempt."
   @type move_attempt :: %{
           required(:ref) => reference(),
           required(:session) => pid(),
           required(:idle_gen) => non_neg_integer(),
-          optional(:commit_receipt) => Session.move_commit_receipt() | :reconciled,
-          optional(:source_canon_prefixes) => [String.t()]
+          optional(:commit_receipt) => Session.move_commit_receipt(),
+          optional(:committed_canonical) => String.t(),
+          optional(:source_canon_prefixes) => [String.t()],
+          optional(:session_call_opts) => keyword()
         }
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
@@ -125,6 +126,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            | {:error, move_error()}}
           | {:prepared, move_attempt(), String.t(), String.t(), origin(), prepare_result()}
           | {:moved, move_attempt(), String.t(), String.t(), origin(), execute_result()}
+          | {:settled, move_attempt(), String.t()}
           | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -153,8 +155,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @doc "Validates a path entered in the `SPC m p` prompt asynchronously and either confirms non-empty scratch file transfer or moves immediately."
-  @spec submit_target(EditorState.t(), String.t()) :: EditorState.t()
-  def submit_target(state, input) when is_binary(input) do
+  @spec submit_target(EditorState.t(), String.t(), keyword()) :: EditorState.t()
+  def submit_target(state, input, opts \\ []) when is_binary(input) do
     case active_local_session(state) do
       nil ->
         NoticeWorkflow.publish(state, format_error(:no_session))
@@ -163,7 +165,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         if conversation_busy?(state, session_id) do
           NoticeWorkflow.publish(state, @busy_message)
         else
-          start_prepare(state, session_id, session, input, :prompt)
+          start_prepare(state, session_id, session, input, :prompt, opts)
         end
     end
   end
@@ -283,35 +285,41 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   def receive_event(state, {:prepared, attempt, session_id, input, origin, result}) do
-    if matching_active_attempt?(state, session_id, attempt.ref) and
+    if matching_active_attempt?(state, session_id, attempt.session, attempt.ref) and
          prepared_origin_current?(state, session_id, attempt.session, origin) do
-      state
-      |> pop_matching_attempt(session_id, attempt.ref)
-      |> apply_prepared_result(
-        session_id,
-        attempt.session,
-        input,
-        origin,
-        result,
-        attempt.idle_gen,
-        Map.get(attempt, :source_canon_prefixes)
-      )
+      handle_current_prepared(state, attempt, session_id, input, origin, result)
     else
-      pop_matching_attempt(state, session_id, attempt.ref)
+      pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
     end
   end
 
   def receive_event(state, {:moved, attempt, session_id, target_path, origin, result}) do
     local_session = resolve_local_session(state, session_id)
-    current_attempt? = matching_active_attempt?(state, session_id, attempt.ref)
+    current_attempt? = matching_active_attempt?(state, session_id, attempt.session, attempt.ref)
 
     case result do
       {:ok, canonical, created?, move_files?} when local_session == attempt.session ->
-        apply_committed_move(state, attempt, session_id, {canonical, created?, move_files?})
+        apply_committed_move(
+          state,
+          attempt,
+          session_id,
+          canonical,
+          {:ok, success_message(canonical, created?, move_files?)}
+        )
+
+      {:error, reason}
+      when local_session == attempt.session and is_map_key(attempt, :committed_canonical) ->
+        apply_committed_move(
+          state,
+          attempt,
+          session_id,
+          attempt.committed_canonical,
+          {:transfer_failed, reason}
+        )
 
       {:error, :session_busy} when current_attempt? and local_session == attempt.session ->
         state
-        |> pop_matching_attempt(session_id, attempt.ref)
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
         |> handle_busy_move(
           session_id,
           attempt.session,
@@ -321,17 +329,18 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       {:error, reason} when current_attempt? and local_session == attempt.session ->
-        state
-        |> pop_matching_attempt(session_id, attempt.ref)
-        |> NoticeWorkflow.publish(format_error(reason))
-        |> MingaEditor.schedule_render(16)
+        handle_failed_move(state, attempt, session_id, reason)
 
       _stale when current_attempt? ->
-        pop_matching_attempt(state, session_id, attempt.ref)
+        pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
 
       _stale ->
         state
     end
+  end
+
+  def receive_event(state, {:settled, attempt, session_id}) do
+    pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
   end
 
   def receive_event(state, {:project_created, attempt, {:ok, canonical, created?}}) do
@@ -373,51 +382,80 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec apply_prepared_result(
+  @spec handle_current_prepared(
           EditorState.t(),
+          move_attempt(),
           String.t(),
-          pid(),
           String.t(),
           origin(),
-          prepare_result(),
-          non_neg_integer() | nil,
-          [String.t()] | nil
+          prepare_result()
         ) :: EditorState.t()
-  defp apply_prepared_result(
+  defp handle_current_prepared(
          state,
+         attempt,
          session_id,
-         session,
-         input,
-         origin,
-         result,
-         prep_gen,
-         canon_prefixes
+         _input,
+         _origin,
+         {:error, :move_timed_out}
        ) do
+    state
+    |> NoticeWorkflow.publish(format_error(:move_timed_out))
+    |> MingaEditor.schedule_render(16)
+    |> start_settle_probe(attempt, session_id)
+  end
+
+  defp handle_current_prepared(state, attempt, session_id, input, origin, result) do
+    state
+    |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+    |> apply_prepared_result(attempt, session_id, input, origin, result)
+  end
+
+  @spec handle_failed_move(EditorState.t(), move_attempt(), String.t(), move_error()) ::
+          EditorState.t()
+  defp handle_failed_move(state, attempt, session_id, reason) do
+    if timeout_or_uncertain?(reason) do
+      state
+      |> NoticeWorkflow.publish(format_error(reason))
+      |> MingaEditor.schedule_render(16)
+      |> start_settle_probe(attempt, session_id)
+    else
+      state
+      |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+      |> NoticeWorkflow.publish(format_error(reason))
+      |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec timeout_or_uncertain?(move_error()) :: boolean()
+  defp timeout_or_uncertain?(:move_timed_out), do: true
+  defp timeout_or_uncertain?({:uncertain_commit, _reason}), do: true
+  defp timeout_or_uncertain?(_other), do: false
+
+  @spec apply_prepared_result(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          String.t(),
+          origin(),
+          prepare_result()
+        ) :: EditorState.t()
+  defp apply_prepared_result(state, attempt, session_id, input, origin, result) do
     case result do
       {:ready, source, target} ->
-        apply_ready_prepared(
-          state,
-          session_id,
-          session,
-          origin,
-          {source, target},
-          prep_gen,
-          canon_prefixes
-        )
+        apply_ready_prepared(state, attempt, session_id, origin, {source, target})
 
       {:prompt_scratch_confirm, pending} ->
-        apply_scratch_confirm_prepared(
-          state,
-          session_id,
-          session,
-          origin,
-          pending,
-          prep_gen,
-          canon_prefixes
-        )
+        apply_scratch_confirm_prepared(state, attempt, session_id, origin, pending)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, session, input, origin, prep_gen)
+        handle_busy_move(
+          state,
+          session_id,
+          attempt.session,
+          input,
+          origin,
+          attempt.idle_gen
+        )
 
       {:error, reason} ->
         state
@@ -428,25 +466,25 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec apply_ready_prepared(
           EditorState.t(),
+          move_attempt(),
           String.t(),
-          pid(),
           origin(),
-          {WorkingFolder.t(), WorkingFolder.move_target()},
-          non_neg_integer() | nil,
-          [String.t()] | nil
+          {WorkingFolder.t(), WorkingFolder.move_target()}
         ) :: EditorState.t()
-  defp apply_ready_prepared(
-         state,
-         session_id,
-         session,
-         origin,
-         {source, target},
-         prep_gen,
-         canon_prefixes
-       ) do
+  defp apply_ready_prepared(state, attempt, session_id, origin, {source, target}) do
+    canon_prefixes = Map.get(attempt, :source_canon_prefixes)
+    session_call_opts = Map.get(attempt, :session_call_opts, [])
+
     cond do
       conversation_busy?(state, session_id) ->
-        handle_busy_move(state, session_id, session, elem(target, 1), origin, prep_gen)
+        handle_busy_move(
+          state,
+          session_id,
+          attempt.session,
+          elem(target, 1),
+          origin,
+          attempt.idle_gen
+        )
 
       unreviewed_edits?(state, session_id, canon_prefixes || source) ->
         state
@@ -454,33 +492,40 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> MingaEditor.schedule_render(16)
 
       true ->
-        start_execute(state, session_id, session, source, target, false, origin)
+        start_execute(
+          state,
+          session_id,
+          attempt.session,
+          source,
+          target,
+          false,
+          origin,
+          session_call_opts
+        )
     end
   end
 
   @spec apply_scratch_confirm_prepared(
           EditorState.t(),
+          move_attempt(),
           String.t(),
-          pid(),
           origin(),
-          pending_target(),
-          non_neg_integer() | nil,
-          [String.t()] | nil
+          pending_target()
         ) :: EditorState.t()
-  defp apply_scratch_confirm_prepared(
-         state,
-         session_id,
-         session,
-         origin,
-         pending,
-         prep_gen,
-         canon_prefixes
-       ) do
+  defp apply_scratch_confirm_prepared(state, attempt, session_id, origin, pending) do
+    canon_prefixes = Map.get(attempt, :source_canon_prefixes)
     pending_scope = Map.get(pending, :source_canon_prefixes) || canon_prefixes || pending.source
 
     cond do
       conversation_busy?(state, session_id) ->
-        handle_busy_move(state, session_id, session, elem(pending.target, 1), origin, prep_gen)
+        handle_busy_move(
+          state,
+          session_id,
+          attempt.session,
+          elem(pending.target, 1),
+          origin,
+          attempt.idle_gen
+        )
 
       unreviewed_edits?(state, session_id, pending_scope) ->
         state
@@ -651,7 +696,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   def execute_move_io(session, source, target, move_files?, opts \\ []) do
-    {result, _receipt} = execute_move_io_with_receipt(session, source, target, move_files?, opts)
+    {result, _commit_meta} =
+      execute_move_io_with_receipt(session, source, target, move_files?, opts)
+
     result
   end
 
@@ -661,14 +708,18 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.move_target(),
           boolean(),
           keyword()
-        ) :: {execute_result(), Session.move_commit_receipt() | :reconciled | nil}
+        ) ::
+          {execute_result(),
+           %{commit_receipt: Session.move_commit_receipt(), committed_canonical: String.t()}
+           | nil}
   defp execute_move_io_with_receipt(session, source, target, move_files?, opts) do
     with {:ok, fence} <- fetch_move_fence(session, source),
          :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?, commit_receipt} <-
            prepare_target_and_commit(session, source, fence, target, opts) do
-      {finalize_after_commit(source, canonical, created?, move_files?), commit_receipt}
+      {finalize_after_commit(source, canonical, created?, move_files?),
+       %{commit_receipt: commit_receipt, committed_canonical: canonical}}
     else
       {:error, _reason} = error -> {error, nil}
     end
@@ -819,7 +870,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   def moving_session?(state, session) when is_pid(session) do
     case Conversations.id_for_session(state, session) do
       session_id when is_binary(session_id) ->
-        case state |> feature_map(@active_attempt_key) |> Map.get(session_id) do
+        case state |> feature_map(@active_attempt_key) |> Map.get({session_id, session}) do
           %MapSet{} = refs -> MapSet.size(refs) > 0
           _other -> false
         end
@@ -908,12 +959,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     start_task(state, work, "Could not start move-to-project check.")
   end
 
-  @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin()) :: EditorState.t()
-  defp start_prepare(state, session_id, session, input, origin) do
+  @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin(), keyword()) ::
+          EditorState.t()
+  defp start_prepare(state, session_id, session, input, origin, opts \\ []) do
     editor = self()
     review_context = capture_review_context(state, session_id)
-    attempt = new_move_attempt(state, session_id, session)
-    state = put_active_attempt(state, session_id, attempt.ref)
+
+    attempt =
+      state
+      |> new_move_attempt(session_id, session)
+      |> maybe_put_session_call_opts(opts)
+
+    state = put_active_attempt(state, session_id, session, attempt.ref)
 
     work = fn ->
       result = prepare_move(session_id, session, input, origin, review_context)
@@ -929,7 +986,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       state,
       work,
       "Could not start move-to-project check.",
-      {:move, session_id, attempt.ref}
+      {:move, session_id, session, attempt.ref}
     )
   end
 
@@ -940,25 +997,40 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           WorkingFolder.move_target(),
           boolean(),
-          origin()
+          origin(),
+          keyword()
         ) :: EditorState.t()
-  defp start_execute(state, session_id, session, source, target, move_files?, origin) do
+  defp start_execute(
+         state,
+         session_id,
+         session,
+         source,
+         target,
+         move_files?,
+         origin,
+         session_call_opts \\ []
+       ) do
     editor = self()
     target_path = elem(target, 1)
     review_context = capture_review_context(state, session_id)
     attempt = new_move_attempt(state, session_id, session)
-    state = put_active_attempt(state, session_id, attempt.ref)
+    state = put_active_attempt(state, session_id, session, attempt.ref)
+
+    execute_opts =
+      [session_id: session_id, review_context: review_context]
+      |> then(fn base ->
+        if session_call_opts == [],
+          do: base,
+          else: Keyword.put(base, :session_call_opts, session_call_opts)
+      end)
 
     work = fn ->
-      {result, commit_receipt} =
-        execute_move_io_with_receipt(session, source, target, move_files?,
-          session_id: session_id,
-          review_context: review_context
-        )
+      {result, commit_meta} =
+        execute_move_io_with_receipt(session, source, target, move_files?, execute_opts)
 
       attempt =
-        if commit_receipt,
-          do: Map.put(attempt, :commit_receipt, commit_receipt),
+        if is_map(commit_meta),
+          do: Map.merge(attempt, commit_meta),
           else: attempt
 
       send(
@@ -967,7 +1039,47 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     end
 
-    start_task(state, work, "Could not start move to project.", {:move, session_id, attempt.ref})
+    start_task(
+      state,
+      work,
+      "Could not start move to project.",
+      {:move, session_id, session, attempt.ref}
+    )
+  end
+
+  @spec start_settle_probe(EditorState.t(), move_attempt(), String.t()) :: EditorState.t()
+  defp start_settle_probe(state, attempt, session_id) do
+    editor = self()
+    session = attempt.session
+
+    work = fn ->
+      await_session_settled(session)
+      send(editor, {:project_move_event, {:settled, attempt, session_id}})
+    end
+
+    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+      {:ok, _worker} -> state
+      {:error, _reason} -> pop_matching_attempt(state, session_id, session, attempt.ref)
+    end
+  end
+
+  @spec await_session_settled(pid()) :: :ok
+  defp await_session_settled(session) do
+    _snapshot = Session.working_folder_snapshot(session, :infinity)
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec maybe_put_session_call_opts(move_attempt(), keyword()) :: move_attempt()
+  defp maybe_put_session_call_opts(attempt, opts) do
+    case Keyword.get(opts, :session_call_opts) do
+      call_opts when is_list(call_opts) and call_opts != [] ->
+        Map.put(attempt, :session_call_opts, call_opts)
+
+      _other ->
+        attempt
+    end
   end
 
   @spec start_task(EditorState.t(), (-> term()), String.t(), task_attempt()) ::
@@ -998,9 +1110,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp handle_start_task_failure(state, failure_message, {:move, session_id, ref}) do
+  defp handle_start_task_failure(state, failure_message, {:move, session_id, session, ref}) do
     state
-    |> pop_matching_attempt(session_id, ref)
+    |> pop_matching_attempt(session_id, session, ref)
     |> NoticeWorkflow.publish(failure_message)
     |> MingaEditor.schedule_render(16)
   end
@@ -1046,10 +1158,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp classify_prepared_move(_session_id, _session, source, target, _origin),
     do: {:ready, source, target}
 
-  @spec ensure_session_idle(pid()) :: :ok | {:error, :session_busy | :no_session}
+  @spec ensure_session_idle(pid()) ::
+          :ok | {:error, :session_busy | :move_timed_out | :no_session}
   defp ensure_session_idle(session) do
     if Session.active?(session), do: {:error, :session_busy}, else: :ok
   catch
+    :exit, {:timeout, _callee} -> {:error, :move_timed_out}
+    :exit, :timeout -> {:error, :move_timed_out}
     :exit, _reason -> {:error, :no_session}
   end
 
@@ -1063,6 +1178,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       true -> {:ok, folder}
     end
   catch
+    :exit, {:timeout, _callee} -> {:error, :move_timed_out}
+    :exit, :timeout -> {:error, :move_timed_out}
     :exit, _reason -> {:error, :no_session}
   end
 
@@ -1075,6 +1192,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, _reason} = error -> error
     end
   catch
+    :exit, {:timeout, _callee} -> {:error, :move_timed_out}
+    :exit, :timeout -> {:error, :move_timed_out}
     :exit, _reason -> {:error, :no_session}
   end
 
@@ -1340,7 +1459,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.move_target(),
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp prepare_target_and_commit(session, source, fence, {:existing, canonical}, opts) do
     canonical = resolve_canonical_dir(canonical)
@@ -1466,7 +1585,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           {String.t(), FileIdentity.t() | nil, owned_tree()},
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp publish_and_commit_created_target(
          session,
@@ -1510,7 +1629,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           {String.t(), FileIdentity.t() | nil, owned_tree()},
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp publish_locked_target(
          session,
@@ -1762,7 +1881,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           rollback_target(),
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
@@ -1811,7 +1930,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           rollback_target(),
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp commit_move_to_session(
          session,
@@ -1868,7 +1987,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           term(),
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp reconcile_uncertain_commit(
          session,
@@ -1882,69 +2001,29 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.same_place?(source, new_folder) do
       {:error, uncertain_commit_error(reason)}
     else
-      reconcile_distinct_commit(session, source, new_folder, canonical, created?, reason, opts)
+      reconcile_distinct_commit(session, new_folder, canonical, created?, reason, opts)
     end
   end
 
   @spec reconcile_distinct_commit(
           pid(),
           WorkingFolder.t(),
-          WorkingFolder.t(),
           String.t(),
           boolean(),
           term(),
           keyword()
         ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt() | :reconciled}
+          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
-  defp reconcile_distinct_commit(session, source, new_folder, canonical, created?, reason, opts) do
-    case safe_working_folder(session, opts) do
-      {:ok, observed} ->
+  defp reconcile_distinct_commit(session, new_folder, canonical, created?, reason, opts) do
+    case safe_working_folder_snapshot(session, opts) do
+      {:ok, {observed, seq}} when is_integer(seq) and seq > 0 ->
         if WorkingFolder.same_place?(observed, new_folder),
-          do: {:ok, canonical, created?, safe_move_commit_receipt(session, opts)},
+          do: {:ok, canonical, created?, {:committed, seq}},
           else: {:error, uncertain_commit_error(reason)}
 
-      :unavailable ->
-        reconcile_uncertain_commit_from_store(
-          source,
-          new_folder,
-          canonical,
-          created?,
-          reason,
-          opts
-        )
-    end
-  end
-
-  @spec reconcile_uncertain_commit_from_store(
-          WorkingFolder.t(),
-          WorkingFolder.t(),
-          String.t(),
-          boolean(),
-          term(),
-          keyword()
-        ) :: {:ok, String.t(), boolean(), :reconciled} | {:error, move_error()}
-  defp reconcile_uncertain_commit_from_store(
-         source,
-         new_folder,
-         canonical,
-         created?,
-         reason,
-         opts
-       ) do
-    session_id = Keyword.get(opts, :session_id)
-    store_dir = Keyword.get(opts, :session_store_dir)
-    stored_new = WorkingFolder.stored(new_folder)
-    stored_source = WorkingFolder.stored(source)
-
-    if stored_new != stored_source and not WorkingFolder.same_place?(source, new_folder) and
-         is_binary(session_id) and (is_binary(store_dir) or is_nil(store_dir)) do
-      case SessionStore.load(session_id, store_dir) do
-        {:ok, %{stored_working_folder: ^stored_new}} -> {:ok, canonical, created?, :reconciled}
-        _unconfirmed -> {:error, uncertain_commit_error(reason)}
-      end
-    else
-      {:error, uncertain_commit_error(reason)}
+      _unavailable_or_uncommitted ->
+        {:error, uncertain_commit_error(reason)}
     end
   end
 
@@ -2487,29 +2566,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     :exit, reason -> {:uncertain_commit, reason}
   end
 
-  @spec safe_move_commit_receipt(pid(), keyword()) :: Session.move_commit_receipt() | :reconciled
-  defp safe_move_commit_receipt(session, opts) do
+  @spec safe_working_folder_snapshot(pid(), keyword()) ::
+          {:ok, {WorkingFolder.t() | nil, non_neg_integer()}} | :unavailable
+  defp safe_working_folder_snapshot(session, opts) do
     probe_timeout =
       opts
       |> Keyword.get(:session_call_opts, [])
       |> Keyword.get(:probe_timeout, 5_000)
 
-    case Session.move_commit_seq(session, probe_timeout) do
-      seq when is_integer(seq) and seq > 0 -> {:committed, seq}
-      _other -> :reconciled
-    end
-  catch
-    :exit, _reason -> :reconciled
-  end
-
-  @spec safe_working_folder(pid(), keyword()) :: {:ok, WorkingFolder.t() | nil} | :unavailable
-  defp safe_working_folder(session, opts) do
-    probe_timeout =
-      opts
-      |> Keyword.get(:session_call_opts, [])
-      |> Keyword.get(:probe_timeout, 5_000)
-
-    {:ok, Session.working_folder(session, probe_timeout)}
+    {:ok, Session.working_folder_snapshot(session, probe_timeout)}
   catch
     :exit, _reason -> :unavailable
   end
@@ -2797,40 +2862,77 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           move_attempt(),
           String.t(),
-          {String.t(), boolean(), boolean()}
+          String.t(),
+          {:ok, String.t()} | {:transfer_failed, move_error()}
         ) :: EditorState.t()
-  defp apply_committed_move(state, attempt, session_id, {canonical, created?, move_files?}) do
-    latest_seq = committed_sequence(state, session_id)
+  defp apply_committed_move(state, attempt, session_id, canonical, outcome) do
+    latest_seq = committed_sequence(state, session_id, attempt.session)
 
     case Map.get(attempt, :commit_receipt) do
       {:committed, seq} when is_integer(seq) and seq >= latest_seq ->
         state
-        |> pop_matching_attempt(session_id, attempt.ref)
-        |> put_committed_sequence(session_id, seq)
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> put_committed_sequence(session_id, attempt.session, seq)
         |> register_and_activate_project(canonical)
-        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
+        |> publish_committed_outcome(canonical, outcome)
         |> MingaEditor.schedule_render(16)
 
       {:committed, _older_seq} ->
-        pop_matching_attempt(state, session_id, attempt.ref)
+        state
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> publish_superseded_outcome(canonical, outcome)
 
       {:unchanged, observed_seq} when is_integer(observed_seq) and observed_seq >= latest_seq ->
         state
-        |> pop_matching_attempt(session_id, attempt.ref)
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
         |> register_and_activate_project(canonical)
-        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
+        |> publish_committed_outcome(canonical, outcome)
         |> MingaEditor.schedule_render(16)
 
       {:unchanged, _older_seq} ->
-        pop_matching_attempt(state, session_id, attempt.ref)
-
-      receipt when receipt in [:reconciled, nil] ->
         state
-        |> pop_matching_attempt(session_id, attempt.ref)
-        |> register_and_activate_project(canonical)
-        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
-        |> MingaEditor.schedule_render(16)
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> publish_superseded_outcome(canonical, outcome)
+
+      _missing_receipt ->
+        state
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> publish_superseded_outcome(canonical, outcome)
     end
+  end
+
+  @spec publish_committed_outcome(
+          EditorState.t(),
+          String.t(),
+          {:ok, String.t()} | {:transfer_failed, move_error()}
+        ) :: EditorState.t()
+  defp publish_committed_outcome(state, _canonical, {:ok, message}),
+    do: NoticeWorkflow.publish(state, message)
+
+  defp publish_committed_outcome(state, canonical, {:transfer_failed, reason}) do
+    display = Project.collapse_home(canonical)
+
+    NoticeWorkflow.publish_failure(
+      state,
+      "Moved chat to #{display}, but scratch transfer failed: #{format_error(reason)}"
+    )
+  end
+
+  @spec publish_superseded_outcome(
+          EditorState.t(),
+          String.t(),
+          {:ok, String.t()} | {:transfer_failed, move_error()}
+        ) :: EditorState.t()
+  defp publish_superseded_outcome(state, _canonical, {:ok, _message}), do: state
+
+  defp publish_superseded_outcome(state, canonical, {:transfer_failed, reason}) do
+    display = Project.collapse_home(canonical)
+
+    state
+    |> NoticeWorkflow.publish_failure(
+      "Could not finish scratch transfer to #{display}: #{format_error(reason)}"
+    )
+    |> MingaEditor.schedule_render(16)
   end
 
   @spec new_move_attempt(EditorState.t(), String.t(), pid()) :: move_attempt()
@@ -2842,53 +2944,60 @@ defmodule MingaEditor.Agent.ProjectMove do
     }
   end
 
-  @spec committed_sequence(EditorState.t(), String.t()) :: non_neg_integer()
-  defp committed_sequence(state, session_id) do
+  @spec committed_sequence(EditorState.t(), String.t(), pid()) :: non_neg_integer()
+  defp committed_sequence(state, session_id, session) do
     state
     |> feature_map(@committed_seq_key)
-    |> Map.get(session_id, 0)
+    |> Map.get({session_id, session}, 0)
   end
 
-  @spec put_committed_sequence(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp put_committed_sequence(state, session_id, seq) do
-    updated =
+  @spec put_committed_sequence(EditorState.t(), String.t(), pid(), non_neg_integer()) ::
+          EditorState.t()
+  defp put_committed_sequence(state, session_id, session, seq) do
+    pruned =
       state
       |> feature_map(@committed_seq_key)
-      |> Map.update(session_id, seq, &max(&1, seq))
+      |> Enum.reject(fn
+        {{^session_id, other_pid}, _seq} -> other_pid != session
+        _other -> false
+      end)
+      |> Map.new()
 
+    updated = Map.update(pruned, {session_id, session}, seq, &max(&1, seq))
     put_feature_map(state, @committed_seq_key, updated)
   end
 
-  @spec put_active_attempt(EditorState.t(), String.t(), reference()) :: EditorState.t()
-  defp put_active_attempt(state, session_id, ref) do
+  @spec put_active_attempt(EditorState.t(), String.t(), pid(), reference()) :: EditorState.t()
+  defp put_active_attempt(state, session_id, session, ref) do
     updated =
       state
       |> feature_map(@active_attempt_key)
-      |> Map.update(session_id, MapSet.new([ref]), &MapSet.put(&1, ref))
+      |> Map.update({session_id, session}, MapSet.new([ref]), &MapSet.put(&1, ref))
 
     put_feature_map(state, @active_attempt_key, updated)
   end
 
-  @spec matching_active_attempt?(EditorState.t(), String.t(), reference()) :: boolean()
-  defp matching_active_attempt?(state, session_id, ref) do
-    case state |> feature_map(@active_attempt_key) |> Map.get(session_id) do
+  @spec matching_active_attempt?(EditorState.t(), String.t(), pid(), reference()) :: boolean()
+  defp matching_active_attempt?(state, session_id, session, ref) do
+    case state |> feature_map(@active_attempt_key) |> Map.get({session_id, session}) do
       %MapSet{} = refs -> MapSet.member?(refs, ref)
       _other -> false
     end
   end
 
-  @spec pop_matching_attempt(EditorState.t(), String.t(), reference()) :: EditorState.t()
-  defp pop_matching_attempt(state, session_id, ref) do
+  @spec pop_matching_attempt(EditorState.t(), String.t(), pid(), reference()) :: EditorState.t()
+  defp pop_matching_attempt(state, session_id, session, ref) do
     attempts = feature_map(state, @active_attempt_key)
+    key = {session_id, session}
 
-    case Map.get(attempts, session_id) do
+    case Map.get(attempts, key) do
       %MapSet{} = refs ->
         remaining = MapSet.delete(refs, ref)
 
         updated =
           if MapSet.size(remaining) == 0,
-            do: Map.delete(attempts, session_id),
-            else: Map.put(attempts, session_id, remaining)
+            do: Map.delete(attempts, key),
+            else: Map.put(attempts, key, remaining)
 
         put_feature_map(state, @active_attempt_key, updated)
 

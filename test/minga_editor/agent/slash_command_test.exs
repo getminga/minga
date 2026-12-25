@@ -1323,7 +1323,7 @@ defmodule MingaEditor.Agent.SlashCommandTest do
           state.workspace,
           :builtin,
           :project_move_active_attempt,
-          %{"moving-session" => MapSet.new([make_ref()])}
+          %{{"moving-session", session} => MapSet.new([make_ref()])}
         )
 
       moving_state = %{state | workspace: workspace}
