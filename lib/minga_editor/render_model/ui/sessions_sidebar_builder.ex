@@ -21,7 +21,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, SessionsSidebar}
+  alias MingaEditor.State.{Conversation, Conversations, SessionsSidebar}
 
   @sidebar_id "sessions"
   @instance_id StructuredList.extension_sidebar_instance_id(@sidebar_id)
@@ -196,7 +196,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     title = if sidebar.project_scope == :all, do: "All projects", else: project_name
     rows = Enum.map(idx.entries, &to_wire_row(&1, idx, selected_id, focused?))
     empty = build_empty(idx, sidebar)
-    banner = peek_banner(sidebar, idx)
+    banner = peek_banner(state, sidebar, idx)
 
     %StructuredList{
       surface_id: :extension_sidebar,
@@ -424,11 +424,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     ]
   end
 
-  @spec peek_banner(SessionsSidebar.t(), index()) :: Banner.t() | nil
-  defp peek_banner(%SessionsSidebar{peeking_key: nil}, _idx), do: nil
+  @spec peek_banner(EditorState.t(), SessionsSidebar.t(), index()) :: Banner.t() | nil
+  defp peek_banner(state, %SessionsSidebar{} = sidebar, idx) do
+    active_id = Conversations.focused_id(state) || state.last_conversation
 
-  defp peek_banner(%SessionsSidebar{peeking_key: key}, idx) do
-    case Map.get(idx.by_key, key) do
+    key =
+      (is_binary(active_id) && get_in(sidebar.peeked_sessions, [active_id, :key])) ||
+        sidebar.peeking_key
+
+    case key && Map.get(idx.by_key, key) do
       %{cross_project?: true, project: project, row_id: row_id} ->
         %Banner{
           id: row_id,

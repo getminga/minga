@@ -232,32 +232,139 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   @doc "Opens the Sessions sidebar focused on a specific session PID with a 300 ms arming guard."
-  @spec open_on(EditorState.t(), pid()) :: EditorState.t()
-  def open_on(%EditorState{} = editor, session_pid) when is_pid(session_pid) do
-    now_ms = System.monotonic_time(:millisecond)
-    idx = current_index(editor)
+  @spec open_on(EditorState.t(), pid(), keyword()) :: EditorState.t()
+  def open_on(%EditorState{} = editor, session_pid, opts \\ []) when is_pid(session_pid) do
+    now_ms = Keyword.get_lazy(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end)
+    {editor, target_key} = reveal_task(editor, session_pid, opts)
 
-    target_key =
-      Enum.find_value(idx.entries, fn entry ->
-        if entry.pid == session_pid, do: entry.key
-      end)
+    open_opts =
+      opts
+      |> Keyword.put(:armed_until_ms, now_ms + @arming_ms)
+      |> maybe_put(:selected_key, target_key)
 
-    open(editor, selected_key: target_key, armed_until_ms: now_ms + @arming_ms)
+    open(editor, open_opts)
   end
 
   @doc "Opens the Sessions sidebar focused on the task entry owning `alert_id`, or opens normally."
-  @spec open_alert(EditorState.t(), binary()) :: EditorState.t()
-  def open_alert(%EditorState{} = editor, alert_id) when is_binary(alert_id) do
+  @spec open_alert(EditorState.t(), binary(), keyword()) :: EditorState.t()
+  def open_alert(%EditorState{} = editor, alert_id, opts \\ []) when is_binary(alert_id) do
     matching_pid =
       Enum.find_value(editor.agent_connection.tasks.entries, fn {pid, entry} ->
         if entry.alert == {:posted, alert_id}, do: pid
       end)
 
     if is_pid(matching_pid) do
-      open_on(editor, matching_pid)
+      open_on(editor, matching_pid, opts)
     else
-      open(editor)
+      open(editor, opts)
     end
+  end
+
+  @spec reveal_task(EditorState.t(), pid(), keyword()) :: {EditorState.t(), String.t() | nil}
+  defp reveal_task(editor, session_pid, opts) do
+    idx = current_index(editor, opts)
+
+    case find_pid_key(idx, session_pid) do
+      key when is_binary(key) ->
+        {editor, key}
+
+      nil ->
+        reveal_followed_task(editor, session_pid, opts)
+    end
+  end
+
+  @spec reveal_followed_task(EditorState.t(), pid(), keyword()) ::
+          {EditorState.t(), String.t() | nil}
+  defp reveal_followed_task(editor, session_pid, opts) do
+    entries = editor.agent_connection.tasks.entries
+
+    case Map.get(entries, session_pid) do
+      %Entry{} = task_entry ->
+        editor = reveal_task_filters_and_parent(editor, entries, task_entry)
+        idx_a = current_index(editor, opts)
+
+        case find_pid_key(idx_a, session_pid) do
+          key when is_binary(key) ->
+            {editor, key}
+
+          nil ->
+            reveal_task_project(editor, session_pid, opts)
+        end
+
+      nil ->
+        {editor, nil}
+    end
+  end
+
+  @spec reveal_task_filters_and_parent(EditorState.t(), %{pid() => Entry.t()}, Entry.t()) ::
+          EditorState.t()
+  defp reveal_task_filters_and_parent(editor, entries, %Entry{} = task_entry) do
+    update(editor, fn sidebar ->
+      sidebar =
+        if sidebar.query != "" or sidebar.filter_open?,
+          do: SessionsSidebar.clear_filter(sidebar),
+          else: sidebar
+
+      sidebar =
+        if sidebar.scope != :all,
+          do: SessionsSidebar.set_scope(sidebar, :all),
+          else: sidebar
+
+      expand_parent_subagents(sidebar, entries, task_entry.parent)
+    end)
+  end
+
+  @spec expand_parent_subagents(SessionsSidebar.t(), %{pid() => Entry.t()}, pid() | nil) ::
+          SessionsSidebar.t()
+  defp expand_parent_subagents(sidebar, entries, parent_pid) when is_pid(parent_pid) do
+    case Map.get(entries, parent_pid) do
+      %Entry{} = parent ->
+        parent_key =
+          if is_binary(parent.task_id),
+            do: "session:#{parent.task_id}",
+            else: "live:#{inspect(parent.pid)}"
+
+        SessionsSidebar.expand_subagents(sidebar, parent_key)
+
+      nil ->
+        sidebar
+    end
+  end
+
+  defp expand_parent_subagents(sidebar, _entries, _parent_pid), do: sidebar
+
+  @spec reveal_task_project(EditorState.t(), pid(), keyword()) ::
+          {EditorState.t(), String.t() | nil}
+  defp reveal_task_project(editor, session_pid, opts) do
+    editor = update(editor, &SessionsSidebar.set_project_scope(&1, :all))
+    now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
+
+    saved =
+      Keyword.get_lazy(opts, :saved_sessions, fn ->
+        SessionsSidebarBuilder.load_saved_sessions(opts)
+      end)
+
+    probe_sidebar = SessionsSidebar.expand_all_projects(state(editor))
+    probe_idx = SessionsSidebarBuilder.index(editor, probe_sidebar, now, saved)
+
+    editor =
+      case Enum.find(probe_idx.entries, &(&1.pid == session_pid)) do
+        %{project: project} when is_binary(project) and project != "" ->
+          update(editor, &SessionsSidebar.expand_project(&1, "project:#{project}"))
+
+        _other ->
+          editor
+      end
+
+    idx_b = SessionsSidebarBuilder.index(editor, state(editor), now, saved)
+    {editor, find_pid_key(idx_b, session_pid)}
+  end
+
+  @spec find_pid_key(SessionsSidebarBuilder.index(), pid()) :: String.t() | nil
+  defp find_pid_key(idx, session_pid) do
+    Enum.find_value(idx.entries, fn entry ->
+      if entry.pid == session_pid, do: entry.key
+    end)
   end
 
   @doc "Closes the Sessions sidebar and releases focus."
@@ -315,24 +422,57 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sidebar = state(editor)
     id = Conversations.focused_id(editor) || editor.last_conversation
 
-    peeking_matches? =
-      sidebar.peeking_session_id == id or
-        (is_nil(sidebar.peeking_session_id) and sidebar.peeking_key == "session:#{id}")
+    if is_binary(id) and cross_project_conversation?(editor, id) do
+      case peeked_project(editor, sidebar, id) do
+        {:peeked, name} when is_binary(name) and name != "" ->
+          {:read_only, "Read-only peek · switch to #{name} to send prompts"}
 
-    if is_binary(id) and peeking_matches? and cross_project_conversation?(editor, id) do
-      message =
-        case sidebar.peeking_project do
-          project when is_binary(project) and project != "" ->
-            "Read-only peek · switch to #{project} to send prompts"
+        {:peeked, _name} ->
+          {:read_only, "Read-only peek · switch projects to send prompts"}
 
-          _other ->
-            "Read-only peek · switch projects to send prompts"
-        end
-
-      {:read_only, message}
+        :not_peeked ->
+          :writable
+      end
     else
       :writable
     end
+  end
+
+  @spec peeked_project(EditorState.t(), SessionsSidebar.t(), String.t()) ::
+          {:peeked, String.t() | nil} | :not_peeked
+  defp peeked_project(editor, sidebar, id) do
+    case Conversations.fetch(editor, id) do
+      {:ok, %Conversation{read_only_peek: project}} when is_binary(project) ->
+        {:peeked, project}
+
+      _not_marked ->
+        peeked_project_from_sidebar(sidebar, id)
+    end
+  end
+
+  @spec peeked_project_from_sidebar(SessionsSidebar.t(), String.t()) ::
+          {:peeked, String.t() | nil} | :not_peeked
+  defp peeked_project_from_sidebar(sidebar, id) do
+    case Map.fetch(sidebar.peeked_sessions, id) do
+      {:ok, %{project: project}} ->
+        {:peeked, project}
+
+      :error ->
+        if sidebar.peeking_session_id == id or
+             (is_nil(sidebar.peeking_session_id) and sidebar.peeking_key == "session:#{id}") do
+          {:peeked, sidebar.peeking_project}
+        else
+          :not_peeked
+        end
+    end
+  end
+
+  @spec active_peek_key(EditorState.t(), SessionsSidebar.t()) :: String.t() | nil
+  defp active_peek_key(editor, sidebar) do
+    active_id = Conversations.focused_id(editor) || editor.last_conversation
+
+    (is_binary(active_id) && get_in(sidebar.peeked_sessions, [active_id, :key])) ||
+      sidebar.peeking_key
   end
 
   @spec cross_project_conversation?(EditorState.t(), String.t()) :: boolean()
@@ -650,7 +790,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: switch_project_for_entry(editor, entry, opts)
 
   defp dispatch_surface_action(editor, sidebar, "switch_project", nil, idx, opts) do
-    case sidebar.peeking_key && Map.get(idx.by_key, sidebar.peeking_key) do
+    case active_peek_key(editor, sidebar) && Map.get(idx.by_key, active_peek_key(editor, sidebar)) do
       %{} = entry -> switch_project_for_entry(editor, entry, opts)
       _missing -> editor
     end
@@ -753,6 +893,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
     end)
     |> AgentCommands.open_session(id)
+    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
   end
 
@@ -762,9 +903,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> update(fn sidebar ->
         sidebar
         |> SessionsSidebar.set_pending_review(nil)
+        |> SessionsSidebar.clear_peeked(id)
         |> SessionsSidebar.set_peeking(nil)
       end)
       |> AgentCommands.open_session(id)
+      |> Conversations.update(id, &Conversation.set_read_only_peek(&1, nil))
 
     if focus_chat? do
       editor
@@ -896,10 +1039,22 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     with {:ok, %Root{} = root} <- Root.directory(path),
          {:ok, %WorkspaceSnapshot{root: installed_root}} <-
            Project.activate(editor.interaction.project_server, root) do
+      matching_ids =
+        editor.conversations
+        |> Enum.filter(fn {_conv_id, %Conversation{project_root: conv_root}} ->
+          canonical_root(conv_root) == installed_root.path
+        end)
+        |> Enum.map(&elem(&1, 0))
+
       editor =
         editor
         |> FileTreeFreshness.update_project_root(installed_root.path)
-        |> update(&SessionsSidebar.set_peeking(&1, nil))
+        |> update(&clear_peeked_ids(&1, [id | matching_ids]))
+
+      editor =
+        Enum.reduce(matching_ids, editor, fn conv_id, acc ->
+          Conversations.update(acc, conv_id, &Conversation.set_read_only_peek(&1, nil))
+        end)
 
       # Close any stale cross-project peek entry so reload attaches a fresh writable session
       # under the switched project instead of reusing a read-only SessionManager process.
@@ -908,6 +1063,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           {:ok, %Conversation{project_root: conv_root}}
           when conv_root != installed_root.path ->
             Conversations.close(editor, id)
+
+          {:ok, _conv} ->
+            Conversations.update(editor, id, &Conversation.set_read_only_peek(&1, nil))
 
           _other ->
             editor
@@ -929,6 +1087,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     do: NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
 
   defp switch_project_for_entry(editor, _entry, _opts), do: editor
+
+  @spec clear_peeked_ids(SessionsSidebar.t(), [String.t()]) :: SessionsSidebar.t()
+  defp clear_peeked_ids(sidebar, ids) do
+    ids
+    |> Enum.reduce(sidebar, &SessionsSidebar.clear_peeked(&2, &1))
+    |> SessionsSidebar.set_peeking(nil)
+  end
 
   @spec start_rename(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
@@ -1097,7 +1262,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   @spec current_index(EditorState.t(), keyword()) :: SessionsSidebarBuilder.index()
-  defp current_index(editor, opts \\ []) do
+  defp current_index(editor, opts) do
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
 
     saved =

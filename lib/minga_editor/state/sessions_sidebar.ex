@@ -26,6 +26,7 @@ defmodule MingaEditor.State.SessionsSidebar do
           peeking_key: String.t() | nil,
           peeking_project: String.t() | nil,
           peeking_session_id: String.t() | nil,
+          peeked_sessions: %{String.t() => %{key: String.t(), project: String.t() | nil}},
           row_ids: %{String.t() => pos_integer()},
           next_row_id: pos_integer(),
           offered_rows: %{pos_integer() => String.t()},
@@ -52,6 +53,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             peeking_key: nil,
             peeking_project: nil,
             peeking_session_id: nil,
+            peeked_sessions: %{},
             row_ids: %{},
             next_row_id: 1,
             offered_rows: %{},
@@ -203,19 +205,75 @@ defmodule MingaEditor.State.SessionsSidebar do
   def set_peeking(%__MODULE__{} = state, nil, _project, _session_id),
     do: %{state | peeking_key: nil, peeking_project: nil, peeking_session_id: nil}
 
-  def set_peeking(
-        %__MODULE__{peeking_key: key, peeking_project: project, peeking_session_id: session_id} =
-          state,
-        key,
-        project,
-        session_id
-      ),
-      do: state
-
   def set_peeking(%__MODULE__{} = state, key, project, session_id)
       when is_binary(key) and (is_binary(project) or is_nil(project)) and
-             (is_binary(session_id) or is_nil(session_id)),
-      do: %{state | peeking_key: key, peeking_project: project, peeking_session_id: session_id}
+             (is_binary(session_id) or is_nil(session_id)) do
+    peeked_entry = %{key: key, project: project}
+
+    if state.peeking_key == key and state.peeking_project == project and
+         state.peeking_session_id == session_id and
+         (is_nil(session_id) or Map.get(state.peeked_sessions, session_id) == peeked_entry) do
+      state
+    else
+      peeked =
+        if is_binary(session_id),
+          do: Map.put(state.peeked_sessions, session_id, peeked_entry),
+          else: state.peeked_sessions
+
+      %{
+        state
+        | peeking_key: key,
+          peeking_project: project,
+          peeking_session_id: session_id,
+          peeked_sessions: peeked
+      }
+    end
+  end
+
+  @doc "Clears read-only peek tracking for `session_id` (e.g. after switching projects or opening same-project)."
+  @spec clear_peeked(t(), String.t()) :: t()
+  def clear_peeked(%__MODULE__{} = state, session_id) when is_binary(session_id) do
+    next = %{state | peeked_sessions: Map.delete(state.peeked_sessions, session_id)}
+    if next.peeking_session_id == session_id, do: set_peeking(next, nil), else: next
+  end
+
+  @doc "Sets whether the sidebar lists only the active project or all projects."
+  @spec set_project_scope(t(), project_scope()) :: t()
+  def set_project_scope(%__MODULE__{project_scope: scope} = state, scope), do: state
+
+  def set_project_scope(%__MODULE__{} = state, scope) when scope in [:current, :all],
+    do: %{state | project_scope: scope, filter_offer: nil, offer: bump_if_visible(state)}
+
+  @doc "Ensures a parent session's subagents are expanded."
+  @spec expand_subagents(t(), String.t()) :: t()
+  def expand_subagents(%__MODULE__{expanded_subagents: set} = state, parent_key)
+      when is_binary(parent_key) do
+    if MapSet.member?(set, parent_key) do
+      state
+    else
+      %{state | expanded_subagents: MapSet.put(set, parent_key), offer: bump_if_visible(state)}
+    end
+  end
+
+  @doc "Ensures a project group header is expanded."
+  @spec expand_project(t(), String.t()) :: t()
+  def expand_project(%__MODULE__{collapsed_projects: set} = state, project_key)
+      when is_binary(project_key) do
+    if MapSet.member?(set, project_key) do
+      %{
+        state
+        | collapsed_projects: MapSet.delete(set, project_key),
+          offer: bump_if_visible(state)
+      }
+    else
+      state
+    end
+  end
+
+  @doc "Returns a copy with all project groups expanded (for probe indexing without losing state)."
+  @spec expand_all_projects(t()) :: t()
+  def expand_all_projects(%__MODULE__{} = state),
+    do: %{state | collapsed_projects: MapSet.new()}
 
   @doc "Toggles expanded state for a parent session's subagents."
   @spec toggle_subagents(t(), String.t()) :: t()

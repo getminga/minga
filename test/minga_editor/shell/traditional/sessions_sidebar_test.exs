@@ -141,17 +141,16 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     _ = StoryboardSession.press(session(ctx), "SPC a l")
     list = sessions_model(ctx)
 
-    titles = Enum.map(list.rows, & &1.title)
+    # Check the top 3 attention rows on the live model (saved sessions from shared
+    # XDG_CONFIG_HOME may appear below them in combined runs).
+    [needs_row, work_row, fail_row | _] = list.rows
 
-    assert titles == [
+    assert [needs_row.title, work_row.title, fail_row.title] == [
              "Refactor picker query reconciliation",
              "Audit Storyboard spacing",
-             "Open remote staging GPU",
-             "Today",
-             "Command-prefix parsing rules"
+             "Open remote staging GPU"
            ]
 
-    [needs_row, work_row, fail_row, section_row, done_row] = list.rows
     assert needs_row.glyph == :waiting
     assert needs_row.tone == :warning
     assert band(needs_row.flags, StructuredList.row_tinted()) != 0
@@ -166,6 +165,22 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     assert work_row.glyph == :working
     assert fail_row.glyph == :failed
+
+    isolated_list =
+      SessionsSidebarBuilder.build_for_editor(editor_state(ctx), true,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert Enum.map(isolated_list.rows, & &1.title) == [
+             "Refactor picker query reconciliation",
+             "Audit Storyboard spacing",
+             "Open remote staging GPU",
+             "Today",
+             "Command-prefix parsing rules"
+           ]
+
+    [_n, _w, _f, section_row, done_row] = isolated_list.rows
     assert band(section_row.flags, StructuredList.row_section_header()) != 0
     assert done_row.glyph == :done
 
@@ -2564,5 +2579,298 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       )
 
     assert stale_click == renamed_query
+  end
+
+  @tag :tmp_dir
+  test "returning to an earlier peek via previous_conversation preserves its read-only guard",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_current} = Minga.Project.Root.directory(current_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+    id_a = "peek-history-a"
+    id_b = "peek-history-b"
+    id_c = "same-project-c"
+    pid_a = spawn(fn -> Process.sleep(:infinity) end)
+    pid_b = spawn(fn -> Process.sleep(:infinity) end)
+    pid_c = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [pid_a, pid_b, pid_c], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: current_project}
+
+    conv_a =
+      id_a
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid_a)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+      |> MingaEditor.State.Conversation.set_opened_order(0)
+
+    conv_b =
+      id_b
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid_b)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+      |> MingaEditor.State.Conversation.set_opened_order(1)
+
+    conv_c =
+      id_c
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid_c)
+      |> MingaEditor.State.Conversation.in_project(canonical_current.path)
+      |> MingaEditor.State.Conversation.set_opened_order(2)
+
+    state0 =
+      %{
+        base
+        | conversations: %{id_a => conv_a, id_b => conv_b, id_c => conv_c},
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        pid_a => %Entry{
+          pid: pid_a,
+          seq: 1,
+          task_id: id_a,
+          title: "Peek A",
+          started_at: now - 3_000,
+          changed_at: now - 1_000,
+          status: :thinking
+        },
+        pid_b => %Entry{
+          pid: pid_b,
+          seq: 2,
+          task_id: id_b,
+          title: "Peek B",
+          started_at: now - 2_000,
+          changed_at: now - 500,
+          status: :thinking
+        },
+        pid_c => %Entry{
+          pid: pid_c,
+          seq: 3,
+          task_id: id_c,
+          title: "Local C",
+          started_at: now - 1_000,
+          changed_at: now - 200,
+          status: :thinking
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+      |> SessionsSidebarWorkflow.run(:sessions_toggle_projects, now: now, saved_sessions: [])
+
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    row_a = Enum.find(list0.rows, &(&1.title == "Peek A"))
+
+    after_a =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list0.offer,
+        "visit",
+        row_a.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(after_a)
+
+    list1 = SessionsSidebarBuilder.build_for_editor(after_a, true, now: now, saved_sessions: [])
+    row_b = Enum.find(list1.rows, &(&1.title == "Peek B"))
+
+    after_b =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_a,
+        list1.offer,
+        "visit",
+        row_b.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(after_b)
+
+    # Returning from B to A via previous_conversation preserves A's read-only guard.
+    back_to_a = MingaEditor.Commands.Agent.previous_conversation(after_b)
+
+    assert (MingaEditor.State.Conversations.focused_id(back_to_a) ||
+              back_to_a.last_conversation) == id_a
+
+    assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(back_to_a)
+
+    assert MingaEditor.Commands.Agent.submit_prompt(back_to_a).shell_runtime.state.notice.message =~
+             "Read-only peek"
+
+    assert MingaEditor.Commands.Agent.set_thinking_level(back_to_a, "high").shell_runtime.state.notice.message =~
+             "Read-only peek"
+
+    # Opening same-project C is writable, and cycling back to A stays read-only.
+    list2 =
+      SessionsSidebarBuilder.build_for_editor(back_to_a, true, now: now, saved_sessions: [])
+
+    row_c = Enum.find(list2.rows, &(&1.title == "Local C"))
+
+    after_c =
+      SessionsSidebarWorkflow.handle_surface_action(
+        back_to_a,
+        list2.offer,
+        "visit",
+        row_c.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert SessionsSidebarWorkflow.read_only_peek_notice(after_c) == :writable
+
+    # From C (order 2), next_conversation wraps to A (order 0).
+    wrapped_to_a = MingaEditor.Commands.Agent.next_conversation(after_c)
+
+    assert (MingaEditor.State.Conversations.focused_id(wrapped_to_a) ||
+              wrapped_to_a.last_conversation) == id_a
+
+    assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(wrapped_to_a)
+  end
+
+  @tag :tmp_dir
+  test "open_on reveals and selects a hidden cross-project Needs you task while preserving the arming delay",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+    parent_id = "alert-cross-parent"
+    child_id = "alert-cross-child"
+    parent_pid = spawn(fn -> Process.sleep(:infinity) end)
+    child_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [parent_pid, child_pid], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: current_project}
+
+    parent_conv =
+      parent_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(parent_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    child_conv =
+      child_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(child_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    approval = fake_approval(child_pid, "mix test")
+
+    state0 =
+      %{
+        base
+        | conversations: %{parent_id => parent_conv, child_id => child_conv},
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        parent_pid => %Entry{
+          pid: parent_pid,
+          seq: 1,
+          task_id: parent_id,
+          title: "Cross parent",
+          started_at: now - 3_000,
+          changed_at: now - 2_000,
+          status: :thinking
+        },
+        child_pid => %Entry{
+          pid: child_pid,
+          parent: parent_pid,
+          seq: 2,
+          task_id: child_id,
+          title: "Alerted child",
+          started_at: now - 1_000,
+          changed_at: now - 500,
+          status: :thinking,
+          approval: approval
+        }
+      })
+
+    # Start with a non-matching query, current-project scope, and collapsed project group.
+    hidden_sidebar =
+      SessionsSidebarWorkflow.state(state0)
+      |> SessionsSidebar.set_project_scope(:current)
+      |> SessionsSidebar.set_query("no-match")
+      |> SessionsSidebar.toggle_project("project:dfiles")
+
+    shell0 =
+      TraditionalState.put_sessions_sidebar(state0.shell_runtime.state, hidden_sidebar)
+
+    state1 = %{
+      state0
+      | shell_runtime: Runtime.install_traditional_state(state0.shell_runtime, shell0)
+    }
+
+    opened =
+      SessionsSidebarWorkflow.open_on(state1, child_pid,
+        now: now,
+        saved_sessions: [],
+        now_ms: 1_000
+      )
+
+    sidebar = SessionsSidebarWorkflow.state(opened)
+    assert sidebar.query == ""
+    assert sidebar.project_scope == :all
+    assert sidebar.selected_key == "subagent:session:#{parent_id}:#{child_id}"
+    assert SessionsSidebar.armed?(sidebar, 1_100)
+    refute SessionsSidebar.armed?(sidebar, 1_400)
+
+    list = SessionsSidebarBuilder.build_for_editor(opened, true, now: now, saved_sessions: [])
+    alerted_row = Enum.find(list.rows, &(&1.title == "Alerted child"))
+    refute is_nil(alerted_row)
+    assert list.selected_id == alerted_row.id
+
+    # Bare approve shortcut is ignored while the 300 ms arming delay is active.
+    during_arm =
+      SessionsSidebarWorkflow.run(opened, :sessions_approve,
+        now: now,
+        saved_sessions: [],
+        now_ms: 1_100
+      )
+
+    assert during_arm == opened
+
+    # Also verify a collapsed top-level cross-project task is revealed.
+    collapsed_top_sidebar =
+      SessionsSidebarWorkflow.state(state0)
+      |> SessionsSidebar.set_project_scope(:current)
+      |> SessionsSidebar.set_query("no-match")
+      |> SessionsSidebar.toggle_project("project:dfiles")
+
+    shell_top =
+      TraditionalState.put_sessions_sidebar(state0.shell_runtime.state, collapsed_top_sidebar)
+
+    state_top = %{
+      state0
+      | shell_runtime: Runtime.install_traditional_state(state0.shell_runtime, shell_top)
+    }
+
+    opened_top =
+      SessionsSidebarWorkflow.open_on(state_top, parent_pid,
+        now: now,
+        saved_sessions: [],
+        now_ms: 2_000
+      )
+
+    top_sidebar = SessionsSidebarWorkflow.state(opened_top)
+    assert top_sidebar.query == ""
+    assert top_sidebar.project_scope == :all
+    assert top_sidebar.selected_key == "session:#{parent_id}"
+    assert SessionsSidebar.armed?(top_sidebar, 2_100)
   end
 end
