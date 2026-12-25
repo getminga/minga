@@ -244,4 +244,39 @@ defmodule MingaAgent.CredentialsTest do
                Credentials.request_options(credential, oauth_resolver: resolver)
     end
   end
+
+  describe "gateway claim and rollback" do
+    test "claim_new_gateway and rollback_new_gateway preserve unrelated credentials", %{
+      dir: dir
+    } do
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      path = Path.join(minga_dir, "credentials.json")
+
+      File.write!(
+        path,
+        JSON.encode!(%{"anthropic" => "sk-ant-existing", "openai" => "sk-openai-other"})
+      )
+
+      {:ok, gateway} =
+        MingaAgent.ModelGateway.new("acme", base_url: "https://gw.example.com/v1")
+
+      assert {:ok, conn_id} =
+               Credentials.claim_new_gateway(gateway, "gw-token-1", ["m1"], config_dir: dir)
+
+      decoded = path |> File.read!() |> JSON.decode!()
+      assert decoded["anthropic"] == "sk-ant-existing"
+      assert decoded["openai"] == "sk-openai-other"
+
+      assert get_in(decoded, ["routes", "gateway-acme", "env", "MINGA_GATEWAY_TOKEN"]) ==
+               "gw-token-1"
+
+      # Rollback removes only the matching gateway entry.
+      assert :ok = Credentials.rollback_new_gateway(gateway, conn_id, config_dir: dir)
+      after_rollback = path |> File.read!() |> JSON.decode!()
+      assert after_rollback["anthropic"] == "sk-ant-existing"
+      assert after_rollback["openai"] == "sk-openai-other"
+      refute Map.has_key?(after_rollback, "routes")
+    end
+  end
 end

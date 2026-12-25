@@ -433,7 +433,7 @@ struct FocusReplayWindowTests {
 
         func fontReportCount() -> Int {
             actions.snapshot().filter {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }.count
         }
@@ -569,19 +569,23 @@ struct FocusReplayWindowTests {
         // Order: theme(0..2) -> ligatures -> fontPicker -> fontSizeDecrease -> fontSizeField -> fontSizeIncrease -> customFontField -> copy -> back -> next -> steps -> skip
         sendKey(keyCode: 48, chars: "\t") // theme 0 (catppuccin_frappe)
         sendKey(keyCode: 49, chars: " ") // activates theme 0
-        try await waitUntil("theme 0 activation; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_frappe")) }
+        try await waitUntil("theme 0 activation; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_theme", rowID: 0, auxID: 0, payload: "catppuccin_frappe"))
+        }
 
         sendKey(keyCode: 48, chars: "\t") // theme 1
         sendKey(keyCode: 48, chars: "\t") // theme 2
         sendKey(keyCode: 48, chars: "\t") // ligatures
         sendKey(keyCode: 49, chars: " ") // toggles ligatures
-        try await waitUntil("ligatures toggle; actions=\(actions.snapshot())") { actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)) }
+        try await waitUntil("ligatures toggle; actions=\(actions.snapshot())") {
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_ligatures", rowID: 0))
+        }
 
         sendKey(keyCode: 48, chars: "\t") // fontPicker
         sendKey(keyCode: 125, chars: "") // Down arrow cycles font
         try await waitUntil("font cycle; actions=\(actions.snapshot())") {
             actions.snapshot().contains {
-                if case .onboardingSetFontFamily = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -603,7 +607,7 @@ struct FocusReplayWindowTests {
         }
         sendKey(keyCode: 48, chars: "\t") // customFontField
         try await waitUntil("customFontField focus; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingCustomFontFocus(focused: true))
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "custom_font_focus", rowID: 1))
         }
 
         // Dismissing and reopening :setup in the SAME ContentView must report fonts again (count == 2)
@@ -822,8 +826,8 @@ struct FocusReplayWindowTests {
         sendKey(keyCode: 126, chars: "\u{F700}")
         try await waitUntil("custom font actions sent; actions=\(actions.snapshot())") {
             let snap = actions.snapshot()
-            return snap.contains(.onboardingSetFontFamily(fontFamily: ""))
-                && snap.contains(.onboardingCustomFontFocus(focused: true))
+            return snap.contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: ""))
+                && snap.contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "custom_font_focus", rowID: 1))
         }
         #expect(findView(identifier: "onboarding.customFont", in: host) == nil)
         // Wait for Tab 5's scroll-to-center of fontPicker to settle before capturing the baseline offset.
@@ -979,7 +983,7 @@ struct FocusReplayWindowTests {
 
         func countThemeActions() -> Int {
             actions.snapshot().filter {
-                if case .onboardingSetTheme = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_theme", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }.count
         }
@@ -997,7 +1001,7 @@ struct FocusReplayWindowTests {
         // Wait for OnboardingView to mount and register its modal key handler (signaled by initial font report).
         try await waitUntil("onboarding mounted; actions=\(actions.snapshot())") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -1005,7 +1009,7 @@ struct FocusReplayWindowTests {
         // Case 1: global `j` from no focused control cycles theme, then Return immediately passes through (no echo needed).
         sendKey(keyCode: 38, chars: "j")
         try await waitUntil("global j cycled theme; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetTheme(themeID: "catppuccin_latte"))
+            actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_theme", rowID: 0, auxID: 0, payload: "catppuccin_latte"))
         }
         let themesAfterGlobalMove = countThemeActions()
         sendKey(keyCode: 36, chars: "\r")
@@ -1056,7 +1060,7 @@ struct FocusReplayWindowTests {
         try await waitUntil("Return on Keys (CUA echoed, focus on Vim) forwarded to BEAM; actions=\(actions.snapshot())") {
             countReturnKeyPresses() == 3
         }
-        let revertedToVim = actions.snapshot().contains(.onboardingSetEditingModel(editingModel: 0))
+        let revertedToVim = actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_editing_model", rowID: 0))
         #expect(!revertedToVim)
     }
 
@@ -1131,7 +1135,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -1172,7 +1176,7 @@ struct FocusReplayWindowTests {
 
         sendKey(keyCode: 36, chars: "\r")
         try await waitUntil("submitted 18 after shrinking across 840 pt; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 18))
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 18))
         }
 
         // Re-focus, edit to 20, grow back across 840 pt, and submit.
@@ -1202,7 +1206,7 @@ struct FocusReplayWindowTests {
         #expect(fieldAfterGrow === field)
         sendKey(keyCode: 36, chars: "\r")
         try await waitUntil("submitted 20 after growing across 840 pt; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetFontSize(fontSize: 20))
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 20))
         }
     }
 
@@ -1269,7 +1273,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -1284,9 +1288,9 @@ struct FocusReplayWindowTests {
         // Down arrow from Menlo skips uninstalled JetBrains Mono and selects Custom font….
         sendKey(keyCode: 125, chars: "\u{F701}")
         try await waitUntil("wrapped to Custom font…; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: ""))
+            actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: ""))
         }
-        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
+        #expect(!actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: "JetBrains Mono")))
 
         // Simulate custom font active, Shift+Tab back to fontPicker, and Up arrow returns to Menlo.
         gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(
@@ -1320,9 +1324,9 @@ struct FocusReplayWindowTests {
         }
         sendKey(keyCode: 126, chars: "\u{F700}")
         try await waitUntil("returned to Menlo; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "Menlo"))
+            actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: "Menlo"))
         }
-        #expect(!actions.snapshot().contains(.onboardingSetFontFamily(fontFamily: "JetBrains Mono")))
+        #expect(!actions.snapshot().contains(.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: "JetBrains Mono")))
     }
 
     @Test("Onboarding Keys preview omits unbound Vim chords while keeping bound commands visible")
@@ -1485,14 +1489,14 @@ struct FocusReplayWindowTests {
 
         func themeActions() -> [String] {
             actions.snapshot().compactMap {
-                if case .onboardingSetTheme(let id) = $0 { return id }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_theme", rowID: 0, auxID: 0, payload: let id) = $0 { return id }
                 return nil
             }
         }
 
         func fontActions() -> [String] {
             actions.snapshot().compactMap {
-                if case .onboardingSetFontFamily(let family) = $0 { return family }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: let family) = $0 { return family }
                 return nil
             }
         }
@@ -1506,7 +1510,7 @@ struct FocusReplayWindowTests {
 
         func absoluteFontSizeActions() -> [UInt8] {
             actions.snapshot().compactMap {
-                if case .onboardingSetFontSize(let size) = $0 { return size }
+                if case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let size) = $0 { return UInt8(size) }
                 return nil
             }
         }
@@ -1523,7 +1527,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -1544,10 +1548,10 @@ struct FocusReplayWindowTests {
         try await waitUntil("Return on Ligatures forwarded; returns=\(returnCount())") {
             returnCount() == 2
         }
-        #expect(!actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false)))
+        #expect(!actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_ligatures", rowID: 0)))
         sendKey(keyCode: 49, chars: " ")
         try await waitUntil("Space on Ligatures toggled") {
-            actions.snapshot().contains(.onboardingSetFontLigatures(enabled: false))
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_ligatures", rowID: 0))
         }
 
         // 3. Rapid font Down then Up with NO intermediate echo: Menlo then Fira Code.
@@ -1595,13 +1599,14 @@ struct FocusReplayWindowTests {
         // Tabbing through untouched fontSizeField must NOT emit an absolute size override.
         #expect(fontSizeAdjustActions() == [0x01, 0x01])
         #expect(absoluteFontSizeActions().isEmpty)
-        #expect(!actions.snapshot().contains(.onboardingSkip))
-        #expect(!actions.snapshot().contains(.onboardingCancel))
+        #expect(!actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "skip", rowID: 0)))
+        #expect(!actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "cancel", rowID: 0)))
 
         // Space on Skip confirms focus actually landed on Skip.
         sendKey(keyCode: 49, chars: " ")
         try await waitUntil("Space on Skip triggered skip/cancel; actions=\(actions.snapshot())") {
-            actions.snapshot().contains(.onboardingSkip) || actions.snapshot().contains(.onboardingCancel)
+            actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "skip", rowID: 0))
+                || actions.snapshot().contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "cancel", rowID: 0))
         }
     }
 
@@ -1653,7 +1658,7 @@ struct FocusReplayWindowTests {
 
         func themeActions() -> [String] {
             actions.snapshot().compactMap {
-                if case .onboardingSetTheme(let id) = $0 { return id }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_theme", rowID: 0, auxID: 0, payload: let id) = $0 { return id }
                 return nil
             }
         }
@@ -1667,7 +1672,7 @@ struct FocusReplayWindowTests {
 
         func absoluteFontSizeActions() -> [UInt8] {
             actions.snapshot().compactMap {
-                if case .onboardingSetFontSize(let size) = $0 { return size }
+                if case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let size) = $0 { return UInt8(size) }
                 return nil
             }
         }
@@ -1694,7 +1699,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -1919,12 +1924,12 @@ struct FocusReplayWindowTests {
         try await waitUntil("typed 14 and ⌘- sent; actions=\(actions.snapshot())") {
             let relevant = actions.snapshot().filter {
                 switch $0 {
-                case .onboardingSetFontSize(let s) where s == 14: return true
+                case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14): return true
                 case .fontSizeAdjust(let d) where d == 0x00: return true
                 default: return false
                 }
             }
-            return relevant.contains(.onboardingSetFontSize(fontSize: 14))
+            return relevant.contains(.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14))
                 && relevant.filter { $0 == .fontSizeAdjust(direction: 0x00) }.count >= 2
         }
 
@@ -1998,7 +2003,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -2064,7 +2069,7 @@ struct FocusReplayWindowTests {
                 } else if dir == 0x00 {
                     replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
                 }
-            case .onboardingSetFontSize(let absolute):
+            case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let absolute):
                 replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
             default:
                 break
@@ -2142,7 +2147,7 @@ struct FocusReplayWindowTests {
 
         try await waitUntil("onboarding mounted") {
             actions.snapshot().contains {
-                if case .onboardingSetAvailableFonts = $0 { return true }
+                if case .surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: _) = $0 { return true }
                 return false
             }
         }
@@ -2196,11 +2201,12 @@ struct FocusReplayWindowTests {
         try await waitUntil("explicit 13 submitted after ⌘+; actions=\(actions.snapshot())") {
             let relevant = actions.snapshot().filter {
                 switch $0 {
-                case .fontSizeAdjust, .onboardingSetFontSize: return true
+                case .fontSizeAdjust: return true
+                case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: _): return true
                 default: return false
                 }
             }
-            return relevant == [.fontSizeAdjust(direction: 0x01), .onboardingSetFontSize(fontSize: 13)]
+            return relevant == [.fontSizeAdjust(direction: 0x01), .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 13)]
         }
 
         // Replay outbound actions: final saved size must be 13, not 14.
@@ -2213,7 +2219,7 @@ struct FocusReplayWindowTests {
                 } else if dir == 0x00 {
                     replayedSize = max(OnboardingView.minFontSize, replayedSize - 1)
                 }
-            case .onboardingSetFontSize(let absolute):
+            case .surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: let absolute):
                 replayedSize = min(OnboardingView.maxFontSize, max(OnboardingView.minFontSize, Int(absolute)))
             default:
                 break

@@ -95,6 +95,11 @@ defmodule MingaEditor.Shell.Traditional.Workflow do
   def install_agent_error(%EditorState{} = state, message),
     do: transition_agent(state, &AgentState.set_error(&1, message))
 
+  @doc "Clears the active agent error without changing runtime status."
+  @spec clear_agent_error(EditorState.t()) :: EditorState.t()
+  def clear_agent_error(%EditorState{} = state),
+    do: transition_agent(state, &AgentState.clear_error/1)
+
   @doc "Sets pending agent approval."
   @spec install_agent_approval(EditorState.t(), AgentState.approval()) :: EditorState.t()
   def install_agent_approval(%EditorState{} = state, approval),

@@ -3,7 +3,9 @@
 use gtk4 as gtk;
 
 use super::fallback::Placeholder;
-use super::{IntentSink, Presented, Surface, SurfaceKind};
+use super::{
+    IntentSink, LeadingSidebarSlot, Presented, Surface, SurfaceKind, active_leading_sidebar,
+};
 
 pub struct FileTree {
     placeholder: Placeholder,
@@ -28,6 +30,7 @@ impl Surface for FileTree {
     }
 
     fn present(&self, model: Presented<'_>) {
-        self.placeholder.present(model);
+        self.placeholder
+            .set_open(active_leading_sidebar(model.chrome) == Some(LeadingSidebarSlot::FileTree));
     }
 }

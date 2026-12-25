@@ -112,6 +112,9 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   defp prepare_modal_preemption(state, {:picker, _}, :conflict),
     do: MingaEditor.PickerUI.teardown_for_preemption(state)
 
+  defp prepare_modal_preemption(state, {:onboarding, onboarding}, :conflict),
+    do: MingaEditor.Commands.Onboarding.teardown_for_preemption(state, onboarding)
+
   defp prepare_modal_preemption(state, _previous, _variant), do: state
 
   @spec open_admitted?(
@@ -212,6 +215,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def close(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
+    |> teardown_onboarding(modal)
     |> WhichKeyWorkflow.dismiss_scope()
     |> update_shell_state(&ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
   end
@@ -228,25 +232,44 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def dismiss(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
+    |> teardown_onboarding(modal)
     |> WhichKeyWorkflow.dismiss_scope()
     |> update_shell_state(&ShellState.dismiss_modal(&1, output_reveal_offer(&1, :none)))
   end
 
   def dismiss(%EditorState{} = state), do: state
 
+  @spec teardown_onboarding(EditorState.t(), ModalOverlay.t()) :: EditorState.t()
+  defp teardown_onboarding(state, {:onboarding, onboarding}),
+    do: MingaEditor.Commands.Onboarding.teardown_for_preemption(state, onboarding)
+
+  defp teardown_onboarding(state, _modal), do: state
+
   @doc "Clears the disk conflict owned by `buffer` after explicit user resolution or buffer retirement."
-  @spec resolve_conflict(EditorState.t(), term()) :: EditorState.t()
+  @spec resolve_conflict(EditorState.t(), term(), keyword()) :: EditorState.t()
+  def resolve_conflict(state, buffer, opts \\ [])
+
   def resolve_conflict(
         %EditorState{
           shell_runtime: %Runtime{
             state: %ShellState{modal: {:conflict, %ConflictPayload{buffer: buffer}}}
           }
         } = state,
-        buffer
-      ),
-      do: update_shell_state(state, &ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
+        buffer,
+        opts
+      )
+      when is_list(opts) do
+    closed =
+      update_shell_state(state, &ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
 
-  def resolve_conflict(%EditorState{} = state, _buffer), do: state
+    if Keyword.get(opts, :resume_pending_confirm?, true) do
+      MingaEditor.Agent.ProjectMove.resume_pending_confirm(closed, notify_if_blocked?: false)
+    else
+      closed
+    end
+  end
+
+  def resolve_conflict(%EditorState{} = state, _buffer, opts) when is_list(opts), do: state
 
   @spec output_reveal_offer(ShellState.t(), ModalOverlay.t()) ::
           MingaEditor.OutputDrawer.offer() | nil

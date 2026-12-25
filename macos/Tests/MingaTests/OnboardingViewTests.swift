@@ -84,23 +84,76 @@ struct OnboardingViewTests {
 
     @Test("FrontendActionComposition maps every OnboardingView.Action to its OutboundAction")
     func actionComposition() {
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.selectStep("keys")) == .onboardingSelectStep(stepID: "keys"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.next) == .onboardingNext)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.back) == .onboardingBack)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.finish) == .onboardingFinish)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.skip) == .onboardingSkip)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.cancel) == .onboardingCancel)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setEditingModel(1)) == .onboardingSetEditingModel(editingModel: 1))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setTheme("astrodark")) == .onboardingSetTheme(themeID: "astrodark"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontFamily("Menlo")) == .onboardingSetFontFamily(fontFamily: "Menlo"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontFocus(true)) == .onboardingCustomFontFocus(focused: true))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontChange("Input Mono")) == .onboardingCustomFontChange(text: "Input Mono"))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontSize(14)) == .onboardingSetFontSize(fontSize: 14))
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.selectStep("keys")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "select_step", rowID: 0, auxID: 0, payload: "keys"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.next) == .surfaceAction(surface: surface, offer: offer, actionID: "next", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.back) == .surfaceAction(surface: surface, offer: offer, actionID: "back", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.finish) == .surfaceAction(surface: surface, offer: offer, actionID: "finish", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.skip) == .surfaceAction(surface: surface, offer: offer, actionID: "skip", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.cancel) == .surfaceAction(surface: surface, offer: offer, actionID: "cancel", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setEditingModel(1)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_editing_model", rowID: 1))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setTheme("astrodark")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_theme", rowID: 0, auxID: 0, payload: "astrodark"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontFamily("Menlo")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: "Menlo"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontFocus(true)) == .surfaceAction(surface: surface, offer: offer, actionID: "custom_font_focus", rowID: 1))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.customFontChange("Input Mono")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "custom_font_change", rowID: 0, auxID: 0, payload: "Input Mono"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontSize(14)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_font_size", rowID: 14))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x01)) == .fontSizeAdjust(direction: 0x01))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.adjustFontSize(0x00)) == .fontSizeAdjust(direction: 0x00))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .onboardingSetFontLigatures(enabled: false))
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .onboardingCopyConfigPreview)
-        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .onboardingSetAvailableFonts(families: "Menlo\nMonaco"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: "Menlo\nMonaco"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.retryFailed) == .onboardingRetryFailed)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.openHome) == .onboardingOpenHome)
+    }
+
+    @Test("OnboardingKeyboardController includes Retry and Open Home in focus loop and locks while running")
+    func keyboardLoopIncludesFinishRecoveryAndLocksWhileRunning() {
+        let controller = OnboardingKeyboardController()
+        let baseState = OnboardingState()
+        let failedFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 2,
+            statusText: "Setup saved; reload rejected",
+            recoveryText: "Retry or continue",
+            restartSummary: "",
+            canRetry: true,
+            canOpenHome: false,
+            canContinueToHome: true
+        )
+        let snapshot = OnboardingSnapshot(
+            stepIndex: 1,
+            steps: [
+                OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim", completed: true),
+                OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé", completed: false)
+            ],
+            header: OnboardingHeader(headerSubtitle: "", configPathDisplay: "config.exs", saveError: "", statusLabel: "2 of 2"),
+            keys: OnboardingKeysSection(editingModel: 0, options: [], previewTitle: "", previewBadge: "", previewRows: [], paletteTitle: "", paletteCrumb: "", paletteItems: []),
+            appearance: OnboardingAppearanceSection(theme: "catppuccin_frappe", themeOptions: [], fontFamily: "Menlo", fontOptions: [], customFontSelected: false, customFontText: "", customFontFocused: false, customFontStatus: 0, customFontStatusText: "", fontSize: 13, fontLigatures: true, fontZoomHint: "", ligatureSample: "", sampleLines: []),
+            configPreviewLines: [],
+            nav: OnboardingNav(canBack: false, canNext: true, nextLabel: "Retry failed", nextKey: "↩", backLabel: "", backKey: "", skipLabel: "Cancel", skipKey: "esc", footerMoveKey: "j/k", footerMoveLabel: "move", footerNextKey: "↩", footerNextLabel: "retry"),
+            finish: failedFinish
+        )
+        baseState.update(snapshot: snapshot)
+        controller.sync(state: baseState, sendAction: nil)
+
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.retryFailed))
+        #expect(controls.contains(.openHome))
+
+        let runningSnapshot = OnboardingSnapshot(
+            stepIndex: 1,
+            steps: snapshot.steps,
+            header: snapshot.header,
+            keys: snapshot.keys,
+            appearance: snapshot.appearance,
+            configPreviewLines: [],
+            nav: snapshot.nav,
+            finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving…")
+        )
+        baseState.update(snapshot: runningSnapshot)
+        controller.sync(state: baseState, sendAction: nil)
+        #expect(controller.orderedControls().isEmpty)
     }
 
     @Test("OnboardingTextField routes auto-focus through EditorFocusPolicy, handles Escape/Return, and preserves draft while editing")
@@ -471,5 +524,13 @@ struct OnboardingViewTests {
         let appearance = try #require(state.appearance)
         #expect(OnboardingFontCard.dropdownLabel(for: appearance) == "Custom font…")
         #expect(OnboardingFontCard.selectableFontOptions(for: appearance).map(\.name) == ["Menlo"])
+    }
+
+    @Test("OnboardingView.formattedPaletteTitle uppercases heading without altering shortcut case")
+    func paletteTitlePreservesShortcutCase() {
+        #expect(OnboardingView.formattedPaletteTitle("Command palette") == "COMMAND PALETTE")
+        #expect(OnboardingView.formattedPaletteTitle("Command palette (x)") == "COMMAND PALETTE (x)")
+        #expect(OnboardingView.formattedPaletteTitle("Command palette (⇧⌘P)") == "COMMAND PALETTE (⇧⌘P)")
+        #expect(OnboardingView.formattedPaletteTitle("Docked which-key (C-S-k)") == "DOCKED WHICH-KEY (C-S-k)")
     }
 }

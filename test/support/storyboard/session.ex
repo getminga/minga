@@ -218,10 +218,10 @@ defmodule Minga.Test.Storyboard.Session do
     initial_file? = Keyword.get(opts, :initial_file, false)
 
     {conversation_opts, conversation_children} =
-      if opts[:new_task?] do
-        new_task_editor_opts()
-      else
-        conversation_editor_opts(Keyword.get(opts, :conversation), root)
+      cond do
+        opts[:new_task?] -> new_task_editor_opts()
+        opts[:native_models?] -> native_models_editor_opts()
+        true -> conversation_editor_opts(Keyword.get(opts, :conversation), root)
       end
 
     editor_opts =
@@ -1636,7 +1636,9 @@ defmodule Minga.Test.Storyboard.Session do
     Call.replace_state(ctx.editor, fn state ->
       state
       |> MingaEditor.Commands.Project.execute(:project_new)
-      |> MingaEditor.Commands.Launchpad.new_project_modal_change(target)
+      |> MingaEditor.Handlers.GuiActionHandler.dispatch(
+        {:surface_action_payload, 193, 1, "change", 0, 0, target}
+      )
       |> MingaEditor.Renderer.render()
     end)
 

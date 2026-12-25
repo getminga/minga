@@ -16,6 +16,7 @@ mod imp {
         pub(super) available: Cell<i32>,
         pub(super) percent: Cell<u8>,
         pub(super) resizable: Cell<bool>,
+        pub(super) sidebar_mode: Cell<bool>,
         pub(super) preview: Cell<Option<i32>>,
         pub(super) width: Cell<i32>,
         pub(super) on_width_change: RefCell<Option<WidthCallback>>,
@@ -27,6 +28,7 @@ mod imp {
                 available: Cell::new(0),
                 percent: Cell::new(DEFAULT_PERCENT),
                 resizable: Cell::new(false),
+                sidebar_mode: Cell::new(false),
                 preview: Cell::new(None),
                 width: Cell::new(0),
                 on_width_change: RefCell::new(None),
@@ -59,7 +61,7 @@ mod imp {
             let Some(child) = self.obj().first_child() else {
                 return (0, 0, -1, -1);
             };
-            if orientation == gtk::Orientation::Horizontal {
+            if orientation == gtk::Orientation::Horizontal || self.sidebar_mode.get() {
                 return (0, child.measure(orientation, for_size).1, -1, -1);
             }
             let available = self.available.get();
@@ -115,6 +117,12 @@ impl DrawerFrame {
 
     pub(super) fn set_resizable(&self, resizable: bool) {
         if self.imp().resizable.replace(resizable) != resizable {
+            self.queue_resize();
+        }
+    }
+
+    pub(super) fn set_sidebar_mode(&self, enabled: bool) {
+        if self.imp().sidebar_mode.replace(enabled) != enabled {
             self.queue_resize();
         }
     }

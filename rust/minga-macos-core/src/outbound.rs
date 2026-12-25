@@ -15,7 +15,8 @@ use minga_wire::outbound::{
     InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation,
     OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
     QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
-    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch, ScrollDirection,
+    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, SINGLETON_OFFER, SURFACE_EMPTY_STATE,
+    SURFACE_NEW_PROJECT_MODAL, SURFACE_ONBOARDING, ScrollBatch, ScrollDirection,
     SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
     TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
     WindowRefMiss,
@@ -506,56 +507,8 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_EMPTY_STATE_ACTIVATE => GuiAction::EmptyStateActivate {
             item_id: s.bytes(0),
         },
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_FOCUS => GuiAction::EmptyStateComposerFocus {
-            focused: s.u32s[0] != 0,
-        },
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_CHANGE => {
-            GuiAction::EmptyStateComposerChange { text: s.bytes(0) }
-        }
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_SUBMIT => GuiAction::EmptyStateComposerSubmit,
-        op::GUI_ACTION_EMPTY_STATE_COMPOSER_INSERT_NEWLINE => {
-            GuiAction::EmptyStateComposerInsertNewline
-        }
-        op::GUI_ACTION_EMPTY_STATE_PICK_MODEL => GuiAction::EmptyStatePickModel,
-        op::GUI_ACTION_EMPTY_STATE_REVIEW => GuiAction::EmptyStateReview,
-        op::GUI_ACTION_NEW_PROJECT_MODAL_CHANGE => GuiAction::NewProjectModalChange {
-            path_text: s.bytes(0),
-        },
-        op::GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT => GuiAction::NewProjectModalSubmit,
-        op::GUI_ACTION_NEW_PROJECT_MODAL_CANCEL => GuiAction::NewProjectModalCancel,
-        op::GUI_ACTION_ONBOARDING_SELECT_STEP => GuiAction::OnboardingSelectStep {
-            step_id: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_NEXT => GuiAction::OnboardingNext,
-        op::GUI_ACTION_ONBOARDING_BACK => GuiAction::OnboardingBack,
-        op::GUI_ACTION_ONBOARDING_FINISH => GuiAction::OnboardingFinish,
-        op::GUI_ACTION_ONBOARDING_SKIP => GuiAction::OnboardingSkip,
-        op::GUI_ACTION_ONBOARDING_CANCEL => GuiAction::OnboardingCancel,
-        op::GUI_ACTION_ONBOARDING_SET_EDITING_MODEL => GuiAction::OnboardingSetEditingModel {
-            editing_model: s.u8s[0],
-        },
-        op::GUI_ACTION_ONBOARDING_SET_THEME => GuiAction::OnboardingSetTheme {
-            theme_id: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_SET_FONT_FAMILY => GuiAction::OnboardingSetFontFamily {
-            font_family: s.bytes(0),
-        },
-        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS => GuiAction::OnboardingCustomFontFocus {
-            focused: s.u8s[0] != 0,
-        },
-        op::GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE => {
-            GuiAction::OnboardingCustomFontChange { text: s.bytes(0) }
-        }
-        op::GUI_ACTION_ONBOARDING_SET_FONT_SIZE => GuiAction::OnboardingSetFontSize {
-            font_size: s.u8s[0],
-        },
-        op::GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES => GuiAction::OnboardingSetFontLigatures {
-            enabled: s.u8s[0] != 0,
-        },
-        op::GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW => GuiAction::OnboardingCopyConfigPreview,
-        op::GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS => GuiAction::OnboardingSetAvailableFonts {
-            families: s.bytes(0),
-        },
+        op::GUI_ACTION_ONBOARDING_RETRY_FAILED => GuiAction::OnboardingRetryFailed,
+        op::GUI_ACTION_ONBOARDING_OPEN_HOME => GuiAction::OnboardingOpenHome,
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
         // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).
@@ -802,7 +755,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             },
             _ => return None,
         }),
-        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
+        // surface_action: u8s[0] surface_id (0 diagnostics, 1 quickfix, 2 output, 3 install_output, 4 observatory, 5 edit_timeline, 7 extension_sidebar, 128 hover, 129 signature_help, 130 float_popup, 131 extension_panel, 192 empty_state, 193 new_project_modal, 194 onboarding), u64s[0] offer, bytes[0] action_id, u64s[1] row_id.
         op::GUI_ACTION_SURFACE_ACTION => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -836,6 +789,17 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     (b"select", 0) => return None,
                     _ => {}
                 },
+                4 => match (action_id.as_slice(), row_id) {
+                    (b"close", r) if r != 0 => return None,
+                    (b"inspect" | b"toggle" | b"visit", 0) => return None,
+                    _ => {}
+                },
+                5 => match (action_id.as_slice(), row_id) {
+                    (b"browse_files", r) if r != 0 => return None,
+                    (b"visit" | b"review_file" | b"navigate", 0) => return None,
+                    _ => {}
+                },
+                7 => {}
                 128..=131 => match (action_id.as_slice(), row_id) {
                     (b"open" | b"actions" | b"focus" | b"copy" | b"close", r) if r != 0 => {
                         return None;
@@ -843,6 +807,55 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     (b"link", 0) => return None,
                     _ => {}
                 },
+                SURFACE_EMPTY_STATE => {
+                    if offer != SINGLETON_OFFER {
+                        return None;
+                    }
+                    match (action_id.as_slice(), row_id) {
+                        (b"composer_focus", r) if r > 1 => return None,
+                        (
+                            b"composer_submit"
+                            | b"composer_insert_newline"
+                            | b"pick_model"
+                            | b"review",
+                            r,
+                        ) if r != 0 => return None,
+                        _ => {}
+                    }
+                }
+                SURFACE_NEW_PROJECT_MODAL => {
+                    if offer != SINGLETON_OFFER {
+                        return None;
+                    }
+                    match (action_id.as_slice(), row_id) {
+                        (b"submit" | b"cancel", r) if r != 0 => return None,
+                        _ => {}
+                    }
+                }
+                SURFACE_ONBOARDING => {
+                    if offer != SINGLETON_OFFER {
+                        return None;
+                    }
+                    match (action_id.as_slice(), row_id) {
+                        (
+                            b"next"
+                            | b"back"
+                            | b"finish"
+                            | b"skip"
+                            | b"cancel"
+                            | b"copy_config_preview",
+                            r,
+                        ) if r != 0 => return None,
+                        (
+                            b"set_editing_model" | b"custom_font_focus" | b"set_font_ligatures",
+                            r,
+                        ) if r > 1 => {
+                            return None;
+                        }
+                        (b"set_font_size", r) if r > 255 => return None,
+                        _ => {}
+                    }
+                }
                 _ => return None,
             }
             GuiAction::SurfaceAction {
@@ -852,7 +865,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 row_id,
             }
         }
-        // surface_action_payload: u8s[0] surface_id (0..=7 or 128..=131), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
+        // surface_action_payload: u8s[0] surface_id (0..=7, 128..=131, or 192..=194), u64s[0] offer, bytes[0] action_id, u64s[1] row_id, u64s[2] aux_id, bytes[1] payload.
         op::GUI_ACTION_SURFACE_ACTION_PAYLOAD => {
             let surface_id = s.u8s[0];
             let offer = s.u64s[0];
@@ -860,7 +873,7 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             let row_id = s.u64s[1];
             let aux_id = s.u64s[2];
             let payload = s.bytes(1);
-            if !(matches!(surface_id, 0..=7 | 128..=131))
+            if !(matches!(surface_id, 0..=7 | 128..=131 | 192..=194))
                 || offer == 0
                 || action_id.is_empty()
                 || action_id.len() > 255
@@ -868,8 +881,8 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
             {
                 return None;
             }
-            if surface_id == 2 {
-                match action_id.as_slice() {
+            match surface_id {
+                2 => match action_id.as_slice() {
                     b"set_query" if row_id != 0 || aux_id != 0 => return None,
                     b"scroll_away"
                         if row_id == 0
@@ -885,7 +898,46 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                         return None;
                     }
                     _ => {}
+                },
+                SURFACE_EMPTY_STATE => {
+                    if offer != SINGLETON_OFFER
+                        || (action_id == b"composer_change" && (row_id != 0 || aux_id != 0))
+                    {
+                        return None;
+                    }
                 }
+                SURFACE_NEW_PROJECT_MODAL => {
+                    if offer != SINGLETON_OFFER
+                        || (action_id == b"change" && (row_id != 0 || aux_id != 0))
+                    {
+                        return None;
+                    }
+                }
+                SURFACE_ONBOARDING => {
+                    if offer != SINGLETON_OFFER {
+                        return None;
+                    }
+                    match action_id.as_slice() {
+                        b"select_step"
+                            if row_id != 0
+                                || aux_id != 0
+                                || payload.is_empty()
+                                || payload.len() > 255 =>
+                        {
+                            return None;
+                        }
+                        b"set_theme"
+                        | b"set_font_family"
+                        | b"custom_font_change"
+                        | b"set_available_fonts"
+                            if row_id != 0 || aux_id != 0 =>
+                        {
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
             }
             GuiAction::SurfaceActionPayload {
                 surface_id,
@@ -1257,5 +1309,68 @@ mod tests {
             ..OutboundSlots::default()
         };
         assert!(build(&zeroed).is_none());
+    }
+
+    #[test]
+    fn singleton_surface_actions_require_offer_one() {
+        let unit = |surface_id: u8, offer: u64, action_id: &'static [u8]| OutboundSlots {
+            opcode: op::GUI_ACTION,
+            action: op::GUI_ACTION_SURFACE_ACTION,
+            u8s: [surface_id, 0, 0, 0],
+            u64s: [offer, 0, 0, 0],
+            bytes: [action_id, &[], &[]],
+            ..OutboundSlots::default()
+        };
+        let with_payload =
+            |surface_id: u8, offer: u64, action_id: &'static [u8], payload: &'static [u8]| {
+                OutboundSlots {
+                    opcode: op::GUI_ACTION,
+                    action: op::GUI_ACTION_SURFACE_ACTION_PAYLOAD,
+                    u8s: [surface_id, 0, 0, 0],
+                    u64s: [offer, 0, 0, 0],
+                    bytes: [action_id, payload, &[]],
+                    ..OutboundSlots::default()
+                }
+            };
+
+        for (surface_id, unit_action, payload_action, payload) in [
+            (
+                SURFACE_EMPTY_STATE,
+                &b"composer_submit"[..],
+                &b"composer_change"[..],
+                &b"hi"[..],
+            ),
+            (
+                SURFACE_NEW_PROJECT_MODAL,
+                &b"submit"[..],
+                &b"change"[..],
+                &b"~/code/app"[..],
+            ),
+            (
+                SURFACE_ONBOARDING,
+                &b"next"[..],
+                &b"select_step"[..],
+                &b"keys"[..],
+            ),
+        ] {
+            assert!(build(&unit(surface_id, SINGLETON_OFFER, unit_action)).is_some());
+            assert!(
+                build(&with_payload(
+                    surface_id,
+                    SINGLETON_OFFER,
+                    payload_action,
+                    payload
+                ))
+                .is_some()
+            );
+            assert!(build(&unit(surface_id, 0, unit_action)).is_none());
+            assert!(build(&unit(surface_id, 2, unit_action)).is_none());
+            assert!(build(&with_payload(surface_id, 0, payload_action, payload)).is_none());
+            assert!(build(&with_payload(surface_id, 2, payload_action, payload)).is_none());
+        }
+
+        assert!(build(&unit(0, 2, b"close")).is_some());
+        assert!(build(&unit(128, 2, b"close")).is_some());
+        assert!(build(&with_payload(2, 2, b"set_query", b"warn")).is_some());
     }
 }

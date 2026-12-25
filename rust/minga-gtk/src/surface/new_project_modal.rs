@@ -1,6 +1,6 @@
 //! Window-level `New project` modal dialog (`gui_new_project_modal`, `0xBD`; `Chrome_Home_Dialog.dc.html`; `docs/design/anatomy.md`).
 //!
-//! Mounted directly on the shell's root `gtk::Overlay` so it renders cleanly over `*home*` or any open editor buffer whenever `SPC p n` (`⌃⇧N` on Linux CUA) opens `:project_new`. Emits `GuiAction::NewProjectModalChange` (`0x91`), `NewProjectModalSubmit` (`0x92`), and `NewProjectModalCancel` (`0x93`) with zero local state mutation.
+//! Mounted directly on the shell's root `gtk::Overlay` so it renders cleanly over `*home*` or any open editor buffer whenever `SPC p n` (`⌃⇧N` on Linux CUA) opens `:project_new`. Emits `GuiAction::SurfaceActionPayload` (`"change"`) and `GuiAction::SurfaceAction` (`"submit"`, `"cancel"`) with `SURFACE_NEW_PROJECT_MODAL = 193` and `SINGLETON_OFFER = 1`, with zero local state mutation.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -10,14 +10,13 @@ use gtk::{cairo, gdk, gio, glib};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::GuiNewProjectModal;
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_NEW_PROJECT_MODAL};
 
 use super::home::build_orbit_mark;
-use super::picker::adopted_caret_position;
+use super::picker::{PickerQueryReconciler, adopted_caret_position};
 use super::which_key::is_light_rgb;
 use crate::shell::chrome::Chrome;
 use crate::shell::intents::IntentSink;
-use crate::shell::text_sync::{EchoTextReconciler, fits_wire};
 use crate::style::metrics;
 
 /// Logical state rendered inside the `New project` dialog body.
@@ -51,20 +50,35 @@ pub fn modal_visual_state(modal: Option<&GuiNewProjectModal>) -> ModalVisualStat
 }
 
 /// Outbound `GuiAction` for editing the dialog path field.
-pub fn change_action(path_text: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::NewProjectModalChange {
-        path_text: path_text.into(),
+pub fn change_action(edit_seq: u32, path_text: impl Into<Vec<u8>>) -> GuiAction {
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"change".to_vec(),
+        row_id: 0,
+        aux_id: u64::from(edit_seq),
+        payload: path_text.into(),
     }
 }
 
 /// Outbound `GuiAction` for submitting the dialog.
 pub fn submit_action() -> GuiAction {
-    GuiAction::NewProjectModalSubmit
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"submit".to_vec(),
+        row_id: 0,
+    }
 }
 
 /// Outbound `GuiAction` for cancelling/dismissing the dialog.
 pub fn cancel_action() -> GuiAction {
-    GuiAction::NewProjectModalCancel
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"cancel".to_vec(),
+        row_id: 0,
+    }
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -95,10 +109,10 @@ struct ModalInner {
     submit_btn: gtk::Button,
     submit_box: gtk::Box,
     applying_text: Cell<bool>,
-    path_reconciler: RefCell<EchoTextReconciler>,
+    path_reconciler: RefCell<PickerQueryReconciler>,
+    last_adopted_path: RefCell<String>,
     composing: Cell<bool>,
     submitting: Cell<bool>,
-    submitted_path: RefCell<Option<String>>,
     can_submit: Cell<bool>,
     last_modal: RefCell<Option<GuiNewProjectModal>>,
 }
@@ -232,10 +246,10 @@ impl NewProjectModal {
             submit_btn,
             submit_box,
             applying_text: Cell::new(false),
-            path_reconciler: RefCell::new(EchoTextReconciler::new()),
+            path_reconciler: RefCell::new(PickerQueryReconciler::new()),
+            last_adopted_path: RefCell::new(String::new()),
             composing: Cell::new(false),
             submitting: Cell::new(false),
-            submitted_path: RefCell::new(None),
             can_submit: Cell::new(false),
             last_modal: RefCell::new(None),
         });
@@ -330,9 +344,9 @@ impl NewProjectModal {
             }
             self.inner.composing.set(false);
             self.inner.submitting.set(false);
-            self.inner.submitted_path.borrow_mut().take();
             self.inner.can_submit.set(false);
             self.inner.path_reconciler.borrow_mut().reset();
+            self.inner.last_adopted_path.borrow_mut().clear();
             self.inner.last_modal.borrow_mut().take();
             return;
         }
@@ -463,7 +477,7 @@ impl ModalInner {
             text_widget.add_controller(focus_ctrl);
         }
 
-        // Path edits -> NewProjectModalChange
+        // Path edits -> surface_action_payload "change" with edit_seq in aux_id
         let weak = Rc::downgrade(self);
         self.entry.connect_changed(move |entry| {
             let Some(inner) = weak.upgrade() else {
@@ -474,23 +488,18 @@ impl ModalInner {
             }
             let text = entry.text();
             let text_str = text.as_str();
-            let accepted = fits_wire(text_str)
-                && inner
-                    .sink
-                    .action(change_action(text_str.as_bytes().to_vec()));
-            if accepted {
-                inner
-                    .path_reconciler
-                    .borrow_mut()
-                    .record_local_edit(text_str);
+            let mut next = inner.path_reconciler.borrow().clone();
+            let Some(edit) = next.record_local_edit(text_str) else {
+                inner.revert_entry_to_last(text_str);
+                return;
+            };
+            if inner
+                .sink
+                .action(change_action(edit.sequence, text_str.as_bytes().to_vec()))
+            {
+                *inner.path_reconciler.borrow_mut() = next;
             } else {
-                let revert = inner.path_reconciler.borrow().last_accepted().to_string();
-                let prev_pos = entry.position();
-                let caret = adopted_caret_position(prev_pos, text_str, &revert);
-                inner.applying_text.set(true);
-                entry.set_text(&revert);
-                entry.set_position(caret);
-                inner.applying_text.set(false);
+                inner.revert_entry_to_last(text_str);
             }
         });
 
@@ -527,19 +536,18 @@ impl ModalInner {
         });
     }
 
+    fn revert_entry_to_last(&self, current: &str) {
+        let revert = self.last_adopted_path.borrow().clone();
+        let prev_pos = self.entry.position();
+        let caret = adopted_caret_position(prev_pos, current, &revert);
+        self.applying_text.set(true);
+        self.entry.set_text(&revert);
+        self.entry.set_position(caret);
+        self.applying_text.set(false);
+    }
+
     fn submit(&self) {
-        let current = self.entry.text();
-        let current_str = current.as_str();
-        let already_error_for_current = self.last_modal.borrow().as_ref().is_some_and(|modal| {
-            modal_visual_state(Some(modal)) == ModalVisualState::Error
-                && decode_utf8(&modal.path_text) == current_str
-        });
-        if self.sink.action(submit_action())
-            && !current_str.trim().is_empty()
-            && !already_error_for_current
-        {
-            *self.submitted_path.borrow_mut() = Some(current_str.to_string());
-        }
+        self.sink.action(submit_action());
     }
 
     fn route_key_press(
@@ -609,29 +617,13 @@ impl ModalInner {
 
         let path_text = decode_utf8(&modal.path_text);
         let is_submitting = state == ModalVisualState::Submitting;
-        let force_authoritative = if is_submitting {
-            self.submitted_path.borrow_mut().take();
-            true
-        } else if state == ModalVisualState::Error {
-            let matches_submitted =
-                self.submitted_path.borrow().as_deref() == Some(path_text.as_str());
-            if matches_submitted {
-                self.submitted_path.borrow_mut().take();
-            }
-            matches_submitted
-        } else {
-            false
-        };
-        let adopted = if force_authoritative {
-            Some(
-                self.path_reconciler
-                    .borrow_mut()
-                    .adopt_authoritative(&path_text),
-            )
-        } else {
-            self.path_reconciler.borrow_mut().reconcile(&path_text)
-        };
+        let adopted = self.path_reconciler.borrow_mut().reconcile(
+            modal.generation,
+            modal.acknowledged_edit_seq,
+            &path_text,
+        );
         if let Some(adopted) = adopted {
+            *self.last_adopted_path.borrow_mut() = adopted.clone();
             let current = self.entry.text();
             if current.as_str() != adopted {
                 let prev_pos = self.entry.position();
@@ -939,12 +931,33 @@ mod tests {
     #[test]
     fn outbound_modal_actions_match_wire_variants() {
         assert_eq!(
-            change_action(b"~/code/app".to_vec()),
-            GuiAction::NewProjectModalChange {
-                path_text: b"~/code/app".to_vec(),
+            change_action(7, b"~/code/app".to_vec()),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"change".to_vec(),
+                row_id: 0,
+                aux_id: 7,
+                payload: b"~/code/app".to_vec(),
             }
         );
-        assert_eq!(submit_action(), GuiAction::NewProjectModalSubmit);
-        assert_eq!(cancel_action(), GuiAction::NewProjectModalCancel);
+        assert_eq!(
+            submit_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"submit".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            cancel_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"cancel".to_vec(),
+                row_id: 0,
+            }
+        );
     }
 }

@@ -16,7 +16,8 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
 
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler ::
-          (MingaEditor.State.t(), String.t(), map() -> MingaEditor.State.t())
+          (MingaEditor.State.t(), String.t(), map() ->
+             MingaEditor.State.t() | {:schedule, MingaEditor.State.t(), term()})
           | {module(), atom()}
           | {module(), atom(), [term()]}
           | nil
@@ -35,7 +36,9 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
           icon: String.t(),
           input_handler: module() | nil,
           action_handler: action_handler(),
+          notify_on_close?: boolean(),
           badge_count: non_neg_integer() | nil,
+          offer: pos_integer(),
           snapshot: Snapshot.t()
         }
 
@@ -53,7 +56,9 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
             icon: "sidebar.left",
             input_handler: nil,
             action_handler: nil,
+            notify_on_close?: false,
             badge_count: nil,
+            offer: 1,
             snapshot: Snapshot.new()
 
   @git_status_id "git_status"
@@ -80,7 +85,8 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
       semantic_kind: @git_status_id,
       input_handler: MingaEditor.Input.GitStatus,
       icon: "point.3.filled.connected.trianglepath.dotted",
-      badge_count: 0
+      badge_count: 0,
+      offer: System.unique_integer([:monotonic, :positive])
     }
   end
 
@@ -90,18 +96,40 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
     %{entry | visible?: visible?, badge_count: badge_count, focused?: visible? and focused?}
   end
 
-  @doc "Updates the cached snapshot."
+  @doc "Updates the cached snapshot, keeping `offer` unchanged when only selection/focus changed or content is identical."
   @spec publish_snapshot(t(), Snapshot.t()) :: t()
-  def publish_snapshot(%__MODULE__{} = entry, %Snapshot{} = snapshot),
-    do: %{entry | snapshot: snapshot}
+  def publish_snapshot(%__MODULE__{} = entry, %Snapshot{} = snapshot) do
+    offer =
+      if Snapshot.same_structure?(entry.snapshot, snapshot) do
+        entry.offer
+      else
+        System.unique_integer([:monotonic, :positive])
+      end
 
-  @doc "Updates visibility."
+    %{entry | snapshot: snapshot, offer: offer}
+  end
+
+  @doc "Updates visibility, issuing a fresh offer when a hidden sidebar becomes visible again."
   @spec set_visible(t(), boolean()) :: t()
+  def set_visible(%__MODULE__{visible?: false} = entry, true),
+    do: refresh_offer(%{entry | visible?: true})
+
   def set_visible(%__MODULE__{} = entry, visible?) when is_boolean(visible?),
     do: %{entry | visible?: visible?}
+
+  @doc "Issues a fresh offer token for this sidebar."
+  @spec refresh_offer(t()) :: t()
+  def refresh_offer(%__MODULE__{} = entry),
+    do: %{entry | offer: System.unique_integer([:monotonic, :positive])}
 
   @doc "Updates focus."
   @spec set_focused(t(), boolean()) :: t()
   def set_focused(%__MODULE__{} = entry, focused?) when is_boolean(focused?),
     do: %{entry | focused?: focused?}
+
+  @doc "Updates the badge count without rotating the offer."
+  @spec set_badge_count(t(), non_neg_integer() | nil) :: t()
+  def set_badge_count(%__MODULE__{} = entry, badge_count)
+      when is_nil(badge_count) or (is_integer(badge_count) and badge_count >= 0),
+      do: %{entry | badge_count: badge_count}
 end

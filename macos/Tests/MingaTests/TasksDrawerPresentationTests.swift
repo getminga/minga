@@ -272,6 +272,227 @@ struct TasksDrawerPresentationTests {
         #expect(sink.values == originalActions + staleActions + freshActions)
     }
 
+    @Test("Multi-line detail requires every line to fit before marking the approval offer visible")
+    func multiLineDetailVisibilityRequiresAllLinesInViewport() async throws {
+        let moveRow = Wire.TasksDrawer.Row(
+            id: "move-request",
+            depth: 0,
+            isLastChild: false,
+            isSelected: true,
+            state: .needsYou,
+            title: "Move conversation to project",
+            words: "Needs you · wants to move chat",
+            age: "1m",
+            detail: [
+                "/Users/example/projects/acme",
+                "New project directory",
+                "Will create and initialize with git init"
+            ],
+            actions: [.init(key: "y", label: "Allow once"), .init(key: "n", label: "Deny")],
+            approvalOffer: 91
+        )
+        let model = drawer(focused: true, rows: [moveRow])
+        let state = TasksDrawerState(drawer: model)
+        let sink = Actions()
+        let theme = PreviewFixtures.theme()
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        func drawerView(availableHeight: CGFloat) -> some View {
+            TasksDrawerView(state: state, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
+                .environment(\.themeColors, theme)
+        }
+
+        // Start tall so RetainListDrawerViewport keeps scroll at top and every detail line fits.
+        let host = NSHostingView(rootView: drawerView(availableHeight: 800))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if state.requestPresentation.visibleOffer == 91 { break }
+            await Task.yield()
+        }
+        #expect(state.requestPresentation.visibleOffer == 91)
+
+        let tallButtons = try drawerView(availableHeight: 800).inspect().findAll(ViewType.Button.self)
+        let tallAllowOnce = try #require(tallButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try tallAllowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "move-request", action: "y", offer: 91, targetVisible: true))
+
+        // Measure line 0 vs last line in the tall drawer, then resize to sit cleanly between them
+        // so line 0 remains fully inside the scroll viewport while the creation-status line is clipped below it.
+        let tallHeader = try #require(recorder.frames.last { $0.name == "drawer.header" })
+        let tallDetails = recorder.frames.filter { $0.name == "listRow.request" }
+        #expect(tallDetails.count >= 3)
+        let line0 = tallDetails[tallDetails.count - 3]
+        let lastLine = tallDetails[tallDetails.count - 1]
+        let clippedHeight = max(
+            ceil((line0.frame.maxY + lastLine.frame.maxY) / 2.0),
+            ListDrawerMetrics.minimumHeight
+        )
+        let clippedAvailableHeight = ceil(clippedHeight / ListDrawerMetrics.defaultShare)
+
+        let shortRecorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = shortRecorder
+        window.setContentSize(NSSize(width: 720, height: clippedHeight))
+        host.rootView = drawerView(availableHeight: clippedAvailableHeight)
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            await Task.yield()
+        }
+
+        let shortDrawer = try #require(shortRecorder.frames.last { $0.name == "drawer" })
+        #expect(tallHeader.frame.maxY <= line0.frame.minY)
+        #expect(line0.frame.maxY <= shortDrawer.frame.maxY + 0.5)
+        #expect(lastLine.frame.maxY > shortDrawer.frame.maxY + 0.5)
+        #expect(state.requestPresentation.visibleOffer == nil)
+
+        let shortButtons = try drawerView(availableHeight: clippedAvailableHeight).inspect().findAll(ViewType.Button.self)
+        let allowOnce = try #require(shortButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try allowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "move-request", action: "y", offer: 91, targetVisible: false))
+    }
+
+    @Test("Diff view keeps the pinned bottom prompt actionable when the header scrolls away, and gates empty-prompt diffs on the header")
+    func diffViewWithPromptUsesPinnedPromptViewportProbe() async throws {
+        let moveDiffModel = Wire.TasksDrawer(
+            visible: true,
+            focused: true,
+            name: "*minga-approval*",
+            title: "Move conversation to project",
+            note: "",
+            counts: [(.needsYou, 1)],
+            hints: [.init(key: "y", label: "Allow once"), .init(key: "n", label: "Deny")],
+            rows: [],
+            view: .diff,
+            viewTitle: "Needs you · Move conversation to project\n/Users/example/projects/acme\nWill create and initialize with git init",
+            viewLines: (1...40).map { "+line \($0)" },
+            viewLineNumbers: Array(1...40),
+            viewOffset: 0,
+            prompt: "Create and git init /Users/example/projects/acme, then move chat?",
+            empty: nil,
+            keyOffer: 92
+        )
+        let state = TasksDrawerState(drawer: moveDiffModel)
+        let sink = Actions()
+        let theme = PreviewFixtures.theme()
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        func drawerView(availableHeight: CGFloat, targetState: TasksDrawerState) -> some View {
+            TasksDrawerView(state: targetState, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
+                .environment(\.themeColors, theme)
+        }
+
+        // Shrink the drawer so the scrollable approval header overflows the viewport while the
+        // pinned bottom prompt stays fully visible: the offer must remain actionable (`targetVisible: true`).
+        let host = NSHostingView(rootView: drawerView(availableHeight: 800, targetState: state))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if state.requestPresentation.visibleOffer == 92 { break }
+            await Task.yield()
+        }
+        #expect(state.requestPresentation.visibleOffer == 92)
+
+        let tallHeader = try #require(recorder.frames.last { $0.name == "drawer.header" })
+        let tallPrompt = try #require(recorder.frames.last { $0.name == "drawer.prompt" })
+        let approvalTargets = recorder.frames.filter { $0.name == "approval.target" }
+        #expect(approvalTargets.count >= 2)
+        let firstTarget = approvalTargets[approvalTargets.count - 2]
+        let lastTarget = approvalTargets[approvalTargets.count - 1]
+        let scrollViewportMid = ceil((firstTarget.frame.maxY + lastTarget.frame.maxY) / 2.0) - tallHeader.frame.maxY
+        let clippedHeight = max(
+            tallHeader.frame.height + scrollViewportMid + tallPrompt.frame.height,
+            ListDrawerMetrics.minimumHeight
+        )
+        let clippedAvailableHeight = ceil(clippedHeight / ListDrawerMetrics.defaultShare)
+
+        let shortPromptState = TasksDrawerState(drawer: moveDiffModel)
+        let shortPromptRecorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = shortPromptRecorder
+        let shortPromptHost = NSHostingView(
+            rootView: drawerView(availableHeight: clippedAvailableHeight, targetState: shortPromptState)
+        )
+        let shortPromptWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: clippedHeight),
+                                         styleMask: [.borderless], backing: .buffered, defer: false)
+        shortPromptWindow.contentView = shortPromptHost
+        shortPromptWindow.makeKeyAndOrderFront(nil)
+        defer { shortPromptWindow.orderOut(nil); shortPromptWindow.contentView = nil }
+
+        for _ in 0..<10 {
+            shortPromptHost.layoutSubtreeIfNeeded()
+            shortPromptWindow.displayIfNeeded()
+            if shortPromptState.requestPresentation.visibleOffer == 92 { break }
+            await Task.yield()
+        }
+
+        let shortPrompt = try #require(shortPromptRecorder.frames.last { $0.name == "drawer.prompt" })
+        let shortLastTarget = try #require(shortPromptRecorder.frames.filter { $0.name == "approval.target" }.last)
+        #expect(shortPrompt.frame.height > 0)
+        #expect(shortLastTarget.frame.maxY > shortPrompt.frame.minY + 0.5)
+        #expect(shortPromptState.requestPresentation.visibleOffer == 92)
+
+        let allowOnceButtons = try drawerView(availableHeight: clippedAvailableHeight, targetState: shortPromptState)
+            .inspect()
+            .findAll(ViewType.Button.self)
+        let allowOnce = try #require(allowOnceButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try allowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "", action: "y", offer: 92, targetVisible: true))
+
+        // When a diff has NO prompt, clipping the approval header itself withholds the offer.
+        let emptyPromptHeight = ListDrawerMetrics.minimumHeight
+        let emptyPromptAvailableHeight = ceil(emptyPromptHeight / ListDrawerMetrics.defaultShare)
+        let emptyPromptDiff = Wire.TasksDrawer(
+            visible: true,
+            focused: true,
+            name: "*minga-approval*",
+            title: "Move conversation to project",
+            note: "",
+            counts: [(.needsYou, 1)],
+            hints: [.init(key: "y", label: "Allow once"), .init(key: "n", label: "Deny")],
+            rows: [],
+            view: .diff,
+            viewTitle: "Needs you · Move conversation to project\n/Users/example/projects/acme\nLine 3\nLine 4\nLine 5\nWill create and initialize with git init",
+            viewLines: (1...40).map { "+line \($0)" },
+            viewLineNumbers: Array(1...40),
+            viewOffset: 0,
+            prompt: "",
+            empty: nil,
+            keyOffer: 93
+        )
+        let emptyPromptState = TasksDrawerState(drawer: emptyPromptDiff)
+        let emptyPromptHost = NSHostingView(
+            rootView: drawerView(availableHeight: emptyPromptAvailableHeight, targetState: emptyPromptState)
+        )
+        let emptyPromptWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: emptyPromptHeight),
+                                         styleMask: [.borderless], backing: .buffered, defer: false)
+        emptyPromptWindow.contentView = emptyPromptHost
+        emptyPromptWindow.makeKeyAndOrderFront(nil)
+        defer { emptyPromptWindow.orderOut(nil); emptyPromptWindow.contentView = nil }
+
+        for _ in 0..<10 {
+            emptyPromptHost.layoutSubtreeIfNeeded()
+            emptyPromptWindow.displayIfNeeded()
+            await Task.yield()
+        }
+        #expect(emptyPromptState.requestPresentation.visibleOffer == nil)
+    }
+
     @Test("Tasks focus dims the source without changing its frame or mouse recipient")
     func focusDimmingDoesNotMoveOrShieldSource() throws {
         func editorFrame(drawer: Wire.TasksDrawer) throws -> CGRect {
@@ -350,6 +571,129 @@ struct TasksDrawerPresentationTests {
             #expect(TasksDrawerColors.contrast(theme.popupFg, inactive) >= 4.5)
             #expect(TasksDrawerColors.contrast(active, inactive) > 1)
         }
+    }
+
+    @Test("Column measurement matches reference widths for empty, box-drawing, multiline, whitespace, and combining text")
+    func columnMeasurementUsesCoreTextWidths() {
+        let bodyFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
+        let monoFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
+        let actionKeyFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
+        func reference(_ text: String, font: NSFont) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        }
+
+        #expect(TasksDrawerColumns.measure("", attributes: TasksDrawerColumns.bodyAttributes) == 0)
+        let samples = [
+            "Working", "1m", "Retry", "foo  ", "e\u{0301}",
+            "line1\nline1", "line1\r\nlonger line2", "line1\rlonger line2",
+            "first\u{000B}longer second",
+            "foo\nbar  ", "foo  \nbar", "foo  \n", "foo\nbar  \n", "foo\nbar\t", "foo\n   ", "foo\r\nbar  ", "foo\u{000B}bar  ",
+            "Failed · \t\nرؤية رؤية   ", "Failed · \t\nرؤية", "Failed · \t\nfoo",
+            "Failed · \t\u{2028}رؤية   ", "Failed · \t\u{000C}رؤية   ", "Failed · \t\u{0085}رؤية   ", "Failed · \t\u{2029}رؤية   ",
+            "Failed · \t\n\u{200F}run", "Failed · \t\u{2028}\u{200F}run", "Failed · \t\n123 رؤية", "Failed · \t\n\u{200E}رؤية",
+            "Failed · \t\n\u{202E}retry\u{202C}", "Failed · \u{2028}\tرؤية",
+            "Failed · \nرؤية\t\t\u{2028}a", "Failed · \t\n\u{2028}رؤية", "Failed · \t\n \u{2028}رؤية",
+            "foo  \nرؤية", "foo رؤية   ", "שלום  \nfoo", "שלום  \nשלום", "שלום  ",
+            "\u{200F}run   ", "\u{200E}رؤية   ", "\u{061C}run   ", "123 \u{200F}run   ",
+        ]
+        for sample in samples {
+            #expect(TasksDrawerColumns.measure(sample, attributes: TasksDrawerColumns.bodyAttributes) == reference(sample, font: bodyFont))
+        }
+        #expect(TasksDrawerColumns.measure("first\u{000B}longer second", attributes: TasksDrawerColumns.bodyAttributes) > TasksDrawerColumns.measure("longer second", attributes: TasksDrawerColumns.bodyAttributes))
+        #expect(TasksDrawerColumns.measure("foo\nbar  ", attributes: TasksDrawerColumns.bodyAttributes) == TasksDrawerColumns.measure("foo", attributes: TasksDrawerColumns.bodyAttributes))
+        #expect(TasksDrawerColumns.measure("foo  \nbar", attributes: TasksDrawerColumns.bodyAttributes) == TasksDrawerColumns.measure("foo  ", attributes: TasksDrawerColumns.bodyAttributes))
+
+        let rtlFailedRow = Wire.TasksDrawer.Row(
+            id: "rtl-failed", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\nرؤية رؤية   ",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let rtlColumns = TasksDrawerColumns(rows: [rtlFailedRow], width: 280)
+        #expect(rtlColumns.inlineActions)
+        #expect(!rtlColumns.stacked)
+
+        let lineSeparatorRow = Wire.TasksDrawer.Row(
+            id: "ls-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\u{2028}رؤية   ",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let lineSeparatorColumns = TasksDrawerColumns(rows: [lineSeparatorRow], width: 280)
+        #expect(!lineSeparatorColumns.inlineActions)
+        #expect(!lineSeparatorColumns.stacked)
+
+        let rlmRow = Wire.TasksDrawer.Row(
+            id: "rlm-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{200F}run",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let rlmColumns = TasksDrawerColumns(rows: [rlmRow], width: 280)
+        #expect(rlmColumns.inlineActions)
+        #expect(!rlmColumns.stacked)
+
+        let overrideRow = Wire.TasksDrawer.Row(
+            id: "rlo-override", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{202E}retry\u{202C}",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let overrideColumns = TasksDrawerColumns(rows: [overrideRow], width: 280)
+        #expect(!overrideColumns.inlineActions)
+        #expect(!overrideColumns.stacked)
+
+        let lineTabRow = Wire.TasksDrawer.Row(
+            id: "ls-tab-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \u{2028}\tرؤية",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let lineTabColumns = TasksDrawerColumns(rows: [lineTabRow], width: 276)
+        #expect(!lineTabColumns.inlineActions)
+        #expect(!lineTabColumns.stacked)
+
+        let softBreakRTLRow = Wire.TasksDrawer.Row(
+            id: "soft-break-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \nرؤية\t\t\u{2028}a",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let softBreakRTLColumns = TasksDrawerColumns(rows: [softBreakRTLRow], width: 280)
+        #expect(softBreakRTLColumns.inlineActions)
+        #expect(!softBreakRTLColumns.stacked)
+
+        let emptyBeforeRTLRow = Wire.TasksDrawer.Row(
+            id: "empty-before-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{2028}رؤية",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let emptyBeforeRTLColumns = TasksDrawerColumns(rows: [emptyBeforeRTLRow], width: 280)
+        #expect(!emptyBeforeRTLColumns.inlineActions)
+        #expect(!emptyBeforeRTLColumns.stacked)
+        #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
+        #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
+
+        let single = TasksDrawerColumns.measure("line1", attributes: TasksDrawerColumns.bodyAttributes)
+        #expect(TasksDrawerColumns.measure("line1\nline1", attributes: TasksDrawerColumns.bodyAttributes) == single)
+        let longer = TasksDrawerColumns.measure("longer line2", attributes: TasksDrawerColumns.bodyAttributes)
+        #expect(TasksDrawerColumns.measure("line1\r\nlonger line2", attributes: TasksDrawerColumns.bodyAttributes) == longer)
+
+        let emptyAgeRow = Wire.TasksDrawer.Row(
+            id: "empty-age", depth: 0, isLastChild: false, isSelected: false,
+            state: nil, title: "Task", words: "", age: "", detail: [], actions: []
+        )
+        #expect(TasksDrawerColumns(rows: [emptyAgeRow], width: 400).ageWidth == 0)
+
+        let actionRow = Wire.TasksDrawer.Row(
+            id: "task-1", depth: 1, isLastChild: false, isSelected: false,
+            state: .working, title: "Task 1", words: "Working",
+            age: "1m", detail: [], actions: [.init(key: "r", label: "Retry")]
+        )
+        let wide = TasksDrawerColumns(rows: [actionRow], width: 900)
+        #expect(wide.branchWidth == reference("└─", font: monoFont))
+        #expect(wide.ageWidth == reference("1m", font: bodyFont))
+        #expect(wide.actionWidth == reference("Retry", font: bodyFont) + Spacing.md + reference("r", font: actionKeyFont))
+        #expect(wide.inlineActions)
+        #expect(!wide.stacked)
+        let narrow = TasksDrawerColumns(rows: [actionRow], width: 120)
+        #expect(narrow.stacked)
+        #expect(!narrow.inlineActions)
+        #expect(narrow.actionWidth == 0)
     }
 
     private func rgb(_ value: Int) -> Color {

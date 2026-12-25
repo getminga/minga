@@ -431,6 +431,56 @@ defmodule Minga.Protocol.Encode do
   def encode_onboarding_tone(:syntax_module), do: 27
   def encode_onboarding_tone(_), do: 0
 
+  @spec encode_onboarding_ai_cli_status(atom()) :: non_neg_integer()
+  def encode_onboarding_ai_cli_status(:unknown), do: 0
+  def encode_onboarding_ai_cli_status(:detected), do: 1
+  def encode_onboarding_ai_cli_status(:missing), do: 2
+  def encode_onboarding_ai_cli_status(_), do: 0
+
+  @spec encode_onboarding_apple_intelligence_status(atom()) :: non_neg_integer()
+  def encode_onboarding_apple_intelligence_status(:checking), do: 0
+  def encode_onboarding_apple_intelligence_status(:available), do: 1
+  def encode_onboarding_apple_intelligence_status(:unavailable), do: 2
+  def encode_onboarding_apple_intelligence_status(_), do: 0
+
+  @spec encode_onboarding_oauth_status(atom()) :: non_neg_integer()
+  def encode_onboarding_oauth_status(:idle), do: 0
+  def encode_onboarding_oauth_status(:waiting), do: 1
+  def encode_onboarding_oauth_status(:signed_in), do: 2
+  def encode_onboarding_oauth_status(:failed), do: 3
+  def encode_onboarding_oauth_status(_), do: 0
+
+  @spec encode_onboarding_gateway_verify_status(atom()) :: non_neg_integer()
+  def encode_onboarding_gateway_verify_status(:idle), do: 0
+  def encode_onboarding_gateway_verify_status(:verifying), do: 1
+  def encode_onboarding_gateway_verify_status(:verified), do: 2
+  def encode_onboarding_gateway_verify_status(:failed), do: 3
+  def encode_onboarding_gateway_verify_status(_), do: 0
+
+  @spec encode_onboarding_gateway_update_kind(atom()) :: non_neg_integer()
+  def encode_onboarding_gateway_update_kind(:set_name), do: 0
+  def encode_onboarding_gateway_update_kind(:set_base_url), do: 1
+  def encode_onboarding_gateway_update_kind(:set_token), do: 2
+  def encode_onboarding_gateway_update_kind(:toggle_model), do: 3
+  def encode_onboarding_gateway_update_kind(:upsert_manual_model), do: 4
+  def encode_onboarding_gateway_update_kind(:remove_manual_model), do: 5
+  def encode_onboarding_gateway_update_kind(_), do: 0
+
+  @spec encode_onboarding_finish_phase(atom()) :: non_neg_integer()
+  def encode_onboarding_finish_phase(:idle), do: 0
+  def encode_onboarding_finish_phase(:running), do: 1
+  def encode_onboarding_finish_phase(:completed), do: 2
+  def encode_onboarding_finish_phase(:failed), do: 3
+  def encode_onboarding_finish_phase(_), do: 0
+
+  @spec encode_onboarding_apply_outcome(atom()) :: non_neg_integer()
+  def encode_onboarding_apply_outcome(:pending), do: 0
+  def encode_onboarding_apply_outcome(:applied), do: 1
+  def encode_onboarding_apply_outcome(:rejected), do: 2
+  def encode_onboarding_apply_outcome(:partially_applied), do: 3
+  def encode_onboarding_apply_outcome(:saved_for_next_launch), do: 4
+  def encode_onboarding_apply_outcome(_), do: 0
+
   @spec encode_agent_queue_action(atom()) :: non_neg_integer()
   def encode_agent_queue_action(:select), do: 0
   def encode_agent_queue_action(:remove), do: 1
@@ -1418,6 +1468,147 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_move_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_move_label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_next_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :footer_next_key)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:footer_next_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :footer_next_label)),
+    ]
+  end
+
+  @spec encode_onboarding_ai_plugin(map()) :: iodata()
+  def encode_onboarding_ai_plugin(model), do: encode_onboarding_ai_plugin(model, :onboarding_ai_plugin, [])
+
+  @spec encode_onboarding_ai_plugin(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_ai_plugin(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:name | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :name)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:description | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :description)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cli_name | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :cli_name)),
+      (fn value -> validate_uint!(command, [:cli_status | path], value, 255); <<value::8>> end).(encode_onboarding_ai_cli_status(Map.fetch!(model, :cli_status))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cli_status_text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :cli_status_text)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:install_guidance | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :install_guidance)),
+      (fn value -> validate_uint!(command, [:selected | path], value, 255); <<value::8>> end).(Map.fetch!(model, :selected)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:restart_hint | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :restart_hint)),
+    ]
+  end
+
+  @spec encode_onboarding_apple_intelligence(map()) :: iodata()
+  def encode_onboarding_apple_intelligence(model), do: encode_onboarding_apple_intelligence(model, :onboarding_apple_intelligence, [])
+
+  @spec encode_onboarding_apple_intelligence(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_apple_intelligence(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:visible | path], value, 255); <<value::8>> end).(Map.fetch!(model, :visible)),
+      (fn value -> validate_uint!(command, [:status | path], value, 255); <<value::8>> end).(encode_onboarding_apple_intelligence_status(Map.fetch!(model, :status))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:reason | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :reason)),
+      (fn value -> validate_uint!(command, [:selected | path], value, 255); <<value::8>> end).(Map.fetch!(model, :selected)),
+      (fn value -> validate_uint!(command, [:can_toggle | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_toggle)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:source_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :source_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_onboarding_oauth_state(map()) :: iodata()
+  def encode_onboarding_oauth_state(model), do: encode_onboarding_oauth_state(model, :onboarding_oauth_state, [])
+
+  @spec encode_onboarding_oauth_state(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_oauth_state(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:status | path], value, 255); <<value::8>> end).(encode_onboarding_oauth_status(Map.fetch!(model, :status))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:error | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :error)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:status_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :status_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:action_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :action_label)),
+    ]
+  end
+
+  @spec encode_onboarding_api_key_provider(map()) :: iodata()
+  def encode_onboarding_api_key_provider(model), do: encode_onboarding_api_key_provider(model, :onboarding_api_key_provider, [])
+
+  @spec encode_onboarding_api_key_provider(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_api_key_provider(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:placeholder | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :placeholder)),
+    ]
+  end
+
+  @spec encode_onboarding_saved_api_key(map()) :: iodata()
+  def encode_onboarding_saved_api_key(model), do: encode_onboarding_saved_api_key(model, :onboarding_saved_api_key, [])
+
+  @spec encode_onboarding_saved_api_key(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_saved_api_key(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:provider_id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :provider_id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:provider_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :provider_label)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:masked_value | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :masked_value)),
+    ]
+  end
+
+  @spec encode_onboarding_gateway_model(map()) :: iodata()
+  def encode_onboarding_gateway_model(model), do: encode_onboarding_gateway_model(model, :onboarding_gateway_model, [])
+
+  @spec encode_onboarding_gateway_model(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_gateway_model(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:id | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :id)),
+      (fn value -> validate_uint!(command, [:selected | path], value, 255); <<value::8>> end).(Map.fetch!(model, :selected)),
+      (fn value -> validate_uint!(command, [:tools | path], value, 255); <<value::8>> end).(Map.fetch!(model, :tools)),
+      (fn value -> validate_uint!(command, [:context_window | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :context_window)),
+      (fn value -> validate_uint!(command, [:max_output | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :max_output)),
+    ]
+  end
+
+  @spec encode_onboarding_gateway(map()) :: iodata()
+  def encode_onboarding_gateway(model), do: encode_onboarding_gateway(model, :onboarding_gateway, [])
+
+  @spec encode_onboarding_gateway(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_gateway(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:expanded | path], value, 255); <<value::8>> end).(Map.fetch!(model, :expanded)),
+      (fn value -> validate_uint!(command, [:has_existing | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_existing)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:existing_guidance | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :existing_guidance)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:name | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :name)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:base_url | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :base_url)),
+      (fn value -> validate_uint!(command, [:has_token | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_token)),
+      (fn value -> validate_uint!(command, [:verify_status | path], value, 255); <<value::8>> end).(encode_onboarding_gateway_verify_status(Map.fetch!(model, :verify_status))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:verify_error | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :verify_error)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:validation_error | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :validation_error)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:discovered_models | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_gateway_model(value, command, [index | [:discovered_models | path]]) end)] end).(Map.fetch!(model, :discovered_models)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:manual_models | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_gateway_model(value, command, [index | [:manual_models | path]]) end)] end).(Map.fetch!(model, :manual_models)),
+      (fn value -> validate_uint!(command, [:can_verify | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_verify)),
+      (fn value -> validate_uint!(command, [:has_draft | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_draft)),
+    ]
+  end
+
+  @spec encode_onboarding_ai_section(map()) :: iodata()
+  def encode_onboarding_ai_section(model), do: encode_onboarding_ai_section(model, :onboarding_ai_section, [])
+
+  @spec encode_onboarding_ai_section(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_ai_section(model, command, path) do
+    [
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:plugins | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_ai_plugin(value, command, [index | [:plugins | path]]) end)] end).(Map.fetch!(model, :plugins)),
+      encode_onboarding_apple_intelligence(Map.fetch!(model, :apple_intelligence), command, [:apple_intelligence | path]),
+      encode_onboarding_oauth_state(Map.fetch!(model, :oauth), command, [:oauth | path]),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:api_key_providers | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_api_key_provider(value, command, [index | [:api_key_providers | path]]) end)] end).(Map.fetch!(model, :api_key_providers)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:saved_api_keys | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_saved_api_key(value, command, [index | [:saved_api_keys | path]]) end)] end).(Map.fetch!(model, :saved_api_keys)),
+      encode_onboarding_gateway(Map.fetch!(model, :gateway), command, [:gateway | path]),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:credentials_note | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :credentials_note)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:config_preview_footnote | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :config_preview_footnote)),
+    ]
+  end
+
+  @spec encode_onboarding_finish_result(map()) :: iodata()
+  def encode_onboarding_finish_result(model), do: encode_onboarding_finish_result(model, :onboarding_finish_result, [])
+
+  @spec encode_onboarding_finish_result(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_finish_result(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:phase | path], value, 255); <<value::8>> end).(encode_onboarding_finish_phase(Map.fetch!(model, :phase))),
+      (fn value -> validate_uint!(command, [:apply_outcome | path], value, 255); <<value::8>> end).(encode_onboarding_apply_outcome(Map.fetch!(model, :apply_outcome))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:status_text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :status_text)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:recovery_text | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :recovery_text)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:restart_summary | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :restart_summary)),
+      (fn value -> validate_uint!(command, [:can_retry | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_retry)),
+      (fn value -> validate_uint!(command, [:can_open_home | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_open_home)),
+      (fn value -> validate_uint!(command, [:can_continue_to_home | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_continue_to_home)),
     ]
   end
 
@@ -3075,6 +3266,8 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :cancel_label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :cancel_key)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:steps | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_new_project_step(value, command, [index | [:steps | path]]) end)] end).(Map.fetch!(model, :steps)),
+      (fn value -> validate_uint!(command, [:generation | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :generation)),
+      (fn value -> validate_uint!(command, [:acknowledged_edit_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :acknowledged_edit_seq)),
     ]
   end
 
@@ -3092,6 +3285,9 @@ defmodule Minga.Protocol.Encode do
       encode_onboarding_appearance_section(Map.fetch!(model, :appearance), command, [:appearance | path]),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:config_preview_lines | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_config_preview_line(value, command, [index | [:config_preview_lines | path]]) end)] end).(Map.fetch!(model, :config_preview_lines)),
       encode_onboarding_nav(Map.fetch!(model, :nav), command, [:nav | path]),
+      encode_onboarding_ai_section(Map.fetch!(model, :ai), command, [:ai | path]),
+      encode_onboarding_finish_result(Map.fetch!(model, :finish), command, [:finish | path]),
+      (fn value -> validate_uint!(command, [:font_selection_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :font_selection_seq)),
     ]
   end
 

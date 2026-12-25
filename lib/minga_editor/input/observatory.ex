@@ -6,7 +6,11 @@ defmodule MingaEditor.Input.Observatory do
   """
 
   alias Minga.Buffer
+  alias Minga.SystemObserver.TreeNode
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Observatory.Data, as: ObservatoryData
   alias MingaEditor.Observatory.Inspection
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Observatory
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.State, as: EditorState
@@ -27,6 +31,97 @@ defmodule MingaEditor.Input.Observatory do
       |> build_inspection(state, pid_string)
 
     SidebarWorkflow.inspect_observatory(state, inspection)
+  end
+
+  @doc "Resolves a 1-based visible DFS row id against the current Observatory offer."
+  @spec resolve_row(state(), pos_integer(), pos_integer()) :: {:ok, TreeNode.t()} | :stale
+  def resolve_row(state, offer, row_id) when offer > 0 and row_id > 0 do
+    if StructuredListBuilder.observatory_displayed?(Sidebar.table_for(state)) do
+      do_resolve_row(state, offer, row_id)
+    else
+      :stale
+    end
+  end
+
+  def resolve_row(_state, _offer, _row_id), do: :stale
+
+  @spec do_resolve_row(state(), pos_integer(), pos_integer()) :: {:ok, TreeNode.t()} | :stale
+  defp do_resolve_row(state, offer, row_id) do
+    with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
+         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)),
+         %TreeNode{} = node <-
+           obs
+           |> Observatory.data()
+           |> ObservatoryData.visible_nodes(obs.collapsed_pids)
+           |> Enum.at(row_id - 1) do
+      {:ok, node}
+    else
+      _ -> :stale
+    end
+  end
+
+  @doc "Handles a `surface_action` (`0x89`) targeting BEAM Observatory (`surface_id = 4`)."
+  @spec handle_surface_action(state(), pos_integer(), String.t(), non_neg_integer()) :: state()
+  def handle_surface_action(state, offer, "close", 0) when offer > 0 do
+    if StructuredListBuilder.observatory_displayed?(Sidebar.table_for(state)) do
+      do_close_observatory(state, offer)
+    else
+      state
+    end
+  end
+
+  def handle_surface_action(state, offer, "inspect", row_id) when offer > 0 and row_id > 0 do
+    case resolve_row(state, offer, row_id) do
+      {:ok, %TreeNode{pid: pid}} ->
+        state
+        |> SidebarWorkflow.select_observatory_node(pid)
+        |> inspect_process(inspect(pid))
+
+      :stale ->
+        state
+    end
+  end
+
+  def handle_surface_action(state, offer, "toggle", row_id) when offer > 0 and row_id > 0 do
+    case resolve_row(state, offer, row_id) do
+      {:ok, %TreeNode{pid: pid, snapshot: %{process_class: :supervisor}}} ->
+        SidebarWorkflow.toggle_observatory_node(state, pid)
+
+      {:ok, %TreeNode{pid: pid}} ->
+        state
+        |> SidebarWorkflow.select_observatory_node(pid)
+        |> SidebarWorkflow.inspect_observatory(nil)
+
+      :stale ->
+        state
+    end
+  end
+
+  def handle_surface_action(state, offer, "visit", row_id) when offer > 0 and row_id > 0 do
+    case resolve_row(state, offer, row_id) do
+      {:ok, %TreeNode{pid: pid, snapshot: %{process_class: :supervisor}}} ->
+        SidebarWorkflow.toggle_observatory_node(state, pid)
+
+      {:ok, %TreeNode{pid: pid}} ->
+        state
+        |> SidebarWorkflow.select_observatory_node(pid)
+        |> SidebarWorkflow.inspect_observatory(nil)
+
+      :stale ->
+        state
+    end
+  end
+
+  def handle_surface_action(state, _offer, _action_id, _row_id), do: state
+
+  @spec do_close_observatory(state(), pos_integer()) :: state()
+  defp do_close_observatory(state, offer) do
+    with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
+         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)) do
+      SidebarWorkflow.close_observatory(state)
+    else
+      _ -> state
+    end
   end
 
   @spec parse_pid(String.t()) :: {:ok, pid()} | :error

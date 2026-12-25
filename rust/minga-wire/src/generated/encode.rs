@@ -266,6 +266,22 @@ fn write_array_u16_onboarding_font_option(out: &mut Vec<u8>, items: &[Onboarding
     Ok(())
 }
 
+fn write_array_u16_onboarding_gateway_model(out: &mut Vec<u8>, items: &[OnboardingGatewayModel]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_gateway_model(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_onboarding_token(out: &mut Vec<u8>, items: &[OnboardingToken]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -874,6 +890,38 @@ fn write_array_u8_notification_card_action(out: &mut Vec<u8>, items: &[Notificat
     Ok(())
 }
 
+fn write_array_u8_onboarding_ai_plugin(out: &mut Vec<u8>, items: &[OnboardingAiPlugin]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_ai_plugin(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_onboarding_api_key_provider(out: &mut Vec<u8>, items: &[OnboardingApiKeyProvider]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_api_key_provider(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u8_onboarding_editing_model_option(out: &mut Vec<u8>, items: &[OnboardingEditingModelOption]) -> Result<(), TooLarge> {
     match write_count_u8(out, items.len()) {
         Ok(()) => {}
@@ -930,6 +978,22 @@ fn write_array_u8_onboarding_preview_row(out: &mut Vec<u8>, items: &[OnboardingP
     let mut index = 0;
     while index < items.len() {
         match encode_onboarding_preview_row(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_onboarding_saved_api_key(out: &mut Vec<u8>, items: &[OnboardingSavedApiKey]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_saved_api_key(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -2584,6 +2648,225 @@ pub fn encode_onboarding_nav(value: &OnboardingNav, out: &mut Vec<u8>) -> Result
     Ok(())
 }
 
+/// Encodes one `OnboardingAiPlugin`.
+pub fn encode_onboarding_ai_plugin(value: &OnboardingAiPlugin, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.name) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.description) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string8(out, &value.cli_name) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.cli_status.to_wire());
+    match write_string16(out, &value.cli_status_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.install_guidance) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.selected);
+    match write_string16(out, &value.restart_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingAppleIntelligence`.
+pub fn encode_onboarding_apple_intelligence(value: &OnboardingAppleIntelligence, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.visible);
+    out.push(value.status.to_wire());
+    match write_string16(out, &value.reason) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.selected);
+    out.push(value.can_toggle);
+    match write_string16(out, &value.source_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingOauthState`.
+pub fn encode_onboarding_oauth_state(value: &OnboardingOauthState, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.status.to_wire());
+    match write_string16(out, &value.error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.status_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.action_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingApiKeyProvider`.
+pub fn encode_onboarding_api_key_provider(value: &OnboardingApiKeyProvider, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.placeholder) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingSavedApiKey`.
+pub fn encode_onboarding_saved_api_key(value: &OnboardingSavedApiKey, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.provider_id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.provider_label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.masked_value) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingGatewayModel`.
+pub fn encode_onboarding_gateway_model(value: &OnboardingGatewayModel, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.selected);
+    out.push(value.tools);
+    write_u32(out, value.context_window);
+    write_u32(out, value.max_output);
+    Ok(())
+}
+
+/// Encodes one `OnboardingGateway`.
+pub fn encode_onboarding_gateway(value: &OnboardingGateway, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.expanded);
+    out.push(value.has_existing);
+    match write_string16(out, &value.existing_guidance) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.name) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.base_url) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.has_token);
+    out.push(value.verify_status.to_wire());
+    match write_string16(out, &value.verify_error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.validation_error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_gateway_model(out, &value.discovered_models) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_gateway_model(out, &value.manual_models) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.can_verify);
+    out.push(value.has_draft);
+    Ok(())
+}
+
+/// Encodes one `OnboardingAiSection`.
+pub fn encode_onboarding_ai_section(value: &OnboardingAiSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_array_u8_onboarding_ai_plugin(out, &value.plugins) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_apple_intelligence(&value.apple_intelligence, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_oauth_state(&value.oauth, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_api_key_provider(out, &value.api_key_providers) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_saved_api_key(out, &value.saved_api_keys) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_gateway(&value.gateway, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.credentials_note) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.config_preview_footnote) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingFinishResult`.
+pub fn encode_onboarding_finish_result(value: &OnboardingFinishResult, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.phase.to_wire());
+    out.push(value.apply_outcome.to_wire());
+    match write_string16(out, &value.status_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.recovery_text) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.restart_summary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.can_retry);
+    out.push(value.can_open_home);
+    out.push(value.can_continue_to_home);
+    Ok(())
+}
+
 /// Encodes one `PopoverBlock`.
 pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind.to_wire());
@@ -4185,6 +4468,8 @@ pub fn encode_gui_new_project_modal(value: &GuiNewProjectModal, out: &mut Vec<u8
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u32(out, value.generation);
+    write_u32(out, value.acknowledged_edit_seq);
     Ok(())
 }
 
@@ -4216,6 +4501,15 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    match encode_onboarding_ai_section(&value.ai, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_finish_result(&value.finish, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    write_u32(out, value.font_selection_seq);
     Ok(())
 }
 

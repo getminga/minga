@@ -141,20 +141,12 @@ defmodule MingaEditor.Commands.UI do
 
   @spec close_beam_observatory(EditorState.t()) :: EditorState.t()
   defp close_beam_observatory(state) do
-    unsubscribe_observatory()
     SidebarWorkflow.close_observatory(state)
   end
 
   @spec subscribe_observatory() :: :ok
   defp subscribe_observatory do
     Minga.SystemObserver.subscribe()
-  catch
-    :exit, _ -> :ok
-  end
-
-  @spec unsubscribe_observatory() :: :ok
-  defp unsubscribe_observatory do
-    Minga.SystemObserver.unsubscribe()
   catch
     :exit, _ -> :ok
   end

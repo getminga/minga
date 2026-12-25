@@ -117,6 +117,15 @@ extension EditorNSView {
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
         let ownsActMenu = focusOwner?.ownsActMenu == true
 
+        if !ownsActMenu,
+           focusOwner?.ownsPrompt != true,
+           event.keyCode == 97,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           focusPolicy.cycleNativePanelFocus(reverse: event.modifierFlags.contains(.shift))
+        {
+            return
+        }
+
         // Resolve an intercepted physical press even if its release arrives
         // after the mode changed. A new press in a literal-text mode bypasses
         // interception; the BEAM validates the origin of every deferred press.

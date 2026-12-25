@@ -43,6 +43,11 @@ defmodule MingaAgent.ToolApproval.Offer do
     %{key: "n", decision: :reject, label: "Deny"}
   ]
 
+  @single_request_actions [
+    %{key: "y", decision: :approve, label: "Allow once"},
+    %{key: "n", decision: :reject, label: "Deny"}
+  ]
+
   # The default is the standard card, so an approval built without an offer still offers the standard decisions.
   @derive JSON.Encoder
   defstruct actions: @standard_actions,
@@ -68,6 +73,12 @@ defmodule MingaAgent.ToolApproval.Offer do
   @spec standard([String.t()]) :: t()
   def standard(access_lines \\ []) when is_list(access_lines) do
     %__MODULE__{actions: @standard_actions, access_lines: access_lines}
+  end
+
+  @doc "A single-request card: allow this exact request once or deny it, with no reusable trust grant."
+  @spec single_request([String.t()]) :: t()
+  def single_request(access_lines \\ []) when is_list(access_lines) do
+    %__MODULE__{actions: @single_request_actions, access_lines: access_lines}
   end
 
   @doc """

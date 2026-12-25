@@ -107,6 +107,9 @@ defmodule Minga.Extension.SdkContractTest do
       {:publish_snapshot, 4} => :injected_server,
       {:set_visible, 4} => :injected_server,
       {:set_focused, 4} => :injected_server,
+      {:state, 3} => :injected_server,
+      {:focus, 3} => :injected_server,
+      {:set_badge_count, 4} => :injected_server,
       {:all, 0} => :render_read,
       {:all, 1} => :render_read,
       {:get, 1} => :render_read,
@@ -117,12 +120,16 @@ defmodule Minga.Extension.SdkContractTest do
       {:active_left, 1} => :render_read,
       {:dispatch_action, 5} => :host_dispatch,
       {:select, 3} => :host_dispatch,
+      {:find_by_offer, 2} => :host_dispatch,
+      {:close_by_offer, 1} => :host_dispatch,
+      {:close_by_offer, 2} => :host_dispatch,
+      {:dispatch_action_for_entry, 4} => :host_dispatch,
       {:focus_left, 1} => :host_dispatch,
       {:focus_left, 2} => :host_dispatch
     },
     MingaEditor.Extension.Sidebar.Snapshot => %{
-      {:new, 0} => :host_construction,
-      {:new, 1} => :host_construction,
+      {:control, 1} => :host_construction,
+      {:same_structure?, 2} => :render_read,
       {:selection_only_change?, 2} => :render_read
     },
     MingaAgent.InferenceRoute => %{{:callbacks, 0} => :host_construction},

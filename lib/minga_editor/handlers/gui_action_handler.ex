@@ -53,7 +53,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Mouse.BufferScroll
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
   alias MingaEditor.PickerUI
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Target
   alias MingaEditor.VimState
   alias MingaEditor.Window
@@ -101,6 +103,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                         (elem(action, 0) == :task_review_action and tuple_size(action) == 5 and
                            is_tuple(elem(action, 4)) and elem(elem(action, 4), 0) == :fit)))
 
+  defguardp is_new_project_modal_surface_action(action)
+            when is_tuple(action) and
+                   ((tuple_size(action) == 5 and elem(action, 0) == :surface_action and
+                       elem(action, 1) == 193 and elem(action, 2) == 1 and
+                       elem(action, 3) in ["submit", "cancel"] and elem(action, 4) == 0) or
+                      (tuple_size(action) == 7 and elem(action, 0) == :surface_action_payload and
+                         elem(action, 1) == 193 and elem(action, 2) == 1 and
+                         elem(action, 3) == "change" and elem(action, 4) == 0 and
+                         elem(action, 5) in 0..0xFFFF_FFFF))
+
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
 
@@ -147,7 +159,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         _opts
       )
       when not is_service_action(action) and
-             not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
+             not (is_new_project_modal_surface_action(action) or
+                    action in [:new_project_modal_submit, :new_project_modal_cancel] or
                     (is_tuple(action) and
                        elem(action, 0) in [
                          :config_update,
@@ -430,6 +443,61 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do
+    MingaEditor.Input.Observatory.handle_surface_action(state, offer, action_id, row_id)
+  end
+
+  defp dispatch_action(state, {:surface_action, 5, offer, action_id, row_id}) do
+    timeline = state.workspace.agent_ui.edit_timeline
+
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) and timeline.generation == offer do
+      handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 5, offer, "navigate", _row_id, _aux_id, entry_id}
+       ) do
+    timeline = state.workspace.agent_ui.edit_timeline
+
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) do
+      with_target(state, {:timeline_entry, offer, entry_id}, fn {:timeline_entry, path, entry} ->
+        Commands.EditTimeline.navigate_to_entry(state, path, entry)
+      end)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 5, _offer, _action_id, _row_id, _aux_id, _payload}
+       ),
+       do: state
+
+  defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
+    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
+       ) do
+    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
+      aux_id: aux_id,
+      payload: payload
+    })
+  end
+
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
     case {action_id, row_id} do
       {"open", 0} ->
@@ -497,6 +565,97 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         route_panel_action_to_extension(state, ext_name, action_id, %{row_id: row_id})
     end
   end
+
+  defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      case {action_id, row_id} do
+        {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
+        {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
+        {"composer_submit", 0} -> Commands.Launchpad.submit_composer(state)
+        {"composer_insert_newline", 0} -> Commands.Launchpad.insert_composer_newline(state)
+        {"pick_model", 0} -> Commands.Launchpad.pick_model(state)
+        {"review", 0} -> Commands.Launchpad.review(state)
+        _unknown -> state
+      end
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "composer_change", 0, aux_id, text}
+       )
+       when aux_id in 0..0xFFFF_FFFF do
+    if EmptyStateBuilder.home_actionable?(state) do
+      Commands.Launchpad.change_composer(state, text, aux_id)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"submit", 0} -> Commands.Launchpad.new_project_modal_submit(state)
+      {"cancel", 0} -> Commands.Launchpad.new_project_modal_cancel(state)
+      _unknown -> state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 193, 1, "change", 0, aux_id, path_text}
+       )
+       when aux_id in 0..0xFFFF_FFFF,
+       do: Commands.Launchpad.new_project_modal_change(state, path_text, aux_id)
+
+  defp dispatch_action(state, {:surface_action, 194, 1, action_id, row_id}),
+    do: dispatch_onboarding_surface_action(state, action_id, row_id)
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 194, 1, "set_font_family", 0, aux_id, payload}
+       )
+       when aux_id in 0..0xFFFF_FFFF do
+    if aux_id == 0 do
+      Commands.Onboarding.set_font_family(state, payload)
+    else
+      Commands.Onboarding.set_font_family(state, payload, aux_id)
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 194, 1, action_id, 0, 0, payload}
+       ) do
+    case action_id do
+      "select_step" when byte_size(payload) in 1..255 ->
+        Commands.Onboarding.select_step(state, payload)
+
+      "set_theme" ->
+        Commands.Onboarding.set_theme(state, payload)
+
+      "custom_font_change" ->
+        Commands.Onboarding.set_custom_font_change(state, payload)
+
+      "set_available_fonts" ->
+        Commands.Onboarding.set_available_fonts(state, payload)
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, surface_id, _offer, _action_id, _row_id})
+       when surface_id in [192, 193, 194],
+       do: state
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, surface_id, _offer, _action, _row, _aux, _payload}
+       )
+       when surface_id in [192, 193, 194],
+       do: state
 
   defp dispatch_action(
          state,
@@ -777,7 +936,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: Commands.Onboarding.back(state)
 
   defp dispatch_action(state, :onboarding_finish),
-    do: Commands.Onboarding.finish(state)
+    do: Commands.Onboarding.finish(state, async?: true)
 
   defp dispatch_action(state, :onboarding_skip),
     do: Commands.Onboarding.skip(state)
@@ -811,6 +970,48 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(state, {:onboarding_set_available_fonts, families}),
     do: Commands.Onboarding.set_available_fonts(state, families)
+
+  defp dispatch_action(state, {:onboarding_toggle_ai_plugin, plugin_id, selected?}),
+    do: Commands.Onboarding.toggle_ai_plugin(state, plugin_id, selected?)
+
+  defp dispatch_action(state, {:onboarding_set_apple_intelligence, selected?}),
+    do: Commands.Onboarding.set_apple_intelligence(state, selected?)
+
+  defp dispatch_action(state, :onboarding_oauth_start),
+    do: Commands.Onboarding.oauth_start(state)
+
+  defp dispatch_action(state, :onboarding_oauth_cancel),
+    do: Commands.Onboarding.oauth_cancel(state)
+
+  defp dispatch_action(state, :onboarding_oauth_sign_out),
+    do: Commands.Onboarding.oauth_sign_out(state)
+
+  defp dispatch_action(state, {:onboarding_api_key_save, provider_id, api_key}),
+    do: Commands.Onboarding.api_key_save(state, provider_id, api_key)
+
+  defp dispatch_action(state, {:onboarding_api_key_delete, provider_id}),
+    do: Commands.Onboarding.api_key_delete(state, provider_id)
+
+  defp dispatch_action(state, {:onboarding_gateway_toggle, expanded?}),
+    do: Commands.Onboarding.gateway_toggle(state, expanded?)
+
+  defp dispatch_action(state, {:onboarding_gateway_update, update}),
+    do: Commands.Onboarding.gateway_update(state, update)
+
+  defp dispatch_action(state, :onboarding_gateway_verify),
+    do: Commands.Onboarding.gateway_verify(state)
+
+  defp dispatch_action(state, :onboarding_gateway_discard_draft),
+    do: Commands.Onboarding.gateway_discard_draft(state)
+
+  defp dispatch_action(state, {:onboarding_ai_input_focus, focused?}),
+    do: Commands.Onboarding.set_ai_input_focus(state, focused?)
+
+  defp dispatch_action(state, :onboarding_retry_failed),
+    do: Commands.Onboarding.retry_failed(state, async?: true)
+
+  defp dispatch_action(state, :onboarding_open_home),
+    do: Commands.Onboarding.open_home(state)
 
   defp dispatch_action(state, %Target{intent: intent} = target) do
     with_target(state, target, fn resolved ->
@@ -890,14 +1091,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
 
   defp dispatch_action(state, {:agent_tool_toggle, message_id}) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if session do
-      try do
-        AgentSession.toggle_tool_collapse(session, message_id)
-      catch
-        :exit, _ -> :ok
-      end
+    if session = MingaEditor.State.Conversations.session(state) do
+      AgentSession.request_toggle_tool_collapse(session, message_id)
     end
 
     state
@@ -2153,6 +2348,43 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     "open_subsystems" => :open_subsystems
   }
 
+  defp dispatch_onboarding_surface_action(state, "next", 0), do: Commands.Onboarding.next(state)
+  defp dispatch_onboarding_surface_action(state, "back", 0), do: Commands.Onboarding.back(state)
+
+  defp dispatch_onboarding_surface_action(state, "finish", 0),
+    do: Commands.Onboarding.finish(state, async?: true)
+
+  defp dispatch_onboarding_surface_action(state, "skip", 0), do: Commands.Onboarding.skip(state)
+
+  defp dispatch_onboarding_surface_action(state, "cancel", 0),
+    do: Commands.Onboarding.cancel(state)
+
+  defp dispatch_onboarding_surface_action(state, "set_editing_model", 0),
+    do: Commands.Onboarding.set_editing_model(state, :vim)
+
+  defp dispatch_onboarding_surface_action(state, "set_editing_model", 1),
+    do: Commands.Onboarding.set_editing_model(state, :cua)
+
+  defp dispatch_onboarding_surface_action(state, "custom_font_focus", 0),
+    do: Commands.Onboarding.set_custom_font_focus(state, false)
+
+  defp dispatch_onboarding_surface_action(state, "custom_font_focus", 1),
+    do: Commands.Onboarding.set_custom_font_focus(state, true)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_size", size) when size in 0..255,
+    do: Commands.Onboarding.set_font_size(state, size)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_ligatures", 0),
+    do: Commands.Onboarding.set_font_ligatures(state, false)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_ligatures", 1),
+    do: Commands.Onboarding.set_font_ligatures(state, true)
+
+  defp dispatch_onboarding_surface_action(state, "copy_config_preview", 0),
+    do: Commands.Onboarding.copy_config_preview(state)
+
+  defp dispatch_onboarding_surface_action(state, _action_id, _row_id), do: state
+
   defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
   defp output_surface_action("visit", row) when row > 0, do: {:visit, row}
   defp output_surface_action("select", row) when row > 0, do: {:select, row}
@@ -2163,4 +2395,80 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp output_surface_action("resize", percent) when percent in 10..60, do: {:resize, percent}
   defp output_surface_action(_action_id, _row_id), do: nil
+
+  @spec handle_edit_timeline_surface_action(
+          state(),
+          MingaEditor.Agent.EditTimeline.t(),
+          binary(),
+          non_neg_integer()
+        ) :: state()
+  defp handle_edit_timeline_surface_action(state, _timeline, "browse_files", 0),
+    do: Commands.EditTimeline.execute(state, :timeline_browse_files)
+
+  defp handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
+       when action_id in ["review_file", "visit"] and row_id > 0 do
+    case Enum.at(MingaEditor.Agent.EditTimeline.file_summaries(timeline), row_id - 1) do
+      %{path: path} -> Commands.EditTimeline.review_file(state, path)
+      nil -> state
+    end
+  end
+
+  defp handle_edit_timeline_surface_action(state, _timeline, _action_id, _row_id), do: state
+
+  @spec dispatch_extension_sidebar_action(
+          state(),
+          pos_integer(),
+          binary(),
+          non_neg_integer(),
+          map()
+        ) :: state()
+  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
+    table = Sidebar.table_for(state)
+
+    with %{} = entry <- Sidebar.find_by_offer(table, offer),
+         :ok <- Sidebar.close_by_offer(table, offer) do
+      notify_sidebar_closed(state, entry)
+    else
+      _ -> state
+    end
+  end
+
+  defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
+    table = Sidebar.table_for(state)
+
+    case Sidebar.find_by_offer(table, offer) do
+      nil ->
+        state
+
+      entry ->
+        context =
+          extra
+          |> Map.put(:row_id, row_id)
+          |> put_extension_sidebar_row_key(entry, row_id)
+
+        Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
+    end
+  end
+
+  @spec notify_sidebar_closed(state(), Sidebar.entry()) :: state()
+  defp notify_sidebar_closed(state, %{action_handler: nil}), do: state
+
+  defp notify_sidebar_closed(state, %{notify_on_close?: true} = entry),
+    do: Sidebar.dispatch_action_for_entry(state, entry, "close", %{row_id: 0})
+
+  defp notify_sidebar_closed(state, _entry), do: state
+
+  @spec put_extension_sidebar_row_key(
+          map(),
+          Sidebar.entry(),
+          non_neg_integer()
+        ) :: map()
+  defp put_extension_sidebar_row_key(context, entry, row_id) when row_id > 0 do
+    case Enum.at(entry.snapshot.rows, row_id - 1) do
+      %{id: key} -> Map.put(context, :item_id, key)
+      _ -> context
+    end
+  end
+
+  defp put_extension_sidebar_row_key(context, _entry, _row_id), do: context
 end

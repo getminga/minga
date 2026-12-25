@@ -1423,6 +1423,8 @@ defmodule MingaAgent.Session.TurnExecution do
 
   @doc "Adds or replaces one tool trust decision."
   @spec put_trust(t(), String.t(), trust_scope()) :: t()
+  def put_trust(%__MODULE__{} = execution, "move_to_project", _scope), do: execution
+
   def put_trust(%__MODULE__{} = execution, name, scope)
       when is_binary(name) and scope in [:session, :turn] do
     %{
@@ -1464,6 +1466,9 @@ defmodule MingaAgent.Session.TurnExecution do
   Adds or replaces one trust decision bound to the sandbox policy generation it was made under, so `expire_trust/2` drops it when the sandbox settings change. A nil generation binds nothing, like `put_trust/3`.
   """
   @spec put_bound_trust(t(), String.t(), trust_scope(), SandboxPolicy.generation() | nil) :: t()
+  def put_bound_trust(%__MODULE__{} = execution, "move_to_project", _scope, _generation),
+    do: execution
+
   def put_bound_trust(execution, key, scope, nil), do: put_trust(execution, key, scope)
 
   def put_bound_trust(%__MODULE__{} = execution, key, scope, generation)
@@ -1499,6 +1504,8 @@ defmodule MingaAgent.Session.TurnExecution do
       true -> nil
     end
   end
+
+  def trusted_scope(%__MODULE__{}, %Event.ToolApproval{name: "move_to_project"}, _ctx), do: nil
 
   def trusted_scope(%__MODULE__{trust_levels: trust_levels}, %Event.ToolApproval{} = event, _ctx),
     do: exact_scope(trust_levels, event)
@@ -1627,6 +1634,9 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @spec maybe_put_decision_trust(t(), ToolApproval.t(), approval_decision()) :: t()
+  defp maybe_put_decision_trust(execution, %ToolApproval{name: "move_to_project"}, _decision),
+    do: execution
+
   # A shell card's grants are bound to the sandbox policy generation it was shown under.
   defp maybe_put_decision_trust(execution, approval, :approve_session),
     do:

@@ -432,6 +432,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:inference_route_status_changed, events_registry)
     EventBus.subscribe(:agent_provider_status_changed, events_registry)
     EventBus.subscribe(:agent_model_discovery_changed, events_registry)
+    EventBus.subscribe(:agent_shared_model_discovery_changed, events_registry)
 
     if state.frontend.backend != :headless do
       Startup.announce_git_extended_opt_in(state.workspace.file_tree.project_root)
@@ -494,18 +495,84 @@ defmodule MingaEditor do
   @spec format_status(map()) :: map()
   def format_status(status) do
     # The OTP debug log may retain an earlier attachment fetch even after its picker closes.
-    status = Map.replace(status, :log, :redacted)
+    status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
 
-    if private_attachment_modal?(Map.get(status, :state)) or
-         private_attachment_message?(Map.get(status, :message)) do
-      status
-      |> Map.replace(:state, :redacted)
-      |> Map.replace(:message, :attachment_picker)
-      |> Map.replace(:reason, :redacted)
-    else
-      status
+    cond do
+      private_attachment_modal?(Map.get(status, :state)) or
+          private_attachment_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :attachment_picker)
+        |> Map.replace(:reason, :redacted)
+
+      sensitive_onboarding_modal?(Map.get(status, :state)) or
+        sensitive_ordered_input?(Map.get(status, :state)) or
+          sensitive_onboarding_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :onboarding_redacted)
+        |> Map.replace(:reason, :redacted)
+
+      true ->
+        status
     end
   end
+
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg),
+          do: :redacted,
+          else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
+  @spec sensitive_onboarding_modal?(term()) :: boolean()
+  defp sensitive_onboarding_modal?(%EditorState{
+         shell_runtime: %{
+           state: %{modal: {:onboarding, %MingaEditor.State.Onboarding{gateway_token: token}}}
+         }
+       }),
+       do: MingaAgent.Credentials.Secret.non_empty?(token)
+
+  defp sensitive_onboarding_modal?(_state), do: false
+
+  @spec sensitive_ordered_input?(term()) :: boolean()
+  defp sensitive_ordered_input?(%EditorState{interaction: %{ordered_input: ordered}}),
+    do: Input.Ordered.contains_sensitive?(ordered)
+
+  defp sensitive_ordered_input?(_state), do: false
+
+  @spec sensitive_onboarding_message?(term()) :: boolean()
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_gateway_update, {:set_token, _}}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?({:minga_input, {:onboarding_api_key_save, _, _}}), do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:onboarding_gateway_update, {:set_token, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?({:onboarding_finish_saved, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_outcome, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?(_message), do: false
 
   @spec private_attachment_modal?(term()) :: boolean()
   defp private_attachment_modal?(%EditorState{
@@ -1668,6 +1735,50 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  # ── Onboarding Step 3 async results (#6172) ─────────────────────────────
+
+  def handle_info({:onboarding_cli_probe, ref, statuses}, state) do
+    new_state = Commands.Onboarding.handle_cli_probe(state, ref, statuses)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_apple_probe, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_apple_probe(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_oauth_result, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_oauth_outcome, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_gateway_verify_result, ref, fingerprint, result}, state) do
+    new_state =
+      Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_saved, ref, saved_digest, saved_snapshot}, state) do
+    new_state = Commands.Onboarding.handle_finish_saved(state, ref, saved_digest, saved_snapshot)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome, saved_digest}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
@@ -1938,6 +2049,12 @@ defmodule MingaEditor do
       ),
       do: {:noreply, schedule_render(state, 16)}
 
+  def handle_info({:home_cursor_snapshot, home_ref, path_or_paths, line}, state)
+      when is_reference(home_ref) and (is_binary(path_or_paths) or is_list(path_or_paths)) and
+             is_integer(line) and line >= 0 do
+    {:noreply, record_home_cursor_snapshot(state, home_ref, path_or_paths, line)}
+  end
+
   def handle_info({:minga_event, event, payload} = msg, state) do
     {:noreply, state |> EventDispatcher.dispatch(event, payload, msg) |> observe_input_focus()}
   end
@@ -2068,6 +2185,49 @@ defmodule MingaEditor do
      )}
   end
 
+  def handle_info(
+        {:volatile_queue_recalled, session, conversation, workspace, queued, opts},
+        state
+      ) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.apply_volatile_recall(
+       state,
+       session,
+       conversation,
+       workspace,
+       queued,
+       opts
+     )}
+  end
+
+  def handle_info(
+        {:volatile_queue_recall_failed, session, conversation, workspace, opts},
+        state
+      ) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.apply_volatile_recall_failure(
+       state,
+       session,
+       conversation,
+       workspace,
+       opts
+     )}
+  end
+
+  def handle_info(
+        {:volatile_recall_acked, session, conversation, workspace, recall_ref},
+        state
+      ) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
+       state,
+       session,
+       conversation,
+       workspace,
+       recall_ref
+     )}
+  end
+
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
     Log.debug(:agent, "[event] #{inspect(event)}")
 
@@ -2178,14 +2338,17 @@ defmodule MingaEditor do
   # Process died. Check buffer monitors and git remote tasks.
   # Agent session deaths are handled via :agent_session_stopped events from SessionManager.
   def handle_info({:DOWN, ref, :process, pid, reason} = message, state) do
-    case local_request_response(state, message) do
+    case Commands.Onboarding.handle_finish_down(state, ref, reason) do
       {:handled, updated} ->
-        {:noreply, updated}
+        {:noreply, Renderer.render_or_async(updated)}
 
       :unrelated ->
-        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
-          {:ok, remote} -> {:noreply, %{state | remote: remote}}
-          :unrelated -> handle_dependency_down(state, ref, pid, reason)
+        case Commands.Onboarding.handle_oauth_owner_down(state, ref, reason) do
+          {:handled, updated} ->
+            {:noreply, Renderer.render_or_async(updated)}
+
+          :unrelated ->
+            handle_non_onboarding_down(message, ref, pid, reason, state)
         end
     end
   end
@@ -2559,6 +2722,21 @@ defmodule MingaEditor do
 
   # ── :DOWN classifier ────────────────────────────────────────────────────────
 
+  @spec handle_non_onboarding_down(term(), reference(), pid(), term(), state()) ::
+          {:noreply, state()}
+  defp handle_non_onboarding_down(message, ref, pid, reason, state) do
+    case local_request_response(state, message) do
+      {:handled, updated} ->
+        {:noreply, updated}
+
+      :unrelated ->
+        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
+          {:ok, remote} -> {:noreply, %{state | remote: remote}}
+          :unrelated -> handle_dependency_down(state, ref, pid, reason)
+        end
+    end
+  end
+
   @spec handle_dependency_down(EditorState.t(), reference(), pid(), term()) ::
           {:noreply, EditorState.t()}
   defp handle_dependency_down(state, ref, pid, reason) do
@@ -2568,7 +2746,10 @@ defmodule MingaEditor do
         {:noreply, state |> observe_input_focus() |> Renderer.render_or_async()}
 
       :unknown ->
-        language_client_down(state, ref, pid)
+        case MingaEditor.Agent.ProjectMove.worker_down(state, ref, pid, reason) do
+          {:handled, updated} -> {:noreply, updated}
+          :unrelated -> language_client_down(state, ref, pid)
+        end
     end
   end
 
@@ -2910,8 +3091,15 @@ defmodule MingaEditor do
 
   defp route_agent_event(state, _session_pid, _event, :unreachable), do: {:noreply, state}
 
-  defp route_agent_event(state, _session_pid, event, {:conversation, id}) do
-    state = MingaEditor.Handlers.EventDispatcher.background_conversation_event(state, id, event)
+  defp route_agent_event(state, session_pid, event, {:conversation, id}) do
+    state =
+      MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+        state,
+        id,
+        session_pid,
+        event
+      )
+
     {:noreply, schedule_render(state, 16)}
   end
 
@@ -2919,6 +3107,7 @@ defmodule MingaEditor do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
     state = route_active_shell_agent_event(state, session_pid, event)
     state = route_stashed_shell_agent_event(state, session_pid, event)
+    state = MingaEditor.Agent.ProjectMove.handle_background_event(state, session_pid, event)
     {:noreply, schedule_render(state, 16)}
   end
 
@@ -3295,4 +3484,31 @@ defmodule MingaEditor do
     |> Input.CUA.SpaceLeader.clear_held_space()
     |> admit_interaction()
   end
+
+  @spec record_home_cursor_snapshot(
+          state(),
+          reference(),
+          String.t() | [String.t()],
+          non_neg_integer()
+        ) :: state()
+  defp record_home_cursor_snapshot(
+         %{workspace: %{launchpad: %MingaEditor.State.Launchpad{snapshot_ref: home_ref}}} = state,
+         home_ref,
+         path_or_paths,
+         line
+       ) do
+    entries =
+      path_or_paths
+      |> List.wrap()
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&{&1, line})
+
+    state = MingaEditor.State.record_recent_cursors(state, entries)
+
+    if MingaEditor.Input.EmptyState.showing_home?(state),
+      do: schedule_render(state, 16),
+      else: state
+  end
+
+  defp record_home_cursor_snapshot(state, _home_ref, _path_or_paths, _line), do: state
 end

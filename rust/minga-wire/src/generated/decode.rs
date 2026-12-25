@@ -149,6 +149,48 @@ fn read_notification_level(cursor: &mut Cursor<'_>) -> Result<NotificationLevel,
     }
 }
 
+fn read_onboarding_ai_cli_status(cursor: &mut Cursor<'_>) -> Result<OnboardingAiCliStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingAiCliStatus::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_apple_intelligence_status(cursor: &mut Cursor<'_>) -> Result<OnboardingAppleIntelligenceStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingAppleIntelligenceStatus::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_apply_outcome(cursor: &mut Cursor<'_>) -> Result<OnboardingApplyOutcome, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingApplyOutcome::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_onboarding_custom_font_status(cursor: &mut Cursor<'_>) -> Result<OnboardingCustomFontStatus, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -169,6 +211,48 @@ fn read_onboarding_editing_model(cursor: &mut Cursor<'_>) -> Result<OnboardingEd
         Err(e) => return Err(e),
     };
     match OnboardingEditingModel::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_finish_phase(cursor: &mut Cursor<'_>) -> Result<OnboardingFinishPhase, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingFinishPhase::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_gateway_verify_status(cursor: &mut Cursor<'_>) -> Result<OnboardingGatewayVerifyStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingGatewayVerifyStatus::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_oauth_status(cursor: &mut Cursor<'_>) -> Result<OnboardingOauthStatus, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingOauthStatus::from_wire(raw) {
         Some(v) => Ok(v),
         None => {
             cursor.pos -= 1;
@@ -769,6 +853,26 @@ fn read_array_u16_onboarding_font_option(cursor: &mut Cursor<'_>) -> Result<Vec<
     let mut index = 0;
     while index < count {
         match decode_onboarding_font_option(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_onboarding_gateway_model(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingGatewayModel>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 12 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_gateway_model(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1537,6 +1641,46 @@ fn read_array_u8_notification_card_action(cursor: &mut Cursor<'_>) -> Result<Vec
     Ok(items)
 }
 
+fn read_array_u8_onboarding_ai_plugin(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingAiPlugin>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 14 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_ai_plugin(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_api_key_provider(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingApiKeyProvider>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_api_key_provider(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u8_onboarding_editing_model_option(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingEditingModelOption>, ErrorKind> {
     let count = match cursor.read_u8() {
         Ok(v) => v as usize,
@@ -1609,6 +1753,26 @@ fn read_array_u8_onboarding_preview_row(cursor: &mut Cursor<'_>) -> Result<Vec<O
     let mut index = 0;
     while index < count {
         match decode_onboarding_preview_row(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_saved_api_key(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingSavedApiKey>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_saved_api_key(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -4097,6 +4261,360 @@ pub fn decode_onboarding_nav(cursor: &mut Cursor<'_>) -> Result<OnboardingNav, E
         footer_move_label: f_footer_move_label,
         footer_next_key: f_footer_next_key,
         footer_next_label: f_footer_next_label,
+    })
+}
+
+/// Decodes one `OnboardingAiPlugin`.
+pub fn decode_onboarding_ai_plugin(cursor: &mut Cursor<'_>) -> Result<OnboardingAiPlugin, ErrorKind> {
+    let f_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_name = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_description = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cli_name = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cli_status = match read_onboarding_ai_cli_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_cli_status_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_install_guidance = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_restart_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingAiPlugin {
+        id: f_id,
+        name: f_name,
+        description: f_description,
+        cli_name: f_cli_name,
+        cli_status: f_cli_status,
+        cli_status_text: f_cli_status_text,
+        install_guidance: f_install_guidance,
+        selected: f_selected,
+        restart_hint: f_restart_hint,
+    })
+}
+
+/// Decodes one `OnboardingAppleIntelligence`.
+pub fn decode_onboarding_apple_intelligence(cursor: &mut Cursor<'_>) -> Result<OnboardingAppleIntelligence, ErrorKind> {
+    let f_visible = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status = match read_onboarding_apple_intelligence_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_reason = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_toggle = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_source_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingAppleIntelligence {
+        visible: f_visible,
+        status: f_status,
+        reason: f_reason,
+        selected: f_selected,
+        can_toggle: f_can_toggle,
+        source_label: f_source_label,
+        label: f_label,
+    })
+}
+
+/// Decodes one `OnboardingOauthState`.
+pub fn decode_onboarding_oauth_state(cursor: &mut Cursor<'_>) -> Result<OnboardingOauthState, ErrorKind> {
+    let f_status = match read_onboarding_oauth_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_action_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingOauthState {
+        status: f_status,
+        error: f_error,
+        status_label: f_status_label,
+        action_label: f_action_label,
+    })
+}
+
+/// Decodes one `OnboardingApiKeyProvider`.
+pub fn decode_onboarding_api_key_provider(cursor: &mut Cursor<'_>) -> Result<OnboardingApiKeyProvider, ErrorKind> {
+    let f_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_placeholder = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingApiKeyProvider {
+        id: f_id,
+        label: f_label,
+        placeholder: f_placeholder,
+    })
+}
+
+/// Decodes one `OnboardingSavedApiKey`.
+pub fn decode_onboarding_saved_api_key(cursor: &mut Cursor<'_>) -> Result<OnboardingSavedApiKey, ErrorKind> {
+    let f_provider_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_provider_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_masked_value = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingSavedApiKey {
+        provider_id: f_provider_id,
+        provider_label: f_provider_label,
+        masked_value: f_masked_value,
+    })
+}
+
+/// Decodes one `OnboardingGatewayModel`.
+pub fn decode_onboarding_gateway_model(cursor: &mut Cursor<'_>) -> Result<OnboardingGatewayModel, ErrorKind> {
+    let f_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_tools = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_context_window = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_max_output = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingGatewayModel {
+        id: f_id,
+        selected: f_selected,
+        tools: f_tools,
+        context_window: f_context_window,
+        max_output: f_max_output,
+    })
+}
+
+/// Decodes one `OnboardingGateway`.
+pub fn decode_onboarding_gateway(cursor: &mut Cursor<'_>) -> Result<OnboardingGateway, ErrorKind> {
+    let f_expanded = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_existing = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_existing_guidance = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_name = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_base_url = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_token = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_verify_status = match read_onboarding_gateway_verify_status(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_verify_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_validation_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_discovered_models = match read_array_u16_onboarding_gateway_model(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_manual_models = match read_array_u16_onboarding_gateway_model(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_verify = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_draft = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingGateway {
+        expanded: f_expanded,
+        has_existing: f_has_existing,
+        existing_guidance: f_existing_guidance,
+        name: f_name,
+        base_url: f_base_url,
+        has_token: f_has_token,
+        verify_status: f_verify_status,
+        verify_error: f_verify_error,
+        validation_error: f_validation_error,
+        discovered_models: f_discovered_models,
+        manual_models: f_manual_models,
+        can_verify: f_can_verify,
+        has_draft: f_has_draft,
+    })
+}
+
+/// Decodes one `OnboardingAiSection`.
+pub fn decode_onboarding_ai_section(cursor: &mut Cursor<'_>) -> Result<OnboardingAiSection, ErrorKind> {
+    let f_plugins = match read_array_u8_onboarding_ai_plugin(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_apple_intelligence = match decode_onboarding_apple_intelligence(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_oauth = match decode_onboarding_oauth_state(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_api_key_providers = match read_array_u8_onboarding_api_key_provider(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_saved_api_keys = match read_array_u8_onboarding_saved_api_key(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_gateway = match decode_onboarding_gateway(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_credentials_note = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_config_preview_footnote = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingAiSection {
+        plugins: f_plugins,
+        apple_intelligence: f_apple_intelligence,
+        oauth: f_oauth,
+        api_key_providers: f_api_key_providers,
+        saved_api_keys: f_saved_api_keys,
+        gateway: f_gateway,
+        credentials_note: f_credentials_note,
+        config_preview_footnote: f_config_preview_footnote,
+    })
+}
+
+/// Decodes one `OnboardingFinishResult`.
+pub fn decode_onboarding_finish_result(cursor: &mut Cursor<'_>) -> Result<OnboardingFinishResult, ErrorKind> {
+    let f_phase = match read_onboarding_finish_phase(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_apply_outcome = match read_onboarding_apply_outcome(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_status_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_recovery_text = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_restart_summary = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_retry = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_open_home = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_continue_to_home = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingFinishResult {
+        phase: f_phase,
+        apply_outcome: f_apply_outcome,
+        status_text: f_status_text,
+        recovery_text: f_recovery_text,
+        restart_summary: f_restart_summary,
+        can_retry: f_can_retry,
+        can_open_home: f_can_open_home,
+        can_continue_to_home: f_can_continue_to_home,
     })
 }
 
@@ -7138,6 +7656,14 @@ pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewPro
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_generation = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_acknowledged_edit_seq = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiNewProjectModal {
         visible: f_visible,
         is_existing_git: f_is_existing_git,
@@ -7154,6 +7680,8 @@ pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewPro
         cancel_label: f_cancel_label,
         cancel_key: f_cancel_key,
         steps: f_steps,
+        generation: f_generation,
+        acknowledged_edit_seq: f_acknowledged_edit_seq,
     })
 }
 
@@ -7191,6 +7719,18 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_ai = match decode_onboarding_ai_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_finish = match decode_onboarding_finish_result(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_font_selection_seq = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiOnboarding {
         visible: f_visible,
         step_index: f_step_index,
@@ -7200,6 +7740,9 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         appearance: f_appearance,
         config_preview_lines: f_config_preview_lines,
         nav: f_nav,
+        ai: f_ai,
+        finish: f_finish,
+        font_selection_seq: f_font_selection_seq,
     })
 }
 

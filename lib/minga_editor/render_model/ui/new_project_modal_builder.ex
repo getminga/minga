@@ -53,7 +53,9 @@ defmodule MingaEditor.RenderModel.UI.NewProjectModalBuilder do
       submit_key: submit_key,
       cancel_label: "Cancel",
       cancel_key: "Esc",
-      steps: steps
+      steps: steps,
+      generation: payload.generation,
+      acknowledged_edit_seq: payload.acknowledged_edit_seq
     }
   end
 

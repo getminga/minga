@@ -11,6 +11,10 @@ defmodule MingaEditor.State.Interaction do
   alias MingaEditor.Quickfix
 
   @type editing_model :: :vim | :cua
+  @type onboarding_save :: %{
+          request_id: reference(),
+          snapshot: MingaEditor.State.Onboarding.t()
+        }
   @type t :: %__MODULE__{
           editing_model: editing_model(),
           keymap_server: Minga.Keymap.server(),
@@ -38,7 +42,9 @@ defmodule MingaEditor.State.Interaction do
               {String.t(), MingaEditor.FileWatcherHelpers.change_source()}
             ]
           },
-          quickfix: Quickfix.t()
+          onboarding_save: onboarding_save() | nil,
+          quickfix: Quickfix.t(),
+          pending_onboarding_finish: map() | nil
         }
 
   defstruct editing_model: :vim,
@@ -62,7 +68,9 @@ defmodule MingaEditor.State.Interaction do
             confirmed_saves: %{},
             held_review_operations: [],
             review_disk_changes: %{},
-            quickfix: %Quickfix{}
+            onboarding_save: nil,
+            quickfix: %Quickfix{},
+            pending_onboarding_finish: nil
 
   @doc "Creates interaction state from startup configuration."
   @spec new(keyword()) :: t()
@@ -89,6 +97,11 @@ defmodule MingaEditor.State.Interaction do
         )
     }
   end
+
+  @doc "Installs or clears pending onboarding Finish ownership when Setup is displaced mid-Finish."
+  @spec put_pending_onboarding_finish(t(), map() | nil) :: t()
+  def put_pending_onboarding_finish(%__MODULE__{} = interaction, pending),
+    do: %{interaction | pending_onboarding_finish: pending}
 
   @doc "Installs or clears the outstanding native paste continuation."
   @spec put_clipboard_paste(t(), MingaEditor.Input.ClipboardPaste.t() | nil) :: t()
@@ -197,6 +210,37 @@ defmodule MingaEditor.State.Interaction do
       {events, rest} -> {Enum.reverse(events), %{interaction | review_disk_changes: rest}}
     end
   end
+
+  @doc "Records an in-flight onboarding save request and the wizard snapshot it owns."
+  @spec start_onboarding_save(t(), reference(), MingaEditor.State.Onboarding.t()) :: t()
+  def start_onboarding_save(%__MODULE__{} = interaction, request_id, snapshot)
+      when is_reference(request_id) do
+    %{interaction | onboarding_save: %{request_id: request_id, snapshot: snapshot}}
+  end
+
+  @doc "Returns true when an onboarding Finish save is currently in flight."
+  @spec onboarding_save?(t()) :: boolean()
+  def onboarding_save?(%__MODULE__{onboarding_save: %{request_id: ref}})
+      when is_reference(ref),
+      do: true
+
+  def onboarding_save?(%__MODULE__{pending_onboarding_finish: %{ref: ref}})
+      when is_reference(ref),
+      do: true
+
+  def onboarding_save?(%__MODULE__{}), do: false
+
+  @doc "Consumes the in-flight onboarding save only when its exact request id matches."
+  @spec take_onboarding_save(t(), reference()) ::
+          {:ok, MingaEditor.State.Onboarding.t(), t()} | :stale
+  def take_onboarding_save(
+        %__MODULE__{onboarding_save: %{request_id: request_id, snapshot: snapshot}} = interaction,
+        request_id
+      ) do
+    {:ok, snapshot, %{interaction | onboarding_save: nil}}
+  end
+
+  def take_onboarding_save(%__MODULE__{}, _request_id), do: :stale
 
   @doc "Updates the active editing model (`:vim` or `:cua`)."
   @spec put_editing_model(t(), :vim | :cua) :: t()

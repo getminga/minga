@@ -16,6 +16,7 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Feedback
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Search, as: SearchData
@@ -106,11 +107,21 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   `message` reads "What failed: detail", and `steps` are built as for `publish/4`; see `MingaEditor.Handlers.Notifications.report_failure/3`.
   """
-  @spec publish_failure(EditorState.t(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+  @spec publish_failure(
+          EditorState.t(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          keyword()
+        ) ::
           EditorState.t()
-  def publish_failure(%EditorState{} = state, message, steps \\ [])
-      when is_binary(message) and is_list(steps),
-      do: MingaEditor.Handlers.Notifications.report_failure(state, message, steps)
+  def publish_failure(%EditorState{} = state, message, steps \\ [], opts \\ [])
+      when is_binary(message) and is_list(steps) and is_list(opts),
+      do: MingaEditor.Handlers.Notifications.report_failure(state, message, steps, opts)
+
+  @doc "Dismisses a persistent failure card by its notification id."
+  @spec retire_failure(EditorState.t(), String.t()) :: EditorState.t()
+  def retire_failure(%EditorState{} = state, id) when is_binary(id),
+    do: %{state | feedback: Feedback.dismiss_notification(state.feedback, id)}
 
   @doc "Acknowledges a notice before keyboard dispatch."
   @spec acknowledge(EditorState.t()) :: EditorState.t()

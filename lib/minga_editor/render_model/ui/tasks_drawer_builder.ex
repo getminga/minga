@@ -49,14 +49,6 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     {"x", "stop"},
     {"q", "close"}
   ]
-  @diff_hints [
-    {"y", "once"},
-    {"a", "always"},
-    {"t", "this turn"},
-    {"n", "deny"},
-    {"]h", "next"},
-    {"esc", "back"}
-  ]
 
   # The empty state (docs/design/surfaces.md, "Agents"; board Batch1_minga_tasks_empty): what happened, why, next steps.
   @empty_title "No one's at the table yet."
@@ -517,10 +509,34 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp detail(_state, _entry, _selected?), do: []
 
   @spec access_lines(Entry.t()) :: [String.t()]
+  defp access_lines(%Entry{
+         approval: %PendingApproval{approval: %{name: "move_to_project"} = approval}
+       }) do
+    lines =
+      case approval.offer.access_lines do
+        [_ | _] = offered -> offered
+        [] -> move_status_lines(approval.preview)
+      end
+
+    Enum.map(lines, &fit/1)
+  end
+
   defp access_lines(%Entry{approval: %PendingApproval{approval: approval}}),
     do: Enum.map(approval.offer.access_lines, &fit/1)
 
   defp access_lines(_entry), do: []
+
+  @spec move_status_lines(Preview.t()) :: [String.t()]
+  defp move_status_lines(%Preview{move_status: :create, summary: summary}),
+    do: ["Destination: #{summary}", "Will create and initialize with git init"]
+
+  defp move_status_lines(%Preview{move_status: :existing, summary: summary}),
+    do: ["Destination: #{summary}", "Existing directory"]
+
+  defp move_status_lines(%Preview{move_status: :refused, summary: summary}),
+    do: ["Destination: #{summary}", "Refused destination"]
+
+  defp move_status_lines(%Preview{lines: lines}), do: lines
 
   @spec request_fits?(Entry.t()) :: boolean()
   defp request_fits?(entry) do
@@ -587,7 +603,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp hints(:list, %EmptyList{}, ""), do: [{"/", "Filter"} | @empty_hints]
   defp hints(:list, nil, ""), do: @list_hints
-  defp hints({:diff, _row, _offer}, _empty, _query), do: @diff_hints
+  defp hints({:diff, _row, _offer}, _empty, _query), do: []
   defp hints({:output, _row}, _empty, _query), do: []
 
   @spec list_empty([Tasks.node_t()], Drawers.t()) :: EmptyList.t() | nil
@@ -635,12 +651,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp with_view(drawer, tasks, {:diff, row, offer}, {offset, _}, _now, _opts, _retries) do
     entry = entry_for(tasks, row)
     {numbers, lines} = entry |> diff_rows() |> Enum.unzip()
+    hints = if drawer.focused?, do: diff_hints(entry), else: []
 
     %{
       drawer
       | name: TasksDrawer.approval_buffer_name(),
         title: fit(Entry.title(entry)),
         counts: [{:needs_you, 1}],
+        hints: hints,
         view: :diff,
         view_title: approval_header(entry),
         view_lines: lines,
@@ -706,6 +724,19 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
 
   defp with_view(drawer, _tasks, :list, _position, _now, _opts, _retries), do: drawer
 
+  @spec diff_hints(Entry.t()) :: [TasksDrawer.hint()]
+  defp diff_hints(%Entry{approval: %PendingApproval{approval: %{offer: offer}}}) do
+    Enum.map(offer.actions, &diff_action_hint/1) ++ [{"]h", "next"}, {"esc", "back"}]
+  end
+
+  @spec diff_action_hint(MingaAgent.ToolApproval.Offer.action()) :: TasksDrawer.hint()
+  defp diff_action_hint(%{key: key, decision: :approve}), do: {key, "once"}
+  defp diff_action_hint(%{key: key, decision: :approve_session}), do: {key, "always"}
+  defp diff_action_hint(%{key: key, decision: :approve_turn}), do: {key, "this turn"}
+  defp diff_action_hint(%{key: key, decision: :approve_rule_session}), do: {key, "trust"}
+  defp diff_action_hint(%{key: key, decision: :approve_rule_project}), do: {key, "always"}
+  defp diff_action_hint(%{key: key, decision: :reject}), do: {key, "deny"}
+
   @spec with_key_offer(TasksDrawer.t(), Drawers.pending_stop() | nil) :: TasksDrawer.t()
   defp with_key_offer(%TasksDrawer{view: :output} = drawer, _pending), do: drawer
 
@@ -746,6 +777,12 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp wants(:edit, preview), do: "wants to edit #{preview.summary}"
   defp wants(:change, preview), do: "wants to change #{preview.summary}"
   defp wants(:run, _preview), do: "wants to run a command"
+  defp wants(:move_create, preview), do: "wants to create #{preview.summary} and move chat"
+  defp wants(:move_existing, preview), do: "wants to move chat to #{preview.summary}"
+
+  defp wants(:move_refused, preview),
+    do: "wants to move chat to #{preview.summary} (unavailable)"
+
   defp wants({:use, name}, _preview), do: "wants to use #{name}"
 
   # The exact size of a file change, counted over the whole change rather than the lines shown.
@@ -759,6 +796,9 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   @spec scope(Entry.operation(), Preview.t()) :: String.t()
   defp scope(:create, preview), do: "new file · #{lines(preview.added)}"
   defp scope(:write, preview), do: "replaces the whole file · #{changed(preview)}"
+  defp scope(:move_create, _preview), do: "creates directory and initializes with git init"
+  defp scope(:move_existing, _preview), do: "existing directory"
+  defp scope(:move_refused, _preview), do: "unavailable destination"
   defp scope(operation, preview) when operation in [:edit, :change], do: changed(preview)
   defp scope(_operation, _preview), do: ""
 
@@ -789,6 +829,14 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp question(:edit, preview), do: "Edit #{preview.summary}?"
   defp question(:change, preview), do: "Change #{preview.summary}?"
   defp question(:run, _preview), do: "Run this command?"
+
+  defp question(:move_create, preview),
+    do: "Create and git init #{preview.summary}, then move chat?"
+
+  defp question(:move_existing, preview),
+    do: "Move chat to existing directory #{preview.summary}?"
+
+  defp question(:move_refused, preview), do: "Deny unavailable move to #{preview.summary}?"
   defp question({:use, name}, _preview), do: "Allow #{name}?"
 
   # A header or question is one wire string; a path is not bounded upstream.

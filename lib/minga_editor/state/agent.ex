@@ -119,6 +119,11 @@ defmodule MingaEditor.State.Agent do
     %{agent | runtime: runtime, error: message}
   end
 
+  @doc "Clears any retained agent error without changing runtime status."
+  @spec clear_error(t()) :: t()
+  def clear_error(%__MODULE__{error: nil} = agent), do: agent
+  def clear_error(%__MODULE__{} = agent), do: %{agent | error: nil}
+
   @spec maybe_clear_active_tool_name(RuntimeState.t(), status()) :: RuntimeState.t()
   defp maybe_clear_active_tool_name(runtime, :tool_executing), do: runtime
 

@@ -451,17 +451,29 @@ public enum Wire {
         case extensionSidebar = 7
     }
 
-    /// Disjoint surface ID carried on `surface_action` (`0x89`): `0..127` structured lists, `128..255` popover cards.
+    /// Disjoint surface ID carried on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`): `0..127` structured lists, `128..191` popover cards, `192..194` singleton semantic surfaces.
     public enum SurfaceID: Equatable, Hashable, Sendable {
+        /// Singleton offer id carried by singleton semantic surfaces (`192`, `193`, `194`).
+        public static let singletonOffer: UInt64 = 1
+
         case structuredList(StructuredListSurface)
         case popoverCard(PopoverCardSurface)
+        case singleton(SingletonSurface)
 
         public var rawValue: UInt8 {
             switch self {
             case .structuredList(let surface): return surface.rawValue
             case .popoverCard(let surface): return surface.rawValue
+            case .singleton(let surface): return surface.rawValue
             }
         }
+    }
+
+    /// Identifies which singleton semantic surface a `surface_action` (`0x89`) or `surface_action_payload` (`0x8A`) targets.
+    public enum SingletonSurface: UInt8, Equatable, Hashable, Sendable {
+        case emptyState = 192
+        case newProjectModal = 193
+        case onboarding = 194
     }
 
     /// Identifies which shared popover card surface a `gui_popover_card` command or `surface_action` targets.
@@ -698,6 +710,13 @@ public enum Wire {
         }
     }
 
+    /// Placement slot of a structured list surface (`docs/protocol_schema.toml`, `gui_structured_list`).
+    public enum StructuredListPlacement: UInt8, Equatable, Sendable {
+        case drawer = 0
+        case sidebar = 1
+        case strip = 2
+    }
+
     /// High-level lifecycle status displayed in a structured list surface header.
     public enum StructuredListStatus: UInt8, Equatable, Sendable {
         case ready = 0
@@ -857,27 +876,39 @@ public enum Wire {
     /// One row of a structured list surface, ordered by strictly ascending non-zero id.
     public struct StructuredListRow: Identifiable, Equatable, Sendable {
         public let id: UInt64
+        public let parentID: UInt64
+        public let depth: UInt8
         public let glyph: StructuredListGlyph
         public let tone: StructuredListTone
         public let flags: StructuredListRowFlags
+        public let icon: String
         public let title: String
         public let subtitle: String
         public let badge: String
         public let meta: String
+        public let samples: [Float]
+        public let actions: [StructuredListControl]
 
         public init(
-            id: UInt64, glyph: StructuredListGlyph = .none, tone: StructuredListTone = .none,
-            flags: StructuredListRowFlags = [], title: String, subtitle: String = "",
-            badge: String = "", meta: String = ""
+            id: UInt64, parentID: UInt64 = 0, depth: UInt8 = 0,
+            glyph: StructuredListGlyph = .none, tone: StructuredListTone = .none,
+            flags: StructuredListRowFlags = [], icon: String = "", title: String,
+            subtitle: String = "", badge: String = "", meta: String = "",
+            samples: [Float] = [], actions: [StructuredListControl] = []
         ) {
             self.id = id
+            self.parentID = parentID
+            self.depth = depth
             self.glyph = glyph
             self.tone = tone
             self.flags = flags
+            self.icon = icon
             self.title = title
             self.subtitle = subtitle
             self.badge = badge
             self.meta = meta
+            self.samples = samples
+            self.actions = actions
         }
     }
 

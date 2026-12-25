@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import MingaProtocol
 import SwiftUI
 
@@ -82,7 +83,7 @@ public struct TasksDrawerView: View {
                         .frame(maxWidth: .infinity, minHeight: ListDrawerMetrics.rowHeight, alignment: .leading)
                         .anatomyPart("drawer.prompt", text: drawer.prompt, font: .emphasis)
                         .background {
-                            if drawer.focused {
+                            if (drawer.view == .list || drawer.view == .diff) && drawer.focused {
                                 ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
                                     .allowsHitTesting(false)
                             }
@@ -158,7 +159,7 @@ public struct TasksDrawerView: View {
                 }
             }
             .background {
-                if drawer.prompt.isEmpty && drawer.focused && drawer.view == .diff, !drawer.viewTitle.isEmpty {
+                if drawer.focused && drawer.view == .diff && drawer.prompt.isEmpty, !drawer.viewTitle.isEmpty {
                     ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
                         .allowsHitTesting(false)
                 }
@@ -416,7 +417,7 @@ struct TasksDrawerRowView: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    ForEach(Array(row.detail.enumerated()), id: \.offset) { index, line in
+                    ForEach(Array(row.detail.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(Typography.font(.body, design: .monospaced))
                             .lineSpacing(ListDrawerMetrics.monoLineSpacing)
@@ -424,13 +425,13 @@ struct TasksDrawerRowView: View {
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .anatomyPart("listRow.request", text: line, font: .body, monospaced: true)
-                            .background {
-                                if let requestPresentation, index == 0, !line.isEmpty {
-                                    ApprovalKeyboardDrawProbe(state: requestPresentation, offer: row.approvalOffer,
-                                                              ownsKeyboard: focused)
-                                        .allowsHitTesting(false)
-                                }
-                            }
+                    }
+                }
+                .background {
+                    if let requestPresentation, row.detail.contains(where: { !$0.isEmpty }) {
+                        ApprovalKeyboardDrawProbe(state: requestPresentation, offer: row.approvalOffer,
+                                                  ownsKeyboard: focused)
+                            .allowsHitTesting(false)
                     }
                 }
                 .padding(.leading, titleInset)
@@ -769,6 +770,10 @@ enum TasksDrawerMetrics {
 /// Shared widths are measured once for the list, rather than right-justifying each row's state.
 /// Only the goal column yields first; secondary controls move below the title at compact widths.
 struct TasksDrawerColumns {
+    static let bodyAttributes = textAttributes(for: NSFont.systemFont(ofSize: Typography.Step.body.rawValue))
+    static let monoAttributes = textAttributes(for: NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold))
+    static let actionKeyAttributes = textAttributes(for: NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold))
+
     let leadingWidth: CGFloat
     let branchWidth: CGFloat
     let ageWidth: CGFloat
@@ -777,24 +782,18 @@ struct TasksDrawerColumns {
     let stacked: Bool
 
     init(rows: [Wire.TasksDrawer.Row], width: CGFloat) {
-        let bodyFont = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
-        let monoFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .semibold)
-        let actionKeyFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.small.rawValue, weight: .semibold)
-        func measure(_ text: String, font: NSFont) -> CGFloat {
-            ceil((text as NSString).size(withAttributes: [.font: font]).width)
-        }
-        branchWidth = measure("└─", font: monoFont)
-        ageWidth = rows.map { measure($0.age, font: bodyFont) }.max() ?? 0
-        let measuredStateWidth = rows.map { measure($0.words, font: bodyFont) }.max() ?? 0
-        let minimumStateWidth = rows.map { measure($0.state?.word ?? "", font: bodyFont) }.max() ?? 0
+        branchWidth = Self.measure("└─", attributes: Self.monoAttributes)
+        ageWidth = rows.map { Self.measure($0.age, attributes: Self.bodyAttributes) }.max() ?? 0
+        let measuredStateWidth = rows.map { Self.measure($0.words, attributes: Self.bodyAttributes) }.max() ?? 0
+        let minimumStateWidth = rows.map { Self.measure($0.state?.word ?? "", attributes: Self.bodyAttributes) }.max() ?? 0
         var actionWidth: CGFloat = 0
         for row in rows where !row.isSelected || row.detail.isEmpty {
             var width: CGFloat = 0
             for hint in row.actions {
                 if width > 0 { width += Spacing.xl }
-                width += measure(hint.label, font: bodyFont)
+                width += Self.measure(hint.label, attributes: Self.bodyAttributes)
                 width += Spacing.md
-                width += measure(hint.key, font: actionKeyFont)
+                width += Self.measure(hint.key, attributes: Self.actionKeyAttributes)
             }
             actionWidth = max(actionWidth, width)
         }
@@ -814,6 +813,85 @@ struct TasksDrawerColumns {
         let reserved = stateWidth + trailingWidth + (canInline ? actionSpace : 0)
         self.actionWidth = canInline ? actionWidth : 0
         leadingWidth = max(minimumLeading, min(idealLeading, bodyWidth - reserved))
+    }
+
+    private static func textAttributes(for font: NSFont) -> CFDictionary {
+        // Use an immutable single-entry CoreText attribute dictionary cached per font instead of bridging a fresh Swift dictionary through NSStringDrawing on each layout pass.
+        NSDictionary(object: font as CTFont, forKey: kCTFontAttributeName as NSString) as CFDictionary
+    }
+
+    static func measure(_ text: String, attributes: CFDictionary) -> CGFloat {
+        // Measure single-line width directly with CoreText instead of NSStringDrawing/UIFoundation.
+        guard !text.isEmpty,
+              let fullAttributed = CFAttributedStringCreate(nil, text as CFString, attributes)
+        else { return 0 }
+        let typesetter = CTTypesetterCreateWithAttributedString(fullAttributed)
+        // Preserve break kind: LF/CR/CRLF/PS start a new paragraph; FF/NEL/LS break the line inside the same paragraph; VT stays on the line.
+        var lines: [(utf16Range: CFRange, paragraph: Int)] = []
+        var paragraphBounds: [(start: String.Index, end: String.Index)] = []
+        var lineStart = text.startIndex
+        var paraStart = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch.isNewline && ch != "\u{000B}" {
+                let next = text.index(after: index)
+                let isParagraphBreak = (ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "\u{2029}")
+                let loc = lineStart.utf16Offset(in: text)
+                let len = index.utf16Offset(in: text) - loc
+                lines.append((CFRange(location: loc, length: len), paragraphBounds.count))
+                if isParagraphBreak {
+                    paragraphBounds.append((paraStart, index))
+                    paraStart = next
+                }
+                lineStart = next
+                index = next
+            } else {
+                index = text.index(after: index)
+            }
+        }
+        let finalLoc = lineStart.utf16Offset(in: text)
+        let finalLen = text.utf16.count - finalLoc
+        lines.append((CFRange(location: finalLoc, length: finalLen), paragraphBounds.count))
+        paragraphBounds.append((paraStart, text.endIndex))
+
+        let rtlParagraphs = paragraphBounds.map { paragraphIsRTL(text[$0.start..<$0.end], attributes: attributes) }
+        let lastIndex = lines.count - 1
+        return lines.enumerated().reduce(0) { widest, item in
+            let entry = item.element
+            guard entry.utf16Range.length > 0 else { return widest }
+            let line = CTTypesetterCreateLine(typesetter, entry.utf16Range)
+            var width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL paragraph, and when the following line is non-empty in an RTL paragraph.
+            let trimTrailing: Bool
+            if item.offset == lastIndex {
+                trimTrailing = lines.count > 1 || rtlParagraphs[entry.paragraph]
+            } else {
+                let nextEntry = lines[item.offset + 1]
+                trimTrailing = nextEntry.utf16Range.length > 0 && rtlParagraphs[nextEntry.paragraph]
+            }
+            if trimTrailing {
+                width -= CTLineGetTrailingWhitespaceWidth(line)
+            }
+            return max(widest, ceil(max(0, width)))
+        }
+    }
+
+    private static func paragraphIsRTL(_ paragraph: Substring, attributes: CFDictionary) -> Bool {
+        // Under UBA L1, a trailing space takes the paragraph's resolved base embedding level even when preceded by invisible marks (U+200F) or directional overrides (U+202E...U+202C).
+        guard !paragraph.isEmpty else { return false }
+        let probe = String(paragraph) + " "
+        let probeSpaceIndex = probe.utf16.count - 1
+        guard let attributed = CFAttributedStringCreate(nil, probe as CFString, attributes) else { return false }
+        let line = CTLineCreateWithAttributedString(attributed)
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return false }
+        for run in runs {
+            let range = CTRunGetStringRange(run)
+            if probeSpaceIndex >= range.location && probeSpaceIndex < range.location + range.length {
+                return CTRunGetStatus(run).contains(.rightToLeft)
+            }
+        }
+        return false
     }
 }
 

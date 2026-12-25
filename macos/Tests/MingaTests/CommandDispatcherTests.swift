@@ -706,35 +706,47 @@ struct CommandDispatcherRoutingTests {
             + CoreFrameHarness.statusBar(status)
             + CoreFrameHarness.gitStatus(branchName: "feature/publication", entryBasePath: "/tmp", panelID: 1, commitTargetID: 101))
 
-        #expect(gui.sidebarHostState.activeSidebar?.semanticKind == .fileTree)
+        #expect(gui.shellInput.activeSidebarSlot == .fileTree)
         #expect(gui.fileTreeState.visible)
         #expect(gui.statusBarState.gitBranch == "feature/publication")
         #expect(gui.gitStatusState.snapshot.branchName == "feature/publication")
     }
 
-    @Test("the Observatory from the chrome snapshot updates observatoryState")
+    @Test("the Observatory structured list updates observatoryListState")
     @MainActor func guiObservatoryRouting() throws {
         let feed = StatusBarFeed()
-        let nodes = [Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10, sparkline: [0, 1])]
+        let inspectAction = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        let row = Wire.StructuredListRow(
+            id: 1, parentID: 0, depth: 0, glyph: .supervisor, tone: .success,
+            flags: [.actionable, .expandable, .expanded],
+            title: "Minga.Supervisor", subtitle: "Supervisor · <0.1.0>", badge: "1.0 KB",
+            samples: [0, 1], actions: [inspectAction]
+        )
+        feed.gui.observatoryListState.update(Wire.StructuredList(
+            surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 7, focused: true, flags: [], status: .ready, statusLabel: "1",
+            selectedID: 0, currentID: 0, title: "BEAM Observatory", hints: [], empty: nil, rows: [row]
+        ))
 
-        feed.send(chrome: CoreFrameHarness.observatory(nodes: nodes))
-
-        #expect(feed.gui.observatoryState.visible == true)
-        #expect(feed.gui.observatoryState.nodes.count == 1)
-        #expect(feed.gui.observatoryState.nodes[0].pid == "<0.1.0>")
-        #expect(feed.gui.observatoryState.nodes[0].sparkline == [0, 1])
+        #expect(feed.gui.observatoryListState.list.offer == 7)
+        #expect(feed.gui.observatoryListState.rows.count == 1)
+        #expect(feed.gui.observatoryListState.rows[0].title == "Minga.Supervisor")
+        #expect(feed.gui.observatoryListState.rows[0].samples == [0, 1])
     }
 
-    @Test("a hidden Observatory from the chrome snapshot hides observatoryState")
+    @Test("a hidden Observatory structured list clears observatoryListState")
     @MainActor func guiObservatoryHiddenRouting() throws {
         let feed = StatusBarFeed()
-        let nodes = [Wire.ObservatoryNode(pid: "<0.1.0>", parentPid: "", name: "Minga.Supervisor", processClass: 0, depth: 0, memory: 1024, messageQueueLen: 0, reductions: 10, sparkline: [])]
-        feed.send(chrome: CoreFrameHarness.observatory(nodes: nodes))
+        feed.gui.observatoryListState.update(Wire.StructuredList(
+            surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 7, focused: true, flags: [], status: .ready, statusLabel: "1",
+            selectedID: 0, currentID: 0, title: "BEAM Observatory", hints: [], empty: nil
+        ))
 
-        feed.send(chrome: CoreFrameHarness.observatory(visible: false))
+        feed.gui.observatoryListState.hide()
 
-        #expect(feed.gui.observatoryState.visible == false)
-        #expect(feed.gui.observatoryState.nodes.isEmpty)
+        #expect(feed.gui.observatoryListState.list.offer == 0)
+        #expect(feed.gui.observatoryListState.rows.isEmpty)
     }
 
     @Test("a keyframe that sends none of the sidebar surfaces hides each one")
@@ -749,18 +761,16 @@ struct CommandDispatcherRoutingTests {
             + CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101)
             + CoreFrameHarness.sidebars(activeId: "git_status", sidebars: [sidebar])
             + CoreFrameHarness.observatory(nodes: [node]))
-        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible && gui.observatoryState.visible)
-        #expect(gui.sidebarHostState.activeSidebar?.id == "git_status")
+        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible)
 
         // A delta that sends none keeps every surface as it was.
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher)
-        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible && gui.observatoryState.visible)
+        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible)
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher)
         #expect(!gui.fileTreeState.visible && gui.fileTreeState.projectRoot == "")
         #expect(!gui.gitStatusState.snapshot.visible)
-        #expect(gui.sidebarHostState.activeSidebar == nil)
-        #expect(!gui.observatoryState.visible)
+        #expect(gui.shellInput.activeSidebarSlot == nil)
     }
 
     @Test("the file tree from the chrome snapshot updates fileTreeState when entries are present")
@@ -2871,8 +2881,6 @@ struct CommandDispatcherStagingTests {
         ), connectionID: 1)
         harness.send([.protocolError(message: "old handshake failed")], to: dispatcher, connectionID: 1)
         #expect(gui.protocolErrorState.isPresented)
-        #expect(gui.editTimelineState.generation == 41)
-        #expect(gui.editTimelineState.entries.first?.entryID == "old-entry")
         let oldSnapshot = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(
             snapshot: oldSnapshot, localTransform: nil, connectionID: 1
@@ -2900,8 +2908,8 @@ struct CommandDispatcherStagingTests {
         #expect(gui.themeColors.hasAppliedTheme == false)
         #expect(gui.windowContents.isEmpty)
         #expect(gui.protocolErrorState.isPresented == false)
-        #expect(gui.editTimelineState.generation == 0)
-        #expect(gui.editTimelineState.entries.isEmpty)
+        #expect(gui.editTimelineListState.list.offer == 0)
+        #expect(gui.editTimelineListState.rows.isEmpty)
 
         // The old connection's reader has its own framer.
         dispatcher.dispatch(CoreFrameHarness().packet(

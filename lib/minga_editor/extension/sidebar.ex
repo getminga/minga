@@ -10,6 +10,7 @@ defmodule MingaEditor.Extension.Sidebar do
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InvocationContext
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.Extension.Sidebar.Snapshot
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -38,6 +39,13 @@ defmodule MingaEditor.Extension.Sidebar do
   @typedoc "Outcome of selecting a registered sidebar."
   @type selection :: {:ok, MingaEditor.State.t()} | :unavailable | :no_action_handler
 
+  @typedoc "Public visibility, focus, and badge state for an owned sidebar."
+  @type state_info :: %{
+          visible?: boolean(),
+          focused?: boolean(),
+          badge_count: non_neg_integer() | nil
+        }
+
   @typedoc "Registration attributes."
   @type register_attrs :: %{
           required(:id) => String.t(),
@@ -52,6 +60,7 @@ defmodule MingaEditor.Extension.Sidebar do
           optional(:icon) => String.t(),
           optional(:input_handler) => module() | nil,
           optional(:action_handler) => action_handler(),
+          optional(:notify_on_close?) => boolean(),
           optional(:badge_count) => non_neg_integer() | nil,
           optional(:snapshot) => Snapshot.t()
         }
@@ -160,6 +169,47 @@ defmodule MingaEditor.Extension.Sidebar do
     call_table(table, {:set_focused, source, id, focused?})
   end
 
+  @doc "Returns visibility, focus, and badge state for a sidebar owned by `source`."
+  @spec state(source(), String.t()) :: {:ok, state_info()} | :error
+  @spec state(table(), source(), String.t()) :: {:ok, state_info()} | :error
+  def state(source, id), do: state(@table, source, id)
+
+  def state(table, source, id) when is_binary(id) do
+    case lookup(table, id) do
+      %Entry{source: ^source, visible?: visible?, focused?: focused?, badge_count: badge_count} ->
+        {:ok, %{visible?: visible?, focused?: focused?, badge_count: badge_count}}
+
+      _ ->
+        :error
+    end
+  end
+
+  @doc """
+  Makes an owned left-rail sidebar visible and focused while clearing focus on other left-rail entries.
+
+  Updates the sidebar registry only; it does not clear `state.workspace.file_tree.focused?` or `keymap_scope`, so callers holding `EditorState` should update those if needed.
+  """
+  @spec focus(source(), String.t()) :: :ok | {:error, term()}
+  @spec focus(table(), source(), String.t()) :: :ok | {:error, term()}
+  def focus(source, id), do: focus(@table, source, id)
+
+  def focus(table, source, id) when is_binary(id) do
+    call_table(table, {:focus, source, id})
+  end
+
+  @doc "Updates the badge count for an owned sidebar without rotating its offer."
+  @spec set_badge_count(source(), String.t(), non_neg_integer() | nil) :: :ok | {:error, term()}
+  @spec set_badge_count(table(), source(), String.t(), non_neg_integer() | nil) ::
+          :ok | {:error, term()}
+  def set_badge_count(source, id, badge_count),
+    do: set_badge_count(@table, source, id, badge_count)
+
+  def set_badge_count(table, source, id, badge_count)
+      when is_binary(id) and
+             (is_nil(badge_count) or (is_integer(badge_count) and badge_count >= 0)) do
+    call_table(table, {:set_badge_count, source, id, badge_count})
+  end
+
   @doc "Makes one visible left sidebar focused and clears focus from the rest."
   @spec focus_left(String.t() | nil) :: :ok | {:error, term()}
   @spec focus_left(table(), String.t() | nil) :: :ok | {:error, term()}
@@ -174,6 +224,31 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec get(table(), String.t()) :: entry() | nil
   def get(id), do: get(@table, id)
   def get(table, id), do: lookup(table, id)
+
+  @doc "Finds the visible extension sidebar matching `offer` (excluding built-in reserved sidebars)."
+  @spec find_by_offer(table(), pos_integer()) :: entry() | nil
+  def find_by_offer(table, offer) when is_integer(offer) and offer > 0 do
+    case active_left(table) do
+      %Entry{offer: ^offer, id: id} = entry
+      when id not in ["file_tree", @git_status_id, "observatory"] ->
+        entry
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc "Closes the active extension sidebar only if its current offer matches `offer`."
+  @spec close_by_offer(pos_integer()) :: :ok | :stale
+  @spec close_by_offer(table(), pos_integer()) :: :ok | :stale
+  def close_by_offer(offer), do: close_by_offer(@table, offer)
+
+  def close_by_offer(table, offer) when is_integer(offer) and offer > 0 do
+    case call_table(table, {:close_by_offer, offer}) do
+      :ok -> :ok
+      _ -> :stale
+    end
+  end
 
   @doc "Returns all registered sidebars ordered by priority and id."
   @spec all() :: [entry()]
@@ -225,18 +300,32 @@ defmodule MingaEditor.Extension.Sidebar do
           MingaEditor.State.t()
   def dispatch_action(table, state, sidebar_id, action, context) do
     case get(table, sidebar_id) do
-      %Entry{id: @git_status_id, source: source} ->
-        SidebarWorkflow.handle_git_status_action(state, action, source)
+      %Entry{} = entry -> dispatch_action_for_entry(state, entry, action, context)
+      nil -> state
+    end
+  end
 
-      %Entry{} = entry ->
-        case dispatch_entry_action(entry, state, action, context) do
-          {:ok, new_state} -> new_state
-          :unavailable -> state
-          :no_action_handler -> report_missing_handler(state, sidebar_id, action)
-        end
+  @doc "Dispatches a semantic action directly through a previously validated sidebar entry."
+  @spec dispatch_action_for_entry(
+          MingaEditor.State.t(),
+          entry(),
+          String.t(),
+          map()
+        ) :: MingaEditor.State.t()
+  def dispatch_action_for_entry(
+        state,
+        %Entry{id: @git_status_id, source: source},
+        action,
+        _context
+      ) do
+    SidebarWorkflow.handle_git_status_action(state, action, source)
+  end
 
-      nil ->
-        state
+  def dispatch_action_for_entry(state, %Entry{} = entry, action, context) do
+    case dispatch_entry_action(entry, state, action, context) do
+      {:ok, new_state} -> new_state
+      :unavailable -> state
+      :no_action_handler -> report_missing_handler(state, entry.id, action)
     end
   end
 
@@ -346,9 +435,32 @@ defmodule MingaEditor.Extension.Sidebar do
     {:reply, update_owned(table, source, id, &Entry.set_focused(&1, focused?)), table}
   end
 
+  def handle_call({:focus, source, id}, _from, table) do
+    {:reply, do_focus(table, source, id), table}
+  end
+
+  def handle_call({:set_badge_count, source, id, badge_count}, _from, table) do
+    {:reply, update_owned(table, source, id, &Entry.set_badge_count(&1, badge_count)), table}
+  end
+
   def handle_call({:focus_left, id}, _from, table) do
     focus_left_entries(table, id)
     {:reply, :ok, table}
+  end
+
+  def handle_call({:close_by_offer, offer}, _from, table) do
+    case active_left(table) do
+      %Entry{offer: ^offer, id: id} = entry
+      when id not in ["file_tree", @git_status_id, "observatory"] ->
+        closed = entry |> Entry.set_visible(false) |> Entry.set_focused(false)
+        :ets.insert(table, {id, closed})
+        maybe_rotate_activated_offer(table, id)
+        notify_changed(table)
+        {:reply, :ok, table}
+
+      _ ->
+        {:reply, :stale, table}
+    end
   end
 
   @spec do_register(table(), source(), register_attrs() | keyword()) :: :ok | {:error, term()}
@@ -387,7 +499,9 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec put_entry(table(), entry()) :: :ok
   defp put_entry(table, %Entry{id: id} = entry) do
+    prev_active_id = active_left_id(table)
     :ets.insert(table, {id, entry})
+    maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
   end
 
@@ -398,7 +512,9 @@ defmodule MingaEditor.Extension.Sidebar do
         :ok
 
       %{source: ^source} ->
+        prev_active_id = active_left_id(table)
         :ets.delete(table, id)
+        maybe_rotate_activated_offer(table, prev_active_id)
         notify_changed(table)
         :ok
 
@@ -409,7 +525,13 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec do_unregister_source(table(), source()) :: :ok
   defp do_unregister_source(table, source) do
-    if remove_source_entries(table, source), do: notify_changed(table)
+    prev_active_id = active_left_id(table)
+
+    if remove_source_entries(table, source) do
+      maybe_rotate_activated_offer(table, prev_active_id)
+      notify_changed(table)
+    end
+
     :ok
   end
 
@@ -438,7 +560,9 @@ defmodule MingaEditor.Extension.Sidebar do
          icon: Map.get(attrs, :icon, "sidebar.left"),
          input_handler: Map.get(attrs, :input_handler),
          action_handler: Map.get(attrs, :action_handler),
+         notify_on_close?: Map.get(attrs, :notify_on_close?, false),
          badge_count: Map.get(attrs, :badge_count),
+         offer: System.unique_integer([:monotonic, :positive]),
          snapshot: normalize_snapshot(Map.get(attrs, :snapshot, Snapshot.new()))
        }}
     end
@@ -513,11 +637,54 @@ defmodule MingaEditor.Extension.Sidebar do
   defp validate_action_handler(_source, handler), do: {:error, {:invalid_action_handler, handler}}
 
   @spec normalize_snapshot(Snapshot.t() | keyword() | map()) :: Snapshot.t()
-  defp normalize_snapshot(%Snapshot{} = snapshot), do: snapshot
+  defp normalize_snapshot(%Snapshot{} = snapshot) do
+    snapshot
+    |> Map.from_struct()
+    |> Snapshot.new()
+  end
+
   defp normalize_snapshot(snapshot), do: Snapshot.new(snapshot)
+
+  @spec do_focus(table(), source(), String.t()) :: :ok | {:error, term()}
+  defp do_focus(table, source, id) do
+    case lookup(table, id) do
+      nil ->
+        {:error, :not_found}
+
+      %Entry{id: @git_status_id} ->
+        {:error, {:reserved_sidebar_id, @git_status_id}}
+
+      %Entry{source: ^source} = entry ->
+        prev_active_id = active_left_id(table)
+        updated = entry |> Entry.set_visible(true) |> Entry.set_focused(true)
+        :ets.insert(table, {id, updated})
+        clear_other_left_focus(table, id)
+        maybe_rotate_activated_offer(table, prev_active_id)
+        notify_changed(table)
+        :ok
+
+      %Entry{source: other} ->
+        {:error, {:owned_by, other}}
+    end
+  end
+
+  @spec clear_other_left_focus(table(), String.t()) :: :ok
+  defp clear_other_left_focus(table, target_id) do
+    table
+    |> :ets.tab2list()
+    |> Enum.each(fn
+      {entry_id, %Entry{placement: :left, focused?: true} = entry} when entry_id != target_id ->
+        :ets.insert(table, {entry_id, Entry.set_focused(entry, false)})
+
+      _ ->
+        :ok
+    end)
+  end
 
   @spec focus_left_entries(table(), String.t() | nil) :: :ok
   defp focus_left_entries(table, id) do
+    prev_active_id = active_left_id(table)
+
     table
     |> :ets.tab2list()
     |> Enum.each(fn {entry_id, entry} ->
@@ -525,7 +692,29 @@ defmodule MingaEditor.Extension.Sidebar do
       :ets.insert(table, {entry_id, Entry.set_focused(entry, focused?)})
     end)
 
+    maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
+  end
+
+  @spec active_left_id(table()) :: String.t() | nil
+  defp active_left_id(table) do
+    case active_left(table) do
+      %Entry{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @spec maybe_rotate_activated_offer(table(), String.t() | nil) :: :ok
+  defp maybe_rotate_activated_offer(table, prev_active_id) do
+    case active_left(table) do
+      %Entry{id: id} = entry
+      when id != prev_active_id and id not in ["file_tree", @git_status_id] ->
+        :ets.insert(table, {id, Entry.refresh_offer(entry)})
+        :ok
+
+      _ ->
+        :ok
+    end
   end
 
   @spec remove_source_entries(table(), source()) :: boolean()
@@ -586,7 +775,9 @@ defmodule MingaEditor.Extension.Sidebar do
         {:error, {:reserved_sidebar_id, @git_status_id}}
 
       %{source: ^source} = entry ->
+        prev_active_id = active_left_id(table)
         :ets.insert(table, {id, fun.(entry)})
+        maybe_rotate_activated_offer(table, prev_active_id)
         notify_changed(table)
         :ok
 
@@ -651,7 +842,7 @@ defmodule MingaEditor.Extension.Sidebar do
           {:ok, MingaEditor.State.t()} | :unavailable
   defp run_action_handler(fun, source, state, action, context) when is_function(fun, 3) do
     returned = InvocationContext.with_source(source, fn -> fun.(state, action, context) end)
-    {:ok, validate_core_action_result(returned)}
+    {:ok, validate_core_action_result(returned, source)}
   end
 
   defp run_action_handler({module, function}, source, state, action, context) do
@@ -669,6 +860,17 @@ defmodule MingaEditor.Extension.Sidebar do
       {:ok, %MingaEditor.State{} = updated_state} ->
         {:ok, updated_state}
 
+      {:ok, {:schedule, %MingaEditor.State{} = updated_state, proposal} = returned} ->
+        schedule_extension_action_job(
+          source,
+          module,
+          function,
+          original_state,
+          updated_state,
+          proposal,
+          returned
+        )
+
       {:ok, returned} ->
         _failure = CallbackInvoker.invalid_return(source, module, function, returned)
         {:ok, original_state}
@@ -683,13 +885,55 @@ defmodule MingaEditor.Extension.Sidebar do
 
   defp invoke_action_mfa(source, module, function, args, _original_state) do
     result = InvocationContext.with_source(source, fn -> apply(module, function, args) end)
-    {:ok, validate_core_action_result(result)}
+    {:ok, validate_core_action_result(result, source)}
   end
 
-  @spec validate_core_action_result(term()) :: MingaEditor.State.t()
-  defp validate_core_action_result(%MingaEditor.State{} = updated_state), do: updated_state
+  @spec schedule_extension_action_job(
+          source(),
+          module(),
+          atom(),
+          MingaEditor.State.t(),
+          MingaEditor.State.t(),
+          term(),
+          term()
+        ) :: {:ok, MingaEditor.State.t()}
+  defp schedule_extension_action_job(
+         source,
+         module,
+         function,
+         original_state,
+         updated_state,
+         proposal,
+         returned
+       ) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} ->
+        {:ok, AsyncJob.submit(updated_state, source, job)}
 
-  defp validate_core_action_result(returned) do
+      :error ->
+        _failure = CallbackInvoker.invalid_return(source, module, function, returned)
+        {:ok, original_state}
+    end
+  end
+
+  @spec validate_core_action_result(term(), source()) :: MingaEditor.State.t()
+  defp validate_core_action_result(%MingaEditor.State{} = updated_state, _source),
+    do: updated_state
+
+  defp validate_core_action_result(
+         {:schedule, %MingaEditor.State{} = updated_state, proposal} = returned,
+         source
+       ) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} ->
+        AsyncJob.submit(updated_state, source, job)
+
+      :error ->
+        raise ArgumentError, "sidebar action returned invalid state: #{inspect(returned)}"
+    end
+  end
+
+  defp validate_core_action_result(returned, _source) do
     raise ArgumentError, "sidebar action returned invalid state: #{inspect(returned)}"
   end
 

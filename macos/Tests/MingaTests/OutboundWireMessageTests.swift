@@ -22,13 +22,7 @@ struct OutboundWireMessageTests {
         case ready, keyPress, resize, frontendForeground, requestKeyframe, frameApplied, frameRejected, windowReferenceMiss
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
-        case paste, textCommit, log, emptyStateActivate, emptyStateComposerFocus, emptyStateComposerChange
-        case emptyStateComposerSubmit, emptyStateComposerInsertNewline, emptyStatePickModel, emptyStateReview
-        case newProjectModalChange, newProjectModalSubmit, newProjectModalCancel
-        case onboardingSelectStep, onboardingNext, onboardingBack, onboardingFinish, onboardingSkip, onboardingCancel
-        case onboardingSetEditingModel, onboardingSetTheme, onboardingSetFontFamily, onboardingCustomFontFocus
-        case onboardingCustomFontChange, onboardingSetFontSize, onboardingSetFontLigatures
-        case onboardingCopyConfigPreview, onboardingSetAvailableFonts
+        case paste, textCommit, log, emptyStateActivate, onboardingRetryFailed, onboardingOpenHome
         case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
@@ -71,30 +65,8 @@ struct OutboundWireMessageTests {
             case .textCommit: self = .textCommit
             case .log: self = .log
             case .emptyStateActivate: self = .emptyStateActivate
-            case .emptyStateComposerFocus: self = .emptyStateComposerFocus
-            case .emptyStateComposerChange: self = .emptyStateComposerChange
-            case .emptyStateComposerSubmit: self = .emptyStateComposerSubmit
-            case .emptyStateComposerInsertNewline: self = .emptyStateComposerInsertNewline
-            case .emptyStatePickModel: self = .emptyStatePickModel
-            case .emptyStateReview: self = .emptyStateReview
-            case .newProjectModalChange: self = .newProjectModalChange
-            case .newProjectModalSubmit: self = .newProjectModalSubmit
-            case .newProjectModalCancel: self = .newProjectModalCancel
-            case .onboardingSelectStep: self = .onboardingSelectStep
-            case .onboardingNext: self = .onboardingNext
-            case .onboardingBack: self = .onboardingBack
-            case .onboardingFinish: self = .onboardingFinish
-            case .onboardingSkip: self = .onboardingSkip
-            case .onboardingCancel: self = .onboardingCancel
-            case .onboardingSetEditingModel: self = .onboardingSetEditingModel
-            case .onboardingSetTheme: self = .onboardingSetTheme
-            case .onboardingSetFontFamily: self = .onboardingSetFontFamily
-            case .onboardingCustomFontFocus: self = .onboardingCustomFontFocus
-            case .onboardingCustomFontChange: self = .onboardingCustomFontChange
-            case .onboardingSetFontSize: self = .onboardingSetFontSize
-            case .onboardingSetFontLigatures: self = .onboardingSetFontLigatures
-            case .onboardingCopyConfigPreview: self = .onboardingCopyConfigPreview
-            case .onboardingSetAvailableFonts: self = .onboardingSetAvailableFonts
+            case .onboardingRetryFailed: self = .onboardingRetryFailed
+            case .onboardingOpenHome: self = .onboardingOpenHome
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -253,42 +225,14 @@ struct OutboundWireMessageTests {
         (.textCommit("日本", origin: .document(windowID: 3, presentationID: maxU64)), .fixture("gui_action.text_commit.document_composition")),
         (.log(level: 2, message: multibyte), .fixture("log_message.info")),
         (.emptyStateActivate(id: "recent:lib/café.ex"), .fixture("gui_action.empty_state_activate.typical")),
-        (.emptyStateComposerFocus(focused: false), .fixture("gui_action.empty_state_composer_focus.blur")),
-        (.emptyStateComposerFocus(focused: true), .fixture("gui_action.empty_state_composer_focus.focus")),
-        (.emptyStateComposerChange(text: "Plan refactor λ"), .fixture("gui_action.empty_state_composer_change.typical")),
-        (.emptyStateComposerChange(text: ""), .fixture("gui_action.empty_state_composer_change.empty")),
-        (.emptyStateComposerSubmit, .fixture("gui_action.empty_state_composer_submit.empty")),
-        (.emptyStateComposerInsertNewline, .fixture("gui_action.empty_state_composer_insert_newline.empty")),
-        (.emptyStatePickModel, .fixture("gui_action.empty_state_pick_model.empty")),
-        (.emptyStateReview, .fixture("gui_action.empty_state_review.empty")),
-        (.newProjectModalChange(pathText: "~/code/pulse-cli"), .fixture("gui_action.new_project_modal_change.typical")),
-        (.newProjectModalChange(pathText: ""), .fixture("gui_action.new_project_modal_change.empty")),
-        (.newProjectModalSubmit, .fixture("gui_action.new_project_modal_submit.empty")),
-        (.newProjectModalCancel, .fixture("gui_action.new_project_modal_cancel.empty")),
-        (.onboardingSelectStep(stepID: "keys"), .fixture("gui_action.onboarding_select_step.keys")),
-        (.onboardingSelectStep(stepID: "appearance"), .fixture("gui_action.onboarding_select_step.appearance")),
-        (.onboardingNext, .fixture("gui_action.onboarding_next.empty")),
-        (.onboardingBack, .fixture("gui_action.onboarding_back.empty")),
-        (.onboardingFinish, .fixture("gui_action.onboarding_finish.empty")),
-        (.onboardingSkip, .fixture("gui_action.onboarding_skip.empty")),
-        (.onboardingCancel, .fixture("gui_action.onboarding_cancel.empty")),
-        (.onboardingSetEditingModel(editingModel: 0), .fixture("gui_action.onboarding_set_editing_model.vim")),
-        (.onboardingSetEditingModel(editingModel: 1), .fixture("gui_action.onboarding_set_editing_model.cua")),
-        (.onboardingSetTheme(themeID: "catppuccin_latte"), .fixture("gui_action.onboarding_set_theme.typical")),
-        (.onboardingSetFontFamily(fontFamily: "JetBrains Mono"), .fixture("gui_action.onboarding_set_font_family.typical")),
-        (.onboardingSetFontFamily(fontFamily: ""), .fixture("gui_action.onboarding_set_font_family.custom")),
-        (.onboardingCustomFontFocus(focused: false), .fixture("gui_action.onboarding_custom_font_focus.blur")),
-        (.onboardingCustomFontFocus(focused: true), .fixture("gui_action.onboarding_custom_font_focus.focus")),
-        (.onboardingCustomFontChange(text: "Input Mono"), .fixture("gui_action.onboarding_custom_font_change.typical")),
-        (.onboardingCustomFontChange(text: ""), .fixture("gui_action.onboarding_custom_font_change.empty")),
-        (.onboardingSetFontSize(fontSize: 14), .fixture("gui_action.onboarding_set_font_size.typical")),
-        (.onboardingSetFontSize(fontSize: 6), .fixture("gui_action.onboarding_set_font_size.min")),
-        (.onboardingSetFontSize(fontSize: 72), .fixture("gui_action.onboarding_set_font_size.max")),
-        (.onboardingSetFontLigatures(enabled: false), .fixture("gui_action.onboarding_set_font_ligatures.off")),
-        (.onboardingSetFontLigatures(enabled: true), .fixture("gui_action.onboarding_set_font_ligatures.on")),
-        (.onboardingCopyConfigPreview, .fixture("gui_action.onboarding_copy_config_preview.empty")),
-        (.onboardingSetAvailableFonts(families: "JetBrains Mono\nSF Mono\nDejaVu Sans Mono"), .fixture("gui_action.onboarding_set_available_fonts.typical")),
-        (.onboardingSetAvailableFonts(families: ""), .fixture("gui_action.onboarding_set_available_fonts.empty")),
+        (.surfaceAction(surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: "composer_focus", rowID: 1), .payload(Self.surfaceActionBytes(192, 1, "composer_focus", 1))),
+        (.surfaceActionPayload(surface: .singleton(.emptyState), offer: Wire.SurfaceID.singletonOffer, actionID: "composer_change", rowID: 0, auxID: 0, payload: "Plan λ"), .payload(Self.surfaceActionPayloadBytes(192, 1, "composer_change", 0, 0, "Plan λ"))),
+        (.surfaceAction(surface: .singleton(.newProjectModal), offer: Wire.SurfaceID.singletonOffer, actionID: "submit", rowID: 0), .payload(Self.surfaceActionBytes(193, 1, "submit", 0))),
+        (.surfaceActionPayload(surface: .singleton(.newProjectModal), offer: Wire.SurfaceID.singletonOffer, actionID: "change", rowID: 0, auxID: 0, payload: "~/code/pulse-cli"), .payload(Self.surfaceActionPayloadBytes(193, 1, "change", 0, 0, "~/code/pulse-cli"))),
+        (.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14), .payload(Self.surfaceActionBytes(194, 1, "set_font_size", 14))),
+        (.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "select_step", rowID: 0, auxID: 0, payload: "keys"), .payload(Self.surfaceActionPayloadBytes(194, 1, "select_step", 0, 0, "keys"))),
+        (.onboardingRetryFailed, .fixture("gui_action.onboarding_retry_failed.empty")),
+        (.onboardingOpenHome, .fixture("gui_action.onboarding_open_home.empty")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),
@@ -441,6 +385,37 @@ struct OutboundWireMessageTests {
         (.searchDismiss, .fixture("gui_action.search_dismiss.empty")),
     ]
 
+    private static func appendU64(_ value: UInt64, to data: inout Data) {
+        for shift in stride(from: 56, through: 0, by: -8) {
+            data.append(UInt8((value >> shift) & 0xFF))
+        }
+    }
+
+    private static func surfaceActionBytes(_ surfaceID: UInt8, _ offer: UInt64, _ actionID: String, _ rowID: UInt64) -> Data {
+        let actionBytes = Data(actionID.utf8)
+        var data = Data([OP_GUI_ACTION, GUI_ACTION_SURFACE_ACTION, surfaceID])
+        appendU64(offer, to: &data)
+        data.append(UInt8(actionBytes.count))
+        data.append(actionBytes)
+        appendU64(rowID, to: &data)
+        return data
+    }
+
+    private static func surfaceActionPayloadBytes(_ surfaceID: UInt8, _ offer: UInt64, _ actionID: String, _ rowID: UInt64, _ auxID: UInt64, _ payload: String) -> Data {
+        let actionBytes = Data(actionID.utf8)
+        let payloadBytes = Data(payload.utf8)
+        var data = Data([OP_GUI_ACTION, GUI_ACTION_SURFACE_ACTION_PAYLOAD, surfaceID])
+        appendU64(offer, to: &data)
+        data.append(UInt8(actionBytes.count))
+        data.append(actionBytes)
+        appendU64(rowID, to: &data)
+        appendU64(auxID, to: &data)
+        data.append(UInt8((payloadBytes.count >> 8) & 0xFF))
+        data.append(UInt8(payloadBytes.count & 0xFF))
+        data.append(payloadBytes)
+        return data
+    }
+
     private static func goldenPayloads() throws -> [String: Data] {
         let path = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -478,5 +453,45 @@ struct OutboundWireMessageTests {
             let encoded = MingaOutboundEncoder.encode(action.wireMessage)
             #expect(encoded == packet, "\(action) does not match \(expected)")
         }
+    }
+
+    @Test("Home Hub and New project modal compose to singleton surface_action messages")
+    func singletonSurfaceComposition() {
+        #expect(
+            FrontendActionComposition.outbound(.focusComposer(true))
+                == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "composer_focus", rowID: 1)
+        )
+        #expect(
+            FrontendActionComposition.outbound(.changeComposer("hi"))
+                == .surfaceActionPayload(surface: .singleton(.emptyState), offer: 1, actionID: "composer_change", rowID: 0, auxID: 0, payload: "hi")
+        )
+        #expect(
+            FrontendActionComposition.outbound(.submitComposer)
+                == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "composer_submit", rowID: 0)
+        )
+        #expect(
+            FrontendActionComposition.outbound(.insertComposerNewline)
+                == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "composer_insert_newline", rowID: 0)
+        )
+        #expect(
+            FrontendActionComposition.outbound(.pickModel)
+                == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "pick_model", rowID: 0)
+        )
+        #expect(
+            FrontendActionComposition.outbound(.review)
+                == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "review", rowID: 0)
+        )
+        #expect(
+            FrontendActionComposition.outbound(NewProjectModalView.Action.changePath("~/code/app"))
+                == .surfaceActionPayload(surface: .singleton(.newProjectModal), offer: 1, actionID: "change", rowID: 0, auxID: 0, payload: "~/code/app")
+        )
+        #expect(
+            FrontendActionComposition.outbound(NewProjectModalView.Action.submit)
+                == .surfaceAction(surface: .singleton(.newProjectModal), offer: 1, actionID: "submit", rowID: 0)
+        )
+        #expect(
+            FrontendActionComposition.outbound(NewProjectModalView.Action.cancel)
+                == .surfaceAction(surface: .singleton(.newProjectModal), offer: 1, actionID: "cancel", rowID: 0)
+        )
     }
 }

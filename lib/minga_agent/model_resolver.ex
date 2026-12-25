@@ -600,11 +600,8 @@ defmodule MingaAgent.ModelResolver do
     with :ok <- contributed_backend(spec),
          {:ok, entry} <- fetch_route(route_id, opts),
          {:ok, entry} <- load_route_catalog(entry, opts),
-         :ok <- route_owned_available(stored.credential, entry),
-         {:ok, model} <- RouteEntry.model(entry, model_id),
-         {:ok, expected} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(stored, expected, model) do
-      {:ok, expected}
+         :ok <- route_owned_available(stored.credential, entry) do
+      validate_contributed_stored_entry(stored, entry, model_id)
     else
       {:error, {:route_unavailable, _message}} = error ->
         error
@@ -655,6 +652,26 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
+  @spec validate_contributed_stored_entry(Stored.t(), RouteEntry.t(), String.t()) ::
+          {:ok, Route.t()} | {:error, resolution_error()}
+  defp validate_contributed_stored_entry(stored, entry, model_id) do
+    with {:ok, model} <- RouteEntry.model(entry, model_id),
+         {:ok, expected} <- contributed_route(entry.spec, model),
+         :ok <- contributed_declaration_unchanged(stored, expected, model) do
+      {:ok, expected}
+    else
+      {:error, :model_not_found} ->
+        correction(
+          "#{stored.route.display_name} was removed from #{entry.spec.display_name}. Choose another model in /model."
+        )
+
+      _changed ->
+        correction(
+          "The saved #{entry.spec.id} model route or its model declaration changed. Choose it again in /model."
+        )
+    end
+  end
+
   @spec contributed_declaration_unchanged(
           Stored.t() | ModelSelection.t(),
           Route.t(),
@@ -680,15 +697,66 @@ defmodule MingaAgent.ModelResolver do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, route} <- contributed_route(entry.spec, model),
          :ok <- contributed_declaration_unchanged(selection, route, model) do
-      if account == RouteStatus.account_label(entry.status),
-        do: :ok,
-        else: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
+      validate_contributed_account(route_id, account, entry.status)
     else
+      {:error, :model_not_found} ->
+        {:error,
+         "#{selection.route.display_name} was removed from #{entry.spec.display_name}. Choose another model in /model."}
+
       _changed ->
         {:error,
          "The #{route_id} model route or its model declaration changed. Choose it again in /model."}
     end
   end
+
+  @doc "Binds the first reported account when an unchecked selection (`account_ref: nil`) meets a ready route."
+  @spec bind_initial_contributed_account(ModelSelection.t(), RouteEntry.t()) ::
+          ModelSelection.t()
+  def bind_initial_contributed_account(
+        %ModelSelection{
+          credential: %RouteOwned{route_id: route_id, account_ref: nil}
+        } = selection,
+        %RouteEntry{spec: %{id: route_id}, status: %RouteStatus{availability: {:ready, account}}}
+      ) do
+    case ModelSelection.build(
+           %{id: selection.backend_id, module: selection.backend_module},
+           selection.route,
+           RouteOwned.new(route_id, account),
+           selection.policy,
+           selection.evidence
+         ) do
+      {:ok, bound} -> bound
+      {:error, _reason} -> selection
+    end
+  end
+
+  def bind_initial_contributed_account(selection, _entry), do: selection
+
+  @spec validate_contributed_account(String.t(), String.t() | nil, RouteStatus.t()) ::
+          :ok | {:error, String.t()}
+  defp validate_contributed_account(_route_id, _account, %RouteStatus{
+         availability: {:unavailable, _reason, remedy}
+       }),
+       do: {:error, remedy}
+
+  defp validate_contributed_account(_route_id, nil, %RouteStatus{availability: :unknown}),
+    do: :ok
+
+  defp validate_contributed_account(route_id, account, %RouteStatus{availability: :unknown})
+       when is_binary(account),
+       do:
+         {:error,
+          "The #{route_id} model route has not confirmed its account yet. Choose it again in /model."}
+
+  defp validate_contributed_account(_route_id, account, %RouteStatus{
+         availability: {:ready, account}
+       }),
+       do: :ok
+
+  defp validate_contributed_account(route_id, _account, %RouteStatus{
+         availability: {:ready, _other}
+       }),
+       do: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
 
   @spec route_declaration_unchanged(Route.t(), Route.t()) :: :ok | {:error, :declaration_changed}
   defp route_declaration_unchanged(expected, stored_route) do
@@ -949,7 +1017,14 @@ defmodule MingaAgent.ModelResolver do
 
   @spec fetch_route(String.t(), keyword()) :: {:ok, RouteEntry.t()} | {:error, resolution_error()}
   defp fetch_route(route_id, opts) do
-    case InferenceRouteRegistry.lookup(route_registry(opts), route_id) do
+    result =
+      if Keyword.get(opts, :route_lookup) == :cached do
+        InferenceRouteRegistry.cached_lookup(route_registry(opts), route_id)
+      else
+        InferenceRouteRegistry.lookup(route_registry(opts), route_id)
+      end
+
+    case result do
       {:ok, entry} -> {:ok, entry}
       {:error, :not_found} -> route_not_registered(route_id)
     end
@@ -967,8 +1042,17 @@ defmodule MingaAgent.ModelResolver do
 
   defp load_route_catalog(%RouteEntry{models_pending?: true} = entry, opts) do
     case InferenceRouteRegistry.read_initial_catalog(entry) do
-      {:ok, catalog} ->
-        install_route_catalog(entry, catalog, opts)
+      {:ok, {status, models} = catalog} ->
+        if Keyword.get(opts, :route_lookup) == :cached do
+          loaded =
+            entry
+            |> RouteEntry.with_models(models)
+            |> RouteEntry.with_status(RouteStatus.with_availability(entry.status, status))
+
+          {:ok, loaded}
+        else
+          install_route_catalog(entry, catalog, opts)
+        end
 
       {:error, _invalid} ->
         route_error("Could not read the saved #{entry.spec.display_name} models.")
@@ -994,7 +1078,11 @@ defmodule MingaAgent.ModelResolver do
 
   @spec registered_routes(keyword()) :: [RouteEntry.t()]
   defp registered_routes(opts) do
-    InferenceRouteRegistry.list(route_registry(opts))
+    if Keyword.get(opts, :route_lookup) == :cached do
+      InferenceRouteRegistry.cached_list(route_registry(opts))
+    else
+      InferenceRouteRegistry.list(route_registry(opts))
+    end
   catch
     :exit, _reason -> []
   end

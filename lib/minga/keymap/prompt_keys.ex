@@ -230,7 +230,14 @@ defmodule Minga.Keymap.PromptKeys do
   defp key_label(cp, _mods) when cp in [@arrow_down, @arrow_down_mac], do: "↓"
   defp key_label(cp, _mods) when cp in [@arrow_up, @arrow_up_mac], do: "↑"
   defp key_label(cp, 0), do: <<cp::utf8>>
-  defp key_label(cp, _mods), do: String.upcase(<<cp::utf8>>)
+
+  defp key_label(cp, _mods) do
+    char = <<cp::utf8>>
+    upcased = String.upcase(char)
+
+    # Preserve the bound character when uppercasing expands a single key (for example `ß` -> `SS`).
+    if String.length(upcased) == 1, do: upcased, else: char
+  end
 
   @doc """
   Returns the minibuffer prompt trie.

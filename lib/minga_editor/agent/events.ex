@@ -33,6 +33,9 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(%EditorState{} = state, session_pid, {:continue_target_changed, target}),
     do: StatusEventWorkflow.continue_target_changed(state, session_pid, target)
 
+  def dispatch(%EditorState{} = state, session_pid, :compaction_settled),
+    do: MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session_pid, :idle)
+
   def dispatch(%EditorState{} = state, _session_pid, {:text_delta, _delta} = event),
     do: StreamEventWorkflow.delta(state, event)
 
@@ -44,13 +47,19 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
-        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running} = event}
+        session_pid,
+        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running} = event} = msg
       ),
-      do: ToolEventWorkflow.started(state, event.tool_call_id, event.name, event.args)
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+        |> ToolEventWorkflow.started(event.tool_call_id, event.name, event.args)
 
-  def dispatch(%EditorState{} = state, _session_pid, {:tool_executing, id, name, args}),
-    do: ToolEventWorkflow.started(state, id, name, args)
+  def dispatch(%EditorState{} = state, session_pid, {:tool_executing, id, name, args} = msg),
+    do:
+      state
+      |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+      |> ToolEventWorkflow.started(id, name, args)
 
   def dispatch(
         %EditorState{} = state,
@@ -99,21 +108,38 @@ defmodule MingaEditor.Agent.Events do
     })
   end
 
-  def dispatch(%EditorState{} = state, session_pid, {:approval_pending, approval}),
-    do: SessionEventWorkflow.approval_pending(state, session_pid, approval)
+  def dispatch(%EditorState{} = state, session_pid, {:approval_pending, approval} = msg),
+    do:
+      state
+      |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+      |> SessionEventWorkflow.approval_pending(session_pid, approval)
 
   def dispatch(%EditorState{} = state, session_pid, {:approval_resolved, target, decision}),
     do: SessionEventWorkflow.approval_resolved(state, session_pid, target, decision)
 
-  def dispatch(%EditorState{} = state, session_pid, {:question_requested, target, question}),
-    do: SessionEventWorkflow.question_requested(state, session_pid, target, question)
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
+        {:question_requested, target, question} = msg
+      ),
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+        |> SessionEventWorkflow.question_requested(session_pid, target, question)
 
   def dispatch(%EditorState{} = state, session_pid, {event, target})
       when event in [:question_answered, :question_cancelled, :question_interrupted],
       do: SessionEventWorkflow.question_retired(state, session_pid, target)
 
-  def dispatch(%EditorState{} = state, _session_pid, {:error, message}),
-    do: SessionEventWorkflow.error(state, message)
+  def dispatch(%EditorState{} = state, session_pid, {:error, message}),
+    do: SessionEventWorkflow.error(state, session_pid, message)
+
+  def dispatch(%EditorState{} = state, session_pid, event)
+      when event in [:turn_completed, :turn_aborted],
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(session_pid)
+        |> MingaEditor.Commands.AgentSession.clear_restored_home_draft_error(session_pid)
 
   def dispatch(%EditorState{} = state, _session_pid, {:model_limit_reached, message}),
     do:
@@ -191,11 +217,28 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
+        session_pid,
+        {:move_to_project_requested, session_id, _canonical_path, _create?,
+         %MingaAgent.ToolApproval.MoveBinding{} = binding}
+      )
+      when is_binary(session_id) do
+    case MingaEditor.State.Conversations.fetch(state, session_id) do
+      {:ok, %{session: ^session_pid}} ->
+        MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, binding)
+
+      _other ->
+        state
+    end
+  end
+
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
         {:move_to_project_requested, session_id, canonical_path, create?}
       )
-      when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?),
-      do:
+      when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?) do
+    case MingaEditor.State.Conversations.fetch(state, session_id) do
+      {:ok, %{session: ^session_pid}} ->
         MingaEditor.Agent.ProjectMove.handle_tool_request(
           state,
           session_id,
@@ -203,12 +246,61 @@ defmodule MingaEditor.Agent.Events do
           create?
         )
 
+      _other ->
+        state
+    end
+  end
+
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
-        {:working_folder_changed, _session_id, _folder}
-      ),
-      do: MingaEditor.schedule_render(state, 16)
+        session_pid,
+        {:thinking_level_result, payload}
+      ) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Commands.Agent.apply_thinking_level_result(session_pid, payload)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(%EditorState{} = state, session_pid, {:compact_error, reason}) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      message = if is_binary(reason), do: reason, else: inspect(reason)
+
+      state
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(%EditorState{} = state, session_pid, {:context_usage_report, usage})
+      when is_map(usage) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Agent.SlashCommand.apply_context_usage(session_pid, usage)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
+        {:working_folder_changed, session_id, folder}
+      )
+      when is_binary(session_id),
+      do:
+        MingaEditor.Agent.ProjectMove.working_folder_changed(
+          state,
+          session_pid,
+          session_id,
+          folder
+        )
 
   def dispatch(%EditorState{} = state, _session_pid, _unknown), do: state
 

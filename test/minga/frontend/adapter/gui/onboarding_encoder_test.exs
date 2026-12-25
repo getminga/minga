@@ -179,20 +179,210 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert OnboardingEncoder.encode_command(model) == expected
   end
 
-  test "encode/2 deduplicates unchanged onboarding models via Caches" do
+  test "encode/2 deduplicates unchanged onboarding models via Caches and distinguishes font_selection_seq" do
     caches = Caches.new()
     model = Onboarding.hidden()
 
     assert {bytes, caches} = OnboardingEncoder.encode(model, caches)
     assert is_binary(bytes)
     assert {nil, ^caches} = OnboardingEncoder.encode(model, caches)
+
+    visible_seq1 = %Onboarding{visible?: true, step_index: 1, font_selection_seq: 1}
+    visible_seq2 = %Onboarding{visible?: true, step_index: 1, font_selection_seq: 2}
+    assert {bytes1, caches} = OnboardingEncoder.encode(visible_seq1, caches)
+    assert is_binary(bytes1)
+    assert {bytes2, _caches} = OnboardingEncoder.encode(visible_seq2, caches)
+    assert is_binary(bytes2)
+    assert bytes1 != bytes2
   end
 
-  defp golden_bytes(name) do
+  test "to_wire/1 supplies inactive ai and finish defaults with zero raw secret keys" do
+    for model <- [
+          Onboarding.hidden(),
+          %Onboarding{visible?: true, step_index: 0}
+        ] do
+      wire = OnboardingEncoder.to_wire(model)
+
+      assert wire.ai == %{
+               plugins: [],
+               apple_intelligence: %{
+                 visible: 0,
+                 status: :checking,
+                 reason: "",
+                 selected: 0,
+                 can_toggle: 0,
+                 source_label: "",
+                 label: ""
+               },
+               oauth: %{
+                 status: :idle,
+                 error: "",
+                 status_label: "",
+                 action_label: ""
+               },
+               api_key_providers: [],
+               saved_api_keys: [],
+               gateway: %{
+                 expanded: 0,
+                 has_existing: 0,
+                 existing_guidance: "",
+                 name: "",
+                 base_url: "",
+                 has_token: 0,
+                 verify_status: :idle,
+                 verify_error: "",
+                 validation_error: "",
+                 discovered_models: [],
+                 manual_models: [],
+                 can_verify: 0,
+                 has_draft: 0
+               },
+               credentials_note: "",
+               config_preview_footnote: ""
+             }
+
+      assert wire.finish == %{
+               phase: :idle,
+               apply_outcome: :pending,
+               status_text: "",
+               recovery_text: "",
+               restart_summary: "",
+               can_retry: 0,
+               can_open_home: 0,
+               can_continue_to_home: 0
+             }
+
+      assert_no_raw_secret_keys(wire)
+    end
+  end
+
+  test "golden Step 3 fixtures cover restart pending and save failure with Home disabled" do
+    restart_pending = golden_entry("gui_onboarding.ai_restart_pending")
+    assert restart_pending["expected"]["StepIndex"] == 2
+    assert length(restart_pending["expected"]["Steps"]) == 3
+    assert restart_pending["expected"]["Ai"]["Gateway"]["HasToken"] == 1
+    assert restart_pending["expected"]["Finish"]["Phase"] == 2
+    assert restart_pending["expected"]["Finish"]["ApplyOutcome"] == 4
+    assert restart_pending["expected"]["Finish"]["CanOpenHome"] == 1
+    assert_no_raw_secret_keys(restart_pending["expected"])
+
+    save_failed = golden_entry("gui_onboarding.ai_save_failed_home_disabled")
+    assert save_failed["expected"]["StepIndex"] == 2
+    assert save_failed["expected"]["Ai"]["AppleIntelligence"]["Visible"] == 0
+    assert save_failed["expected"]["Ai"]["Oauth"]["Status"] == 3
+    assert save_failed["expected"]["Finish"]["Phase"] == 3
+    assert save_failed["expected"]["Finish"]["ApplyOutcome"] == 0
+    assert save_failed["expected"]["Finish"]["CanRetry"] == 1
+    assert save_failed["expected"]["Finish"]["CanOpenHome"] == 0
+    assert save_failed["expected"]["Finish"]["CanContinueToHome"] == 0
+    assert_no_raw_secret_keys(save_failed["expected"])
+  end
+
+  test "encodes active ai and finish sections without raw secrets" do
+    model = %Onboarding{
+      visible?: true,
+      step_index: 2,
+      steps: [
+        %Step{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed?: true},
+        %Step{
+          id: "appearance",
+          label: "Appearance",
+          subtitle: "Frappé · Menlo 13",
+          completed?: true
+        },
+        %Step{id: "ai", label: "AI and models", subtitle: "Claude · Apple", completed?: false}
+      ],
+      header: %Header{status_label: "3 of 3"},
+      ai: %Minga.RenderModel.UI.Onboarding.AiSection{
+        plugins: [
+          %Minga.RenderModel.UI.Onboarding.AiPlugin{
+            id: "claude_bridge",
+            name: "Claude Code",
+            cli_name: "claude",
+            cli_status: :detected,
+            cli_status_text: "claude detected",
+            selected?: true,
+            restart_hint: "Saved for next launch"
+          }
+        ],
+        apple_intelligence: %Minga.RenderModel.UI.Onboarding.AppleIntelligence{
+          visible?: true,
+          status: :available,
+          selected?: true,
+          can_toggle?: true,
+          label: "Use Apple Intelligence as default"
+        },
+        oauth: %Minga.RenderModel.UI.Onboarding.OAuthState{
+          status: :signed_in,
+          status_label: "Signed in",
+          action_label: "Sign out"
+        },
+        saved_api_keys: [
+          %Minga.RenderModel.UI.Onboarding.SavedApiKey{
+            provider_id: "anthropic",
+            provider_label: "Anthropic",
+            masked_value: "sk-a••••123"
+          }
+        ],
+        gateway: %Minga.RenderModel.UI.Onboarding.Gateway{
+          expanded?: true,
+          has_existing?: true,
+          name: "acme",
+          base_url: "https://gw.acme.example/v1",
+          has_token?: true,
+          verify_status: :verified,
+          can_verify?: true,
+          has_draft?: true
+        },
+        credentials_note: "Saved API keys and completed OAuth sign-ins survive Cancel.",
+        config_preview_footnote:
+          "API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel."
+      },
+      finish: %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :completed,
+        apply_outcome: :saved_for_next_launch,
+        status_text: "Saved for next launch",
+        restart_summary:
+          "Restart Minga to activate Claude Code before starting a chat from Home.",
+        can_open_home?: true
+      }
+    }
+
+    wire = OnboardingEncoder.to_wire(model)
+    assert wire.ai.gateway.has_token == 1
+    assert wire.ai.apple_intelligence.visible == 1
+    assert wire.ai.oauth.status == :signed_in
+    assert wire.finish.apply_outcome == :saved_for_next_launch
+    assert wire.finish.can_open_home == 1
+    assert_no_raw_secret_keys(wire)
+    assert is_binary(OnboardingEncoder.encode_command(model))
+  end
+
+  defp assert_no_raw_secret_keys(map) when is_map(map) do
+    forbidden = MapSet.new(["token", "api_key", "secret", "bearer_token", "password"])
+
+    Enum.each(map, fn {k, v} ->
+      key = k |> to_string() |> String.downcase()
+      refute MapSet.member?(forbidden, key), "unexpected raw secret field key #{inspect(k)}"
+      assert_no_raw_secret_keys(v)
+    end)
+  end
+
+  defp assert_no_raw_secret_keys(list) when is_list(list),
+    do: Enum.each(list, &assert_no_raw_secret_keys/1)
+
+  defp assert_no_raw_secret_keys(_other), do: :ok
+
+  defp golden_entry(name) do
     @golden_path
     |> File.read!()
     |> JSON.decode!()
     |> Enum.find(&(&1["name"] == name))
+  end
+
+  defp golden_bytes(name) do
+    name
+    |> golden_entry()
     |> Map.fetch!("payload")
     |> Base.decode64!()
   end

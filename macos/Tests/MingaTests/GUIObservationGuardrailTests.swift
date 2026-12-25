@@ -67,8 +67,8 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Overlays/ResyncState.swift#ResyncState": "protocol presentation owner",
         "Sources/Views/Overlays/WhichKeyState.swift#WhichKeyState": "protocol presentation owner",
         "Sources/Views/Settings/ExternalToolsSettingsState.swift#ExternalToolsSettingsState": "settings external tools observable state",
+        "Sources/Views/EditorChrome/StructuredListState.swift#StructuredListCollectionState": "protocol presentation owner",
         "Sources/Views/Settings/SettingsState.swift#SettingsState": "settings observable state",
-        "Sources/Views/Shared/EditTimelineState.swift#EditTimelineState": "protocol presentation owner",
         "Sources/Views/Shared/FocusOwnerState.swift#FocusOwnerState": "policy-owned keyboard focus mirror",
         "Sources/Views/Shared/GUIState.swift#GUIThemeBacking": "observable theme backing",
         "Sources/Views/Shared/GUIState.swift#GUIWindowContentBacking": "observable resident-window backing",
@@ -78,7 +78,6 @@ struct GUIObservationGuardrailTests {
         "Sources/Views/Shared/ThemeColors.swift#ThemeColors": "observable theme slots",
         "Sources/Views/Sidebar/FileTreeState.swift#FileTreeState": "protocol presentation owner",
         "Sources/Views/Sidebar/GitStatusState.swift#GitStatusState": "protocol presentation owner",
-        "Sources/Views/Sidebar/ObservatoryState.swift#ObservatoryState": "protocol presentation owner",
         "Sources/Views/Sidebar/SidebarHostState.swift#SidebarHostState": "protocol presentation owner",
     ]
 

@@ -116,10 +116,22 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @doc "Selects a native sidebar and synchronizes registry focus."
   @spec select(state(), String.t() | nil) :: state()
   def select(%EditorState{} = state, id) when is_binary(id) or is_nil(id) do
+    state =
+      if id == "observatory" and active_id(state) != "observatory" and observatory_visible?(state) do
+        refresh_observatory_offer(state)
+      else
+        state
+      end
+
     sync_file_tree_sidebar(state)
     sync_active_sidebar(state, id)
     update(state, &TraditionalState.select_sidebar(&1, id))
   end
+
+  @doc "Issues a fresh offer identity for an already-visible Observatory sidebar."
+  @spec refresh_observatory_offer(state()) :: state()
+  def refresh_observatory_offer(%EditorState{} = state),
+    do: update(state, &TraditionalState.refresh_observatory_offer/1)
 
   @doc "Returns the Traditional Git status panel."
   @spec git_status_panel(state()) :: GitStatusPanel.t() | nil
@@ -276,7 +288,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
     update(state, &TraditionalState.open_observatory(&1, timer))
   end
 
-  @doc "Closes Observatory, cancelling its timer and invalidating in-flight work."
+  @doc "Closes Observatory, cancelling its timer, unsubscribing from SystemObserver, and invalidating in-flight work."
   @spec close_observatory(state()) :: state()
   def close_observatory(%EditorState{} = state) do
     case observatory(state) do
@@ -284,6 +296,7 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       nil -> :ok
     end
 
+    unsubscribe_observatory()
     sync_observatory_sidebar(state, false)
     update(state, &TraditionalState.close_observatory/1)
   end
@@ -297,6 +310,16 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @spec inspect_observatory(state(), MingaEditor.Observatory.Inspection.t() | nil) :: state()
   def inspect_observatory(%EditorState{} = state, inspection),
     do: update(state, &TraditionalState.inspect_observatory(&1, inspection))
+
+  @doc "Toggles expansion for an Observatory supervisor node."
+  @spec toggle_observatory_node(state(), pid()) :: state()
+  def toggle_observatory_node(%EditorState{} = state, pid) when is_pid(pid),
+    do: update(state, &TraditionalState.toggle_observatory_node(&1, pid))
+
+  @doc "Selects an Observatory process node without changing its offer."
+  @spec select_observatory_node(state(), pid()) :: state()
+  def select_observatory_node(%EditorState{} = state, pid) when is_pid(pid),
+    do: update(state, &TraditionalState.select_observatory_node(&1, pid))
 
   @doc "Expires a matching refresh token and returns whether collection should start."
   @spec expire_observatory_refresh(state(), reference()) :: {:collect | :stale, state()}
@@ -538,6 +561,13 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       {:error, reason} ->
         Log.warning(:editor, "Observatory sidebar sync failed: #{inspect(reason)}")
     end
+  end
+
+  @spec unsubscribe_observatory() :: :ok
+  defp unsubscribe_observatory do
+    Minga.SystemObserver.unsubscribe()
+  catch
+    :exit, _ -> :ok
   end
 
   @spec cancel_timer(reference() | nil) :: :ok

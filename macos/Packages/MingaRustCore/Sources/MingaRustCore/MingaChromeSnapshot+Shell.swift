@@ -276,6 +276,66 @@ extension MingaChromeSnapshot {
             )
         }
 
+        let aiPlugins: [MingaOnboardingAiPlugin] = (0..<raw.ai.plugin_count).compactMap { index in
+            var p = CMingaMacosCore.MingaOnboardingAiPlugin()
+            guard minga_chrome_snapshot_onboarding_ai_plugin(handle, index, &p) else { return nil }
+            return MingaOnboardingAiPlugin(
+                id: MingaText.display(p.id),
+                name: MingaText.display(p.name),
+                description: MingaText.display(p.description),
+                cliName: MingaText.display(p.cli_name),
+                cliStatus: p.cli_status,
+                cliStatusText: MingaText.display(p.cli_status_text),
+                installGuidance: MingaText.display(p.install_guidance),
+                selected: p.selected != 0,
+                restartHint: MingaText.display(p.restart_hint)
+            )
+        }
+
+        let apiKeyProviders: [MingaOnboardingApiKeyProvider] = (0..<raw.ai.api_key_provider_count).compactMap { index in
+            var p = CMingaMacosCore.MingaOnboardingApiKeyProvider()
+            guard minga_chrome_snapshot_onboarding_api_key_provider(handle, index, &p) else { return nil }
+            return MingaOnboardingApiKeyProvider(
+                id: MingaText.display(p.id),
+                label: MingaText.display(p.label),
+                placeholder: MingaText.display(p.placeholder)
+            )
+        }
+
+        let savedApiKeys: [MingaOnboardingSavedApiKey] = (0..<raw.ai.saved_api_key_count).compactMap { index in
+            var k = CMingaMacosCore.MingaOnboardingSavedApiKey()
+            guard minga_chrome_snapshot_onboarding_saved_api_key(handle, index, &k) else { return nil }
+            return MingaOnboardingSavedApiKey(
+                providerID: MingaText.display(k.provider_id),
+                providerLabel: MingaText.display(k.provider_label),
+                maskedValue: MingaText.display(k.masked_value)
+            )
+        }
+
+        let discoveredModels: [MingaOnboardingGatewayModel] = (0..<raw.ai.gateway.discovered_model_count).compactMap { index in
+            var m = CMingaMacosCore.MingaOnboardingGatewayModel()
+            guard minga_chrome_snapshot_onboarding_gateway_discovered_model(handle, index, &m) else { return nil }
+            return MingaOnboardingGatewayModel(
+                id: MingaText.display(m.id),
+                selected: m.selected != 0,
+                tools: m.tools != 0,
+                contextWindow: m.context_window,
+                maxOutput: m.max_output
+            )
+        }
+
+        let manualModels: [MingaOnboardingGatewayModel] = (0..<raw.ai.gateway.manual_model_count).compactMap { index in
+            var m = CMingaMacosCore.MingaOnboardingGatewayModel()
+            guard minga_chrome_snapshot_onboarding_gateway_manual_model(handle, index, &m) else { return nil }
+            return MingaOnboardingGatewayModel(
+                id: MingaText.display(m.id),
+                selected: m.selected != 0,
+                tools: m.tools != 0,
+                contextWindow: m.context_window,
+                maxOutput: m.max_output
+            )
+        }
+
         return MingaOnboarding(
             stepIndex: raw.step_index,
             steps: steps,
@@ -325,6 +385,53 @@ extension MingaChromeSnapshot {
                 footerMoveLabel: MingaText.display(raw.nav.footer_move_label),
                 footerNextKey: MingaText.display(raw.nav.footer_next_key),
                 footerNextLabel: MingaText.display(raw.nav.footer_next_label)
+            ),
+            ai: MingaOnboardingAiSection(
+                plugins: aiPlugins,
+                appleIntelligence: MingaOnboardingAppleIntelligence(
+                    visible: raw.ai.apple_intelligence.visible != 0,
+                    status: raw.ai.apple_intelligence.status,
+                    reason: MingaText.display(raw.ai.apple_intelligence.reason),
+                    selected: raw.ai.apple_intelligence.selected != 0,
+                    canToggle: raw.ai.apple_intelligence.can_toggle != 0,
+                    sourceLabel: MingaText.display(raw.ai.apple_intelligence.source_label),
+                    label: MingaText.display(raw.ai.apple_intelligence.label)
+                ),
+                oauth: MingaOnboardingOAuthState(
+                    status: raw.ai.oauth.status,
+                    error: MingaText.display(raw.ai.oauth.error),
+                    statusLabel: MingaText.display(raw.ai.oauth.status_label),
+                    actionLabel: MingaText.display(raw.ai.oauth.action_label)
+                ),
+                apiKeyProviders: apiKeyProviders,
+                savedApiKeys: savedApiKeys,
+                gateway: MingaOnboardingGateway(
+                    expanded: raw.ai.gateway.expanded != 0,
+                    hasExisting: raw.ai.gateway.has_existing != 0,
+                    existingGuidance: MingaText.display(raw.ai.gateway.existing_guidance),
+                    name: MingaText.display(raw.ai.gateway.name),
+                    baseURL: MingaText.display(raw.ai.gateway.base_url),
+                    hasToken: raw.ai.gateway.has_token != 0,
+                    verifyStatus: raw.ai.gateway.verify_status,
+                    verifyError: MingaText.display(raw.ai.gateway.verify_error),
+                    validationError: MingaText.display(raw.ai.gateway.validation_error),
+                    discoveredModels: discoveredModels,
+                    manualModels: manualModels,
+                    canVerify: raw.ai.gateway.can_verify != 0,
+                    hasDraft: raw.ai.gateway.has_draft != 0
+                ),
+                credentialsNote: MingaText.display(raw.ai.credentials_note),
+                configPreviewFootnote: MingaText.display(raw.ai.config_preview_footnote)
+            ),
+            finish: MingaOnboardingFinishResult(
+                phase: raw.finish.phase,
+                applyOutcome: raw.finish.apply_outcome,
+                statusText: MingaText.display(raw.finish.status_text),
+                recoveryText: MingaText.display(raw.finish.recovery_text),
+                restartSummary: MingaText.display(raw.finish.restart_summary),
+                canRetry: raw.finish.can_retry != 0,
+                canOpenHome: raw.finish.can_open_home != 0,
+                canContinueToHome: raw.finish.can_continue_to_home != 0
             )
         )
     }
@@ -669,6 +776,102 @@ public struct MingaOnboardingNav: Sendable, Equatable {
     public let footerNextLabel: String
 }
 
+/// One curated AI plugin row on Step 3 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingAiPlugin: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let description: String
+    public let cliName: String
+    public let cliStatus: UInt8
+    public let cliStatusText: String
+    public let installGuidance: String
+    public let selected: Bool
+    public let restartHint: String
+}
+
+/// Apple Intelligence default-model state on Step 3 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingAppleIntelligence: Sendable, Equatable {
+    public let visible: Bool
+    public let status: UInt8
+    public let reason: String
+    public let selected: Bool
+    public let canToggle: Bool
+    public let sourceLabel: String
+    public let label: String
+}
+
+/// ChatGPT OAuth status on Step 3 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingOAuthState: Sendable, Equatable {
+    public let status: UInt8
+    public let error: String
+    public let statusLabel: String
+    public let actionLabel: String
+}
+
+/// One Direct API key provider option on Step 3 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingApiKeyProvider: Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let placeholder: String
+}
+
+/// One BEAM-masked saved Direct API key chip on Step 3 (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingSavedApiKey: Sendable, Equatable {
+    public let providerID: String
+    public let providerLabel: String
+    public let maskedValue: String
+}
+
+/// One discovered or manual model entry for the new company gateway draft (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingGatewayModel: Sendable, Equatable {
+    public let id: String
+    public let selected: Bool
+    public let tools: Bool
+    public let contextWindow: UInt32
+    public let maxOutput: UInt32
+}
+
+/// Company gateway state and new-gateway draft (`gui_onboarding`, 0xBE).
+public struct MingaOnboardingGateway: Sendable, Equatable {
+    public let expanded: Bool
+    public let hasExisting: Bool
+    public let existingGuidance: String
+    public let name: String
+    public let baseURL: String
+    public let hasToken: Bool
+    public let verifyStatus: UInt8
+    public let verifyError: String
+    public let validationError: String
+    public let discoveredModels: [MingaOnboardingGatewayModel]
+    public let manualModels: [MingaOnboardingGatewayModel]
+    public let canVerify: Bool
+    public let hasDraft: Bool
+}
+
+/// Step 3 (AI and models) section of `gui_onboarding` (0xBE).
+public struct MingaOnboardingAiSection: Sendable, Equatable {
+    public let plugins: [MingaOnboardingAiPlugin]
+    public let appleIntelligence: MingaOnboardingAppleIntelligence
+    public let oauth: MingaOnboardingOAuthState
+    public let apiKeyProviders: [MingaOnboardingApiKeyProvider]
+    public let savedApiKeys: [MingaOnboardingSavedApiKey]
+    public let gateway: MingaOnboardingGateway
+    public let credentialsNote: String
+    public let configPreviewFootnote: String
+}
+
+/// Shared Finish result carried in `gui_onboarding` (0xBE).
+public struct MingaOnboardingFinishResult: Sendable, Equatable {
+    public let phase: UInt8
+    public let applyOutcome: UInt8
+    public let statusText: String
+    public let recoveryText: String
+    public let restartSummary: String
+    public let canRetry: Bool
+    public let canOpenHome: Bool
+    public let canContinueToHome: Bool
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 public struct MingaOnboarding: Sendable, Equatable {
     public let stepIndex: UInt8
@@ -678,6 +881,8 @@ public struct MingaOnboarding: Sendable, Equatable {
     public let appearance: MingaOnboardingAppearanceSection
     public let configPreviewLines: [MingaOnboardingConfigPreviewLine]
     public let nav: MingaOnboardingNav
+    public let ai: MingaOnboardingAiSection
+    public let finish: MingaOnboardingFinishResult
 }
 
 /// The settings panel's state.

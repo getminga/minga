@@ -323,10 +323,27 @@ public enum PreviewFixtures {
     /// The narrow Agent conversation fixture: no sidebar, and the All Changes row.
     public static func populateAgentWorkspace(_ gui: GUIState) {
         gui.sidebarHostState.update(activeId: "", sidebars: [])
-        let files: [Wire.TimelineFile] = ["lib/minga/editor.ex", "macos/Sources/Views/NotificationCenterView.swift"].map { path in
-            Wire.TimelineFile(path: path, entryCount: 1, linesAdded: 12, linesRemoved: 3, reviewStatus: 0)
+        let rows: [Wire.StructuredListRow] = ["lib/minga/editor.ex", "macos/Sources/Views/NotificationCenterView.swift"].enumerated().map { index, path in
+            Wire.StructuredListRow(
+                id: UInt64(index + 1), tone: .muted, flags: [.actionable, .titleTruncateHead],
+                title: path, subtitle: "Review", meta: "1 +12/-3"
+            )
         }
-        gui.editTimelineState.update(visible: true, viewingIndex: 0xFFFF, wireEntries: [], wireFiles: files, generation: 1)
+        gui.editTimelineListState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 1,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)],
+            empty: nil,
+            rows: rows
+        ))
     }
 
     // MARK: - StatusBar Helpers

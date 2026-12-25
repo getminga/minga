@@ -106,5 +106,9 @@ harness = false
 name = "home"
 harness = false
 
+[[test]]
+name = "sidebars_structured_list"
+harness = false
+
 [lints]
 workspace = true

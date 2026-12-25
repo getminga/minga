@@ -809,7 +809,10 @@ defmodule Minga.Config.Options do
 
     case validate(name, value) do
       :ok ->
-        :ets.insert(table, option_row(name, value))
+        :ets.insert(table, [
+          option_row(name, value),
+          {{:changed_seq, name}, System.unique_integer([:monotonic, :positive])}
+        ])
 
         Minga.Events.broadcast(
           :option_changed,
@@ -831,7 +834,11 @@ defmodule Minga.Config.Options do
   @doc "Sets an option without validation. For test setup of intentionally invalid configurations."
   @spec set_unchecked(server(), option_name(), term()) :: :ok
   def set_unchecked(server \\ @default_server, name, value) when is_atom(name) do
-    :ets.insert(table_name(server), option_row(name, value))
+    :ets.insert(table_name(server), [
+      option_row(name, value),
+      {{:changed_seq, name}, System.unique_integer([:monotonic, :positive])}
+    ])
+
     :ok
   end
 
@@ -920,6 +927,20 @@ defmodule Minga.Config.Options do
       %{},
       table
     )
+  end
+
+  @doc "Returns true when `name` was updated after monotonic `since_seq`."
+  @spec changed_since?(server(), option_name(), integer()) :: boolean()
+  def changed_since?(server \\ @default_server, name, since_seq)
+      when is_atom(name) and is_integer(since_seq) do
+    case :ets.lookup(table_name(server), {:changed_seq, name}) do
+      [{{:changed_seq, ^name}, seq}] when is_integer(seq) -> seq > since_seq
+      _other -> false
+    end
+  rescue
+    ArgumentError -> false
+  catch
+    :exit, _reason -> false
   end
 
   @typedoc "Transient evidence of exact option publications in one ETS incarnation."

@@ -38,7 +38,9 @@ use minga_wire::hand::gui_empty_state::{
     EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
-use minga_wire::outbound::{GuiAction, KeyPress, Outbound};
+use minga_wire::outbound::{
+    GuiAction, KeyPress, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE, SURFACE_NEW_PROJECT_MODAL,
+};
 
 const CHILD: &str = "MINGA_HOME_NEW_PROJECT_KEYBOARD_CHILD";
 
@@ -584,10 +586,20 @@ fn child() {
     assert!(
         sent.borrow().iter().any(|m| matches!(
             m,
-            Outbound::GuiAction(GuiAction::EmptyStateComposerChange { text })
-                if text == "Draft \u{732B}".as_bytes()
+            Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id: 0,
+                aux_id,
+                payload,
+            }) if *surface_id == SURFACE_EMPTY_STATE
+                && *offer == SINGLETON_OFFER
+                && action_id == b"composer_change"
+                && *aux_id > 0
+                && payload == "Draft \u{732B}".as_bytes()
         )),
-        "IM commit in Home composer must emit EmptyStateComposerChange"
+        "IM commit in Home composer must emit sequenced composer_change"
     );
 
     sent.borrow_mut().clear();
@@ -602,7 +614,12 @@ fn child() {
     );
     assert_eq!(
         sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::EmptyStateComposerSubmit)]
+        &[Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_submit".to_vec(),
+            row_id: 0,
+        })]
     );
 
     // Verify composing cannot get stuck if Home blurs while preedit was active.
@@ -678,6 +695,8 @@ fn child() {
         submit_key: "\u{21A9}".as_bytes().to_vec(),
         cancel_label: b"Cancel".to_vec(),
         cancel_key: b"esc".to_vec(),
+        generation: 1,
+        acknowledged_edit_seq: 0,
         ..GuiNewProjectModal::default()
     };
     let open_frame = stage_frame(
@@ -757,8 +776,18 @@ fn child() {
     flush_events();
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::NewProjectModalChange { path_text })
-            if path_text == b"~/code/"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id,
+            payload,
+        }) if *surface_id == SURFACE_NEW_PROJECT_MODAL
+            && *offer == SINGLETON_OFFER
+            && action_id == b"change"
+            && *aux_id == 1
+            && payload == b"~/code/"
     )));
 
     sent.borrow_mut().clear();
@@ -769,8 +798,18 @@ fn child() {
     });
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::NewProjectModalChange { path_text })
-            if path_text == b"~/code/pulse"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id,
+            payload,
+        }) if *surface_id == SURFACE_NEW_PROJECT_MODAL
+            && *offer == SINGLETON_OFFER
+            && action_id == b"change"
+            && *aux_id > 1
+            && payload == b"~/code/pulse"
     )));
 
     sent.borrow_mut().clear();
@@ -786,8 +825,18 @@ fn child() {
     });
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::NewProjectModalChange { path_text })
-            if path_text == b"~/code/pulse-cli"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id,
+            payload,
+        }) if *surface_id == SURFACE_NEW_PROJECT_MODAL
+            && *offer == SINGLETON_OFFER
+            && action_id == b"change"
+            && *aux_id > 1
+            && payload == b"~/code/pulse-cli"
     )));
 
     // Preedit inside NewProjectModal lets Return and Escape proceed to IM; clearing preedit restores Return submit & Escape cancel.
@@ -818,7 +867,12 @@ fn child() {
     ));
     assert_eq!(
         sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::NewProjectModalSubmit)]
+        &[Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: SURFACE_NEW_PROJECT_MODAL,
+            offer: SINGLETON_OFFER,
+            action_id: b"submit".to_vec(),
+            row_id: 0,
+        })]
     );
 
     let valid_modal = GuiNewProjectModal {
@@ -835,6 +889,8 @@ fn child() {
         steps: vec![NewProjectStep {
             label: b"1. mkdir -p".to_vec(),
         }],
+        generation: 1,
+        acknowledged_edit_seq: 0,
         ..GuiNewProjectModal::default()
     };
     let valid_frame = stage_frame(
@@ -858,7 +914,12 @@ fn child() {
     ));
     assert_eq!(
         sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::NewProjectModalSubmit)]
+        &[Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: SURFACE_NEW_PROJECT_MODAL,
+            offer: SINGLETON_OFFER,
+            action_id: b"submit".to_vec(),
+            row_id: 0,
+        })]
     );
 
     sent.borrow_mut().clear();
@@ -870,7 +931,12 @@ fn child() {
     ));
     assert_eq!(
         sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::NewProjectModalCancel)]
+        &[Outbound::GuiAction(GuiAction::SurfaceAction {
+            surface_id: SURFACE_NEW_PROJECT_MODAL,
+            offer: SINGLETON_OFFER,
+            action_id: b"cancel".to_vec(),
+            row_id: 0,
+        })]
     );
 
     // 5. Production post-present focus reconciliation restores real GTK focus to the Home composer on modal close.
@@ -891,9 +957,11 @@ fn child() {
         "production reconcile_post_present_focus must restore real GTK focus to Home composer"
     );
 
-    // 6. Delayed echo reconciliation on Home composer (#6132): two edits before first echo, mid-string caret, third edit, and authoritative reset.
+    // 6. Delayed echo reconciliation on Home composer (#6132): generation + acknowledged_edit_seq via PickerQueryReconciler.
     let mut seed_home = home.clone();
     seed_home.composer_text = b"seed".to_vec();
+    seed_home.composer_generation = 1;
+    seed_home.composer_acknowledged_edit_seq = 0;
     sent.borrow_mut().clear();
     let seed_frame = stage_frame(
         &mut model.borrow_mut(),
@@ -912,7 +980,7 @@ fn child() {
     );
     assert!(
         sent.borrow().is_empty(),
-        "authoritative Home reset must not emit EmptyStateComposerChange"
+        "authoritative Home reset must not emit composer_change"
     );
 
     let mid = buf.iter_at_offset(2);
@@ -928,6 +996,8 @@ fn child() {
 
     let mut home_echo_1 = home.clone();
     home_echo_1.composer_text = b"se1ed".to_vec();
+    home_echo_1.composer_generation = 1;
+    home_echo_1.composer_acknowledged_edit_seq = 1;
     let home_echo_1_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
@@ -954,12 +1024,23 @@ fn child() {
     flush_events();
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::EmptyStateComposerChange { text })
-            if text == b"se123ed"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id: 3,
+            payload,
+        }) if *surface_id == SURFACE_EMPTY_STATE
+            && *offer == SINGLETON_OFFER
+            && action_id == b"composer_change"
+            && payload == b"se123ed"
     )));
 
     let mut home_echo_2 = home.clone();
     home_echo_2.composer_text = b"se12ed".to_vec();
+    home_echo_2.composer_generation = 1;
+    home_echo_2.composer_acknowledged_edit_seq = 2;
     let home_echo_2_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
@@ -978,6 +1059,8 @@ fn child() {
 
     let mut home_echo_3 = home.clone();
     home_echo_3.composer_text = b"se123ed".to_vec();
+    home_echo_3.composer_generation = 1;
+    home_echo_3.composer_acknowledged_edit_seq = 3;
     let home_echo_3_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
@@ -994,13 +1077,41 @@ fn child() {
     );
     assert_eq!(buf.cursor_position(), 5);
 
-    sent.borrow_mut().clear();
-    let mut home_reset = home.clone();
-    home_reset.composer_text = Vec::new();
-    let home_reset_frame = stage_frame(
+    // Even after 70 edits (past the old 64-entry cap), a delayed echo for seq 3 is still discarded.
+    for _ in 0..70 {
+        buf.insert_interactive_at_cursor("z", true);
+    }
+    flush_events();
+    let expected_home = format!("se123{}ed", "z".repeat(70));
+    let mut home_very_stale = home.clone();
+    home_very_stale.composer_text = b"se123ed".to_vec();
+    home_very_stale.composer_generation = 1;
+    home_very_stale.composer_acknowledged_edit_seq = 3;
+    let home_very_stale_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
         12,
+        &frappe.roles,
+        GuiEmptyState::Visible(home_very_stale),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(home_very_stale_frame);
+    flush_events();
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
+        expected_home.as_str(),
+        "delayed Home echo after >64 edits must still be discarded by acknowledged_edit_seq"
+    );
+
+    sent.borrow_mut().clear();
+    let mut home_reset = home.clone();
+    home_reset.composer_text = Vec::new();
+    home_reset.composer_generation = 2;
+    home_reset.composer_acknowledged_edit_seq = 0;
+    let home_reset_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        13,
         &frappe.roles,
         GuiEmptyState::Visible(home_reset),
         GuiNewProjectModal::default(),
@@ -1013,7 +1124,7 @@ fn child() {
     );
     assert!(
         sent.borrow().is_empty(),
-        "authoritative Home clear must not emit EmptyStateComposerChange"
+        "authoritative Home clear must not emit composer_change"
     );
 
     // Shift+Return newline mutates the local buffer so typing immediately after never loses the newline to a delayed echo.
@@ -1034,15 +1145,26 @@ fn child() {
     assert_eq!(buf.cursor_position(), 3);
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::EmptyStateComposerChange { text })
-            if text == b"a\nb"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id: 3,
+            payload,
+        }) if *surface_id == SURFACE_EMPTY_STATE
+            && *offer == SINGLETON_OFFER
+            && action_id == b"composer_change"
+            && payload == b"a\nb"
     )));
     let mut home_nl_echo = home.clone();
     home_nl_echo.composer_text = b"a\n".to_vec();
+    home_nl_echo.composer_generation = 2;
+    home_nl_echo.composer_acknowledged_edit_seq = 2;
     let home_nl_echo_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        13,
+        14,
         &frappe.roles,
         GuiEmptyState::Visible(home_nl_echo),
         GuiNewProjectModal::default(),
@@ -1055,7 +1177,7 @@ fn child() {
     );
     assert_eq!(buf.cursor_position(), 3);
 
-    // 7. Delayed echo reconciliation on New Project path entry (#6132): two edits before first echo, mid-string caret, third edit, authoritative reset, submitting lock, and fast-fail error.
+    // 7. Delayed echo reconciliation on New Project path entry (#6132): generation + acknowledged_edit_seq via PickerQueryReconciler.
     let reopen_modal = GuiNewProjectModal {
         visible: 1,
         can_submit: 1,
@@ -1066,13 +1188,15 @@ fn child() {
         submit_key: "\u{21A9}".as_bytes().to_vec(),
         cancel_label: b"Cancel".to_vec(),
         cancel_key: b"esc".to_vec(),
+        generation: 10,
+        acknowledged_edit_seq: 0,
         ..GuiNewProjectModal::default()
     };
     sent.borrow_mut().clear();
     let reopen_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        14,
+        15,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         reopen_modal.clone(),
@@ -1082,7 +1206,7 @@ fn child() {
     assert_eq!(modal.entry().text().as_str(), "seed");
     assert!(
         sent.borrow().is_empty(),
-        "opening NewProjectModal with seed path must not emit NewProjectModalChange"
+        "opening NewProjectModal with seed path must not emit change"
     );
 
     modal.entry().set_position(2);
@@ -1095,12 +1219,14 @@ fn child() {
     let modal_echo_1 = GuiNewProjectModal {
         path_text: b"se1ed".to_vec(),
         resolved_path: b"se1ed".to_vec(),
+        generation: 10,
+        acknowledged_edit_seq: 1,
         ..reopen_modal.clone()
     };
     let modal_echo_1_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        15,
+        16,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_1,
@@ -1123,19 +1249,30 @@ fn child() {
     flush_events();
     assert!(sent.borrow().iter().any(|m| matches!(
         m,
-        Outbound::GuiAction(GuiAction::NewProjectModalChange { path_text })
-            if path_text == b"se123ed"
+        Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+            surface_id,
+            offer,
+            action_id,
+            row_id: 0,
+            aux_id: 3,
+            payload,
+        }) if *surface_id == SURFACE_NEW_PROJECT_MODAL
+            && *offer == SINGLETON_OFFER
+            && action_id == b"change"
+            && payload == b"se123ed"
     )));
 
     let modal_echo_2 = GuiNewProjectModal {
         path_text: b"se12ed".to_vec(),
         resolved_path: b"se12ed".to_vec(),
+        generation: 10,
+        acknowledged_edit_seq: 2,
         ..reopen_modal.clone()
     };
     let modal_echo_2_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        16,
+        17,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_2,
@@ -1148,12 +1285,14 @@ fn child() {
     let modal_echo_3 = GuiNewProjectModal {
         path_text: b"se123ed".to_vec(),
         resolved_path: b"se123ed".to_vec(),
+        generation: 10,
+        acknowledged_edit_seq: 3,
         ..reopen_modal.clone()
     };
     let modal_echo_3_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        17,
+        18,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_echo_3,
@@ -1163,16 +1302,47 @@ fn child() {
     assert_eq!(modal.entry().text().as_str(), "se123ed");
     assert_eq!(modal.entry().position(), 5);
 
+    // Even after 70 edits (past the old 64-entry cap), a delayed echo for seq 3 is still discarded.
+    for _ in 0..70 {
+        delegate.emit_insert_at_cursor("z");
+    }
+    flush_events();
+    let expected_modal = format!("se123{}ed", "z".repeat(70));
+    let modal_very_stale = GuiNewProjectModal {
+        path_text: b"se123ed".to_vec(),
+        resolved_path: b"se123ed".to_vec(),
+        generation: 10,
+        acknowledged_edit_seq: 3,
+        ..reopen_modal.clone()
+    };
+    let modal_very_stale_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        19,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        modal_very_stale,
+    );
+    present_frame(modal_very_stale_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        expected_modal.as_str(),
+        "delayed NewProjectModal echo after >64 edits must still be discarded by acknowledged_edit_seq"
+    );
+
     sent.borrow_mut().clear();
     let modal_reset = GuiNewProjectModal {
         path_text: b"/srv/app".to_vec(),
         resolved_path: b"/srv/app".to_vec(),
+        generation: 11,
+        acknowledged_edit_seq: 0,
         ..reopen_modal.clone()
     };
     let modal_reset_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        18,
+        20,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_reset,
@@ -1182,10 +1352,10 @@ fn child() {
     assert_eq!(modal.entry().text().as_str(), "/srv/app");
     assert!(
         sent.borrow().is_empty(),
-        "authoritative NewProjectModal reset must not emit NewProjectModalChange"
+        "authoritative NewProjectModal reset must not emit change"
     );
 
-    // Racing local edit before submitting frame arrives must yield to the BEAM's locked submitted path.
+    // Racing local edit before submitting frame arrives must yield to the BEAM's locked submitted path (bumped generation).
     modal.entry().set_position(8);
     delegate.emit_insert_at_cursor("2");
     flush_events();
@@ -1196,12 +1366,14 @@ fn child() {
         can_submit: 0,
         path_text: b"/srv/app".to_vec(),
         resolved_path: b"/srv/app".to_vec(),
+        generation: 12,
+        acknowledged_edit_seq: 0,
         ..reopen_modal.clone()
     };
     let modal_submitting_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        19,
+        21,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_submitting,
@@ -1210,18 +1382,20 @@ fn child() {
     flush_events();
     assert_eq!(modal.entry().text().as_str(), "/srv/app");
 
-    // Fast submit failure that skips the submitting frame still adopts the BEAM's failed path.
+    // Fast submit failure that skips the submitting frame still adopts the BEAM's failed path via bumped generation.
     let modal_retry = GuiNewProjectModal {
         submitting: 0,
         can_submit: 1,
         path_text: b"/srv/fail".to_vec(),
         resolved_path: b"/srv/fail".to_vec(),
+        generation: 13,
+        acknowledged_edit_seq: 0,
         ..reopen_modal.clone()
     };
     let modal_retry_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        20,
+        22,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_retry,
@@ -1246,12 +1420,14 @@ fn child() {
         path_text: b"/srv/fail".to_vec(),
         resolved_path: Vec::new(),
         error: b"Could not create /srv/fail.".to_vec(),
+        generation: 14,
+        acknowledged_edit_seq: 0,
         ..reopen_modal.clone()
     };
     let modal_fast_error_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        21,
+        23,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         modal_fast_error.clone(),
@@ -1264,103 +1440,33 @@ fn child() {
         "fast submit failure without a submitting frame must adopt the failed BEAM path"
     );
 
-    // Ordinary validation error echo after subsequent typing must not clobber newer local edits.
-    modal.entry().set_position(9);
-    delegate.emit_insert_at_cursor("2");
-    flush_events();
-    assert_eq!(modal.entry().text().as_str(), "/srv/fail2");
-    let stale_error = GuiNewProjectModal {
-        error: b"Pick another path.".to_vec(),
-        ..modal_fast_error
-    };
-    let stale_error_frame = stage_frame(
-        &mut model.borrow_mut(),
-        &chrome.borrow(),
-        22,
-        &frappe.roles,
-        GuiEmptyState::Visible(home.clone()),
-        stale_error,
-    );
-    present_frame(stale_error_frame);
-    flush_events();
-    assert_eq!(modal.entry().text().as_str(), "/srv/fail2");
-
-    // Empty Return must not arm submitted_path, so a delayed Error("~") after typing never clobbers "~/code/app".
+    // Typing "/", pressing Return before validation arrives, and continuing to type "/srv/app"
+    // ignores the delayed validation Error("/") (same generation, older acknowledged_edit_seq),
+    // while a real submit failure (bumped generation) adopts immediately.
     let empty_modal = GuiNewProjectModal {
         submitting: 0,
         can_submit: 0,
         path_text: Vec::new(),
         resolved_path: Vec::new(),
         error: Vec::new(),
+        generation: 15,
+        acknowledged_edit_seq: 0,
         ..reopen_modal.clone()
     };
-    let close_for_empty = stage_frame(
-        &mut model.borrow_mut(),
-        &chrome.borrow(),
-        23,
-        &frappe.roles,
-        GuiEmptyState::Visible(home.clone()),
-        GuiNewProjectModal::default(),
-    );
-    present_frame(close_for_empty);
-    flush_events();
-    let reopen_empty = stage_frame(
+    let close_for_slash = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
         24,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
-        empty_modal.clone(),
-    );
-    present_frame(reopen_empty);
-    flush_events();
-    assert!(modal.entry_has_focus());
-    assert!(emit_key(
-        &window_keys,
-        gdk::Key::Return,
-        0,
-        gdk::ModifierType::empty()
-    ));
-    delegate.emit_insert_at_cursor("~");
-    delegate.emit_insert_at_cursor("/code/app");
-    flush_events();
-    assert_eq!(modal.entry().text().as_str(), "~/code/app");
-    let delayed_tilde_error = GuiNewProjectModal {
-        path_text: b"~".to_vec(),
-        error: b"Pick a dedicated subfolder instead of ~.".to_vec(),
-        ..empty_modal.clone()
-    };
-    let tilde_error_frame = stage_frame(
-        &mut model.borrow_mut(),
-        &chrome.borrow(),
-        25,
-        &frappe.roles,
-        GuiEmptyState::Visible(home.clone()),
-        delayed_tilde_error,
-    );
-    present_frame(tilde_error_frame);
-    flush_events();
-    assert_eq!(
-        modal.entry().text().as_str(),
-        "~/code/app",
-        "empty Return must not cause a delayed validation error to clobber subsequent typing"
-    );
-
-    // Stale Error("/") racing after submitting "/srv/app" must not clobber "/srv/app" or disarm the real failure.
-    let reset_for_stale = stage_frame(
-        &mut model.borrow_mut(),
-        &chrome.borrow(),
-        26,
-        &frappe.roles,
-        GuiEmptyState::Visible(home.clone()),
         GuiNewProjectModal::default(),
     );
-    present_frame(reset_for_stale);
+    present_frame(close_for_slash);
     flush_events();
     let reopen_slash = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        27,
+        25,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
         empty_modal,
@@ -1368,10 +1474,44 @@ fn child() {
     present_frame(reopen_slash);
     flush_events();
     assert!(modal.entry_has_focus());
+
     delegate.emit_insert_at_cursor("/");
+    assert!(emit_key(
+        &window_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::empty()
+    ));
     delegate.emit_insert_at_cursor("srv/app");
     flush_events();
     assert_eq!(modal.entry().text().as_str(), "/srv/app");
+
+    let delayed_slash_validation = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 0,
+        path_text: b"/".to_vec(),
+        resolved_path: Vec::new(),
+        error: b"Pick a dedicated subfolder instead of /.".to_vec(),
+        generation: 15,
+        acknowledged_edit_seq: 1,
+        ..reopen_modal.clone()
+    };
+    let delayed_slash_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        26,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        delayed_slash_validation,
+    );
+    present_frame(delayed_slash_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "/srv/app",
+        "delayed validation Error(\"/\") after pressing Return and continuing to type must not clobber /srv/app"
+    );
+
     assert!(emit_key(
         &window_keys,
         gdk::Key::Return,
@@ -1383,42 +1523,20 @@ fn child() {
     flush_events();
     assert_eq!(modal.entry().text().as_str(), "/srv/appx");
 
-    let stale_slash_error = GuiNewProjectModal {
-        submitting: 0,
-        can_submit: 0,
-        path_text: b"/".to_vec(),
-        resolved_path: Vec::new(),
-        error: b"Pick a dedicated subfolder instead of /.".to_vec(),
-        ..reopen_modal.clone()
-    };
-    let stale_slash_frame = stage_frame(
-        &mut model.borrow_mut(),
-        &chrome.borrow(),
-        28,
-        &frappe.roles,
-        GuiEmptyState::Visible(home.clone()),
-        stale_slash_error,
-    );
-    present_frame(stale_slash_frame);
-    flush_events();
-    assert_eq!(
-        modal.entry().text().as_str(),
-        "/srv/appx",
-        "stale Error(\"/\") for another path must not clobber newer edits or consume submitted_path"
-    );
-
     let real_submit_error = GuiNewProjectModal {
         submitting: 0,
         can_submit: 0,
         path_text: b"/srv/app".to_vec(),
         resolved_path: Vec::new(),
         error: b"Could not create /srv/app.".to_vec(),
+        generation: 16,
+        acknowledged_edit_seq: 0,
         ..reopen_modal
     };
     let real_submit_error_frame = stage_frame(
         &mut model.borrow_mut(),
         &chrome.borrow(),
-        29,
+        27,
         &frappe.roles,
         GuiEmptyState::Visible(home),
         real_submit_error,
@@ -1428,6 +1546,6 @@ fn child() {
     assert_eq!(
         modal.entry().text().as_str(),
         "/srv/app",
-        "matching fast-fail Error(\"/srv/app\") must still adopt the submitted path after an earlier stale Error(\"/\")"
+        "submit failure with bumped generation must adopt the failed BEAM path"
     );
 }

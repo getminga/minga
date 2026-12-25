@@ -12,6 +12,7 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
   alias Minga.Language.Devicon
   alias Minga.Log
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.Conversations
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FilesystemCandidate
   alias MingaEditor.UI.Picker.FilesystemContext
@@ -204,10 +205,79 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     end
   end
 
+  @conversation_unavailable "Conversation is no longer available"
+  @context_unavailable "Filesystem finder context is unavailable"
+
+  @doc "Returns whether the conversation that opened this filesystem finder still holds focus."
+  @spec origin_current?(FilesystemContext.t() | term(), MingaEditor.State.t()) :: boolean()
+  def origin_current?(
+        %FilesystemContext{query: %FilesystemQuery{session: %{conversation_origin: origin}}},
+        state
+      )
+      when is_binary(origin),
+      do: Conversations.focused_id(state) == origin
+
+  def origin_current?(
+        %FilesystemContext{query: %FilesystemQuery{session: %{conversation_origin: nil}}},
+        _state
+      ),
+      do: true
+
+  def origin_current?(_context, _state), do: false
+
+  @doc "Closes the filesystem finder when focus leaves its originating conversation."
+  @spec dismiss_if_stale(MingaEditor.State.t()) :: MingaEditor.State.t()
+  def dismiss_if_stale(
+        %MingaEditor.State{
+          shell_runtime: %{
+            state: %{
+              modal: {:picker, %{picker_ui: %{source: __MODULE__, context: context}}}
+            }
+          }
+        } = state
+      ) do
+    if origin_current?(context, state), do: state, else: MingaEditor.PickerUI.close(state)
+  end
+
+  def dismiss_if_stale(%MingaEditor.State{} = state), do: state
+
   @doc "Opens a current file candidate through the normal buffer authority."
   @spec open(Item.t(), MingaEditor.State.t()) ::
           {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}
   def open(%Item{id: %FilesystemCandidate{kind: :file} = candidate}, state) do
+    case picker_context(state) do
+      %FilesystemContext{} = context ->
+        if origin_current?(context, state),
+          do: resolve_and_open(candidate, state),
+          else:
+            {:error, publish_open_error(state, @conversation_unavailable),
+             @conversation_unavailable}
+
+      _missing_context ->
+        {:error, publish_open_error(state, @context_unavailable), @context_unavailable}
+    end
+  end
+
+  def open(%Item{}, state),
+    do: {:error, state, "Selected entry is not a file"}
+
+  @doc "Opens an already-authorized file candidate after `open_in_split` has split the window."
+  @spec open_split(Item.t(), MingaEditor.State.t(), FilesystemContext.t()) ::
+          {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}
+  def open_split(
+        %Item{id: %FilesystemCandidate{kind: :file} = candidate},
+        state,
+        %FilesystemContext{}
+      ) do
+    resolve_and_open(candidate, state)
+  end
+
+  def open_split(%Item{}, state, %FilesystemContext{}),
+    do: {:error, state, "Selected entry is not a file"}
+
+  @spec resolve_and_open(FilesystemCandidate.t(), MingaEditor.State.t()) ::
+          {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}
+  defp resolve_and_open(candidate, state) do
     case FilesystemCandidate.resolve_file(candidate) do
       {:ok, canonical_path} ->
         open_canonical_file(state, candidate.path, canonical_path)
@@ -218,8 +288,13 @@ defmodule MingaEditor.UI.Picker.DirectorySource do
     end
   end
 
-  def open(%Item{}, state),
-    do: {:error, state, "Selected entry is not a file"}
+  @spec picker_context(MingaEditor.State.t()) :: term()
+  defp picker_context(%{
+         shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{context: ctx}}}}}
+       }),
+       do: ctx
+
+  defp picker_context(_state), do: nil
 
   @spec open_canonical_file(MingaEditor.State.t(), String.t(), String.t()) ::
           {:ok, MingaEditor.State.t()} | {:error, MingaEditor.State.t(), String.t()}

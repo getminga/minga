@@ -253,6 +253,7 @@ graph TD
     INDEP --> CLIP["Clipboard<br/><i>ordered local system clipboard I/O</i>"]
     INDEP --> CMDREG["Command.Registry"]
     INDEP --> DIAG["Diagnostics"]
+    INDEP --> MOVECOORD["Project.MoveCoordinator<br/><i>per-destination claims and adoption</i>"]
     INDEP --> RIXSUP["Session.ReviewIndex.Supervisor<br/><i>DynamicSupervisor</i>"]
     RIXSUP --> RIX["Session.ReviewIndex<br/><i>one per project: files with unreviewed Minga changes</i>"]
     SVC --> EXTREG["Extension.Registry<br/><i>declaration/status projection</i>"]
@@ -1289,6 +1290,10 @@ After initial configuration loading, artifact admission seals the BEAM generatio
 Runtime editor callbacks have a stricter seam. `Minga.Extension.CallbackInvoker` admits only active `{:extension, name}` sources and normalizes extension exceptions, throws, exits, unavailable code, and malformed adapter returns into explicit failures. Commands, event handlers, modeline segments, picker sources, sidebar MFAs, and extension-owned typed effect execution callbacks all use that result contract. Effect execution stays in scheduler workers, so containment produces an explicit failed outcome without moving slow extension work into the Editor process. Core and built-in callbacks bypass the invoker, so their defects keep normal OTP crash and supervision behavior instead of becoming silent fallbacks.
 
 `Minga.Extension.CallbackRegistry` stores extension callbacks only. `:editor_action` is priority-ordered first match, and only a successful `:not_matched` advances to the next handler. `:buffer_saved` is priority-ordered fan-out that retains each successful state transition and continues after reporting a failure. `:source_unload` is a source-filtered fan-out authorized by the quiescing source's unload token; it preserves earlier state, reports failures, and finishes before callback registrations are removed. Lifecycle `init/1` and schema callbacks remain outside this runtime seam because they execute during loading, not from the Editor callback surfaces.
+
+### Onboarding OAuth owner
+
+While Step 3 of the onboarding wizard needs ChatGPT OAuth, `MingaEditor.Onboarding.OAuthOwner` runs as one unlinked GenServer scoped to that wizard instance rather than inside the Editor mailbox. It owns the active attempt reference (`active_ref`), the last committed reference (`last_committed_ref`), and the `oauth.json` write and revocation callbacks, so starting an attempt (`begin/1`), cancelling it (`cancel/2`), committing tokens (`commit_oauth/3`), and signing out (`sign_out/1`) are serialized through a single mailbox. A late commit after cancellation or sign-out is rejected, and a cancellation that arrives right after a successful write returns `:already_committed` so the wizard keeps the signed-in state instead of hiding a saved credential. When the wizard closes, cancels (including through `Ctrl-G`), is preempted by a conflict modal, or its Editor process exits, the owner cancels any active attempt, clears commit authority, and stops cleanly so an orphaned sign-in cannot write `oauth.json` later.
 
 ---
 

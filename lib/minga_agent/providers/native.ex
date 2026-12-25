@@ -88,6 +88,8 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaAgent.Tools.MoveToProject
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor, as: ToolExecutor
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -955,6 +957,24 @@ defmodule MingaAgent.Providers.Native do
 
   def handle_call({:commit_prefix_preview, token}, {owner, _}, state),
     do: commit_prefix_preview(state, token, owner)
+
+  def handle_call(
+        {:bind_initial_contributed_selection, %ModelSelection{} = bound},
+        {owner, _},
+        %{subscriber: owner, selection: %ModelSelection{credential: %{account_ref: nil}}} = state
+      ) do
+    {:reply, :ok,
+     %{
+       state
+       | selection: bound,
+         authentication: nil,
+         prefix_candidate: nil,
+         prefix_fit: nil
+     }}
+  end
+
+  def handle_call({:bind_initial_contributed_selection, _bound}, _from, state),
+    do: {:reply, :ok, state}
 
   def handle_call({:dispatch_auth, %Prefix{identity: identity}, _retained?}, _from, state) do
     with {:ok, authentication} <-
@@ -2021,6 +2041,7 @@ defmodule MingaAgent.Providers.Native do
     |> Keyword.put(:minga_conversation, conversation)
     |> Keyword.put(:minga_reasoning, lctx.selection.policy.reasoning.effort)
     |> Keyword.put(:inference_routes, lctx.inference_routes)
+    |> Keyword.put(:minga_model_selection, lctx.selection)
     |> Keyword.put(:contributed_admission, admission)
   end
 
@@ -3298,19 +3319,28 @@ defmodule MingaAgent.Providers.Native do
         ) ::
           {boolean(), approved_tool_result()}
   defp request_approval(lctx, tool_call, invocation, tool_context, signal_execution) do
-    {preview, file_approval} =
-      ToolApproval.prepare_preview(tool_call.name, tool_call.arguments, tool_context)
+    {preview, binding} =
+      ToolApproval.prepare_approval(tool_call.name, tool_call.arguments, tool_context)
 
-    {args, approved_context} =
-      case file_approval do
-        {:error, _reason} = error ->
-          {Map.take(tool_call.arguments, ["path"]), error}
+    {args, move_binding, approved_context} =
+      case binding do
+        {:error, reason} ->
+          message =
+            if tool_call.name == "move_to_project",
+              do: MoveToProject.format_error(reason),
+              else: reason
 
-        {:ok, target} ->
-          {tool_call.arguments, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+          move_error = if tool_call.name == "move_to_project", do: {:error, reason}
+          {Map.take(tool_call.arguments, ["path"]), move_error, {:error, message}}
+
+        {:file, target} ->
+          {tool_call.arguments, nil, {:ok, ToolContext.bind_file_approval(tool_context, target)}}
+
+        {:move, %MoveBinding{} = pinned} ->
+          {tool_call.arguments, pinned, {:ok, tool_context}}
 
         :not_file ->
-          {tool_call.arguments, {:ok, tool_context}}
+          {tool_call.arguments, nil, {:ok, tool_context}}
       end
 
     # Send approval request through the event pipeline (Task → Provider → Session).
@@ -3320,7 +3350,8 @@ defmodule MingaAgent.Providers.Native do
       args: args,
       reply_to: self(),
       working_directory: tool_context.project_root,
-      preview: preview
+      preview: preview,
+      move_binding: move_binding
     })
 
     call_id = tool_call.id
@@ -3747,20 +3778,24 @@ defmodule MingaAgent.Providers.Native do
     |> Keyword.get(:inference_routes, MingaAgent.InferenceRouteRegistry)
   end
 
-  @spec refresh_tool_registry_contributions(state()) :: {:ok, state()} | {:error, term()}
-  defp refresh_tool_registry_contributions(%{custom_tools?: true} = state), do: {:ok, state}
+  @spec refresh_tool_registry_contributions(state(), boolean()) ::
+          {:ok, state()} | {:error, term()}
+  defp refresh_tool_registry_contributions(state, force? \\ false)
 
-  defp refresh_tool_registry_contributions(state) do
+  defp refresh_tool_registry_contributions(%{custom_tools?: true} = state, _force?),
+    do: {:ok, state}
+
+  defp refresh_tool_registry_contributions(state, force?) do
     table = state.tool_metadata.tool_registry
 
     case ToolRegistry.revision(table) do
       :unavailable ->
         {:error, :registry_unavailable}
 
-      revision when revision == state.registry_revision ->
+      revision when not force? and revision == state.registry_revision ->
         {:ok, state}
 
-      _changed ->
+      _changed_or_forced ->
         with {:ok, revision, specs} <- ToolRegistry.snapshot(table) do
           base_tools =
             specs
@@ -3820,6 +3855,7 @@ defmodule MingaAgent.Providers.Native do
   @spec preview_skills(
           state(),
           :current
+          | :refresh_working_folder
           | {:activate, String.t()}
           | {:deactivate, String.t()}
           | {:model, ModelSelection.t(), MingaAgent.Session.ModelSwitch.transition()}
@@ -3830,13 +3866,13 @@ defmodule MingaAgent.Providers.Native do
     active = load_active_skills(state.project_root, names)
 
     case operation do
-      :current -> {:ok, active, :ok}
+      op when op in [:current, :refresh_working_folder] -> {:ok, active, :ok}
       {:model, %ModelSelection{}, _changed?} -> {:ok, active, :ok}
       update -> preview_skills(%{state | active_skills: active}, update)
     end
   end
 
-  defp preview_skills(state, :current),
+  defp preview_skills(state, op) when op in [:current, :refresh_working_folder],
     do:
       {:ok, load_active_skills(state.project_root, Enum.map(state.active_skills, & &1.name)), :ok}
 
@@ -3848,7 +3884,7 @@ defmodule MingaAgent.Providers.Native do
       {:error, "Skill '#{name}' is already active"}
     else
       case Skills.find(name, state.project_root) do
-        {:ok, skill} -> {:ok, state.active_skills ++ [skill], {:ok, skill}}
+        {:ok, skill} -> {:ok, Enum.concat(state.active_skills, [skill]), {:ok, skill}}
         :not_found -> {:error, "Skill '#{name}' not found"}
       end
     end
@@ -3874,14 +3910,25 @@ defmodule MingaAgent.Providers.Native do
   defp unwrap_prefix_operation({:with_questions, operation}), do: operation
   defp unwrap_prefix_operation(operation), do: operation
 
+  @spec refresh_working_folder_operation?(term()) :: boolean()
+  defp refresh_working_folder_operation?({:with_questions, inner}),
+    do: refresh_working_folder_operation?(inner)
+
+  defp refresh_working_folder_operation?({:selected, inner, _names}),
+    do: refresh_working_folder_operation?(inner)
+
+  defp refresh_working_folder_operation?(:refresh_working_folder), do: true
+  defp refresh_working_folder_operation?(_other), do: false
+
   # Everything a prefix is built from except its fitted system prompt.
   @spec prefix_inputs(state(), term()) :: {:ok, prefix_inputs()} | {:error, term()}
   defp prefix_inputs(state, operation) do
     questions? = match?({:with_questions, _}, operation)
+    force_tool_refresh? = refresh_working_folder_operation?(operation)
     operation = unwrap_prefix_operation(operation)
     selection = prefix_selection(state.selection, operation)
 
-    with {:ok, current} <- refresh_tool_registry_contributions(state),
+    with {:ok, current} <- refresh_tool_registry_contributions(state, force_tool_refresh?),
          {:ok, active_skills, result} <- preview_skills(current, operation),
          {:ok, authentication} <-
            Credentials.bind_request(
@@ -3934,14 +3981,26 @@ defmodule MingaAgent.Providers.Native do
         selection: inputs.selection,
         active_skills: inputs.active_skills,
         authentication: inputs.authentication,
-        prefix: candidate
+        prefix: candidate,
+        base_tools: current.base_tools,
+        tools: current.tools,
+        registry_revision: current.registry_revision,
+        schema_cache: current.schema_cache
       }
 
-      {{:ok, candidate, token, inputs.result}, %{current | prefix_preview: preview}}
+      {{:ok, candidate, token, inputs.result},
+       %{
+         state
+         | prefix_counts: current.prefix_counts,
+           prefix_fit: current.prefix_fit,
+           prefix_preview: preview
+       }}
     else
       {:counting, key, counting} ->
         waiter = %{token: token, owner: owner, operation: operation, key: key}
-        {{:pending, token}, %{counting | prefix_waiter: waiter}}
+
+        {{:pending, token},
+         %{state | prefix_counts: counting.prefix_counts, prefix_waiter: waiter}}
 
       {:error, _reason} = error ->
         {error, state}
@@ -3970,6 +4029,10 @@ defmodule MingaAgent.Providers.Native do
          active_skills: preview.active_skills,
          authentication: preview.authentication,
          prefix_candidate: preview.prefix,
+         base_tools: preview.base_tools,
+         tools: preview.tools,
+         registry_revision: preview.registry_revision,
+         schema_cache: preview.schema_cache,
          prefix_preview: nil
      }}
   end
@@ -4555,6 +4618,13 @@ defmodule MingaAgent.Providers.Native do
           {Event.Error.kind(), String.t()}
   defp contributed_error(_registry, route_id, {:inference_route_unavailable, route_id}),
     do: {:unreachable, InferenceRouteRegistry.unregistered_message(route_id)}
+
+  defp contributed_error(
+         _registry,
+         _route_id,
+         {:inference_route_selection_invalid, _id, message}
+       ),
+       do: {:invalid_model, message}
 
   defp contributed_error(_registry, route_id, {kind, _detail})
        when kind in [:inference_route_invalid_event, :inference_route_invalid_response],

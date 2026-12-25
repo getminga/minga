@@ -825,6 +825,63 @@ defmodule MingaAgent.WorkingFolderTest do
       assert {:error, {:too_broad, "/"}} = WorkingFolder.validate_move_target("/")
       assert {:error, {:too_broad, ^home}} = WorkingFolder.validate_move_target(home_link)
     end
+
+    test "resolves symlinks left-to-right before .. instead of lexical collapse", %{tmp_dir: dir} do
+      real_parent = Path.join(dir, "real-parent")
+      real_sub = Path.join(real_parent, "sub")
+      real_sibling = Path.join(real_parent, "sibling")
+      File.mkdir_p!(real_sub)
+      File.mkdir_p!(real_sibling)
+
+      alias_dir = Path.join(dir, "alias-holder")
+      File.mkdir_p!(alias_dir)
+      File.mkdir_p!(Path.join(alias_dir, "wrong-sibling"))
+      link = Path.join(alias_dir, "link")
+      File.ln_s!(real_sub, link)
+
+      {:ok, canon_parent} = Minga.Project.Root.canonical_path(real_parent)
+      {:ok, canon_sibling} = Minga.Project.Root.canonical_path(real_sibling)
+
+      assert {:ok, {:existing, ^canon_sibling}} =
+               WorkingFolder.validate_move_target(Path.join([link, "..", "sibling"]))
+
+      missing_under_real = Path.join(canon_parent, "new-sibling")
+
+      assert {:ok, {:create, ^missing_under_real}} =
+               WorkingFolder.validate_move_target(Path.join([link, "..", "new-sibling"]))
+
+      # Traversing .. after a missing directory cannot resolve through a real symlinked parent.
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(
+                 Path.join([alias_dir, "missing-dir", "..", "wrong-sibling"])
+               )
+
+      # A symlink to a regular file is not traversable through .. or child components.
+      plain_file = Path.join(real_parent, "plain.txt")
+      File.write!(plain_file, "not a dir")
+      file_link = Path.join(alias_dir, "file-link")
+      File.ln_s!(plain_file, file_link)
+
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(Path.join([file_link, "..", "sibling"]))
+
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(Path.join(file_link, "child"))
+
+      assert {:error, {:not_a_directory, _}} = WorkingFolder.validate_move_target(file_link)
+
+      # A symlink resolving to a path with non-printable control characters is refused before
+      # offering approval or adopting the folder.
+      ctrl_target = Path.join(real_parent, "ctrl\x07dir")
+      File.mkdir_p!(ctrl_target)
+      on_exit(fn -> File.rm_rf(ctrl_target) end)
+      ctrl_link = Path.join(alias_dir, "ctrl-alias")
+      File.ln_s!(ctrl_target, ctrl_link)
+
+      assert {:error, :invalid_path} = WorkingFolder.validate_move_target(ctrl_link)
+      assert {:unavailable, :none} = WorkingFolder.at(ctrl_link)
+      assert {:unavailable, :none} = WorkingFolder.folder(ctrl_link)
+    end
   end
 
   # A system prompt with the Environment section the way Minga ends every prompt.

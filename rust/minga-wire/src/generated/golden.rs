@@ -707,6 +707,111 @@ pub fn golden_onboarding_nav(value: &OnboardingNav) -> GoldenValue {
     ])
 }
 
+pub fn golden_onboarding_ai_plugin(value: &OnboardingAiPlugin) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Name", GoldenValue::Bytes(value.name.clone())),
+        ("Description", GoldenValue::Bytes(value.description.clone())),
+        ("CliName", GoldenValue::Bytes(value.cli_name.clone())),
+        ("CliStatus", GoldenValue::Int(u64::from(value.cli_status.to_wire()))),
+        ("CliStatusText", GoldenValue::Bytes(value.cli_status_text.clone())),
+        ("InstallGuidance", GoldenValue::Bytes(value.install_guidance.clone())),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("RestartHint", GoldenValue::Bytes(value.restart_hint.clone())),
+    ])
+}
+
+pub fn golden_onboarding_apple_intelligence(value: &OnboardingAppleIntelligence) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Visible", GoldenValue::Int(u64::from(value.visible))),
+        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
+        ("Reason", GoldenValue::Bytes(value.reason.clone())),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("CanToggle", GoldenValue::Int(u64::from(value.can_toggle))),
+        ("SourceLabel", GoldenValue::Bytes(value.source_label.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
+pub fn golden_onboarding_oauth_state(value: &OnboardingOauthState) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Status", GoldenValue::Int(u64::from(value.status.to_wire()))),
+        ("Error", GoldenValue::Bytes(value.error.clone())),
+        ("StatusLabel", GoldenValue::Bytes(value.status_label.clone())),
+        ("ActionLabel", GoldenValue::Bytes(value.action_label.clone())),
+    ])
+}
+
+pub fn golden_onboarding_api_key_provider(value: &OnboardingApiKeyProvider) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Label", GoldenValue::Bytes(value.label.clone())),
+        ("Placeholder", GoldenValue::Bytes(value.placeholder.clone())),
+    ])
+}
+
+pub fn golden_onboarding_saved_api_key(value: &OnboardingSavedApiKey) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ProviderID", GoldenValue::Bytes(value.provider_id.clone())),
+        ("ProviderLabel", GoldenValue::Bytes(value.provider_label.clone())),
+        ("MaskedValue", GoldenValue::Bytes(value.masked_value.clone())),
+    ])
+}
+
+pub fn golden_onboarding_gateway_model(value: &OnboardingGatewayModel) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Bytes(value.id.clone())),
+        ("Selected", GoldenValue::Int(u64::from(value.selected))),
+        ("Tools", GoldenValue::Int(u64::from(value.tools))),
+        ("ContextWindow", GoldenValue::Int(u64::from(value.context_window))),
+        ("MaxOutput", GoldenValue::Int(u64::from(value.max_output))),
+    ])
+}
+
+pub fn golden_onboarding_gateway(value: &OnboardingGateway) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Expanded", GoldenValue::Int(u64::from(value.expanded))),
+        ("HasExisting", GoldenValue::Int(u64::from(value.has_existing))),
+        ("ExistingGuidance", GoldenValue::Bytes(value.existing_guidance.clone())),
+        ("Name", GoldenValue::Bytes(value.name.clone())),
+        ("BaseURL", GoldenValue::Bytes(value.base_url.clone())),
+        ("HasToken", GoldenValue::Int(u64::from(value.has_token))),
+        ("VerifyStatus", GoldenValue::Int(u64::from(value.verify_status.to_wire()))),
+        ("VerifyError", GoldenValue::Bytes(value.verify_error.clone())),
+        ("ValidationError", GoldenValue::Bytes(value.validation_error.clone())),
+        ("DiscoveredModels", GoldenValue::List(value.discovered_models.iter().map(golden_onboarding_gateway_model).collect())),
+        ("ManualModels", GoldenValue::List(value.manual_models.iter().map(golden_onboarding_gateway_model).collect())),
+        ("CanVerify", GoldenValue::Int(u64::from(value.can_verify))),
+        ("HasDraft", GoldenValue::Int(u64::from(value.has_draft))),
+    ])
+}
+
+pub fn golden_onboarding_ai_section(value: &OnboardingAiSection) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Plugins", GoldenValue::List(value.plugins.iter().map(golden_onboarding_ai_plugin).collect())),
+        ("AppleIntelligence", golden_onboarding_apple_intelligence(&value.apple_intelligence)),
+        ("Oauth", golden_onboarding_oauth_state(&value.oauth)),
+        ("ApiKeyProviders", GoldenValue::List(value.api_key_providers.iter().map(golden_onboarding_api_key_provider).collect())),
+        ("SavedApiKeys", GoldenValue::List(value.saved_api_keys.iter().map(golden_onboarding_saved_api_key).collect())),
+        ("Gateway", golden_onboarding_gateway(&value.gateway)),
+        ("CredentialsNote", GoldenValue::Bytes(value.credentials_note.clone())),
+        ("ConfigPreviewFootnote", GoldenValue::Bytes(value.config_preview_footnote.clone())),
+    ])
+}
+
+pub fn golden_onboarding_finish_result(value: &OnboardingFinishResult) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Phase", GoldenValue::Int(u64::from(value.phase.to_wire()))),
+        ("ApplyOutcome", GoldenValue::Int(u64::from(value.apply_outcome.to_wire()))),
+        ("StatusText", GoldenValue::Bytes(value.status_text.clone())),
+        ("RecoveryText", GoldenValue::Bytes(value.recovery_text.clone())),
+        ("RestartSummary", GoldenValue::Bytes(value.restart_summary.clone())),
+        ("CanRetry", GoldenValue::Int(u64::from(value.can_retry))),
+        ("CanOpenHome", GoldenValue::Int(u64::from(value.can_open_home))),
+        ("CanContinueToHome", GoldenValue::Int(u64::from(value.can_continue_to_home))),
+    ])
+}
+
 pub fn golden_popover_block(value: &PopoverBlock) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Kind", GoldenValue::Int(u64::from(value.kind.to_wire()))),
@@ -1669,6 +1774,8 @@ pub fn golden_gui_new_project_modal(value: &GuiNewProjectModal) -> GoldenValue {
         ("CancelLabel", GoldenValue::Bytes(value.cancel_label.clone())),
         ("CancelKey", GoldenValue::Bytes(value.cancel_key.clone())),
         ("Steps", GoldenValue::List(value.steps.iter().map(golden_new_project_step).collect())),
+        ("Generation", GoldenValue::Int(u64::from(value.generation))),
+        ("AcknowledgedEditSeq", GoldenValue::Int(u64::from(value.acknowledged_edit_seq))),
     ])
 }
 
@@ -1682,6 +1789,9 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Appearance", golden_onboarding_appearance_section(&value.appearance)),
         ("ConfigPreviewLines", GoldenValue::List(value.config_preview_lines.iter().map(golden_onboarding_config_preview_line).collect())),
         ("Nav", golden_onboarding_nav(&value.nav)),
+        ("Ai", golden_onboarding_ai_section(&value.ai)),
+        ("Finish", golden_onboarding_finish_result(&value.finish)),
+        ("FontSelectionSeq", GoldenValue::Int(u64::from(value.font_selection_seq))),
     ])
 }
 

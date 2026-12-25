@@ -853,6 +853,120 @@ pub struct MingaOnboardingNav {
     pub footer_next_label: MingaBytes,
 }
 
+/// One curated AI plugin row on Step 3 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingAiPlugin {
+    pub id: MingaBytes,
+    pub name: MingaBytes,
+    pub description: MingaBytes,
+    pub cli_name: MingaBytes,
+    pub cli_status: u8,
+    pub cli_status_text: MingaBytes,
+    pub install_guidance: MingaBytes,
+    pub selected: u8,
+    pub restart_hint: MingaBytes,
+}
+
+/// Apple Intelligence default-model state on Step 3 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingAppleIntelligence {
+    pub visible: u8,
+    pub status: u8,
+    pub reason: MingaBytes,
+    pub selected: u8,
+    pub can_toggle: u8,
+    pub source_label: MingaBytes,
+    pub label: MingaBytes,
+}
+
+/// ChatGPT OAuth status on Step 3 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingOAuthState {
+    pub status: u8,
+    pub error: MingaBytes,
+    pub status_label: MingaBytes,
+    pub action_label: MingaBytes,
+}
+
+/// One Direct API key provider option on Step 3 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingApiKeyProvider {
+    pub id: MingaBytes,
+    pub label: MingaBytes,
+    pub placeholder: MingaBytes,
+}
+
+/// One BEAM-masked saved Direct API key chip on Step 3 (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingSavedApiKey {
+    pub provider_id: MingaBytes,
+    pub provider_label: MingaBytes,
+    pub masked_value: MingaBytes,
+}
+
+/// One discovered or manual model entry for the new company gateway draft (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingGatewayModel {
+    pub id: MingaBytes,
+    pub selected: u8,
+    pub tools: u8,
+    pub context_window: u32,
+    pub max_output: u32,
+}
+
+/// Company gateway state and new-gateway draft (`gui_onboarding`, 0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingGateway {
+    pub expanded: u8,
+    pub has_existing: u8,
+    pub existing_guidance: MingaBytes,
+    pub name: MingaBytes,
+    pub base_url: MingaBytes,
+    pub has_token: u8,
+    pub verify_status: u8,
+    pub verify_error: MingaBytes,
+    pub validation_error: MingaBytes,
+    pub discovered_model_count: usize,
+    pub manual_model_count: usize,
+    pub can_verify: u8,
+    pub has_draft: u8,
+}
+
+/// Step 3 (AI and models) section of `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingAiSection {
+    pub plugin_count: usize,
+    pub apple_intelligence: MingaOnboardingAppleIntelligence,
+    pub oauth: MingaOnboardingOAuthState,
+    pub api_key_provider_count: usize,
+    pub saved_api_key_count: usize,
+    pub gateway: MingaOnboardingGateway,
+    pub credentials_note: MingaBytes,
+    pub config_preview_footnote: MingaBytes,
+}
+
+/// Shared Finish result carried in `gui_onboarding` (0xBE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaOnboardingFinishResult {
+    pub phase: u8,
+    pub apply_outcome: u8,
+    pub status_text: MingaBytes,
+    pub recovery_text: MingaBytes,
+    pub restart_summary: MingaBytes,
+    pub can_retry: u8,
+    pub can_open_home: u8,
+    pub can_continue_to_home: u8,
+}
+
 /// The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -865,6 +979,8 @@ pub struct MingaOnboarding {
     pub appearance: MingaOnboardingAppearanceSection,
     pub config_preview_line_count: usize,
     pub nav: MingaOnboardingNav,
+    pub ai: MingaOnboardingAiSection,
+    pub finish: MingaOnboardingFinishResult,
 }
 
 /// Writes the last visible `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). Returns false when hidden or absent.
@@ -930,6 +1046,53 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding(
                     footer_move_label: bytes(&o.nav.footer_move_label),
                     footer_next_key: bytes(&o.nav.footer_next_key),
                     footer_next_label: bytes(&o.nav.footer_next_label),
+                },
+                ai: MingaOnboardingAiSection {
+                    plugin_count: o.ai.plugins.len(),
+                    apple_intelligence: MingaOnboardingAppleIntelligence {
+                        visible: o.ai.apple_intelligence.visible,
+                        status: o.ai.apple_intelligence.status.to_wire(),
+                        reason: bytes(&o.ai.apple_intelligence.reason),
+                        selected: o.ai.apple_intelligence.selected,
+                        can_toggle: o.ai.apple_intelligence.can_toggle,
+                        source_label: bytes(&o.ai.apple_intelligence.source_label),
+                        label: bytes(&o.ai.apple_intelligence.label),
+                    },
+                    oauth: MingaOnboardingOAuthState {
+                        status: o.ai.oauth.status.to_wire(),
+                        error: bytes(&o.ai.oauth.error),
+                        status_label: bytes(&o.ai.oauth.status_label),
+                        action_label: bytes(&o.ai.oauth.action_label),
+                    },
+                    api_key_provider_count: o.ai.api_key_providers.len(),
+                    saved_api_key_count: o.ai.saved_api_keys.len(),
+                    gateway: MingaOnboardingGateway {
+                        expanded: o.ai.gateway.expanded,
+                        has_existing: o.ai.gateway.has_existing,
+                        existing_guidance: bytes(&o.ai.gateway.existing_guidance),
+                        name: bytes(&o.ai.gateway.name),
+                        base_url: bytes(&o.ai.gateway.base_url),
+                        has_token: o.ai.gateway.has_token,
+                        verify_status: o.ai.gateway.verify_status.to_wire(),
+                        verify_error: bytes(&o.ai.gateway.verify_error),
+                        validation_error: bytes(&o.ai.gateway.validation_error),
+                        discovered_model_count: o.ai.gateway.discovered_models.len(),
+                        manual_model_count: o.ai.gateway.manual_models.len(),
+                        can_verify: o.ai.gateway.can_verify,
+                        has_draft: o.ai.gateway.has_draft,
+                    },
+                    credentials_note: bytes(&o.ai.credentials_note),
+                    config_preview_footnote: bytes(&o.ai.config_preview_footnote),
+                },
+                finish: MingaOnboardingFinishResult {
+                    phase: o.finish.phase.to_wire(),
+                    apply_outcome: o.finish.apply_outcome.to_wire(),
+                    status_text: bytes(&o.finish.status_text),
+                    recovery_text: bytes(&o.finish.recovery_text),
+                    restart_summary: bytes(&o.finish.restart_summary),
+                    can_retry: o.finish.can_retry,
+                    can_open_home: o.finish.can_open_home,
+                    can_continue_to_home: o.finish.can_continue_to_home,
                 },
             })
         })
@@ -1206,6 +1369,131 @@ pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_config_line_token(
             Some(MingaOnboardingToken {
                 text: bytes(&tok.text),
                 tone: tok.tone.to_wire(),
+            })
+        })
+    }
+}
+
+/// Writes curated AI plugin `index` from onboarding Step 3.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_ai_plugin(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingAiPlugin,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let p = onboarding(c)?.ai.plugins.get(index)?;
+            Some(MingaOnboardingAiPlugin {
+                id: bytes(&p.id),
+                name: bytes(&p.name),
+                description: bytes(&p.description),
+                cli_name: bytes(&p.cli_name),
+                cli_status: p.cli_status.to_wire(),
+                cli_status_text: bytes(&p.cli_status_text),
+                install_guidance: bytes(&p.install_guidance),
+                selected: p.selected,
+                restart_hint: bytes(&p.restart_hint),
+            })
+        })
+    }
+}
+
+/// Writes Direct API key provider `index` from onboarding Step 3.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_api_key_provider(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingApiKeyProvider,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let p = onboarding(c)?.ai.api_key_providers.get(index)?;
+            Some(MingaOnboardingApiKeyProvider {
+                id: bytes(&p.id),
+                label: bytes(&p.label),
+                placeholder: bytes(&p.placeholder),
+            })
+        })
+    }
+}
+
+/// Writes BEAM-masked saved Direct API key `index` from onboarding Step 3.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_saved_api_key(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingSavedApiKey,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let k = onboarding(c)?.ai.saved_api_keys.get(index)?;
+            Some(MingaOnboardingSavedApiKey {
+                provider_id: bytes(&k.provider_id),
+                provider_label: bytes(&k.provider_label),
+                masked_value: bytes(&k.masked_value),
+            })
+        })
+    }
+}
+
+/// Writes discovered gateway model `index` from onboarding Step 3.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_gateway_discovered_model(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingGatewayModel,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let m = onboarding(c)?.ai.gateway.discovered_models.get(index)?;
+            Some(MingaOnboardingGatewayModel {
+                id: bytes(&m.id),
+                selected: m.selected,
+                tools: m.tools,
+                context_window: m.context_window,
+                max_output: m.max_output,
+            })
+        })
+    }
+}
+
+/// Writes manual gateway model `index` from onboarding Step 3.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_onboarding_gateway_manual_model(
+    snapshot: *const MingaChromeSnapshot,
+    index: usize,
+    out: *mut MingaOnboardingGatewayModel,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let m = onboarding(c)?.ai.gateway.manual_models.get(index)?;
+            Some(MingaOnboardingGatewayModel {
+                id: bytes(&m.id),
+                selected: m.selected,
+                tools: m.tools,
+                context_window: m.context_window,
+                max_output: m.max_output,
             })
         })
     }

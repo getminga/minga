@@ -59,6 +59,9 @@ defmodule Minga.RenderModel.UI.StructuredList do
   @row_tinted 0x04
   @row_edge_mark 0x08
   @row_actionable 0x10
+  @row_expandable 0x20
+  @row_expanded 0x40
+  @row_section_header 0x80
 
   @subsystem_names {"Editor", "LSP", "Parser", "Git", "Render", "Agent", "Zig", "GUI"}
 
@@ -93,6 +96,31 @@ defmodule Minga.RenderModel.UI.StructuredList do
   @doc "Surface flag indicating active filters differ from the preset defaults."
   @spec flag_filters_changed() :: byte()
   def flag_filters_changed, do: @flag_filters_changed
+
+  @doc "Row flag marking a row as actionable (supports primary click/visit)."
+  @spec row_actionable() :: byte()
+  def row_actionable, do: @row_actionable
+
+  @doc "Row flag marking a tree row as expandable/collapsible."
+  @spec row_expandable() :: byte()
+  def row_expandable, do: @row_expandable
+
+  @doc "Row flag marking an expandable tree row as currently expanded."
+  @spec row_expanded() :: byte()
+  def row_expanded, do: @row_expanded
+
+  @doc "Row flag marking a non-interactive section header row."
+  @spec row_section_header() :: byte()
+  def row_section_header, do: @row_section_header
+
+  @doc "Derives a deterministic non-zero u64 instance ID for an extension sidebar."
+  @spec extension_sidebar_instance_id(String.t()) :: pos_integer()
+  def extension_sidebar_instance_id(sidebar_id) when is_binary(sidebar_id) do
+    <<id::unsigned-64, _rest::binary>> =
+      :crypto.hash(:sha256, :erlang.term_to_binary({:extension_sidebar, sidebar_id}))
+
+    if id == 0, do: 1, else: id
+  end
 
   defmodule Hint do
     @moduledoc "One header hint pill for a structured list surface."

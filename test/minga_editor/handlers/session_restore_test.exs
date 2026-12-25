@@ -359,5 +359,58 @@ defmodule MingaEditor.Handlers.SessionRestoreTest do
     )
   end
 
+  test "capturing and restoring a session with a remote buffer does not leak the remote cursor into local recent_cursors",
+       %{tmp_dir: dir} do
+    local_path = Path.join(dir, "local.ex")
+    shared_path = Path.join(dir, "shared.ex")
+    File.write!(local_path, Enum.map_join(1..10, "\n", &"local_#{&1}") <> "\n")
+    File.write!(shared_path, Enum.map_join(1..30, "\n", &"shared_#{&1}") <> "\n")
+
+    local_buf_id = make_ref()
+
+    local_buffer =
+      start_supervised!(
+        {Minga.Buffer.Process, file_path: local_path, storage: :local},
+        id: local_buf_id
+      )
+
+    remote_buffer =
+      start_supervised!(
+        {Minga.Buffer.Process, file_path: shared_path, storage: {:remote, node(), shared_path}},
+        id: make_ref()
+      )
+
+    :ok = Minga.Buffer.move_to(local_buffer, {4, 0})
+    :ok = Minga.Buffer.move_to(remote_buffer, {24, 0})
+
+    state =
+      dir
+      |> initial_state()
+      |> BufferRegistry.register_buffer(local_buffer, local_path, schedule_lsp_refresh?: false)
+      |> BufferRegistry.add_buffer(remote_buffer)
+
+    captured = MingaEditor.Session.Capture.snapshot(state)
+    assert Enum.map(captured.buffers, & &1.file) == [local_path]
+
+    assert :ok = Session.save(captured, session_dir: dir, project_root: dir)
+    assert {:ok, loaded} = Session.load(session_dir: dir, project_root: dir)
+
+    :ok = stop_supervised!(local_buf_id)
+
+    fresh_state =
+      Startup.build_initial_state(
+        backend: :headless,
+        port_manager: nil,
+        parser_manager: state.parser.parser_manager,
+        sidebar_registry: state.extension_surfaces.sidebar_registry,
+        session_dir: dir,
+        project_root: dir
+      )
+
+    restored = SessionRestore.apply_session_snapshot(fresh_state, loaded)
+
+    assert restored.buffer_lifecycle.recent_cursors == %{local_path => 4}
+  end
+
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

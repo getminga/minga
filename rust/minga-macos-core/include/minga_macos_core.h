@@ -1402,15 +1402,22 @@ typedef struct MingaStructuredListBanner {
 /** One row of a structured list surface, in strictly ascending non-zero id order. */
 typedef struct MingaStructuredListRow {
     uint64_t id;
+    uint64_t parent_id;
+    uint8_t depth;
     uint8_t glyph;
     uint8_t tone;
     uint8_t flags;
+    MingaBytes icon;
     MingaBytes title;
     MingaBytes subtitle;
     MingaBytes badge;
     MingaBytes meta;
+    size_t sample_count;
+    size_t action_count;
 } MingaStructuredListRow;
 
+size_t minga_chrome_snapshot_structured_list_count(const MingaChromeSnapshot *snapshot, uint8_t surface_id);
+bool minga_chrome_snapshot_structured_list_at(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list_instance(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list_instance_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListHint *out);
@@ -1419,14 +1426,21 @@ bool minga_chrome_snapshot_structured_list_instance_control(const MingaChromeSna
 bool minga_chrome_snapshot_structured_list_control(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListControl *out);
 bool minga_chrome_snapshot_structured_list_instance_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredListBanner *out);
 bool minga_chrome_snapshot_structured_list_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredListBanner *out);
+bool minga_chrome_snapshot_structured_list_instance_row_id(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, uint64_t *out);
 bool minga_chrome_snapshot_structured_list_row_id(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, uint64_t *out);
 bool minga_chrome_snapshot_structured_list_instance_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListRow *out);
 bool minga_chrome_snapshot_structured_list_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListRow *out);
+bool minga_chrome_snapshot_structured_list_instance_row_sample(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index, size_t sample_index, uint16_t *out);
+bool minga_chrome_snapshot_structured_list_instance_row_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index, size_t action_index, MingaStructuredListControl *out);
 bool minga_chrome_snapshot_structured_list_empty(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaEmptyList *out);
 bool minga_chrome_snapshot_structured_list_empty_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_structured_list_instance(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 bool minga_chrome_snapshot_same_structured_list(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_lists(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_list_instance_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 /** Whether both hold the very structured list rows one replacement sent for `surface_id`; a metadata update since keeps them. */
 bool minga_chrome_snapshot_same_structured_list_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_list_instance_row_generation(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 /** Whether both derive from the same replacement for `surface_id`, including after an append or prune. */
 bool minga_chrome_snapshot_same_structured_list_row_generation(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 
@@ -1762,6 +1776,102 @@ typedef struct MingaOnboardingNav {
     MingaBytes footer_next_label;
 } MingaOnboardingNav;
 
+/** One curated AI plugin row on Step 3 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingAiPlugin {
+    MingaBytes id;
+    MingaBytes name;
+    MingaBytes description;
+    MingaBytes cli_name;
+    uint8_t cli_status;
+    MingaBytes cli_status_text;
+    MingaBytes install_guidance;
+    uint8_t selected;
+    MingaBytes restart_hint;
+} MingaOnboardingAiPlugin;
+
+/** Apple Intelligence default-model state on Step 3 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingAppleIntelligence {
+    uint8_t visible;
+    uint8_t status;
+    MingaBytes reason;
+    uint8_t selected;
+    uint8_t can_toggle;
+    MingaBytes source_label;
+    MingaBytes label;
+} MingaOnboardingAppleIntelligence;
+
+/** ChatGPT OAuth status on Step 3 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingOAuthState {
+    uint8_t status;
+    MingaBytes error;
+    MingaBytes status_label;
+    MingaBytes action_label;
+} MingaOnboardingOAuthState;
+
+/** One Direct API key provider option on Step 3 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingApiKeyProvider {
+    MingaBytes id;
+    MingaBytes label;
+    MingaBytes placeholder;
+} MingaOnboardingApiKeyProvider;
+
+/** One BEAM-masked saved Direct API key chip on Step 3 (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingSavedApiKey {
+    MingaBytes provider_id;
+    MingaBytes provider_label;
+    MingaBytes masked_value;
+} MingaOnboardingSavedApiKey;
+
+/** One discovered or manual model entry for the new company gateway draft (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingGatewayModel {
+    MingaBytes id;
+    uint8_t selected;
+    uint8_t tools;
+    uint32_t context_window;
+    uint32_t max_output;
+} MingaOnboardingGatewayModel;
+
+/** Company gateway state and new-gateway draft (`gui_onboarding`, 0xBE). */
+typedef struct MingaOnboardingGateway {
+    uint8_t expanded;
+    uint8_t has_existing;
+    MingaBytes existing_guidance;
+    MingaBytes name;
+    MingaBytes base_url;
+    uint8_t has_token;
+    uint8_t verify_status;
+    MingaBytes verify_error;
+    MingaBytes validation_error;
+    size_t discovered_model_count;
+    size_t manual_model_count;
+    uint8_t can_verify;
+    uint8_t has_draft;
+} MingaOnboardingGateway;
+
+/** Step 3 (AI and models) section of `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingAiSection {
+    size_t plugin_count;
+    MingaOnboardingAppleIntelligence apple_intelligence;
+    MingaOnboardingOAuthState oauth;
+    size_t api_key_provider_count;
+    size_t saved_api_key_count;
+    MingaOnboardingGateway gateway;
+    MingaBytes credentials_note;
+    MingaBytes config_preview_footnote;
+} MingaOnboardingAiSection;
+
+/** Shared Finish result carried in `gui_onboarding` (0xBE). */
+typedef struct MingaOnboardingFinishResult {
+    uint8_t phase;
+    uint8_t apply_outcome;
+    MingaBytes status_text;
+    MingaBytes recovery_text;
+    MingaBytes restart_summary;
+    uint8_t can_retry;
+    uint8_t can_open_home;
+    uint8_t can_continue_to_home;
+} MingaOnboardingFinishResult;
+
 /** The `Servus.` onboarding wizard (`gui_onboarding`, 0xBE). */
 typedef struct MingaOnboarding {
     uint8_t visible;
@@ -1772,6 +1882,8 @@ typedef struct MingaOnboarding {
     MingaOnboardingAppearanceSection appearance;
     size_t config_preview_line_count;
     MingaOnboardingNav nav;
+    MingaOnboardingAiSection ai;
+    MingaOnboardingFinishResult finish;
 } MingaOnboarding;
 
 /** The last config state's child counts. */
@@ -1864,6 +1976,11 @@ bool minga_chrome_snapshot_onboarding_sample_line(const MingaChromeSnapshot *sna
 bool minga_chrome_snapshot_onboarding_sample_line_token(const MingaChromeSnapshot *snapshot, size_t line_index, size_t token_index, MingaOnboardingToken *out);
 bool minga_chrome_snapshot_onboarding_config_line(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingConfigPreviewLine *out);
 bool minga_chrome_snapshot_onboarding_config_line_token(const MingaChromeSnapshot *snapshot, size_t line_index, size_t token_index, MingaOnboardingToken *out);
+bool minga_chrome_snapshot_onboarding_ai_plugin(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingAiPlugin *out);
+bool minga_chrome_snapshot_onboarding_api_key_provider(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingApiKeyProvider *out);
+bool minga_chrome_snapshot_onboarding_saved_api_key(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingSavedApiKey *out);
+bool minga_chrome_snapshot_onboarding_gateway_discovered_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
+bool minga_chrome_snapshot_onboarding_gateway_manual_model(const MingaChromeSnapshot *snapshot, size_t index, MingaOnboardingGatewayModel *out);
 bool minga_chrome_snapshot_same_onboarding(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 bool minga_chrome_snapshot_config_state(const MingaChromeSnapshot *snapshot, MingaConfigState *out);
 bool minga_chrome_snapshot_config_option(const MingaChromeSnapshot *snapshot, size_t index, MingaConfigOption *out);

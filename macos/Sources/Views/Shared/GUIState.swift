@@ -89,11 +89,12 @@ public final class GUIState {
         emptyStateState: emptyStateState,
         sidebarHostState: sidebarHostState,
         fileTreeState: fileTreeState, gitStatusState: gitStatusState,
-        observatoryState: observatoryState,
+        observatoryListState: observatoryListState,
+        extensionSidebarsState: extensionSidebarsState,
         statusBarState: statusBarState, feedbackState: feedbackState,
         agentChatState: agentChatState, outputDrawerState: outputDrawerState,
         minibufferState: minibufferState,
-        editTimelineState: editTimelineState, extensionPanelsState: extensionPanelsState,
+        editTimelineListState: editTimelineListState, extensionPanelsState: extensionPanelsState,
         searchState: searchState, tasksDrawerState: tasksDrawerState,
         diagnosticsDrawerState: diagnosticsDrawerState, quickfixDrawerState: quickfixDrawerState,
         installOutputDrawerState: installOutputDrawerState,
@@ -157,7 +158,8 @@ public final class GUIState {
         sidebarHostState.update(activeId: "", sidebars: [])
         fileTreeState.hide()
         gitStatusState.hide()
-        observatoryState.hide()
+        observatoryListState.hide()
+        extensionSidebarsState.hideAll()
         completionState.hide()
         whichKeyState.hide()
         statusBarState.resetProtocolConnection()
@@ -174,7 +176,7 @@ public final class GUIState {
         hoverCardState.hide()
         signatureHelpCardState.hide()
         floatPopupCardState.hide()
-        editTimelineState.update(visible: false, viewingIndex: 0xFFFF, wireEntries: [], wireFiles: [], generation: 0)
+        editTimelineListState.hide()
         tasksDrawerState.hide()
         diagnosticsDrawerState.hide()
         quickfixDrawerState.hide()
@@ -212,7 +214,8 @@ public final class GUIState {
     public let localPresentationStore: LocalPresentationStore
     public let fileTreeState: FileTreeState
     public let gitStatusState = GitStatusState()
-    public let observatoryState = ObservatoryState()
+    public let observatoryListState = StructuredListState(surface: .observatory)
+    public let extensionSidebarsState = StructuredListCollectionState(surface: .extensionSidebar)
 
     /// Completion popup state.
     public let completionState: CompletionState
@@ -268,7 +271,7 @@ public final class GUIState {
     public let floatPopupCardState = PopoverCardState(surface: .floatPopup)
 
     /// Edit timeline scrubber state.
-    public let editTimelineState = EditTimelineState()
+    public let editTimelineListState = StructuredListState(surface: .editTimeline)
 
     /// The tasks drawer (`*minga-tasks*`, gui_tasks_drawer 0xAC).
     public let tasksDrawerState = TasksDrawerState()
@@ -325,13 +328,14 @@ public final class ShellHostInput {
     public let sidebarHostState: SidebarHostState
     public let fileTreeState: FileTreeState
     public let gitStatusState: GitStatusState
-    public let observatoryState: ObservatoryState
+    public let observatoryListState: StructuredListState
+    public let extensionSidebarsState: StructuredListCollectionState
     public let statusBarState: StatusBarState
     public let feedbackState: FeedbackState
     public let agentChatState: AgentChatState
     public let outputDrawerState: StructuredListState
     public let minibufferState: MinibufferState
-    public let editTimelineState: EditTimelineState
+    public let editTimelineListState: StructuredListState
     public let extensionPanelsState: PopoverCardCollectionState
     public let searchState: SearchState
     public let tasksDrawerState: TasksDrawerState
@@ -342,16 +346,43 @@ public final class ShellHostInput {
 
     public var currentTheme: ThemeColors { theme.current }
 
+    /// Derives the active leading sidebar directly from committed surfaces (replacing `gui_sidebars` 0x9F).
+    public var activeSidebarSlot: ActiveSidebarSlot? {
+        if let focusedExt = extensionSidebarsState.orderedStates.first(where: { $0.list.offer != 0 && $0.list.focused }) {
+            return .structuredList(focusedExt)
+        }
+        if observatoryListState.list.offer != 0 && observatoryListState.list.focused {
+            return .structuredList(observatoryListState)
+        }
+        if fileTreeState.visible && fileTreeState.focused {
+            return .fileTree
+        }
+        if let activeExt = extensionSidebarsState.activeState, activeExt.list.offer != 0 {
+            return .structuredList(activeExt)
+        }
+        if observatoryListState.list.offer != 0 {
+            return .structuredList(observatoryListState)
+        }
+        if gitStatusState.snapshot.visible {
+            return .gitStatus
+        }
+        if fileTreeState.visible {
+            return .fileTree
+        }
+        return nil
+    }
+
     fileprivate init(
         theme: GUIThemeBacking,
         emptyStateState: EmptyStateState,
         sidebarHostState: SidebarHostState,
         fileTreeState: FileTreeState, gitStatusState: GitStatusState,
-        observatoryState: ObservatoryState,
+        observatoryListState: StructuredListState,
+        extensionSidebarsState: StructuredListCollectionState,
         statusBarState: StatusBarState, feedbackState: FeedbackState,
         agentChatState: AgentChatState, outputDrawerState: StructuredListState,
         minibufferState: MinibufferState,
-        editTimelineState: EditTimelineState, extensionPanelsState: PopoverCardCollectionState,
+        editTimelineListState: StructuredListState, extensionPanelsState: PopoverCardCollectionState,
         searchState: SearchState, tasksDrawerState: TasksDrawerState,
         diagnosticsDrawerState: StructuredListState, quickfixDrawerState: StructuredListState,
         installOutputDrawerState: StructuredListState,
@@ -362,13 +393,14 @@ public final class ShellHostInput {
         self.sidebarHostState = sidebarHostState
         self.fileTreeState = fileTreeState
         self.gitStatusState = gitStatusState
-        self.observatoryState = observatoryState
+        self.observatoryListState = observatoryListState
+        self.extensionSidebarsState = extensionSidebarsState
         self.statusBarState = statusBarState
         self.feedbackState = feedbackState
         self.agentChatState = agentChatState
         self.outputDrawerState = outputDrawerState
         self.minibufferState = minibufferState
-        self.editTimelineState = editTimelineState
+        self.editTimelineListState = editTimelineListState
         self.extensionPanelsState = extensionPanelsState
         self.searchState = searchState
         self.tasksDrawerState = tasksDrawerState

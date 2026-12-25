@@ -6,16 +6,25 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
   alias Minga.Protocol.Encode
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.Onboarding
+  alias Minga.RenderModel.UI.Onboarding.AiPlugin
+  alias Minga.RenderModel.UI.Onboarding.AiSection
+  alias Minga.RenderModel.UI.Onboarding.ApiKeyProvider
   alias Minga.RenderModel.UI.Onboarding.AppearanceSection
+  alias Minga.RenderModel.UI.Onboarding.AppleIntelligence
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
   alias Minga.RenderModel.UI.Onboarding.EditingModelOption
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias Minga.RenderModel.UI.Onboarding.FontOption
+  alias Minga.RenderModel.UI.Onboarding.Gateway
+  alias Minga.RenderModel.UI.Onboarding.GatewayModel
   alias Minga.RenderModel.UI.Onboarding.Header
   alias Minga.RenderModel.UI.Onboarding.KeyHint
   alias Minga.RenderModel.UI.Onboarding.KeysSection
   alias Minga.RenderModel.UI.Onboarding.Nav
+  alias Minga.RenderModel.UI.Onboarding.OAuthState
   alias Minga.RenderModel.UI.Onboarding.PaletteItem
   alias Minga.RenderModel.UI.Onboarding.PreviewRow
+  alias Minga.RenderModel.UI.Onboarding.SavedApiKey
   alias Minga.RenderModel.UI.Onboarding.Step
   alias Minga.RenderModel.UI.Onboarding.ThemeOption
   alias Minga.RenderModel.UI.Onboarding.Token
@@ -108,7 +117,10 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
         footer_move_label: "",
         footer_next_key: "",
         footer_next_label: ""
-      }
+      },
+      ai: inactive_ai(),
+      finish: inactive_finish(),
+      font_selection_seq: 0
     }
   end
 
@@ -121,7 +133,10 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       keys: encode_keys(model.keys),
       appearance: encode_appearance(model.appearance),
       config_preview_lines: Enum.map(model.config_preview_lines, &encode_preview_line/1),
-      nav: encode_nav(model.nav)
+      nav: encode_nav(model.nav),
+      ai: encode_ai(model.ai),
+      finish: encode_finish(model.finish),
+      font_selection_seq: model.font_selection_seq
     }
   end
 
@@ -256,6 +271,175 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       footer_move_label: nav.footer_move_label,
       footer_next_key: nav.footer_next_key,
       footer_next_label: nav.footer_next_label
+    }
+  end
+
+  @spec encode_ai(AiSection.t()) :: map()
+  defp encode_ai(%AiSection{} = ai) do
+    %{
+      plugins: Enum.map(ai.plugins, &encode_ai_plugin/1),
+      apple_intelligence: encode_apple_intelligence(ai.apple_intelligence),
+      oauth: encode_oauth(ai.oauth),
+      api_key_providers: Enum.map(ai.api_key_providers, &encode_api_key_provider/1),
+      saved_api_keys: Enum.map(ai.saved_api_keys, &encode_saved_api_key/1),
+      gateway: encode_gateway(ai.gateway),
+      credentials_note: ai.credentials_note,
+      config_preview_footnote: ai.config_preview_footnote
+    }
+  end
+
+  @spec encode_ai_plugin(AiPlugin.t()) :: map()
+  defp encode_ai_plugin(%AiPlugin{} = plugin) do
+    %{
+      id: plugin.id,
+      name: plugin.name,
+      description: plugin.description,
+      cli_name: plugin.cli_name,
+      cli_status: plugin.cli_status,
+      cli_status_text: plugin.cli_status_text,
+      install_guidance: plugin.install_guidance,
+      selected: bool_byte(plugin.selected?),
+      restart_hint: plugin.restart_hint
+    }
+  end
+
+  @spec encode_apple_intelligence(AppleIntelligence.t()) :: map()
+  defp encode_apple_intelligence(%AppleIntelligence{} = apple) do
+    %{
+      visible: bool_byte(apple.visible?),
+      status: apple.status,
+      reason: apple.reason,
+      selected: bool_byte(apple.selected?),
+      can_toggle: bool_byte(apple.can_toggle?),
+      source_label: apple.source_label,
+      label: apple.label
+    }
+  end
+
+  @spec encode_oauth(OAuthState.t()) :: map()
+  defp encode_oauth(%OAuthState{} = oauth) do
+    %{
+      status: oauth.status,
+      error: oauth.error,
+      status_label: oauth.status_label,
+      action_label: oauth.action_label
+    }
+  end
+
+  @spec encode_api_key_provider(ApiKeyProvider.t()) :: map()
+  defp encode_api_key_provider(%ApiKeyProvider{} = provider) do
+    %{
+      id: provider.id,
+      label: provider.label,
+      placeholder: provider.placeholder
+    }
+  end
+
+  @spec encode_saved_api_key(SavedApiKey.t()) :: map()
+  defp encode_saved_api_key(%SavedApiKey{} = saved) do
+    %{
+      provider_id: saved.provider_id,
+      provider_label: saved.provider_label,
+      masked_value: saved.masked_value
+    }
+  end
+
+  @spec encode_gateway(Gateway.t()) :: map()
+  defp encode_gateway(%Gateway{} = gw) do
+    %{
+      expanded: bool_byte(gw.expanded?),
+      has_existing: bool_byte(gw.has_existing?),
+      existing_guidance: gw.existing_guidance,
+      name: gw.name,
+      base_url: gw.base_url,
+      has_token: bool_byte(gw.has_token?),
+      verify_status: gw.verify_status,
+      verify_error: gw.verify_error,
+      validation_error: gw.validation_error,
+      discovered_models: Enum.map(gw.discovered_models, &encode_gateway_model/1),
+      manual_models: Enum.map(gw.manual_models, &encode_gateway_model/1),
+      can_verify: bool_byte(gw.can_verify?),
+      has_draft: bool_byte(gw.has_draft?)
+    }
+  end
+
+  @spec encode_gateway_model(GatewayModel.t()) :: map()
+  defp encode_gateway_model(%GatewayModel{} = model) do
+    %{
+      id: model.id,
+      selected: bool_byte(model.selected?),
+      tools: bool_byte(model.tools?),
+      context_window: model.context_window,
+      max_output: model.max_output
+    }
+  end
+
+  @spec encode_finish(FinishResult.t()) :: map()
+  defp encode_finish(%FinishResult{} = finish) do
+    %{
+      phase: finish.phase,
+      apply_outcome: finish.apply_outcome,
+      status_text: finish.status_text,
+      recovery_text: finish.recovery_text,
+      restart_summary: finish.restart_summary,
+      can_retry: bool_byte(finish.can_retry?),
+      can_open_home: bool_byte(finish.can_open_home?),
+      can_continue_to_home: bool_byte(finish.can_continue_to_home?)
+    }
+  end
+
+  @spec inactive_ai() :: map()
+  defp inactive_ai do
+    %{
+      plugins: [],
+      apple_intelligence: %{
+        visible: 0,
+        status: :checking,
+        reason: "",
+        selected: 0,
+        can_toggle: 0,
+        source_label: "",
+        label: ""
+      },
+      oauth: %{
+        status: :idle,
+        error: "",
+        status_label: "",
+        action_label: ""
+      },
+      api_key_providers: [],
+      saved_api_keys: [],
+      gateway: %{
+        expanded: 0,
+        has_existing: 0,
+        existing_guidance: "",
+        name: "",
+        base_url: "",
+        has_token: 0,
+        verify_status: :idle,
+        verify_error: "",
+        validation_error: "",
+        discovered_models: [],
+        manual_models: [],
+        can_verify: 0,
+        has_draft: 0
+      },
+      credentials_note: "",
+      config_preview_footnote: ""
+    }
+  end
+
+  @spec inactive_finish() :: map()
+  defp inactive_finish do
+    %{
+      phase: :idle,
+      apply_outcome: :pending,
+      status_text: "",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry: 0,
+      can_open_home: 0,
+      can_continue_to_home: 0
     }
   end
 

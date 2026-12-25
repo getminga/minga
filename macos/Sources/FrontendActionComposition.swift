@@ -83,14 +83,6 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
-    public static func outbound(_ action: EditTimelineView.Action) -> OutboundAction {
-        switch action {
-        case .navigate(let generation, let entryID): .semanticItemActivate(surface: .timeline, intent: 1, generation: generation, itemID: Data(entryID.utf8))
-        case .reviewFile(let generation, let path): .semanticItemActivate(surface: .timeline, intent: 2, generation: generation, itemID: Data(path.utf8))
-        case .browseFiles: .executeCommand(name: "timeline_browse_files")
-        }
-    }
-
     public static func outbound(_ action: TasksDrawerView.Action) -> OutboundAction {
         switch action {
         case .rowAction(let rowID, let action, let offer, let targetVisible):
@@ -119,43 +111,78 @@ nonisolated public enum FrontendActionComposition {
     }
 
     public static func outbound(_ action: EmptyStateView.Action) -> OutboundAction {
-        switch action {
+        let surface: Wire.SurfaceID = .singleton(.emptyState)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
         case .activate(let id): .emptyStateActivate(id: id)
-        case .focusComposer(let focused): .emptyStateComposerFocus(focused: focused)
-        case .changeComposer(let text): .emptyStateComposerChange(text: text)
-        case .submitComposer: .emptyStateComposerSubmit
-        case .insertComposerNewline: .emptyStateComposerInsertNewline
-        case .pickModel: .emptyStatePickModel
-        case .review: .emptyStateReview
+        case .focusComposer(let focused):
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_focus", rowID: focused ? 1 : 0)
+        case .changeComposer(let text):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "composer_change", rowID: 0, auxID: 0, payload: text)
+        case .submitComposer:
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_submit", rowID: 0)
+        case .insertComposerNewline:
+            .surfaceAction(surface: surface, offer: offer, actionID: "composer_insert_newline", rowID: 0)
+        case .pickModel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "pick_model", rowID: 0)
+        case .review:
+            .surfaceAction(surface: surface, offer: offer, actionID: "review", rowID: 0)
         }
     }
 
     public static func outbound(_ action: NewProjectModalView.Action) -> OutboundAction {
-        switch action {
-        case .changePath(let pathText): .newProjectModalChange(pathText: pathText)
-        case .submit: .newProjectModalSubmit
-        case .cancel: .newProjectModalCancel
+        let surface: Wire.SurfaceID = .singleton(.newProjectModal)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
+        case .changePath(let pathText):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "change", rowID: 0, auxID: 0, payload: pathText)
+        case .submit:
+            .surfaceAction(surface: surface, offer: offer, actionID: "submit", rowID: 0)
+        case .cancel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "cancel", rowID: 0)
         }
     }
 
     public static func outbound(_ action: OnboardingView.Action) -> OutboundAction {
-        switch action {
-        case .selectStep(let stepID): .onboardingSelectStep(stepID: stepID)
-        case .next: .onboardingNext
-        case .back: .onboardingBack
-        case .finish: .onboardingFinish
-        case .skip: .onboardingSkip
-        case .cancel: .onboardingCancel
-        case .setEditingModel(let model): .onboardingSetEditingModel(editingModel: model)
-        case .setTheme(let themeID): .onboardingSetTheme(themeID: themeID)
-        case .setFontFamily(let family): .onboardingSetFontFamily(fontFamily: family)
-        case .customFontFocus(let focused): .onboardingCustomFontFocus(focused: focused)
-        case .customFontChange(let text): .onboardingCustomFontChange(text: text)
-        case .setFontSize(let size): .onboardingSetFontSize(fontSize: size)
-        case .adjustFontSize(let direction): .fontSizeAdjust(direction: direction)
-        case .setFontLigatures(let enabled): .onboardingSetFontLigatures(enabled: enabled)
-        case .copyConfigPreview: .onboardingCopyConfigPreview
-        case .setAvailableFonts(let families): .onboardingSetAvailableFonts(families: families)
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
+        case .selectStep(let stepID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "select_step", rowID: 0, auxID: 0, payload: stepID)
+        case .next:
+            .surfaceAction(surface: surface, offer: offer, actionID: "next", rowID: 0)
+        case .back:
+            .surfaceAction(surface: surface, offer: offer, actionID: "back", rowID: 0)
+        case .finish:
+            .surfaceAction(surface: surface, offer: offer, actionID: "finish", rowID: 0)
+        case .skip:
+            .surfaceAction(surface: surface, offer: offer, actionID: "skip", rowID: 0)
+        case .cancel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "cancel", rowID: 0)
+        case .setEditingModel(let model):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_editing_model", rowID: UInt64(model))
+        case .setTheme(let themeID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_theme", rowID: 0, auxID: 0, payload: themeID)
+        case .setFontFamily(let family):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: family)
+        case .customFontFocus(let focused):
+            .surfaceAction(surface: surface, offer: offer, actionID: "custom_font_focus", rowID: focused ? 1 : 0)
+        case .customFontChange(let text):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "custom_font_change", rowID: 0, auxID: 0, payload: text)
+        case .setFontSize(let size):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_font_size", rowID: UInt64(size))
+        case .adjustFontSize(let direction):
+            .fontSizeAdjust(direction: direction)
+        case .setFontLigatures(let enabled):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: enabled ? 1 : 0)
+        case .copyConfigPreview:
+            .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0)
+        case .setAvailableFonts(let families):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: families)
+        case .retryFailed:
+            .onboardingRetryFailed
+        case .openHome:
+            .onboardingOpenHome
         }
     }
 
@@ -208,7 +235,7 @@ nonisolated public enum FrontendActionComposition {
         case .fileTreeHeader(let action): outbound(action)
         case .fileTree(let action): outbound(action)
         case .gitStatus(let action): outbound(action)
-        case .observatory(let action): outbound(action)
+        case .structuredList(let action): outbound(action)
         }
     }
 
@@ -251,12 +278,6 @@ nonisolated public enum FrontendActionComposition {
         case .amend(let panelID, let message): .gitCommitAmend(panelID: panelID, message: message)
         case .pullAndRetry(let toastID): .gitPullAndRetry(toastID: toastID)
         case .executeCommand(let name): .executeCommand(name: name)
-        }
-    }
-
-    public static func outbound(_ action: ObservatoryView.Action) -> OutboundAction {
-        switch action {
-        case .inspect(let pid): .observatoryInspect(pid: pid)
         }
     }
 

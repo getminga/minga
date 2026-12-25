@@ -170,7 +170,11 @@ version = "2.0.0"
 # protocol_version 126 (#6045, #6054, #6056, #6057) extends gui_structured_list (0xBB) for Output, Install Output, Observatory, Edit Timeline, Git Status, and Extension Sidebars (instance_id, sidebar/strip placements, status, height_percent, marked/anchor/scroll state, subtitle/footer_caption, controls, banner, first_retained_id, append mode replace_rows = 2, hierarchy/icon/samples/actions on rows) and adds surface_action_payload (0x8A).
 # protocol_version 127 (#6093) specifies Home Hub v3 on gui_empty_state (0xA5, version tag 3, keeping len16 framing and v2 transition compatibility), adds window-level gui_new_project_modal (0xBD, len32), and adds Home composer and New project modal gui_action sub-opcodes (0x8B..0x93).
 # protocol_version 128 (#6085) adds gui_onboarding (0xBE, len32) with flat Aeneas-translatable structures (including ConfigPreviewLine, ordered step list, draft options, custom_font_status, save_error, macOS-only font_zoom_hint, and live workflow preview rows) and outbound onboarding gui_action sub-opcodes (0x94..0xA2).
-protocol_version = 128
+# protocol_version 129 (#6181) extends gui_onboarding (0xBE) with Step 3 onboarding_ai_section (official plugins, Apple Intelligence default selection, ChatGPT OAuth status, Direct API key providers and BEAM-masked saved keys, company gateway draft and existing-gateway guidance, truthful credentials.json + oauth.json footnotes) and a top-level shared onboarding_finish_result (phase, apply_outcome, status/recovery/restart text, can_retry/can_open_home/can_continue_to_home), plus outbound onboarding gui_action sub-opcodes (0xA3..0xB0). Zero raw secret fields appear anywhere in gui_onboarding.
+# protocol_version 130 (#6045) reserves singleton surface IDs 192..255 on surface_action (0x89) and surface_action_payload (0x8A) (192 empty_state, 193 new_project_modal, 194 onboarding, each using singleton offer = 1), narrows popover_card_surface to 128..191, and switches frontends from 0x8B..0xA2 to 0x89/0x8A while legacy decoders remain until retirement.
+# protocol_version 131 (#6139) appends font_selection_seq (u32) to gui_onboarding (0xBE) and lets surface_action_payload (0x8A) on surface 194 ("set_font_family") carry font_selection_seq in aux_id (0..0xFFFF_FFFF).
+# protocol_version 132 (#6131, #6132) appends generation(u32) and acknowledged_edit_seq(u32) to gui_new_project_modal (0xBD), optional trailing composer_generation(u32) and composer_acknowledged_edit_seq(u32) to gui_empty_state (0xA5, v3), and carries edit_seq (0..0xFFFF_FFFF, 0 = unsequenced default) in surface_action_payload (0x8A) aux_id for Home Hub (192 "composer_change") and New project modal (193 "change"), mirroring gui_picker so delayed echoes and deliberate resets carry distinct identities.
+protocol_version = 132
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1915,9 +1919,10 @@ value = 0x88
 
 # Generic semantic intent from a shared UI surface (#6045, #6046, #6058).
 # Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64).
-# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, and 128..255 belong to popover_card_surface.
+# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # For structured lists, offer(u64) uniquely identifies the displayed list instance among all concurrently displayed instances sharing surface_id (because surface_action omits instance_id); well-known action_id values "close", "lsp_restart", "lsp_info", and "tool_manage" require row_id == 0, "visit" requires row_id > 0, and "resize" requires row_id in 10..60 (clamped integer height percentage for resizable surfaces such as Output).
 # For popover cards, offer(u64) uniquely identifies the displayed card instance among all concurrently displayed cards sharing surface_id (because surface_action omits card_id); well-known action_id values "open", "actions", "focus", "copy", and "close" require row_id == 0, "link" requires row_id > 0, and extension panels may send custom non-empty action_id values with optional row_id.
+# For singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding), senders pass offer = 1; Home Hub unit actions ("composer_submit", "composer_insert_newline", "pick_model", "review") require row_id == 0 and "composer_focus" requires row_id in 0..1; New project modal actions ("submit", "cancel") require row_id == 0; onboarding unit actions ("next", "back", "finish", "skip", "cancel", "copy_config_preview") require row_id == 0, boolean/model actions ("set_editing_model", "custom_font_focus", "set_font_ligatures") require row_id in 0..1, and "set_font_size" requires row_id in 0..255.
 # Payloads with offer == 0, an empty action_id, or a mismatched row_id on a known action are malformed. Unknown non-empty action_id values (including invalid UTF-8) decode and are dropped by the BEAM handler unless the target surface handles them (such as extension panels).
 # The BEAM validates surface_id and offer against the displayed surface and drops stale or unknown actions.
 [[gui_actions]]
@@ -1926,9 +1931,10 @@ value = 0x89
 
 # Payload-bearing semantic intent from a shared UI surface (#6045, #6054, #6056, #6057).
 # Payload: surface_id(u8) + offer(u64) + action_id(string8) + row_id(u64) + aux_id(u64) + payload(string16).
+# surface_id is disjoint across shared archetypes: 0..127 belong to structured_list_surface, 128..191 belong to popover_card_surface, and 192..255 belong to dedicated singleton surfaces (192 empty_state, 193 new_project_modal, 194 onboarding, each sent with singleton offer = 1).
 # Because surface_action_payload omits instance_id (and card_id), (surface_id, offer) uniquely identifies the target instance across all concurrently displayed instances sharing surface_id.
 # Payloads with offer == 0 or an empty action_id are malformed.
-# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), and custom extension sidebars.
+# Used by Output (set_query, scroll_away, observe_viewport), Git Status (commit, amend), custom extension sidebars, Home Hub (composer_change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), New project modal (change; row_id == 0, aux_id = edit_seq in 0..0xFFFF_FFFF with 0 unsequenced), and onboarding (select_step with 1..255 byte payload, set_theme, custom_font_change, set_available_fonts require row_id == 0 and aux_id == 0; set_font_family requires row_id == 0 and carries font_selection_seq in aux_id 0..0xFFFF_FFFF).
 [[gui_actions]]
 name = "surface_action_payload"
 value = 0x8A
@@ -2054,6 +2060,83 @@ value = 0xA1
 [[gui_actions]]
 name = "onboarding_set_available_fonts"
 value = 0xA2
+
+# Select or deselect a curated official AI plugin extension on Step 3 (#6181). Payload: plugin_id(string8) + selected(u8), 0 = deselect, nonzero = select.
+[[gui_actions]]
+name = "onboarding_toggle_ai_plugin"
+value = 0xA3
+
+# Set whether Apple Intelligence (apple:system) is drafted as the default model for new conversations on macOS (#6181). Payload: selected(u8), 0 = clear/restore prior preference, nonzero = select apple:system.
+[[gui_actions]]
+name = "onboarding_set_apple_intelligence"
+value = 0xA4
+
+# Start or retry a fresh ChatGPT OAuth browser sign-in flow (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_oauth_start"
+value = 0xA5
+
+# Cancel an in-flight waiting ChatGPT OAuth attempt through the serialized commit owner (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_oauth_cancel"
+value = 0xA6
+
+# Sign out of ChatGPT OAuth and revoke the stored oauth.json credential (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_oauth_sign_out"
+value = 0xA7
+
+# Immediately store a Direct API key in credentials.json (#6181). Payload: provider_id(string8) + api_key(string16). Write-only raw secret; never echoed in gui_onboarding. Survives wizard cancel.
+[[gui_actions]]
+name = "onboarding_api_key_save"
+value = 0xA8
+
+# Immediately revoke a Direct API key from credentials.json (#6181). Payload: provider_id(string8).
+[[gui_actions]]
+name = "onboarding_api_key_delete"
+value = 0xA9
+
+# Expand or collapse the company gateway card (#6181). Payload: expanded(u8), 0 = collapse, nonzero = expand. Visibility only; never alters saved gateways.
+[[gui_actions]]
+name = "onboarding_gateway_toggle"
+value = 0xAA
+
+# Update one new-gateway draft field or model entry (#6181).
+# Payload by kind(u8, onboarding_gateway_update_kind):
+#   0 (set_name): name(string16)
+#   1 (set_base_url): base_url(string16)
+#   2 (set_token): token(string16), write-only bearer token (never echoed in gui_onboarding; never sent per keystroke or on blur). Send set_token(token) immediately before onboarding_gateway_verify when the user clicks Verify /models with a newly entered nonempty local token (either the first token for a new gateway draft or a replacement token); when gateway.has_token == 1 and no new token was entered locally (e.g., retry with an untouched/empty field after submission), send onboarding_gateway_verify alone without set_token(""). Send set_token("") only for an explicit user action clearing the saved draft token, never from an untouched field or post-submit reset.
+#   3 (toggle_model): model_id(string16) + selected(u8)
+#   4 (upsert_manual_model): model_id(string16) + tools(u8) + context_window(u32) + max_output(u32)
+#   5 (remove_manual_model): model_id(string16)
+[[gui_actions]]
+name = "onboarding_gateway_update"
+value = 0xAB
+
+# Verify the current new-gateway draft against /models off the Editor GenServer without storing credentials (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_gateway_verify"
+value = 0xAC
+
+# Discard the unsaved new-gateway draft without touching any existing saved gateway (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_gateway_discard_draft"
+value = 0xAD
+
+# Focus or blur a Step 3 text or password input field so wizard shortcuts pause while typing (#6181). Payload: focused(u8), 0 = blur, nonzero = focus.
+[[gui_actions]]
+name = "onboarding_ai_input_focus"
+value = 0xAE
+
+# Retry the failed shared Finish save or apply step when finish.can_retry is non-zero (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_retry_failed"
+value = 0xAF
+
+# Open *home* from the shared Finish result when finish.can_open_home or finish.can_continue_to_home is non-zero (#6181). Payload: empty.
+[[gui_actions]]
+name = "onboarding_open_home"
+value = 0xB0
 
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
@@ -3115,7 +3198,7 @@ fields = [
   { name = "actions", type = "counted_array", count_type = "u8", element = "structured_list_control" },
 ]
 
-# Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values are disjoint from structured_list_surface (0..127).
+# Identifies which shared popover card surface a gui_popover_card command or surface_action targets. Values occupy 128..191, disjoint from structured_list_surface (0..127) and dedicated singleton surfaces (192..255).
 [[enums]]
 name = "popover_card_surface"
 repr = "u8"
@@ -3459,6 +3542,210 @@ fields = [
   { name = "footer_move_label", type = "string16" },
   { name = "footer_next_key", type = "string8" },
   { name = "footer_next_label", type = "string16" },
+]
+
+# CLI detection state for a curated AI plugin extension on Step 3 (#6181).
+[[enums]]
+name = "onboarding_ai_cli_status"
+repr = "u8"
+default = "unknown"
+values = [
+  { name = "unknown", value = 0 },
+  { name = "detected", value = 1 },
+  { name = "missing", value = 2 },
+]
+
+# Apple Intelligence availability probe state on macOS Step 3 (#6181).
+[[enums]]
+name = "onboarding_apple_intelligence_status"
+repr = "u8"
+default = "checking"
+values = [
+  { name = "checking", value = 0 },
+  { name = "available", value = 1 },
+  { name = "unavailable", value = 2 },
+]
+
+# ChatGPT OAuth sign-in state on Step 3 (#6181).
+[[enums]]
+name = "onboarding_oauth_status"
+repr = "u8"
+default = "idle"
+values = [
+  { name = "idle", value = 0 },
+  { name = "waiting", value = 1 },
+  { name = "signed_in", value = 2 },
+  { name = "failed", value = 3 },
+]
+
+# Draft company gateway /models verification state on Step 3 (#6181).
+[[enums]]
+name = "onboarding_gateway_verify_status"
+repr = "u8"
+default = "idle"
+values = [
+  { name = "idle", value = 0 },
+  { name = "verifying", value = 1 },
+  { name = "verified", value = 2 },
+  { name = "failed", value = 3 },
+]
+
+# Discriminator byte for onboarding_gateway_update (0xAB) (#6181).
+[[enums]]
+name = "onboarding_gateway_update_kind"
+repr = "u8"
+default = "set_name"
+values = [
+  { name = "set_name", value = 0 },
+  { name = "set_base_url", value = 1 },
+  { name = "set_token", value = 2 },
+  { name = "toggle_model", value = 3 },
+  { name = "upsert_manual_model", value = 4 },
+  { name = "remove_manual_model", value = 5 },
+]
+
+# Phase of the shared onboarding Finish execution (#6181).
+[[enums]]
+name = "onboarding_finish_phase"
+repr = "u8"
+default = "idle"
+values = [
+  { name = "idle", value = 0 },
+  { name = "running", value = 1 },
+  { name = "completed", value = 2 },
+  { name = "failed", value = 3 },
+]
+
+# Config reload / Apply outcome reported by the shared onboarding Finish result (#6181).
+# A failed Save never reaches reload/Apply and keeps apply_outcome = pending with phase = failed; rejected is reserved for Apply after a successful Save.
+[[enums]]
+name = "onboarding_apply_outcome"
+repr = "u8"
+default = "pending"
+values = [
+  { name = "pending", value = 0 },
+  { name = "applied", value = 1 },
+  { name = "rejected", value = 2 },
+  { name = "partially_applied", value = 3 },
+  { name = "saved_for_next_launch", value = 4 },
+]
+
+# One curated official AI plugin row (Claude Code, Antigravity) on Step 3 (#6181).
+[[structures]]
+name = "onboarding_ai_plugin"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "name", type = "string16" },
+  { name = "description", type = "string16" },
+  { name = "cli_name", type = "string8" },
+  { name = "cli_status", type = "enum", enum = "onboarding_ai_cli_status" },
+  { name = "cli_status_text", type = "string16" },
+  { name = "install_guidance", type = "string16" },
+  { name = "selected", type = "u8" },
+  { name = "restart_hint", type = "string16" },
+]
+
+# Apple Intelligence default-model option on Step 3 (#6181). Omitted when visible == 0 (Linux / non-macOS).
+[[structures]]
+name = "onboarding_apple_intelligence"
+fields = [
+  { name = "visible", type = "u8" },
+  { name = "status", type = "enum", enum = "onboarding_apple_intelligence_status" },
+  { name = "reason", type = "string16" },
+  { name = "selected", type = "u8" },
+  { name = "can_toggle", type = "u8" },
+  { name = "source_label", type = "string16" },
+  { name = "label", type = "string16" },
+]
+
+# ChatGPT OAuth status and BEAM-owned copy on Step 3 (#6181). Never carries tokens.
+[[structures]]
+name = "onboarding_oauth_state"
+fields = [
+  { name = "status", type = "enum", enum = "onboarding_oauth_status" },
+  { name = "error", type = "string16" },
+  { name = "status_label", type = "string16" },
+  { name = "action_label", type = "string16" },
+]
+
+# One Direct API key provider option offered on Step 3 (#6181).
+[[structures]]
+name = "onboarding_api_key_provider"
+fields = [
+  { name = "id", type = "string8" },
+  { name = "label", type = "string16" },
+  { name = "placeholder", type = "string16" },
+]
+
+# One BEAM-masked saved Direct API key summary chip (#6181). Zero raw secret fields ever appear in gui_onboarding.
+[[structures]]
+name = "onboarding_saved_api_key"
+fields = [
+  { name = "provider_id", type = "string8" },
+  { name = "provider_label", type = "string16" },
+  { name = "masked_value", type = "string16" },
+]
+
+# One discovered or manual model entry for the new company gateway draft (#6181).
+# context_window and max_output are 0 when using catalog defaults; explicit values enforce max_output < context_window.
+[[structures]]
+name = "onboarding_gateway_model"
+fields = [
+  { name = "id", type = "string16" },
+  { name = "selected", type = "u8" },
+  { name = "tools", type = "u8" },
+  { name = "context_window", type = "u32" },
+  { name = "max_output", type = "u32" },
+]
+
+# Company gateway card expansion state, existing-gateway guidance, and new-gateway draft state (#6181).
+# Carries only has_token (presence of a bearer token), never the raw token itself.
+# can_verify reflects BEAM-known prerequisites (valid unused name, valid HTTPS base_url, not currently verifying); frontends enable Verify /models when can_verify && (hasLocalNonEmptyToken || has_token).
+[[structures]]
+name = "onboarding_gateway"
+fields = [
+  { name = "expanded", type = "u8" },
+  { name = "has_existing", type = "u8" },
+  { name = "existing_guidance", type = "string16" },
+  { name = "name", type = "string16" },
+  { name = "base_url", type = "string16" },
+  { name = "has_token", type = "u8" },
+  { name = "verify_status", type = "enum", enum = "onboarding_gateway_verify_status" },
+  { name = "verify_error", type = "string16" },
+  { name = "validation_error", type = "string16" },
+  { name = "discovered_models", type = "counted_array", count_type = "u16", element = "onboarding_gateway_model" },
+  { name = "manual_models", type = "counted_array", count_type = "u16", element = "onboarding_gateway_model" },
+  { name = "can_verify", type = "u8" },
+  { name = "has_draft", type = "u8" },
+]
+
+# Step 3 (AI and models) payload inside gui_onboarding (#6181). Zero raw secret fields appear anywhere in this structure.
+[[structures]]
+name = "onboarding_ai_section"
+fields = [
+  { name = "plugins", type = "counted_array", count_type = "u8", element = "onboarding_ai_plugin" },
+  { name = "apple_intelligence", type = "struct", element = "onboarding_apple_intelligence" },
+  { name = "oauth", type = "struct", element = "onboarding_oauth_state" },
+  { name = "api_key_providers", type = "counted_array", count_type = "u8", element = "onboarding_api_key_provider" },
+  { name = "saved_api_keys", type = "counted_array", count_type = "u8", element = "onboarding_saved_api_key" },
+  { name = "gateway", type = "struct", element = "onboarding_gateway" },
+  { name = "credentials_note", type = "string16" },
+  { name = "config_preview_footnote", type = "string16" },
+]
+
+# Shared Finish result carried outside the step sections in gui_onboarding (#6181).
+# A save failure keeps apply_outcome == pending (Apply never ran), phase == failed, can_open_home == 0, and can_continue_to_home == 0 so Home actions stay disabled; apply_outcome == rejected is reserved for Apply after a successful Save.
+[[structures]]
+name = "onboarding_finish_result"
+fields = [
+  { name = "phase", type = "enum", enum = "onboarding_finish_phase" },
+  { name = "apply_outcome", type = "enum", enum = "onboarding_apply_outcome" },
+  { name = "status_text", type = "string16" },
+  { name = "recovery_text", type = "string16" },
+  { name = "restart_summary", type = "string16" },
+  { name = "can_retry", type = "u8" },
+  { name = "can_open_home", type = "u8" },
+  { name = "can_continue_to_home", type = "u8" },
 ]
 
 # One content block inside a popover card body.
@@ -4898,13 +5185,15 @@ fields = [
   { name = "cancel_label", type = "string16" },
   { name = "cancel_key", type = "string8" },
   { name = "steps", type = "counted_array", count_type = "u8", element = "new_project_step" },
+  { name = "generation", type = "u32" },
+  { name = "acknowledged_edit_seq", type = "u32" },
 ]
 
-# Servus. onboarding wizard (#6085), Slice 1 shell with extensible ordered steps and ConfigPreviewLine for Slices 2-4.
+# Servus. onboarding wizard (#6085, #6181), extensible across Steps 1-5 on one 0xBE snapshot.
 # visible == 0 hides the wizard; for hidden commands the BEAM emits zero and empty values for all remaining fields and frontends treat visible == 0 as hidden regardless of trailing fields.
-# Non-zero u8 boolean fields (visible, custom_font_selected, custom_font_focused, font_ligatures, can_back, can_next) are treated as true.
+# Non-zero u8 boolean fields are treated as true.
 # font_zoom_hint is emitted only on :macos and is "" on :gtk4 / Linux and other non-macOS frontends.
-# font_size is clamped by the BEAM to 6..72 pt. Zero raw RGB hex values appear in this payload; theme_options identify themes by semantic id and tokens use onboarding_tone.
+# font_size is clamped by the BEAM to 6..72 pt. Zero raw RGB hex values and zero raw secret fields appear in this payload; theme_options identify themes by semantic id, tokens use onboarding_tone, saved_api_keys carry BEAM-masked summaries, and gateway carries only has_token.
 [[command_fields]]
 opcode = "gui_onboarding"
 fields = [
@@ -4916,6 +5205,9 @@ fields = [
   { name = "appearance", type = "struct", element = "onboarding_appearance_section" },
   { name = "config_preview_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
   { name = "nav", type = "struct", element = "onboarding_nav" },
+  { name = "ai", type = "struct", element = "onboarding_ai_section" },
+  { name = "finish", type = "struct", element = "onboarding_finish_result" },
+  { name = "font_selection_seq", type = "u32" },
 ]
 
 # Generation zero hides Review. A new generation or keyframe requires replace_nodes = 1.

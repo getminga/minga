@@ -186,38 +186,16 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case textCommit(String, origin: TextCommitOrigin)
     case log(level: UInt8, message: String)
     case emptyStateActivate(id: String)
-    case emptyStateComposerFocus(focused: Bool)
-    case emptyStateComposerChange(text: String)
-    case emptyStateComposerSubmit
-    case emptyStateComposerInsertNewline
-    case emptyStatePickModel
-    case emptyStateReview
-    case newProjectModalChange(pathText: String)
-    case newProjectModalSubmit
-    case newProjectModalCancel
-    case onboardingSelectStep(stepID: String)
-    case onboardingNext
-    case onboardingBack
-    case onboardingFinish
-    case onboardingSkip
-    case onboardingCancel
-    case onboardingSetEditingModel(editingModel: UInt8)
-    case onboardingSetTheme(themeID: String)
-    case onboardingSetFontFamily(fontFamily: String)
-    case onboardingCustomFontFocus(focused: Bool)
-    case onboardingCustomFontChange(text: String)
-    case onboardingSetFontSize(fontSize: UInt8)
-    case onboardingSetFontLigatures(enabled: Bool)
-    case onboardingCopyConfigPreview
-    case onboardingSetAvailableFonts(families: String)
+    case onboardingRetryFailed
+    case onboardingOpenHome
     /// A pointer interaction with the committed row and its approval offer, if any.
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.
     case tasksDrawerKey(codepoint: UInt32, modifiers: UInt8, offer: UInt64, targetVisible: Bool = false)
     case taskReviewAction(windowID: UInt16, generation: UInt64, offer: UInt64, intent: Wire.TaskReviewIntent)
-    /// Semantic intent from a shared structured list (0..127) or popover card (128..255) surface.
+    /// Semantic intent from a shared structured list (0..127), popover card (128..191), or singleton surface (192..194).
     case surfaceAction(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64)
-    /// Payload-bearing semantic intent from a shared structured list (0..127) or popover card (128..255) surface (`0x8A`).
+    /// Payload-bearing semantic intent from a shared structured list (0..127), popover card (128..191), or singleton surface (192..194) (`0x8A`).
     case surfaceActionPayload(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64, auxID: UInt64, payload: String)
     /// A click on a "needs you" notification: the BEAM opens the tasks drawer on the alert's task.
     case agentNotificationOpen(alert: UUID)

@@ -173,6 +173,156 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
 
     assert Protocol.decode_event(encode_payload.(2, 0, "set_query", 0, 0, "")) ==
              {:error, :malformed}
+
+    # Singleton surfaces: Home Hub (192), New Project Modal (193), and Servus. Onboarding (194).
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 1)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_focus", 1}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_submit", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "composer_insert_newline", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "pick_model", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+
+    assert Protocol.decode_event(encode.(192, 1, "review", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 192, 1, "review", 0}}}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 0, "Plan λ")) ==
+             {:ok,
+              {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Plan λ"}}}
+
+    assert Protocol.decode_event(encode.(192, 0, "composer_submit", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "composer_focus", 2)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "composer_submit", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "pick_model", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(192, 1, "review", 1)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 0, "composer_change", 0, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 1, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 1, "a")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 1, "a"}}}
+
+    assert Protocol.decode_event(encode_payload.(192, 1, "composer_change", 0, 0x1_0000_0000, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode.(193, 1, "submit", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 193, 1, "submit", 0}}}
+
+    assert Protocol.decode_event(encode.(193, 1, "cancel", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 0, "~/code/app")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~/code/app"}}}
+
+    assert Protocol.decode_event(encode.(193, 0, "submit", 0)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(193, 1, "submit", 1)) == {:error, :malformed}
+    assert Protocol.decode_event(encode.(193, 1, "cancel", 1)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 1, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 1, "~/a")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 1, "~/a"}}}
+
+    assert Protocol.decode_event(encode_payload.(193, 1, "change", 0, 0x1_0000_0000, "")) ==
+             {:error, :malformed}
+
+    for verb <- ["next", "back", "finish", "skip", "cancel", "copy_config_preview"] do
+      assert Protocol.decode_event(encode.(194, 1, verb, 0)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 0}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 1)) == {:error, :malformed}
+    end
+
+    for verb <- ["set_editing_model", "custom_font_focus", "set_font_ligatures"] do
+      assert Protocol.decode_event(encode.(194, 1, verb, 0)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 0}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 1)) ==
+               {:ok, {:gui_action, {:surface_action, 194, 1, verb, 1}}}
+
+      assert Protocol.decode_event(encode.(194, 1, verb, 2)) == {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 0)) ==
+             {:ok, {:gui_action, {:surface_action, 194, 1, "set_font_size", 0}}}
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 255)) ==
+             {:ok, {:gui_action, {:surface_action, 194, 1, "set_font_size", 255}}}
+
+    assert Protocol.decode_event(encode.(194, 1, "set_font_size", 256)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "select_step", 0, 0, "keys")) ==
+             {:ok, {:gui_action, {:surface_action_payload, 194, 1, "select_step", 0, 0, "keys"}}}
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "select_step", 0, 0, "")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(
+             encode_payload.(194, 1, "select_step", 0, 0, String.duplicate("a", 256))
+           ) ==
+             {:error, :malformed}
+
+    for verb <- ["set_theme", "custom_font_change", "set_available_fonts"] do
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 0, "val")) ==
+               {:ok, {:gui_action, {:surface_action_payload, 194, 1, verb, 0, 0, "val"}}}
+
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 1, 0, "val")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 1, "val")) ==
+               {:error, :malformed}
+    end
+
+    for seq <- [0, 1, 0xFFFF_FFFF] do
+      assert Protocol.decode_event(
+               encode_payload.(194, 1, "set_font_family", 0, seq, "Fira Code")
+             ) ==
+               {:ok,
+                {:gui_action,
+                 {:surface_action_payload, 194, 1, "set_font_family", 0, seq, "Fira Code"}}}
+    end
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "set_font_family", 1, 0, "Fira Code")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(
+             encode_payload.(194, 1, "set_font_family", 0, 0x1_0000_0000, "Fira Code")
+           ) ==
+             {:error, :malformed}
+
+    for offer <- [0, 2] do
+      assert Protocol.decode_event(encode.(192, offer, "composer_submit", 0)) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(192, offer, "composer_change", 0, 0, "x")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode.(193, offer, "submit", 0)) == {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(193, offer, "change", 0, 0, "x")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode.(194, offer, "next", 0)) == {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(194, offer, "select_step", 0, 0, "keys")) ==
+               {:error, :malformed}
+    end
+
+    assert Protocol.decode_event(encode.(195, 1, "next", 0)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode_payload.(195, 1, "select_step", 0, 0, "keys")) ==
+             {:error, :malformed}
   end
 
   test "encodes surface_id, placement, glyph, and tone enum atoms to their wire bytes" do
@@ -229,6 +379,65 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
              0::64, 1::32, qf_rows::binary>> = decode_envelope(qf_cmd)
 
     assert decode_rows(qf_rows) == [{1, 0, 1, 0x03, "a.ex:1"}]
+  end
+
+  test "emits hide command and removes cache entry when an extension_sidebar disappears" do
+    id_a = StructuredList.extension_sidebar_instance_id("ext_a")
+    id_b = StructuredList.extension_sidebar_instance_id("ext_b")
+
+    ext_a = %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: id_a,
+      placement: :sidebar,
+      offer: 101,
+      title: "Ext A",
+      rows: [%Row{id: 1, title: "row a"}]
+    }
+
+    ext_b = %StructuredList{
+      surface_id: :extension_sidebar,
+      instance_id: id_b,
+      placement: :sidebar,
+      offer: 102,
+      title: "Ext B",
+      rows: [%Row{id: 1, title: "row b"}]
+    }
+
+    {[_, _], caches} = StructuredListEncoder.encode([ext_a, ext_b], Caches.new())
+    assert Map.has_key?(caches.last_structured_lists, {:extension_sidebar, id_a})
+    assert Map.has_key?(caches.last_structured_lists, {:extension_sidebar, id_b})
+
+    {[hide_cmd], next_caches} = StructuredListEncoder.encode([ext_b], caches)
+    assert <<7, ^id_a::64, 1, 0::64, _rest::binary>> = decode_envelope(hide_cmd)
+    refute Map.has_key?(next_caches.last_structured_lists, {:extension_sidebar, id_a})
+    assert Map.has_key?(next_caches.last_structured_lists, {:extension_sidebar, id_b})
+  end
+
+  test "edit_timeline selection change emits replace_rows = 0 with updated current_id" do
+    timeline = %StructuredList{
+      surface_id: :edit_timeline,
+      instance_id: 0,
+      placement: :strip,
+      offer: 12,
+      current_id: 1,
+      title: "Edit Timeline",
+      rows: [
+        %Row{id: 1, tone: :muted, title: "lib/a.ex"},
+        %Row{id: 2, tone: :muted, title: "lib/b.ex"}
+      ]
+    }
+
+    {[initial_cmd], caches} = StructuredListEncoder.encode([timeline], Caches.new())
+
+    assert <<5, 0::64, 2, 12::64, 0, 0, 0, 0::16, 0, 0::64, 1::64, _rest::binary>> =
+             decode_envelope(initial_cmd)
+
+    {[meta_cmd], _caches} =
+      StructuredListEncoder.encode([%{timeline | current_id: 2}], caches)
+
+    assert <<5, 0::64, 2, 12::64, 0, 0, 0, 0::16, 0, 0::64, 2::64, 0::64, 0::64, 0::32, 0::32,
+             13::16, "Edit Timeline", 0::16, 0::16, 0, 0, 0::64, 0, 0::16, 0, 0::16, 0, 0::16,
+             0::16, 0, 0, 0, 0::64, 0::32>> = decode_envelope(meta_cmd)
   end
 
   test "materializes resident tuple sources only when replace_rows is set" do

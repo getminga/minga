@@ -8,6 +8,7 @@ defmodule MingaAgent.Tools.MoveToProject do
   alias Minga.Project
   alias MingaAgent.Tool.Context
   alias MingaAgent.Tool.Spec
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.WorkingFolder
 
@@ -47,45 +48,123 @@ defmodule MingaAgent.Tools.MoveToProject do
   @spec preview(String.t() | term()) :: Preview.t()
   def preview(path) when is_binary(path) do
     case WorkingFolder.validate_move_target(path) do
-      {:ok, {:existing, canonical}} ->
-        Preview.new(:target, canonical, [
-          "target: #{canonical}",
-          "status: existing directory"
-        ])
-
-      {:ok, {:create, canonical}} ->
-        Preview.new(:target, canonical, [
-          "target: #{canonical}",
-          "status: will be created and initialized with git init"
-        ])
-
-      {:error, {:too_broad, canonical}} ->
-        Preview.new(:target, path, [
-          "target: #{canonical}",
-          "refused: #{Project.collapse_home(canonical)} is too broad"
-        ])
-
-      {:error, {:not_a_directory, canonical}} ->
-        Preview.new(:target, path, [
-          "target: #{canonical}",
-          "refused: target exists and is not a directory"
-        ])
-
-      {:error, :invalid_path} ->
-        Preview.new(:target, path, [
-          "target: #{path}",
-          "refused: enter an absolute path or ~/…"
-        ])
+      {:ok, target} -> preview_for_target(target)
+      {:error, reason} -> preview_for_error(path, reason)
     end
   end
 
   def preview(path) do
     shown = inspect(path)
 
-    Preview.new(:target, shown, [
-      "target: #{shown}",
-      "refused: enter an absolute path or ~/…"
+    Preview.new(
+      :target,
+      shown,
+      [
+        "target: #{shown}",
+        "refused: enter an absolute path or ~/…"
+      ],
+      move_status: :refused
+    )
+  end
+
+  @doc "Builds the approval card preview for an already validated move target."
+  @spec preview_for_target(WorkingFolder.move_target()) :: Preview.t()
+  def preview_for_target({:existing, canonical}) do
+    Preview.new(
+      :target,
+      canonical,
+      [
+        "target: #{canonical}",
+        "status: existing directory"
+      ],
+      move_status: :existing
+    )
+  end
+
+  def preview_for_target({:create, canonical}) do
+    Preview.new(
+      :target,
+      canonical,
+      [
+        "target: #{canonical}",
+        "status: will be created and initialized with git init"
+      ],
+      move_status: :create
+    )
+  end
+
+  @doc "Builds the refusal preview for an invalid or unresolvable move target."
+  @spec preview_for_error(String.t(), WorkingFolder.move_target_error() | :move_target_changed) ::
+          Preview.t()
+  def preview_for_error(path, {:too_broad, canonical}) do
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{canonical}",
+        "refused: #{Project.collapse_home(canonical)} is too broad"
+      ],
+      move_status: :refused
+    )
+  end
+
+  def preview_for_error(path, {:not_a_directory, canonical}) do
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{canonical}",
+        "refused: target exists and is not a directory"
+      ],
+      move_status: :refused
+    )
+  end
+
+  def preview_for_error(path, :invalid_path) do
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{path}",
+        "refused: enter an absolute path or ~/…"
+      ],
+      move_status: :refused
+    )
+  end
+
+  def preview_for_error(path, :move_target_changed) do
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{path}",
+        "refused: destination changed while preparing approval"
+      ],
+      move_status: :refused
+    )
+  end
+
+  @doc "Builds the single-request approval offer showing the canonical destination and creation status."
+  @spec offer_for_target(WorkingFolder.move_target()) :: Offer.t()
+  def offer_for_target({:existing, canonical}) do
+    Offer.single_request(["Destination: #{canonical}", "Existing directory"])
+  end
+
+  def offer_for_target({:create, canonical}) do
+    Offer.single_request([
+      "Destination: #{canonical}",
+      "Will create and initialize with git init"
     ])
+  end
+
+  @doc "Builds the single-request approval offer for a refused move destination."
+  @spec offer_for_error(String.t() | term(), term()) :: Offer.t()
+  def offer_for_error(path, reason) when is_binary(path) do
+    Offer.single_request(["Destination: #{path}", "Refused: #{format_error(reason)}"])
+  end
+
+  def offer_for_error(path, _reason) do
+    Offer.single_request(["Destination: #{inspect(path)}", "Refused: invalid destination"])
   end
 
   @doc "Formats a target validation error as a clear user- and model-facing sentence."
@@ -104,6 +183,10 @@ defmodule MingaAgent.Tools.MoveToProject do
 
   def format_error(:session_busy),
     do: "Stop the current turn before moving this chat."
+
+  def format_error(:move_target_changed),
+    do:
+      "The destination or its creation status changed after approval. Call move_to_project again to ask for approval of the current destination."
 
   def format_error(other),
     do: "Could not move chat: #{inspect(other)}"

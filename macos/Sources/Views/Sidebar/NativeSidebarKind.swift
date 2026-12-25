@@ -1,6 +1,37 @@
 /// Compiler-checked composition for native sidebars built into the macOS frontend.
 
+import MingaProtocol
 import SwiftUI
+
+/// The active leading sidebar derived directly from committed surfaces (`file_tree`, `git_status`, `observatory`, `extension_sidebar`).
+public enum ActiveSidebarSlot: Equatable {
+    case fileTree
+    case gitStatus
+    case structuredList(StructuredListState)
+
+    public static func == (lhs: ActiveSidebarSlot, rhs: ActiveSidebarSlot) -> Bool {
+        switch (lhs, rhs) {
+        case (.fileTree, .fileTree), (.gitStatus, .gitStatus):
+            true
+        case (.structuredList(let a), .structuredList(let b)):
+            a === b && a.list.surface == b.list.surface && a.list.instanceID == b.list.instanceID
+        default:
+            false
+        }
+    }
+
+    /// Preferred column width in points for this sidebar slot.
+    public func preferredWidth(fileTreeColumns: Int) -> CGFloat {
+        switch self {
+        case .fileTree:
+            max(SidebarSizing.defaultWidth, CGFloat(fileTreeColumns) * SidebarSizing.columnWidth)
+        case .gitStatus:
+            SidebarSizing.defaultWidth
+        case .structuredList(let state):
+            state.list.surface == .observatory ? 52 * SidebarSizing.columnWidth : SidebarSizing.defaultWidth
+        }
+    }
+}
 
 /// The fixed native sidebar implementations understood by the macOS frontend.
 public enum NativeSidebarKind: Equatable {
@@ -40,7 +71,7 @@ public enum NativeSidebarKind: Equatable {
 
 struct NativeSidebarHeader: View {
     let input: ShellHostInput
-    let item: SidebarItem
+    let slot: ActiveSidebarSlot
     let sendAction: ViewActionHandler<SidebarContainer.Action>?
     let projectName: String
     let gitBranch: String
@@ -48,7 +79,7 @@ struct NativeSidebarHeader: View {
 
     @ViewBuilder
     var body: some View {
-        switch item.semanticKind {
+        switch slot {
         case .fileTree:
             FileTreeHeaderView(
                 fileTreeState: input.fileTreeState,
@@ -63,14 +94,12 @@ struct NativeSidebarHeader: View {
                 leadingPadding: leadingPadding,
                 sendAction: gitStatusAction
             )
-        case .observatory:
-            ObservatorySidebarHeader(
-                item: item,
-                state: input.observatoryState,
-                leadingPadding: leadingPadding
+        case .structuredList(let state):
+            StructuredListSidebarHeader(
+                state: state,
+                leadingPadding: leadingPadding,
+                sendAction: structuredListAction
             )
-        case .unsupported:
-            GenericSidebarFallbackHeader(item: item, leadingPadding: leadingPadding)
         }
     }
 
@@ -83,17 +112,22 @@ struct NativeSidebarHeader: View {
         guard let sendAction else { return nil }
         return { sendAction(.gitStatus($0)) }
     }
+
+    private var structuredListAction: ViewActionHandler<StructuredListView.Action>? {
+        guard let sendAction else { return nil }
+        return { sendAction(.structuredList($0)) }
+    }
 }
 
 struct NativeSidebarBody: View {
     let input: ShellHostInput
-    let item: SidebarItem
+    let slot: ActiveSidebarSlot
     let sendAction: ViewActionHandler<SidebarContainer.Action>?
     let frameProbe: ContentViewFrameProbe?
 
     @ViewBuilder
     var body: some View {
-        switch item.semanticKind {
+        switch slot {
         case .fileTree:
             FileTreeView(fileTreeState: input.fileTreeState, sendAction: fileTreeAction)
                 .background {
@@ -107,10 +141,8 @@ struct NativeSidebarBody: View {
                 }
         case .gitStatus:
             GitStatusView(state: input.gitStatusState, sendAction: gitStatusAction)
-        case .observatory:
-            ObservatoryView(state: input.observatoryState, sendAction: observatoryAction)
-        case .unsupported:
-            GenericSidebarFallbackView(item: item)
+        case .structuredList(let state):
+            StructuredListView(state: state, sendAction: structuredListAction, availableHeight: 600)
         }
     }
 
@@ -124,103 +156,62 @@ struct NativeSidebarBody: View {
         return { sendAction(.gitStatus($0)) }
     }
 
-    private var observatoryAction: ViewActionHandler<ObservatoryView.Action>? {
+    private var structuredListAction: ViewActionHandler<StructuredListView.Action>? {
         guard let sendAction else { return nil }
-        return { sendAction(.observatory($0)) }
+        return { sendAction(.structuredList($0)) }
     }
 }
 
-private struct ObservatorySidebarHeader: View {
-    let item: SidebarItem
-    let state: ObservatoryState
+private struct StructuredListSidebarHeader: View {
+    let state: StructuredListState
+    let leadingPadding: CGFloat
+    let sendAction: ViewActionHandler<StructuredListView.Action>?
     @Environment(\.themeColors) private var theme
 
-    let leadingPadding: CGFloat
-
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.md) {
-                Image(systemName: item.icon.isEmpty ? "network" : item.icon)
-                    .font(Typography.font(.emphasis, weight: .semibold))
-                    .foregroundStyle(theme.treeDirFg.opacity(0.85))
+        let list = state.list
+        let icon = list.surface == .observatory ? "network" : "sidebar.left"
+        HStack(spacing: Spacing.md) {
+            Image(systemName: icon)
+                .font(Typography.font(.emphasis, weight: .semibold))
+                .foregroundStyle(theme.treeDirFg.opacity(0.85))
+                .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: Spacing.pixel) {
-                    title
-                    Text(processSummary)
-                        .font(Typography.font(.caption, weight: .regular))
-                        .foregroundStyle(theme.treeFg.opacity(0.55))
-                        .lineLimit(1)
+            Text(list.title)
+                .font(Typography.font(.body, weight: .semibold))
+                .foregroundStyle(theme.tabActiveFg.opacity(0.85))
+                .lineLimit(1)
+
+            Spacer(minLength: Spacing.sm)
+
+            ForEach(list.hints, id: \.key) { hint in
+                if !hint.actionID.isEmpty {
+                    let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
+                    let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == hint.actionID
+                    Button {
+                        sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
+                    } label: {
+                        Text(hint.key)
+                            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, Spacing.xs)
+                            .padding(.vertical, Spacing.pixel)
+                            .overlay {
+                                if isFocused {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(a11y)
+                    .help("\(a11y) (\(hint.key))")
                 }
             }
-
-            title
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, leadingPadding)
         .padding(.trailing, Spacing.lg)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.displayName)
-        .accessibilityValue(processSummary)
-    }
-
-    private var title: some View {
-        Text(item.displayName)
-            .font(Typography.font(.body, weight: .semibold))
-            .foregroundStyle(theme.tabActiveFg.opacity(0.85))
-            .lineLimit(1)
-    }
-
-    private var processSummary: String {
-        state.processCount == 1 ? "1 process" : "\(state.processCount) processes"
-    }
-}
-
-private struct GenericSidebarFallbackHeader: View {
-    let item: SidebarItem
-    @Environment(\.themeColors) private var theme
-    let leadingPadding: CGFloat
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Spacing.md) {
-                Image(systemName: "questionmark.square.dashed")
-                    .font(Typography.font(.emphasis, weight: .semibold))
-                    .foregroundStyle(theme.treeDirFg.opacity(0.85))
-                title
-            }
-
-            title
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, leadingPadding)
-        .padding(.trailing, Spacing.lg)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.displayName)
-    }
-
-    private var title: some View {
-        Text(item.displayName)
-            .font(Typography.font(.body, weight: .semibold))
-            .foregroundStyle(theme.tabActiveFg.opacity(0.85))
-            .lineLimit(1)
-    }
-}
-
-private struct GenericSidebarFallbackView: View {
-    let item: SidebarItem
-    @Environment(\.themeColors) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.md) {
-            Text("Unsupported sidebar")
-                .font(Typography.font(.body, weight: .semibold))
-                .foregroundStyle(theme.tabActiveFg)
-            Text("The native frontend does not have an adapter for \"\(item.semanticKind.wireValue)\".")
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.treeFg.opacity(0.65))
-        }
-        .padding(Spacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(theme.treeBg)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(list.title)
     }
 }

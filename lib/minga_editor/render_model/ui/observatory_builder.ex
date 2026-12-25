@@ -40,7 +40,7 @@ defmodule MingaEditor.RenderModel.UI.ObservatoryBuilder do
     %Node{
       pid: tree_node.pid,
       parent_pid: snapshot.parent_pid,
-      name: observatory_name(snapshot),
+      name: node_name(snapshot),
       process_class: snapshot.process_class,
       depth: tree_node.depth,
       memory: snapshot.memory,
@@ -65,14 +65,15 @@ defmodule MingaEditor.RenderModel.UI.ObservatoryBuilder do
     end
   end
 
-  @spec observatory_name(Minga.SystemObserver.ProcessSnapshot.t()) :: String.t()
-  defp observatory_name(%{registered_name: name}) when is_atom(name) and not is_nil(name) do
+  @doc "Formats a process snapshot's display name."
+  @spec node_name(map()) :: String.t()
+  def node_name(%{registered_name: name}) when is_atom(name) and not is_nil(name) do
     inspect(name)
   end
 
-  defp observatory_name(%{current_function: {module, function, arity}}) do
+  def node_name(%{current_function: {module, function, arity}}) do
     "#{inspect(module)}.#{function}/#{arity}"
   end
 
-  defp observatory_name(_snapshot), do: "unnamed"
+  def node_name(_snapshot), do: "unnamed"
 end

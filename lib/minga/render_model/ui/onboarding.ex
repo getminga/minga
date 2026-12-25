@@ -5,8 +5,10 @@ defmodule Minga.RenderModel.UI.Onboarding do
   Extensible via the ordered `steps` list (`[:keys, :appearance]` in Slice 1) so later slices add `:ai`, `:integrations`, and `:extras` without re-versioning the shell protocol. Carries only semantic roles and live-resolved shortcut labels (no raw RGB hex values and no protocol binaries).
   """
 
+  alias Minga.RenderModel.UI.Onboarding.AiSection
   alias Minga.RenderModel.UI.Onboarding.AppearanceSection
   alias Minga.RenderModel.UI.Onboarding.ConfigPreviewLine
+  alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias Minga.RenderModel.UI.Onboarding.Header
   alias Minga.RenderModel.UI.Onboarding.KeysSection
   alias Minga.RenderModel.UI.Onboarding.Nav
@@ -20,7 +22,10 @@ defmodule Minga.RenderModel.UI.Onboarding do
           keys: KeysSection.t(),
           appearance: AppearanceSection.t(),
           config_preview_lines: [ConfigPreviewLine.t()],
-          nav: Nav.t()
+          nav: Nav.t(),
+          ai: AiSection.t(),
+          finish: FinishResult.t(),
+          font_selection_seq: non_neg_integer()
         }
 
   defstruct visible?: false,
@@ -30,7 +35,10 @@ defmodule Minga.RenderModel.UI.Onboarding do
             keys: %KeysSection{},
             appearance: %AppearanceSection{},
             config_preview_lines: [],
-            nav: %Nav{}
+            nav: %Nav{},
+            ai: %AiSection{},
+            finish: %FinishResult{},
+            font_selection_seq: 0
 
   @doc "Returns the hidden onboarding model."
   @spec hidden() :: t()

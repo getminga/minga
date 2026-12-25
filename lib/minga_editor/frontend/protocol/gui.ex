@@ -143,6 +143,20 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   @gui_action_onboarding_set_font_ligatures Opcodes.gui_action_onboarding_set_font_ligatures()
   @gui_action_onboarding_copy_config_preview Opcodes.gui_action_onboarding_copy_config_preview()
   @gui_action_onboarding_set_available_fonts Opcodes.gui_action_onboarding_set_available_fonts()
+  @gui_action_onboarding_toggle_ai_plugin Opcodes.gui_action_onboarding_toggle_ai_plugin()
+  @gui_action_onboarding_set_apple_intelligence Opcodes.gui_action_onboarding_set_apple_intelligence()
+  @gui_action_onboarding_oauth_start Opcodes.gui_action_onboarding_oauth_start()
+  @gui_action_onboarding_oauth_cancel Opcodes.gui_action_onboarding_oauth_cancel()
+  @gui_action_onboarding_oauth_sign_out Opcodes.gui_action_onboarding_oauth_sign_out()
+  @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
+  @gui_action_onboarding_api_key_delete Opcodes.gui_action_onboarding_api_key_delete()
+  @gui_action_onboarding_gateway_toggle Opcodes.gui_action_onboarding_gateway_toggle()
+  @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
+  @gui_action_onboarding_gateway_verify Opcodes.gui_action_onboarding_gateway_verify()
+  @gui_action_onboarding_gateway_discard_draft Opcodes.gui_action_onboarding_gateway_discard_draft()
+  @gui_action_onboarding_ai_input_focus Opcodes.gui_action_onboarding_ai_input_focus()
+  @gui_action_onboarding_retry_failed Opcodes.gui_action_onboarding_retry_failed()
+  @gui_action_onboarding_open_home Opcodes.gui_action_onboarding_open_home()
   @gui_action_toggle_panel Opcodes.gui_action_toggle_panel()
   @gui_action_output_drawer_action Opcodes.gui_action_output_drawer_action()
   @gui_action_open_file Opcodes.gui_action_open_file()
@@ -329,6 +343,20 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
           | {:onboarding_set_font_ligatures, boolean()}
           | :onboarding_copy_config_preview
           | {:onboarding_set_available_fonts, [String.t()]}
+          | {:onboarding_toggle_ai_plugin, String.t(), boolean()}
+          | {:onboarding_set_apple_intelligence, boolean()}
+          | :onboarding_oauth_start
+          | :onboarding_oauth_cancel
+          | :onboarding_oauth_sign_out
+          | {:onboarding_api_key_save, String.t(), String.t()}
+          | {:onboarding_api_key_delete, String.t()}
+          | {:onboarding_gateway_toggle, boolean()}
+          | {:onboarding_gateway_update, onboarding_gateway_update()}
+          | :onboarding_gateway_verify
+          | :onboarding_gateway_discard_draft
+          | {:onboarding_ai_input_focus, boolean()}
+          | :onboarding_retry_failed
+          | :onboarding_open_home
           | {:toggle_panel, panel :: non_neg_integer()}
           | {:output_drawer_action, pos_integer(), pos_integer(), output_action()}
           | {:open_file, path :: String.t()}
@@ -351,10 +379,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
-          | {:surface_action, 0 | 1 | 2 | 3 | 128 | 129 | 130 | 131, pos_integer(), binary(),
-             non_neg_integer()}
-          | {:surface_action_payload, 0..7 | 128..131, pos_integer(), binary(), non_neg_integer(),
-             non_neg_integer(), binary()}
+          | {:surface_action, 0..5 | 7 | 128 | 129 | 130 | 131 | 192 | 193 | 194, pos_integer(),
+             binary(), non_neg_integer()}
+          | {:surface_action_payload, 0..7 | 128..131 | 192 | 193 | 194, pos_integer(), binary(),
+             non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -796,6 +824,14 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   Called from `Protocol.decode_event/1` when the outer opcode is `0x07` (gui_action).
   """
+  @type onboarding_gateway_update ::
+          {:set_name, String.t()}
+          | {:set_base_url, String.t()}
+          | {:set_token, String.t()}
+          | {:toggle_model, String.t(), boolean()}
+          | {:upsert_manual_model, String.t(), boolean(), non_neg_integer(), non_neg_integer()}
+          | {:remove_manual_model, String.t()}
+
   @spec decode_gui_action(non_neg_integer(), binary()) :: {:ok, gui_action()} | :error
   def decode_gui_action(
         @gui_action_agent_prompt_fit,
@@ -933,6 +969,93 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
     {:ok, {:onboarding_set_available_fonts, parsed}}
   end
+
+  def decode_gui_action(
+        @gui_action_onboarding_toggle_ai_plugin,
+        <<len::8, plugin_id::binary-size(len), selected::8>>
+      ),
+      do: {:ok, {:onboarding_toggle_ai_plugin, plugin_id, selected != 0}}
+
+  def decode_gui_action(@gui_action_onboarding_set_apple_intelligence, <<selected::8>>),
+    do: {:ok, {:onboarding_set_apple_intelligence, selected != 0}}
+
+  def decode_gui_action(@gui_action_onboarding_oauth_start, <<>>),
+    do: {:ok, :onboarding_oauth_start}
+
+  def decode_gui_action(@gui_action_onboarding_oauth_cancel, <<>>),
+    do: {:ok, :onboarding_oauth_cancel}
+
+  def decode_gui_action(@gui_action_onboarding_oauth_sign_out, <<>>),
+    do: {:ok, :onboarding_oauth_sign_out}
+
+  def decode_gui_action(
+        @gui_action_onboarding_api_key_save,
+        <<provider_len::8, provider_id::binary-size(provider_len), key_len::16,
+          api_key::binary-size(key_len)>>
+      ),
+      do: {:ok, {:onboarding_api_key_save, provider_id, api_key}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_api_key_delete,
+        <<len::8, provider_id::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_api_key_delete, provider_id}}
+
+  def decode_gui_action(@gui_action_onboarding_gateway_toggle, <<expanded::8>>),
+    do: {:ok, {:onboarding_gateway_toggle, expanded != 0}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<0::8, len::16, name::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_gateway_update, {:set_name, name}}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<1::8, len::16, base_url::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_gateway_update, {:set_base_url, base_url}}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<2::8, len::16, token::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_gateway_update, {:set_token, token}}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<3::8, len::16, model_id::binary-size(len), selected::8>>
+      ),
+      do: {:ok, {:onboarding_gateway_update, {:toggle_model, model_id, selected != 0}}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<4::8, len::16, model_id::binary-size(len), tools::8, ctx::32, max_out::32>>
+      ),
+      do:
+        {:ok,
+         {:onboarding_gateway_update, {:upsert_manual_model, model_id, tools != 0, ctx, max_out}}}
+
+  def decode_gui_action(
+        @gui_action_onboarding_gateway_update,
+        <<5::8, len::16, model_id::binary-size(len)>>
+      ),
+      do: {:ok, {:onboarding_gateway_update, {:remove_manual_model, model_id}}}
+
+  def decode_gui_action(@gui_action_onboarding_gateway_verify, <<>>),
+    do: {:ok, :onboarding_gateway_verify}
+
+  def decode_gui_action(@gui_action_onboarding_gateway_discard_draft, <<>>),
+    do: {:ok, :onboarding_gateway_discard_draft}
+
+  def decode_gui_action(@gui_action_onboarding_ai_input_focus, <<focused::8>>),
+    do: {:ok, {:onboarding_ai_input_focus, focused != 0}}
+
+  def decode_gui_action(@gui_action_onboarding_retry_failed, <<>>),
+    do: {:ok, :onboarding_retry_failed}
+
+  def decode_gui_action(@gui_action_onboarding_open_home, <<>>),
+    do: {:ok, :onboarding_open_home}
 
   def decode_gui_action(@gui_action_hover_open_action, <<offer::64, 0::16>>) when offer > 0,
     do: {:ok, {:hover_open_action, offer, :open}}
@@ -1088,6 +1211,51 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
           row_id::64>>
       )
+      when surface_id == 4 and offer > 0 and action_len > 0 do
+    cond do
+      action_id == "close" and row_id != 0 ->
+        :error
+
+      action_id in ["inspect", "toggle", "visit"] and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 5 and offer > 0 and action_len > 0 do
+    cond do
+      action_id == "browse_files" and row_id != 0 ->
+        :error
+
+      action_id in ["visit", "review_file", "navigate"] and row_id == 0 ->
+        :error
+
+      true ->
+        {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id == 7 and offer > 0 and action_len > 0 do
+    {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
       when surface_id in [128, 129, 130, 131] and offer > 0 and action_len > 0 do
     cond do
       action_id in ["open", "actions", "focus", "copy", "close"] and row_id != 0 ->
@@ -1102,11 +1270,37 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
+    if valid_singleton_surface_action?(surface_id, action_id, row_id) do
+      {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
         @gui_action_surface_action_payload,
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
       when (surface_id in 0..7 or surface_id in 128..131) and offer > 0 and action_len > 0 do
+    if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
+      {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action_payload,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
+          aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
+      )
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
@@ -1874,6 +2068,50 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_output_surface_action?("resize", row_id), do: row_id in 10..60
   defp valid_output_surface_action?(_action_id, _row_id), do: true
 
+  @home_unit_actions [
+    "composer_submit",
+    "composer_insert_newline",
+    "pick_model",
+    "review"
+  ]
+
+  @onboarding_unit_actions [
+    "next",
+    "back",
+    "finish",
+    "skip",
+    "cancel",
+    "copy_config_preview"
+  ]
+
+  @onboarding_bool_actions [
+    "set_editing_model",
+    "custom_font_focus",
+    "set_font_ligatures"
+  ]
+
+  @spec valid_singleton_surface_action?(192 | 193 | 194, binary(), non_neg_integer()) :: boolean()
+  defp valid_singleton_surface_action?(192, "composer_focus", row_id), do: row_id in 0..1
+
+  defp valid_singleton_surface_action?(192, action_id, row_id)
+       when action_id in @home_unit_actions,
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(193, action_id, row_id)
+       when action_id in ["submit", "cancel"],
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(194, action_id, row_id)
+       when action_id in @onboarding_unit_actions,
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(194, action_id, row_id)
+       when action_id in @onboarding_bool_actions,
+       do: row_id in 0..1
+
+  defp valid_singleton_surface_action?(194, "set_font_size", row_id), do: row_id in 0..255
+  defp valid_singleton_surface_action?(_surface_id, _action_id, _row_id), do: true
+
   defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id == 0
 
@@ -1882,6 +2120,26 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(2, "observe_viewport", row_id, aux_id, payload),
     do: row_id > 0 and aux_id in 0..0xFFFF_FFFF and payload == ""
+
+  defp valid_surface_action_payload?(192, "composer_change", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
+  defp valid_surface_action_payload?(193, "change", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
+  defp valid_surface_action_payload?(194, "select_step", row_id, aux_id, payload),
+    do: row_id == 0 and aux_id == 0 and byte_size(payload) in 1..255
+
+  defp valid_surface_action_payload?(194, "set_font_family", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
+  defp valid_surface_action_payload?(194, action_id, row_id, aux_id, _payload)
+       when action_id in [
+              "set_theme",
+              "custom_font_change",
+              "set_available_fonts"
+            ],
+       do: row_id == 0 and aux_id == 0
 
   defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
     do: true

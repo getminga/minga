@@ -54,6 +54,10 @@ pub struct EmptyStateHome {
     pub composer_focused: u8,
     /// Current draft prompt text (v3).
     pub composer_text: Vec<u8>,
+    /// Monotonic generation bumped on deliberate BEAM composer resets or mutations (v132, optional trailing).
+    pub composer_generation: u32,
+    /// Last acknowledged client composer edit sequence for `composer_generation` (v132, optional trailing).
+    pub composer_acknowledged_edit_seq: u32,
     /// "Scratch" or project/folder name (v3).
     pub composer_target_label: Vec<u8>,
     /// Whether the composer targets Scratch (nonzero = true, v3).
@@ -417,6 +421,19 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
         }
         index += 1;
     }
+    let (composer_generation, composer_acknowledged_edit_seq) = if cursor.remaining() == 0 {
+        (0, 0)
+    } else {
+        let generation = match cursor.read_u32() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        let acknowledged = match cursor.read_u32() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        (generation, acknowledged)
+    };
     Ok(EmptyStateHome {
         version: 3,
         place: header.0,
@@ -436,6 +453,8 @@ fn decode_home_v3(cursor: &mut Cursor<'_>) -> Result<EmptyStateHome, ErrorKind> 
         focused_id: header.14,
         composer_focused: composer.0,
         composer_text: composer.1,
+        composer_generation,
+        composer_acknowledged_edit_seq,
         composer_target_label: composer.2,
         composer_is_scratch: composer.3,
         composer_placeholder: composer.4,
@@ -1106,9 +1125,32 @@ mod tests {
                 assert_eq!(home.version, 3);
                 assert_eq!(home.composer_focused, 1);
                 assert_eq!(home.composer_text, b"Refactor parser");
+                assert_eq!(home.composer_generation, 0);
+                assert_eq!(home.composer_acknowledged_edit_seq, 0);
             }
             GuiEmptyState::Hidden => panic!("expected visible"),
         }
+
+        // Optional trailing reconciliation fields (v132).
+        let mut with_seq = bytes.clone();
+        with_seq.extend_from_slice(&7u32.to_be_bytes());
+        with_seq.extend_from_slice(&42u32.to_be_bytes());
+        let mut cursor = Cursor::new(&with_seq);
+        let decoded = decode(&mut cursor).expect("v3 with edit_seq decodes");
+        assert!(cursor.is_at_end());
+        match decoded {
+            GuiEmptyState::Visible(home) => {
+                assert_eq!(home.composer_generation, 7);
+                assert_eq!(home.composer_acknowledged_edit_seq, 42);
+            }
+            GuiEmptyState::Hidden => panic!("expected visible"),
+        }
+
+        // Truncated trailing bytes fail with UnexpectedEnd.
+        let mut truncated = bytes;
+        truncated.extend_from_slice(&[0, 0, 0]);
+        let mut cursor = Cursor::new(&truncated);
+        assert_eq!(decode(&mut cursor), Err(ErrorKind::UnexpectedEnd));
     }
 
     fn push_str8(out: &mut Vec<u8>, bytes: &[u8]) {

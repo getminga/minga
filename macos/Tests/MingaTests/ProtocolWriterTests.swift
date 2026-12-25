@@ -48,7 +48,7 @@ struct FrontendActionCompositionTests {
         #expect(FrontendActionComposition.outbound(CompletionOverlay.Action.select(generation: 7, itemID: "cmp-1")) == .semanticItemActivate(surface: .completion, intent: 1, generation: 7, itemID: Data("cmp-1".utf8)))
         #expect(FrontendActionComposition.outbound(PickerOverlay.Action.activateItem(generation: 8, activationID: 42)) == .semanticItemActivate(surface: .picker, intent: 1, generation: 8, itemID: Data([0, 0, 0, 42])))
         #expect(FrontendActionComposition.outbound(MinibufferView.Action.select(generation: 17, itemID: "write")) == .semanticItemActivate(surface: .commandCompletion, intent: 1, generation: 17, itemID: Data("write".utf8)))
-        #expect(FrontendActionComposition.outbound(EditTimelineView.Action.navigate(generation: 18, entryID: "path:call")) == .semanticItemActivate(surface: .timeline, intent: 1, generation: 18, itemID: Data("path:call".utf8)))
+        #expect(FrontendActionComposition.outbound(StructuredListView.Action.trigger(surface: .editTimeline, offer: 18, actionID: "review_file", rowID: 2)) == .surfaceAction(surface: .structuredList(.editTimeline), offer: 18, actionID: "review_file", rowID: 2))
         #expect(FrontendActionComposition.outbound(FileTreeHeaderView.Action.newFile(generation: 19, parentID: "")) == .semanticItemActivate(surface: .fileTree, intent: 7, generation: 19, itemID: Data()))
         #expect(FrontendActionComposition.outbound(FileTreeHeaderView.Action.newFolder(generation: 19, parentID: "")) == .semanticItemActivate(surface: .fileTree, intent: 8, generation: 19, itemID: Data()))
         #expect(FrontendActionComposition.outbound(FileTreeView.Action.semantic(intent: .newFile, generation: 20, itemID: "parent")) == .semanticItemActivate(surface: .fileTree, intent: 7, generation: 20, itemID: Data("parent".utf8)))
@@ -412,6 +412,36 @@ struct PortLoggerTests {
         #expect(LOG_LEVEL_WARN == 1)
         #expect(LOG_LEVEL_INFO == 2)
         #expect(LOG_LEVEL_DEBUG == 3)
+    }
+
+    @Test("Singleton surfaces reject offers other than 1 while non-singletons allow them")
+    func singletonOfferValidation() throws {
+        let pipe = Pipe()
+        defer { try? pipe.fileHandleForReading.close() }
+        defer { try? pipe.fileHandleForWriting.close() }
+        let writer = try ProtocolWriter(output: pipe.fileHandleForWriting)
+
+        let singletons: [(Wire.SingletonSurface, String, String, String)] = [
+            (.emptyState, "composer_submit", "composer_change", "hi"),
+            (.newProjectModal, "submit", "change", "~/code/app"),
+            (.onboarding, "next", "select_step", "keys"),
+        ]
+        for (surface, unitAction, payloadAction, payload) in singletons {
+            #expect(writer.send(.surfaceAction(surface: .singleton(surface), offer: 1, actionID: unitAction, rowID: 0)) == .accepted)
+            #expect(writer.send(.surfaceActionPayload(surface: .singleton(surface), offer: 1, actionID: payloadAction, rowID: 0, auxID: 0, payload: payload)) == .accepted)
+            guard case .rejected(.invalidPayload) = writer.send(.surfaceAction(surface: .singleton(surface), offer: 2, actionID: unitAction, rowID: 0)) else {
+                Issue.record("expected .invalidPayload for \(surface) surfaceAction offer 2")
+                continue
+            }
+            guard case .rejected(.invalidPayload) = writer.send(.surfaceActionPayload(surface: .singleton(surface), offer: 2, actionID: payloadAction, rowID: 0, auxID: 0, payload: payload)) else {
+                Issue.record("expected .invalidPayload for \(surface) surfaceActionPayload offer 2")
+                continue
+            }
+        }
+
+        #expect(writer.send(.surfaceAction(surface: .structuredList(.diagnostics), offer: 2, actionID: "close", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceAction(surface: .popoverCard(.hover), offer: 2, actionID: "close", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceActionPayload(surface: .structuredList(.output), offer: 2, actionID: "set_query", rowID: 0, auxID: 0, payload: "warn")) == .accepted)
     }
 }
 

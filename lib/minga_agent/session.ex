@@ -105,6 +105,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.ProjectRules
   alias MingaAgent.ShellRules
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.UsageLimit
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
@@ -118,6 +119,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.WorkingFolder
   alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
   alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
@@ -235,6 +237,15 @@ defmodule MingaAgent.Session do
           recorded_folder: MingaAgent.WorkingFolder.t() | :undecided | :here,
           working_folder: MingaAgent.WorkingFolder.t() | nil,
           stored_working_folder: term(),
+          move_commit_seq: non_neg_integer(),
+          move_commit_receipts: %{optional(term()) => move_commit_receipt()},
+          move_commit_receipt_order: [term()],
+          pending_volatile_recalls: %{
+            optional(reference()) => {reference(), {pid(), binary()}, [TurnExecution.content()]}
+          },
+          pending_volatile_recall_order: [reference()],
+          settled_volatile_recalls: %{optional(reference()) => reference()},
+          settled_volatile_recall_order: [reference()],
           tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
@@ -297,6 +308,9 @@ defmodule MingaAgent.Session do
           drain_reply_to: pid() | nil,
           created_at: DateTime.t() | nil,
           credentials_configured: boolean(),
+          validate_initial_external_model?: boolean(),
+          initial_resolution_problem?: boolean(),
+          user_turn_started?: boolean(),
           job_owner: pid() | nil,
           job_owner_ref: reference() | nil,
           job_epoch: non_neg_integer(),
@@ -614,10 +628,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :enter_plan)
   end
 
+  @doc "Requests entering plan mode without waiting on the session."
+  @spec request_enter_plan(GenServer.server()) :: :ok
+  def request_enter_plan(session) do
+    GenServer.cast(session, :enter_plan)
+  end
+
   @doc "Leaves plan mode and returns the session to execution mode."
   @spec enter_exec(GenServer.server()) :: :ok
   def enter_exec(session) do
     GenServer.call(session, :enter_exec)
+  end
+
+  @doc "Requests leaving plan mode without waiting on the session."
+  @spec request_enter_exec(GenServer.server()) :: :ok
+  def request_enter_exec(session) do
+    GenServer.cast(session, :enter_exec)
   end
 
   @doc "Returns the provider context that should be inherited by a subagent."
@@ -662,6 +688,12 @@ defmodule MingaAgent.Session do
   @spec toggle_pin(GenServer.server(), pos_integer()) :: :ok
   def toggle_pin(session, message_id) when is_integer(message_id) do
     GenServer.call(session, {:toggle_pin, message_id})
+  end
+
+  @doc "Requests toggling a message pin without waiting on the session."
+  @spec request_toggle_pin(GenServer.server(), pos_integer()) :: :ok
+  def request_toggle_pin(session, message_id) when is_integer(message_id) do
+    GenServer.cast(session, {:toggle_pin, message_id})
   end
 
   @doc "Returns accumulated token usage."
@@ -1076,6 +1108,7 @@ defmodule MingaAgent.Session do
           | :no_pending_approval
           | :decision_not_offered
           | :policy_changed
+          | :move_target_changed
   @typep approval_resolution :: {state(), ToolApproval.t(), approval_decision()}
   @typep approval_retirement ::
            {state(), ToolApproval.t(), approval_decision() | :approval_timeout | :interrupted}
@@ -1350,9 +1383,56 @@ defmodule MingaAgent.Session do
   @spec pending_question(GenServer.server()) :: {QuestionTarget.t(), Question.t()} | nil
   def pending_question(session), do: GenServer.call(session, :pending_question)
 
+  @typedoc "Authoritative eligibility snapshot captured before preparing or committing a project move."
+  @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
+
+  @typedoc "Commit outcome returned when `:commit_receipt?` is passed to `change_working_folder/4`."
+  @type move_commit_receipt :: {:committed, pos_integer()} | {:unchanged, non_neg_integer()}
+
+  @typedoc "Options for `change_working_folder/4`."
+  @type change_working_folder_opt ::
+          {:timeout, timeout()}
+          | {:call_timeout, timeout()}
+          | {:deadline_ms, integer()}
+          | {:before_commit, (-> :ok | {:error, term()})}
+          | {:commit_receipt?, boolean()}
+          | {:commit_token, term()}
+          | {:expected_session_id, String.t()}
+          | {:expected_source, MingaAgent.WorkingFolder.t() | nil}
+          | {:move_binding, MoveBinding.t()}
+          | {:created_identity, Minga.Core.FileIdentity.t() | nil}
+
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
-  @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
-  def working_folder(session), do: GenServer.call(session, :working_folder)
+  @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
+  def working_folder(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder, timeout)
+
+  @doc "Returns the monotonic count of committed working-folder changes on this session."
+  @spec move_commit_seq(GenServer.server(), timeout()) :: non_neg_integer()
+  def move_commit_seq(session, timeout \\ 5_000),
+    do: GenServer.call(session, :move_commit_seq, timeout)
+
+  @doc "Returns `{working_folder, move_commit_seq}` from a single Session call."
+  @spec working_folder_snapshot(GenServer.server(), timeout()) ::
+          {MingaAgent.WorkingFolder.t() | nil, non_neg_integer()}
+  def working_folder_snapshot(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder_snapshot, timeout)
+
+  @doc "Returns `{working_folder, move_commit_seq, commit_receipt}` for `commit_token` from a single Session call."
+  @spec working_folder_snapshot(GenServer.server(), timeout(), term()) ::
+          {MingaAgent.WorkingFolder.t() | nil, non_neg_integer(),
+           move_commit_receipt() | :not_committed}
+  def working_folder_snapshot(session, timeout, commit_token),
+    do: GenServer.call(session, {:working_folder_snapshot, commit_token}, timeout)
+
+  @doc "Returns the current working folder and move revision token when idle and writable."
+  @spec move_eligibility_fence(GenServer.server()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  def move_eligibility_fence(session) do
+    GenServer.call(session, :move_eligibility_fence)
+  end
+
+  @working_folder_call_timeout_ms 45_000
 
   @doc """
   Moves an idle, writable conversation to a new working folder in place.
@@ -1362,7 +1442,106 @@ defmodule MingaAgent.Session do
   @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
   def change_working_folder(session, folder) do
-    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+    GenServer.call(
+      session,
+      {:change_working_folder, folder, nil},
+      @working_folder_call_timeout_ms
+    )
+  end
+
+  @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
+  def change_working_folder(session, folder, opts) when is_list(opts) do
+    change_working_folder(session, folder, nil, opts)
+  end
+
+  @doc """
+  Moves an idle, writable conversation to a new working folder only when `expected_fence` still matches.
+
+  Options:
+  - `:timeout`: call timeout in milliseconds (default `45_000`, must be a positive integer)
+  - `:deadline_ms`: monotonic deadline in milliseconds after which the session refuses the call
+  - `:before_commit`: zero-arity validation callback executed inside the session before mutating, persisting, or broadcasting `folder` (must not call back into `Session`)
+  """
+  @spec change_working_folder(
+          GenServer.server(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil,
+          [change_working_folder_opt()]
+        ) ::
+          :ok
+          | {:ok, move_commit_receipt()}
+          | {:error,
+             :session_busy | :read_only | :invalid_folder | :stale_move | :move_timed_out | term()}
+  def change_working_folder(session, folder, expected_fence, opts \\ []) do
+    timeout =
+      validate_working_folder_timeout!(
+        Keyword.get(
+          opts,
+          :timeout,
+          Keyword.get(opts, :call_timeout, @working_folder_call_timeout_ms)
+        )
+      )
+
+    deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
+    before_commit = Keyword.get(opts, :before_commit)
+    commit_token = Keyword.get(opts, :commit_token)
+
+    binding_opts =
+      Keyword.take(opts, [
+        :expected_session_id,
+        :expected_source,
+        :move_binding,
+        :created_identity
+      ])
+
+    receipt_arg =
+      cond do
+        not is_nil(commit_token) -> {:receipt, commit_token}
+        Keyword.get(opts, :commit_receipt?, false) -> :receipt
+        true -> nil
+      end
+
+    request =
+      cond do
+        binding_opts != [] ->
+          {:change_working_folder_bound, folder, expected_fence, deadline_ms, before_commit,
+           receipt_arg, binding_opts}
+
+        is_nil(receipt_arg) ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit}
+
+        true ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit,
+           receipt_arg}
+      end
+
+    GenServer.call(session, request, timeout)
+  end
+
+  @doc """
+  Refreshes and persists the continuation prefix after scratch files land in `expected_folder`.
+  """
+  @spec refresh_working_folder_prefix(
+          GenServer.server(),
+          MingaAgent.WorkingFolder.t(),
+          keyword()
+        ) :: :ok | {:error, term()}
+  def refresh_working_folder_prefix(session, expected_folder, opts \\ []) do
+    timeout =
+      validate_working_folder_timeout!(
+        Keyword.get(opts, :timeout, @working_folder_call_timeout_ms)
+      )
+
+    GenServer.call(session, {:refresh_working_folder_prefix, expected_folder}, timeout)
+  end
+
+  @spec validate_working_folder_timeout!(term()) :: pos_integer()
+  defp validate_working_folder_timeout!(timeout) when is_integer(timeout) and timeout > 0,
+    do: timeout
+
+  defp validate_working_folder_timeout!(timeout) do
+    raise ArgumentError, "expected positive integer timeout, got: #{inspect(timeout)}"
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -1447,6 +1626,12 @@ defmodule MingaAgent.Session do
   @spec context_usage(GenServer.server()) :: context_usage()
   def context_usage(session), do: GenServer.call(session, :context_usage)
 
+  @doc "Requests a context usage report asynchronously, sending `:context_usage_report` to `reply_to`."
+  @spec request_context_usage(GenServer.server(), pid() | nil) :: :ok
+  def request_context_usage(session, reply_to \\ self()) do
+    GenServer.cast(session, {:context_usage, reply_to})
+  end
+
   @doc """
   Compacts the conversation now and answers when the compacted history is saved.
 
@@ -1464,6 +1649,15 @@ defmodule MingaAgent.Session do
     if Keyword.get(opts, :await, true),
       do: GenServer.call(session, {:compact, Keyword.get(opts, :focus)}, :infinity),
       else: GenServer.call(session, {:compact, Keyword.get(opts, :focus), :start}, 30_000)
+  end
+
+  @doc "Requests manual compaction asynchronously without waiting on the session."
+  @spec request_compact(GenServer.server(), keyword()) :: :ok
+  def request_compact(session, opts \\ []) when is_list(opts) do
+    GenServer.cast(
+      session,
+      {:compact, Keyword.get(opts, :focus), Keyword.get(opts, :reply_to)}
+    )
   end
 
   @doc "Continues from an interrupted stream response."
@@ -1611,11 +1805,23 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:set_thinking_level, level})
   end
 
+  @doc "Requests setting the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_set_thinking_level(GenServer.server(), String.t(), pid() | nil) :: :ok
+  def request_set_thinking_level(session, level, reply_to \\ self()) when is_binary(level) do
+    GenServer.cast(session, {:set_thinking_level, level, reply_to})
+  end
+
   @doc "Cycles to the next thinking level; `{:queued, _}` while a turn runs, as `set_thinking_level/2`."
   @spec cycle_thinking_level(GenServer.server()) ::
           {:ok, term()} | {:queued, term()} | {:error, term()}
   def cycle_thinking_level(session) do
     GenServer.call(session, :cycle_thinking_level, 10_000)
+  end
+
+  @doc "Requests cycling the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_cycle_thinking_level(GenServer.server(), pid() | nil) :: :ok
+  def request_cycle_thinking_level(session, reply_to \\ self()) do
+    GenServer.cast(session, {:cycle_thinking_level, reply_to})
   end
 
   @doc "Cycles to the next model in the configured rotation."
@@ -1748,10 +1954,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:toggle_tool_collapse, message_id})
   end
 
+  @doc "Requests toggling a tool or thinking message collapse state without waiting on the session."
+  @spec request_toggle_tool_collapse(GenServer.server(), non_neg_integer()) :: :ok
+  def request_toggle_tool_collapse(session, message_id) do
+    GenServer.cast(session, {:toggle_tool_collapse, message_id})
+  end
+
   @doc "Toggles all tool call messages between collapsed and expanded."
   @spec toggle_all_tool_collapses(GenServer.server()) :: :ok
   def toggle_all_tool_collapses(session) do
     GenServer.call(session, :toggle_all_tool_collapses)
+  end
+
+  @doc "Requests toggling all tool call messages without waiting on the session."
+  @spec request_toggle_all_tool_collapses(GenServer.server()) :: :ok
+  def request_toggle_all_tool_collapses(session) do
+    GenServer.cast(session, :toggle_all_tool_collapses)
   end
 
   @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
@@ -2011,11 +2229,44 @@ defmodule MingaAgent.Session do
   end
 
   @doc "Recalls volatile queued input asynchronously for an exact local conversation."
-  @spec request_volatile_queue_recall(pid(), reference(), String.t()) :: :ok
-  def request_volatile_queue_recall(session, conversation, owner)
-      when node(session) == node() and is_reference(conversation) and is_binary(owner) do
-    GenServer.cast(session, {:recall_volatile_queue, self(), conversation, owner})
+  @spec request_volatile_queue_recall(pid(), reference(), String.t(), keyword()) :: :ok
+  def request_volatile_queue_recall(session, conversation, owner, opts \\ [])
+      when node(session) == node() and is_reference(conversation) and is_binary(owner) and
+             is_list(opts) do
+    message =
+      if opts == [],
+        do: {:recall_volatile_queue, self(), conversation, owner},
+        else: {:recall_volatile_queue, self(), conversation, owner, opts}
+
+    GenServer.cast(session, message)
   end
+
+  @doc "Recalls volatile queued input idempotently for the exact broker driver receipt."
+  @spec recall_volatile_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:recall_volatile_as, authority, conversation, recall_ref},
+          10_000
+        )
+
+  @doc "Acknowledges that the exact remote driver installed a volatile recall receipt."
+  @spec ack_volatile_recall_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          :ok | {:error, term()}
+  def ack_volatile_recall_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:ack_volatile_recall_as, authority, conversation, recall_ref},
+          10_000
+        )
 
   @doc "Clears both queues without returning their contents."
   @spec clear_queues(GenServer.server()) :: :ok | {:error, term()}
@@ -2104,7 +2355,7 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @dialyzer {:no_contracts, init: 1}
   @dialyzer {:no_opaque, init: 1}
-  @spec init(keyword()) :: {:ok, state()} | {:stop, :launch_folder_changed}
+  @spec init(keyword()) :: {:ok, state()} | {:stop, term()}
   def init(opts) do
     Minga.Telemetry.span([:minga, :agent, :session_init], %{}, fn ->
       with :ok <- admit_launch_folder(Keyword.get(opts, :launch_folder)) do
@@ -2133,28 +2384,60 @@ defmodule MingaAgent.Session do
 
   defp initial_reasoning(_module, _model, level, _options_server), do: level
 
-  @spec validate_configured_provider!(boolean(), map(), module()) :: :ok
-  defp validate_configured_provider!(
+  @spec validate_configured_provider(GenServer.server(), boolean(), map(), module()) ::
+          :ok | {:error, ProviderResolver.fetch_error()}
+  defp validate_configured_provider(
+         registry,
          true,
          %{source: {tag, _} = source, id: provider_id},
          provider_module
        )
        when tag in [:bundle, :extension] do
-    case validate_source_owned_provider(source, provider_module, provider_id) do
+    case validate_source_owned_provider(registry, source, provider_module, provider_id) do
       :ok ->
         :ok
 
       {:error, reason} ->
-        raise "failed to validate source-owned provider #{inspect(provider_module)}: #{inspect(reason)}"
+        {:error, normalize_provider_unavailable_error(provider_id, reason)}
     end
   end
 
-  defp validate_configured_provider!(_configured?, _resolution, _provider_module), do: :ok
+  defp validate_configured_provider(_registry, _configured?, _resolution, _provider_module),
+    do: :ok
 
-  @spec do_init(keyword()) :: {:ok, state()}
+  @spec normalize_provider_unavailable_error(String.t(), term()) ::
+          ProviderResolver.fetch_error() | {:provider_unavailable, String.t(), term()}
+  defp normalize_provider_unavailable_error(_provider_id, {:provider_disabled, id}),
+    do: {:provider_unavailable, id, :disabled}
+
+  defp normalize_provider_unavailable_error(_provider_id, {:provider_not_found, id}),
+    do: {:provider_unavailable, id, :not_found}
+
+  defp normalize_provider_unavailable_error(
+         _provider_id,
+         {:provider_registry_unavailable, id, detail}
+       ),
+       do: {:provider_unavailable, id, {:registry_unavailable, detail}}
+
+  defp normalize_provider_unavailable_error(provider_id, reason),
+    do: {:provider_unavailable, provider_id, reason}
+
+  @spec do_init(keyword()) :: {:ok, state()} | {:stop, term()}
   defp do_init(opts) do
     Process.flag(:trap_exit, true)
 
+    case resolve_provider(opts) do
+      {:ok, resolved_provider_resolution} ->
+        do_init_with_provider(opts, resolved_provider_resolution)
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @spec do_init_with_provider(keyword(), ProviderResolver.resolved()) ::
+          {:ok, state()} | {:stop, term()}
+  defp do_init_with_provider(opts, resolved_provider_resolution) do
     provider_opts =
       Keyword.merge(
         [subscriber: self()],
@@ -2180,9 +2463,8 @@ defmodule MingaAgent.Session do
 
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     :ok = CancellationGate.register_task_session(session_id)
-    raw_model_name = session_model_name(opts, provider_opts)
     options_server = Keyword.get(opts, :options_server, Options)
-    resolved_provider_resolution = resolve_provider(opts)
+    raw_model_name = session_model_name(opts, provider_opts, resolved_provider_resolution.module)
 
     initial_reasoning =
       initial_reasoning(
@@ -2200,7 +2482,8 @@ defmodule MingaAgent.Session do
         raw_model_name,
         provider_opts,
         credential_snapshot,
-        initial_reasoning
+        initial_reasoning,
+        Keyword.get(opts, :initial_model_selection)
       )
 
     credentials_configured? =
@@ -2223,16 +2506,60 @@ defmodule MingaAgent.Session do
     {provider_name, provider_opts} =
       session_provider_configuration(provider_module, model_name, provider_opts)
 
-    provider_name =
-      case model_selection do
-        %ModelSelection{route: %{model_provider: selected_provider}} -> selected_provider
-        nil -> provider_name
-      end
+    {provider_name, model_name} =
+      external_provider_identity(model_selection, provider_resolution, provider_name, model_name)
 
     provider_opts = maybe_put_model_selection(provider_opts, model_selection)
+    provider_registry = Keyword.get(opts, :provider_registry, ProviderRegistry)
 
-    validate_configured_provider!(credentials_configured?, provider_resolution, provider_module)
+    case validate_configured_provider(
+           provider_registry,
+           credentials_configured?,
+           provider_resolution,
+           provider_module
+         ) do
+      :ok ->
+        finish_do_init_with_provider(opts, %{
+          provider_opts: provider_opts,
+          provider_resolution: provider_resolution,
+          provider_module: provider_module,
+          model_name: model_name,
+          provider_name: provider_name,
+          model_selection: model_selection,
+          resolution_problem: resolution_problem,
+          credentials_configured?: credentials_configured?,
+          credentials_configured_fn: credentials_configured_fn,
+          credentials_snapshot_fn: credentials_snapshot_fn,
+          initial_reasoning: initial_reasoning,
+          raw_model_name: raw_model_name,
+          session_id: session_id,
+          timestamp: timestamp,
+          provider_registry: provider_registry
+        })
 
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @spec finish_do_init_with_provider(keyword(), map()) :: {:ok, state()}
+  defp finish_do_init_with_provider(opts, %{
+         provider_opts: provider_opts,
+         provider_resolution: provider_resolution,
+         provider_module: provider_module,
+         model_name: model_name,
+         provider_name: provider_name,
+         model_selection: model_selection,
+         resolution_problem: resolution_problem,
+         credentials_configured?: credentials_configured?,
+         credentials_configured_fn: credentials_configured_fn,
+         credentials_snapshot_fn: credentials_snapshot_fn,
+         initial_reasoning: initial_reasoning,
+         raw_model_name: raw_model_name,
+         session_id: session_id,
+         timestamp: timestamp,
+         provider_registry: provider_registry
+       }) do
     provider =
       ProviderLifecycle.new(
         module: provider_module,
@@ -2258,11 +2585,18 @@ defmodule MingaAgent.Session do
       recorded_folder: :here,
       working_folder: nil,
       stored_working_folder: nil,
+      move_commit_seq: 0,
+      move_commit_receipts: %{},
+      move_commit_receipt_order: [],
+      pending_volatile_recalls: %{},
+      pending_volatile_recall_order: [],
+      settled_volatile_recalls: %{},
+      settled_volatile_recall_order: [],
       tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
       provider: provider,
-      provider_registry: Keyword.get(opts, :provider_registry, ProviderRegistry),
+      provider_registry: provider_registry,
       native_provider_opts: initial_native_provider_opts(provider_module, provider_opts, opts),
       prefix_preview_timeout: 5_000,
       # A synchronous prompt can refuse while a slow count keeps running for the next attempt.
@@ -2334,6 +2668,16 @@ defmodule MingaAgent.Session do
       drain_reply_to: nil,
       created_at: now,
       credentials_configured: credentials_configured?,
+      validate_initial_external_model?:
+        validate_initial_external_model?(provider_module, raw_model_name),
+      initial_resolution_problem?:
+        initial_resolution_problem?(
+          provider_module,
+          model_selection,
+          resolution_problem,
+          raw_model_name
+        ),
+      user_turn_started?: false,
       job_owner: nil,
       job_owner_ref: nil,
       job_epoch: 0,
@@ -2829,6 +3173,59 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call(
+         {:recall_volatile_as, {_driver, _receipt} = authority, conversation, recall_ref},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      Persistence.enabled?(state.persistence) ->
+        {:reply, {:error, :saved_draft_required}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        do_recall_volatile_as(state, authority, conversation, recall_ref)
+    end
+  end
+
+  defp session_call(
+         {:recall_volatile_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
+
+  defp session_call(
+         {:ack_volatile_recall_as, {_driver, _receipt} = authority, conversation, recall_ref},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        {:reply, :ok, settle_volatile_recall(state, recall_ref, conversation)}
+    end
+  end
+
+  defp session_call(
+         {:ack_volatile_recall_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
+
   defp session_call(:clear_queues, _from, state) do
     candidate = %{state | turn_execution: TurnExecution.clear_queues(state.turn_execution)}
 
@@ -3030,10 +3427,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(:enter_exec, _from, state) do
-    case TurnExecution.enter_exec(state.turn_execution) do
-      {:changed, execution} -> {:reply, :ok, enter_exec_mode(state, execution)}
-      :unchanged -> {:reply, :ok, state}
-    end
+    {:reply, :ok, maybe_enter_exec_mode(state)}
   end
 
   defp session_call({:load_session, _id, origin_id}, _from, state)
@@ -3179,10 +3573,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:toggle_pin, message_id}, _from, state) do
-    transcript = Transcript.toggle_pin(state.transcript, message_id)
-    state = %{state | transcript: transcript}
-    broadcast(state, :messages_changed)
-    {:reply, :ok, schedule_save(state)}
+    {:reply, :ok, do_toggle_pin(state, message_id)}
   end
 
   defp session_call(:get_provider, _from, state) do
@@ -3320,8 +3711,125 @@ defmodule MingaAgent.Session do
     {:reply, folder, state}
   end
 
+  defp session_call(:move_eligibility_fence, _from, state) do
+    {:reply, current_move_fence(state), state}
+  end
+
+  defp session_call(:move_commit_seq, _from, state) do
+    {:reply, state.move_commit_seq, state}
+  end
+
+  defp session_call(:working_folder_snapshot, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    {:reply, {folder, state.move_commit_seq}, state}
+  end
+
+  defp session_call({:working_folder_snapshot, commit_token}, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    token_receipt = Map.get(state.move_commit_receipts, commit_token, :not_committed)
+    {:reply, {folder, state.move_commit_seq, token_receipt}, state}
+  end
+
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder)
+    change_working_folder_workflow(state, new_folder, nil, nil, nil, {false, nil}, [])
+  end
+
+  defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
+    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil, {false, nil}, [])
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      nil,
+      {false, nil},
+      []
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {false, nil},
+      []
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit,
+          :receipt},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {true, nil},
+      []
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit,
+          {:receipt, commit_token}},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {true, commit_token},
+      []
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder_bound, new_folder, expected_fence, deadline_ms, before_commit,
+          receipt_arg, binding_opts},
+         _from,
+         state
+       ) do
+    receipt_spec =
+      case receipt_arg do
+        {:receipt, commit_token} -> {true, commit_token}
+        :receipt -> {true, nil}
+        nil -> {false, nil}
+      end
+
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      receipt_spec,
+      binding_opts
+    )
+  end
+
+  defp session_call({:refresh_working_folder_prefix, expected_folder}, _from, state) do
+    refresh_working_folder_prefix_workflow(state, expected_folder)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -3360,6 +3868,11 @@ defmodule MingaAgent.Session do
       )
 
     {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
+  defp session_call({:set_tool_trust, "move_to_project", scope}, _from, state)
+       when scope in [:session, :turn] do
+    {:reply, :ok, state}
   end
 
   defp session_call({:set_tool_trust, name, scope}, _from, state)
@@ -3617,17 +4130,11 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  defp session_call({:set_thinking_level, level}, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_set_thinking_level(state, level)
-  end
+  defp session_call({:set_thinking_level, level}, _from, state),
+    do: handle_set_thinking_level_request(state, level)
 
-  defp session_call(:cycle_thinking_level, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_cycle_thinking_level(state)
-  end
+  defp session_call(:cycle_thinking_level, _from, state),
+    do: handle_cycle_thinking_level_request(state)
 
   defp session_call(
          :cycle_model,
@@ -3723,46 +4230,11 @@ defmodule MingaAgent.Session do
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:toggle_tool_collapse, message_id}, _from, state) do
-    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
-
-    if transcript == state.transcript do
-      {:reply, :ok, state}
-    else
-      state =
-        state
-        |> Map.put(:transcript, transcript)
-        |> notify_messages_changed()
-
-      {:reply, :ok, state}
-    end
+    {:reply, :ok, do_toggle_tool_collapse(state, message_id)}
   end
 
   defp session_call(:toggle_all_tool_collapses, _from, state) do
-    # If any tool call is collapsed, expand all; otherwise collapse all.
-    any_collapsed =
-      Enum.any?(Transcript.messages(state.transcript), fn
-        {:tool_call, %ToolCall{collapsed: true}} -> true
-        {:thinking, _, true, _} -> true
-        _ -> false
-      end)
-
-    target = !any_collapsed
-
-    transcript =
-      Transcript.transform_messages(state.transcript, fn
-        {:tool_call, %ToolCall{} = tool_call} ->
-          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
-
-        {:thinking, text, _collapsed, duration_ms} ->
-          {:thinking, text, target, duration_ms}
-
-        other ->
-          other
-      end)
-
-    state = %{state | transcript: transcript}
-    state = notify_messages_changed(state)
-    {:reply, :ok, state}
+    {:reply, :ok, do_toggle_all_tool_collapses(state)}
   end
 
   defp session_call({:branch_at, turn_index, opts}, _from, state),
@@ -3838,14 +4310,29 @@ defmodule MingaAgent.Session do
        when is_binary(path) do
     with :ok <- live_admitted_invocation(state, invocation, worker),
          :ok <- ensure_movable_folder(state.working_folder),
-         {:ok, target} <- MingaAgent.WorkingFolder.validate_move_target(path) do
-      {status, canonical} = target
-      create? = status == :create
+         {:ok, %MoveBinding{} = binding} <- approved_move_binding(state, invocation, path),
+         :ok <- MoveBinding.validate(binding) do
+      broadcast(
+        state,
+        {:move_to_project_requested, state.session_id, binding.canonical_path, binding.create?,
+         binding}
+      )
 
-      broadcast(state, {:move_to_project_requested, state.session_id, canonical, create?})
-      {:reply, {:ok, {:requested, canonical, create?}}, state}
+      {:reply, {:ok, {:requested, binding.canonical_path, binding.create?}}, state}
     else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      {:error, :move_target_changed} ->
+        updated =
+          state
+          |> append_system_message(
+            "Not moved: the approved destination or its creation status changed before execution. Call move_to_project again to ask for approval of the current destination.",
+            :info
+          )
+          |> notify_messages_changed()
+
+        {:reply, {:error, :move_target_changed}, updated}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -4701,6 +5188,7 @@ defmodule MingaAgent.Session do
         requirement: requirement,
         approved: false,
         started: false,
+        move_binding: nil,
         revision: state.tool_authority.revision,
         failure: nil
       }
@@ -5469,6 +5957,9 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp approval_terms(_state, %Event.ToolApproval{name: "move_to_project"} = event),
+    do: {nil, ToolApproval.move_offer(event.move_binding, event.args)}
+
   defp approval_terms(_state, _event), do: {nil, Offer.standard()}
 
   @spec sandbox_setting(map()) :: :sandboxed | :off
@@ -5733,7 +6224,7 @@ defmodule MingaAgent.Session do
           }
           when worker == approval.reply_to and call_id == approval.tool_call_id and
                  name == approval.name and args == approval.args ->
-            {key, %{entry | approved: decision != :reject}}
+            {key, %{entry | approved: decision != :reject, move_binding: approval.move_binding}}
 
           _other ->
             {key, entry}
@@ -6453,6 +6944,10 @@ defmodule MingaAgent.Session do
         working_folder: state.place,
         stored_working_folder: nil,
         tool_worktree: nil,
+        pending_volatile_recalls: %{},
+        pending_volatile_recall_order: [],
+        settled_volatile_recalls: %{},
+        settled_volatile_recall_order: [],
         created_at: now
     }
 
@@ -6475,6 +6970,7 @@ defmodule MingaAgent.Session do
         checklist: Checklist.new(),
         checklist_archive: ChecklistArchive.new(),
         file_changes: [],
+        user_turn_started?: false,
         tool_authority: %{
           state.tool_authority
           | revision: make_ref(),
@@ -6551,6 +7047,7 @@ defmodule MingaAgent.Session do
         checklist: Checklist.new(),
         checklist_archive: ChecklistArchive.new(),
         file_changes: [],
+        user_turn_started?: false,
         job_ledger: JobLedger.new(),
         tool_authority: %{
           state.tool_authority
@@ -6632,19 +7129,11 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast({:recall_volatile_queue, caller, conversation, owner}, state) do
-    if state.connection.conversation == conversation and
-         not Persistence.enabled?(state.persistence) do
-      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    handle_volatile_queue_recall(state, caller, conversation, owner, [])
+  end
 
-      send(
-        caller,
-        {:volatile_queue_recalled, self(), conversation, owner, steering ++ follow_up}
-      )
-
-      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
-    else
-      {:noreply, state}
-    end
+  def handle_cast({:recall_volatile_queue, caller, conversation, owner, opts}, state) do
+    handle_volatile_queue_recall(state, caller, conversation, owner, opts)
   end
 
   def handle_cast({:request_connection_worker, target, ref, worker, caller}, state) do
@@ -6795,6 +7284,66 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:add_system_message_for_id, _expected_session_id, _text, _level}, state) do
     {:noreply, state}
+  end
+
+  def handle_cast({:set_thinking_level, level, reply_to}, state) do
+    {:reply, result, updated} = handle_set_thinking_level_request(state, level)
+
+    updated =
+      deliver_command_event(updated, reply_to, {:thinking_level_result, {:set, level, result}})
+
+    {:noreply, updated}
+  end
+
+  def handle_cast({:cycle_thinking_level, reply_to}, state) do
+    {:reply, result, updated} = handle_cycle_thinking_level_request(state)
+    updated = deliver_command_event(updated, reply_to, {:thinking_level_result, {:cycle, result}})
+    {:noreply, updated}
+  end
+
+  def handle_cast({:toggle_pin, message_id}, state) do
+    {:noreply, do_toggle_pin(state, message_id)}
+  end
+
+  def handle_cast(:enter_plan, state) do
+    {:noreply, enter_plan_mode(state)}
+  end
+
+  def handle_cast(:enter_exec, state) do
+    {:noreply, maybe_enter_exec_mode(state)}
+  end
+
+  def handle_cast({:context_usage, reply_to}, state) do
+    updated =
+      deliver_command_event(
+        state,
+        reply_to,
+        {:context_usage_report, context_usage_report(state)}
+      )
+
+    {:noreply, updated}
+  end
+
+  def handle_cast({:compact, focus, reply_to}, state) do
+    case request_compaction(state, focus, nil) do
+      {:reply, :ok, started} ->
+        {:noreply, started}
+
+      {:reply, {:error, {:conversation_read_only, _line}}, updated} ->
+        {:noreply, updated}
+
+      {:reply, {:error, reason}, unchanged} ->
+        updated = deliver_command_event(unchanged, reply_to, {:compact_error, reason})
+        {:noreply, updated}
+    end
+  end
+
+  def handle_cast({:toggle_tool_collapse, message_id}, state) do
+    {:noreply, do_toggle_tool_collapse(state, message_id)}
+  end
+
+  def handle_cast(:toggle_all_tool_collapses, state) do
+    {:noreply, do_toggle_all_tool_collapses(state)}
   end
 
   def handle_cast(:refresh_credentials, state) do
@@ -7378,6 +7927,7 @@ defmodule MingaAgent.Session do
     CancellationGate.cancel_turn(self(), active_turn_target(state))
     source_execution = state.turn_execution
     source_request = state.continuation.active_request
+    already_admitted? = is_nil(state.admission) and not is_nil(source_request)
     execution = interrupted_execution(source_execution, cause)
 
     state =
@@ -7405,6 +7955,7 @@ defmodule MingaAgent.Session do
         message -> settle_task_turn(state, source_request, :failed, message)
       end
 
+    state = if already_admitted?, do: broadcast(state, :turn_aborted), else: state
     state = announce_turn_status(state, final_execution)
     %{state | turn_execution: final_execution, reply_facts: nil}
   end
@@ -7502,6 +8053,14 @@ defmodule MingaAgent.Session do
       |> maybe_schedule_idle_gc(execution)
 
     revise_tool_policy(state, execution)
+  end
+
+  @spec maybe_enter_exec_mode(state()) :: state()
+  defp maybe_enter_exec_mode(state) do
+    case TurnExecution.enter_exec(state.turn_execution) do
+      {:changed, execution} -> enter_exec_mode(state, execution)
+      :unchanged -> state
+    end
   end
 
   @spec enter_exec_mode(state(), TurnExecution.t()) :: state()
@@ -8385,12 +8944,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec persist_session_transition(state()) :: {:ok, state()} | {:error, term()}
-  defp persist_session_transition(state) do
+  @spec persist_session_transition(state(), keyword()) :: {:ok, state()} | {:error, term()}
+  defp persist_session_transition(state, save_opts \\ []) do
     if Persistence.enabled?(state.persistence) do
       candidate = durable_save_candidate(state)
 
-      case save_to_disk(candidate) do
+      case save_to_disk(candidate, :preserve, save_opts) do
         :ok -> {:ok, finish_synchronous_save(candidate)}
         {:error, reason} -> {:error, reason}
       end
@@ -8482,6 +9041,7 @@ defmodule MingaAgent.Session do
       state
       |> notify_hooks(:complete, completion_notification(state))
       |> dispatch_stop()
+      |> broadcast(:turn_completed)
       |> announce_turn_status(execution)
 
     %{state | turn_execution: execution}
@@ -8500,7 +9060,7 @@ defmodule MingaAgent.Session do
   defp release_finished_turn(state, completing, {:send_next, contents, execution}) do
     dispatch_notification(state, :complete, completion_notification(state))
     authored_text = TurnExecution.queued_authored_text(completing, :next_turn)
-    state = dispatch_stop(state)
+    state = state |> dispatch_stop() |> broadcast(:turn_completed)
 
     case compact_before_queue(state, completing) do
       {:ok, compacting} -> compacting
@@ -9047,6 +9607,7 @@ defmodule MingaAgent.Session do
          } = state
        ) do
     with :ok <- validate_approval_liveness(state, approval_id, :response),
+         :ok <- validate_pending_move_approval(state.turn_execution, approval_id, decision),
          {:ok, approval, execution} <-
            TurnExecution.resolve_approval(
              state.turn_execution,
@@ -9077,6 +9638,9 @@ defmodule MingaAgent.Session do
       {:error, :policy_changed} ->
         {:reply, {:error, :policy_changed}, refuse_stale_policy_approval(state, target)}
 
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, refuse_stale_move_approval(state, target)}
+
       {:error, :no_pending_approval} ->
         Minga.Log.warning(:agent, "[Session] respond_to_approval called with no pending approval")
         {:reply, {:error, :no_pending_approval}, state}
@@ -9097,10 +9661,73 @@ defmodule MingaAgent.Session do
   @policy_changed_message "Not run: the sandbox settings changed while this command waited for approval. " <>
                             "Call shell again to be asked under the current settings."
 
+  @move_target_changed_message "Not run: the destination or whether it will be created changed while this move waited for approval. " <>
+                                 "Call move_to_project again to ask for approval of the current destination."
+
+  @spec validate_pending_move_approval(TurnExecution.t(), String.t(), approval_decision()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_pending_move_approval(execution, approval_id, decision)
+       when decision != :reject do
+    case TurnExecution.pending_approval(execution) do
+      %ToolApproval{
+        tool_call_id: ^approval_id,
+        name: "move_to_project",
+        offer: offer,
+        move_binding: %MoveBinding{} = binding
+      } ->
+        if Offer.offered?(offer, decision), do: MoveBinding.validate(binding), else: :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp validate_pending_move_approval(_execution, _approval_id, :reject), do: :ok
+
+  @spec approved_move_binding(state(), Invocation.t(), String.t()) ::
+          {:ok, MoveBinding.t()} | {:error, term()}
+  defp approved_move_binding(state, invocation, path) do
+    case Map.fetch(state.tool_authority.invocations, Invocation.key(invocation)) do
+      {:ok, %{approved: true, move_binding: %MoveBinding{raw_path: ^path} = binding}} ->
+        {:ok, binding}
+
+      {:ok, %{approved: true, move_binding: {:error, reason}}} ->
+        {:error, reason}
+
+      _missing_or_mismatched ->
+        {:error, :move_target_changed}
+    end
+  end
+
   # The card was shown under other sandbox settings, so neither its approval nor any trust it offered stands.
   # The call is denied with a reason the model can act on; calling shell again shows a card for the current settings.
   @spec refuse_stale_policy_approval(state(), approval_target()) :: state()
-  defp refuse_stale_policy_approval(state, %ApprovalTarget{tool_call_id: approval_id} = target) do
+  defp refuse_stale_policy_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @policy_changed_message,
+      "The sandbox settings changed while shell waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_move_approval(state(), approval_target()) :: state()
+  defp refuse_stale_move_approval(state, target) do
+    refuse_stale_approval(
+      state,
+      target,
+      @move_target_changed_message,
+      "The destination for move_to_project changed while it waited, so the card no longer applied."
+    )
+  end
+
+  @spec refuse_stale_approval(state(), approval_target(), String.t(), String.t()) :: state()
+  defp refuse_stale_approval(
+         state,
+         %ApprovalTarget{tool_call_id: approval_id} = target,
+         tool_message,
+         system_message
+       ) do
     {:ok, approval, execution} =
       TurnExecution.resolve_approval(state.turn_execution, approval_id, :reject)
 
@@ -9108,17 +9735,14 @@ defmodule MingaAgent.Session do
 
     send(
       approval.reply_to,
-      {:tool_approval_response, approval.tool_call_id, {:reject, @policy_changed_message}}
+      {:tool_approval_response, approval.tool_call_id, {:reject, tool_message}}
     )
 
     state =
       {state, approval, :reject}
       |> record_approval_resolution()
       |> maybe_append_approval_rejection()
-      |> append_system_message(
-        "The sandbox settings changed while #{approval.name} waited, so the card no longer applied.",
-        :info
-      )
+      |> append_system_message(system_message, :info)
       |> notify_messages_changed()
       |> broadcast({:approval_resolved, target, :reject})
       |> announce_display_status(execution)
@@ -9294,6 +9918,24 @@ defmodule MingaAgent.Session do
   defp dispatch_admitted_prompt(
          _content,
          _kind,
+         %{
+           credentials_configured: false,
+           initial_resolution_problem?: true,
+           connection: connection
+         } =
+           state,
+         _draft,
+         _to
+       ) do
+    case Connection.problem(connection) do
+      {:resolution, reason} -> {:reply, {:error, ModelResolver.message(reason)}, state}
+      _other -> {:reply, {:error, :credentials_not_configured}, state}
+    end
+  end
+
+  defp dispatch_admitted_prompt(
+         _content,
+         _kind,
          %{credentials_configured: false} = state,
          _draft,
          _to
@@ -9317,7 +9959,14 @@ defmodule MingaAgent.Session do
         {:reply, {:error, reason}, state}
 
       {nil, :ok} ->
-        {:reply, {:error, :provider_not_ready}, state}
+        case {retryable_provider_failure?(ProviderLifecycle.failure_reason(state.provider)),
+              TurnExecution.error(state.turn_execution)} do
+          {false, message} when is_binary(message) and message != "" ->
+            {:reply, {:error, message}, state}
+
+          _other ->
+            {:reply, {:error, :provider_not_ready}, state}
+        end
 
       {_provider, :ok} ->
         dispatch_admitted_prompt(content, kind, state, draft_revision, reply_to)
@@ -9325,6 +9974,23 @@ defmodule MingaAgent.Session do
   end
 
   defp dispatch_admitted_prompt(content, kind, state, draft_revision, reply_to) do
+    case validate_initial_contributed_before_dispatch(state) do
+      {:ok, validated_state} ->
+        dispatch_validated_prompt(content, kind, validated_state, draft_revision, reply_to)
+
+      {:error, message} ->
+        {:reply, {:error, message}, state}
+    end
+  end
+
+  @spec dispatch_validated_prompt(
+          prompt_input(),
+          TurnExecution.prompt_kind(),
+          state(),
+          draft_admission(),
+          prompt_reply()
+        ) :: {:reply, term(), state()} | {:noreply, state()}
+  defp dispatch_validated_prompt(content, kind, state, draft_revision, reply_to) do
     cond do
       not task_turn_scope?(state, task_target(reply_to)) ->
         {:reply, {:error, :project_mismatch}, state}
@@ -10218,7 +10884,7 @@ defmodule MingaAgent.Session do
          ) do
       {:ok, request, admitted} ->
         admitted =
-          admitted
+          %{admitted | user_turn_started?: true}
           |> record_user_message_event(user_message)
           |> announce_first_goal(first_goal)
           |> notify_messages_changed()
@@ -10947,7 +11613,8 @@ defmodule MingaAgent.Session do
          event,
          _offer,
          %{tool_approval_policy: {:auto_approve, scope}} = state
-       ) do
+       )
+       when event.name != "move_to_project" do
     auto_approve_tool(event, state, scope)
   end
 
@@ -10966,7 +11633,8 @@ defmodule MingaAgent.Session do
         working_directory: event.working_directory,
         preview: event.preview,
         offer: offer,
-        policy_generation: generation
+        policy_generation: generation,
+        move_binding: event.move_binding
       )
 
     case TurnExecution.request_approval(state.turn_execution, approval) do
@@ -12686,7 +13354,9 @@ defmodule MingaAgent.Session do
         state
         | provider: next_lifecycle,
           model_selection: nil,
-          unresolved_route: nil
+          unresolved_route: nil,
+          validate_initial_external_model?: false,
+          initial_resolution_problem?: false
       }
       |> install_credential_readiness(:configured)
 
@@ -12857,9 +13527,11 @@ defmodule MingaAgent.Session do
          %{model_selection: nil, provider: %ProviderLifecycle{id: id} = provider} = state
        )
        when id != "native" do
-    with {:ok, %ProviderRegistry.Entry{} = entry} <-
+    with explicit_model when is_binary(explicit_model) and explicit_model != "" <-
+           Keyword.get(provider.opts, :model),
+         {:ok, %ProviderRegistry.Entry{} = entry} <-
            ProviderRegistry.lookup(state.provider_registry, id),
-         {%{} = reported, model_id, suffix_level} <- resolve_reported(entry, provider.model_name),
+         {%{} = reported, model_id, suffix_level} <- resolve_reported(entry, explicit_model),
          {label, levels, level} =
            external_model(reported, suffix_level || ProviderLifecycle.thinking_level(provider)),
          false <-
@@ -14280,11 +14952,12 @@ defmodule MingaAgent.Session do
   @spec start_source_owned_provider(state()) :: {:ok, pid(), state()} | {:error, term(), state()}
   defp start_source_owned_provider(state) do
     with :ok <-
-           validate_source_owned_provider(
+           validate_source_owned_provider_available(
              state.provider_registry,
              state.provider.source,
              state.provider.module,
-             state.provider.id
+             state.provider.id,
+             startup_model_to_validate(state)
            ),
          {:ok, lease} <-
            ensure_source_provider_lease(
@@ -14293,11 +14966,170 @@ defmodule MingaAgent.Session do
              ProviderLifecycle.lease(state.provider)
            ) do
       {:ok, lifecycle} = ProviderLifecycle.install_lease(state.provider, lease)
-      start_provider_process(%{state | provider: lifecycle})
+
+      start_provider_process(%{
+        state
+        | provider: lifecycle,
+          validate_initial_external_model?: false
+      })
     else
       {:error, {:provider_lease_unavailable, _reason} = reason} -> {:error, reason, state}
       {:error, reason} -> {:error, {:provider_unavailable, reason}, state}
     end
+  end
+
+  @spec startup_model_to_validate(state()) :: String.t() | nil
+  defp startup_model_to_validate(%{validate_initial_external_model?: true, provider: provider}),
+    do: Keyword.get(provider.opts, :model)
+
+  defp startup_model_to_validate(_state), do: nil
+
+  @spec validate_source_owned_provider_available(
+          GenServer.server(),
+          Minga.Extension.ContributionCleanup.contribution_source(),
+          module(),
+          String.t(),
+          String.t() | nil
+        ) :: :ok | {:error, term()}
+  defp validate_source_owned_provider_available(registry, source, module, provider_id, model_id) do
+    with {:ok, id} <- validate_provider_id(provider_id),
+         {:ok, entry} <- lookup_provider_registry_entry(registry, id),
+         :ok <- validate_provider_registry_entry(entry.spec, source, module),
+         :ok <- validate_provider_registry_availability(entry) do
+      validate_provider_registry_model(entry, model_id)
+    end
+  catch
+    :exit, reason -> {:error, {:provider_registry_unavailable, provider_id, reason}}
+  end
+
+  @spec validate_provider_registry_availability(MingaAgent.ProviderRegistry.Entry.t()) ::
+          :ok | {:error, term()}
+  defp validate_provider_registry_availability(%ProviderRegistry.Entry{
+         spec: %{id: id},
+         status: %ProviderStatus{availability: {:unavailable, _reason, _remedy}} = status
+       }) do
+    {:error, {:provider_status_unavailable, id, status}}
+  end
+
+  defp validate_provider_registry_availability(%ProviderRegistry.Entry{}), do: :ok
+
+  @spec validate_provider_registry_model(ProviderRegistry.Entry.t(), String.t() | nil) ::
+          :ok | {:error, term()}
+  defp validate_provider_registry_model(_entry, nil), do: :ok
+
+  defp validate_provider_registry_model(%ProviderRegistry.Entry{} = entry, model_id)
+       when is_binary(model_id) do
+    if ProviderRegistry.model_offered?(entry, model_id) do
+      :ok
+    else
+      {:error, {:provider_model_removed, entry.spec.id, entry.spec.display_name, model_id}}
+    end
+  end
+
+  @spec validate_initial_contributed_before_dispatch(state()) ::
+          {:ok, state()} | {:error, String.t()}
+  defp validate_initial_contributed_before_dispatch(
+         %{
+           credentials_configured: true,
+           model_selection:
+             %ModelSelection{route: %{origin: {:contributed, route_id, _model_id}}} = selection,
+           turn_execution: execution,
+           user_turn_started?: false
+         } = state
+       ) do
+    if TurnExecution.active?(execution) do
+      {:ok, state}
+    else
+      validate_initial_contributed_entry(state, selection, route_id)
+    end
+  end
+
+  defp validate_initial_contributed_before_dispatch(state), do: {:ok, state}
+
+  @spec validate_initial_contributed_entry(state(), ModelSelection.t(), String.t()) ::
+          {:ok, state()} | {:error, String.t()}
+  defp validate_initial_contributed_entry(state, selection, route_id) do
+    registry =
+      state
+      |> model_resolution_opts()
+      |> Keyword.get(:inference_routes, InferenceRouteRegistry)
+
+    case lookup_route_for_home_prompt(registry, route_id) do
+      {:ok, entry} ->
+        bound_selection = ModelResolver.bind_initial_contributed_account(selection, entry)
+
+        with :ok <- ModelResolver.validate_contributed_selection(bound_selection, entry) do
+          {:ok, persist_bound_initial_contributed(state, selection, bound_selection)}
+        end
+
+      {:error, :not_found} ->
+        {:error, InferenceRouteRegistry.unregistered_message(route_id)}
+
+      :unavailable ->
+        {:ok, state}
+    end
+  end
+
+  @spec persist_bound_initial_contributed(state(), ModelSelection.t(), ModelSelection.t()) ::
+          state()
+  defp persist_bound_initial_contributed(state, selection, selection), do: state
+
+  defp persist_bound_initial_contributed(state, _previous, bound_selection) do
+    sync_initial_contributed_provider(state.provider, bound_selection)
+
+    state
+    |> install_model_selection(bound_selection)
+    |> commit_connection_selection(state)
+  end
+
+  @spec sync_initial_contributed_provider(ProviderLifecycle.t(), ModelSelection.t()) :: :ok
+  defp sync_initial_contributed_provider(
+         %{module: MingaAgent.Providers.Native} = provider,
+         bound_selection
+       ) do
+    case ProviderLifecycle.pid(provider) do
+      pid when is_pid(pid) ->
+        GenServer.call(pid, {:bind_initial_contributed_selection, bound_selection})
+
+      nil ->
+        :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp sync_initial_contributed_provider(_provider, _bound_selection), do: :ok
+
+  @spec validate_initial_external_model?(module(), String.t()) :: boolean()
+  defp validate_initial_external_model?(MingaAgent.Providers.Native, _raw_model_name), do: false
+
+  defp validate_initial_external_model?(_provider_module, raw_model_name),
+    do: explicit_initial_model_name?(raw_model_name)
+
+  @spec initial_resolution_problem?(
+          module(),
+          ModelSelection.t() | nil,
+          ModelResolver.resolution_error() | nil,
+          String.t()
+        ) :: boolean()
+  defp initial_resolution_problem?(MingaAgent.Providers.Native, nil, nil, _raw_model_name),
+    do: false
+
+  defp initial_resolution_problem?(MingaAgent.Providers.Native, nil, _problem, raw_model_name),
+    do: explicit_initial_model_name?(raw_model_name)
+
+  defp initial_resolution_problem?(_module, _selection, _problem, _raw_model_name), do: false
+
+  @spec explicit_initial_model_name?(String.t()) :: boolean()
+  defp explicit_initial_model_name?(raw_model_name),
+    do: raw_model_name not in ["", AgentConfig.unconfigured_model()]
+
+  @spec lookup_route_for_home_prompt(GenServer.server(), String.t()) ::
+          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found} | :unavailable
+  defp lookup_route_for_home_prompt(registry, route_id) do
+    InferenceRouteRegistry.lookup(registry, route_id)
+  catch
+    :exit, _reason -> :unavailable
   end
 
   @spec ensure_source_provider_lease(
@@ -14311,14 +15143,6 @@ defmodule MingaAgent.Session do
       {:error, reason} -> {:error, {:provider_lease_unavailable, reason}}
     end
   end
-
-  @spec validate_source_owned_provider(
-          Minga.Extension.ContributionCleanup.contribution_source(),
-          module(),
-          String.t()
-        ) :: :ok | {:error, term()}
-  defp validate_source_owned_provider(source, module, provider_id),
-    do: validate_source_owned_provider(ProviderRegistry, source, module, provider_id)
 
   @spec validate_source_owned_provider(
           GenServer.server(),
@@ -14554,6 +15378,19 @@ defmodule MingaAgent.Session do
 
   @spec format_error(term()) :: String.t()
   defp format_error({:spawn_failed, msg}), do: "Failed to start agent: #{msg}"
+
+  defp format_error({:provider_unavailable, {:provider_status_unavailable, provider_id, status}}),
+    do: external_unavailable_message(provider_id, {:provider_unavailable, status})
+
+  defp format_error({:provider_unavailable, {:provider_model_removed, _id, display_name, model}}),
+    do: "#{model} was removed from #{display_name}. Choose another model in /model."
+
+  defp format_error({:provider_unavailable, {:provider_disabled, provider_id}}),
+    do: external_unavailable_message(provider_id, :disabled)
+
+  defp format_error({:provider_unavailable, {:provider_not_found, provider_id}}),
+    do: external_unavailable_message(provider_id, :not_found)
+
   defp format_error(reason), do: inspect(reason)
 
   # Credential snapshots perform bounded filesystem and environment work without network I/O.
@@ -14722,31 +15559,55 @@ defmodule MingaAgent.Session do
           String.t(),
           keyword(),
           CredentialSnapshot.t(),
-          String.t() | {:default, String.t() | nil} | nil
+          String.t() | {:default, String.t() | nil} | nil,
+          ModelSelection.t() | nil
         ) :: {ModelSelection.t() | nil, ModelResolver.resolution_error() | nil}
   defp initial_model_selection(
          %{module: MingaAgent.Providers.Native} = resolution,
          model,
          provider_opts,
          snapshot,
-         thinking_level
+         thinking_level,
+         preserved_selection
        ) do
     Minga.Telemetry.span([:minga, :agent, :session_model_resolve], %{}, fn ->
-      resolve_initial_model(resolution, model, provider_opts, snapshot, thinking_level)
+      resolve_initial_model(
+        resolution,
+        model,
+        provider_opts,
+        snapshot,
+        thinking_level,
+        preserved_selection
+      )
     end)
   end
 
-  defp initial_model_selection(_resolution, _model, _provider_opts, _snapshot, _thinking),
-    do: {nil, nil}
+  defp initial_model_selection(
+         _resolution,
+         _model,
+         _provider_opts,
+         _snapshot,
+         _thinking,
+         _preserved
+       ),
+       do: {nil, nil}
 
   @spec resolve_initial_model(
           ProviderResolver.resolved(),
           String.t(),
           keyword(),
           CredentialSnapshot.t(),
-          String.t() | {:default, String.t() | nil} | nil
+          String.t() | {:default, String.t() | nil} | nil,
+          ModelSelection.t() | nil
         ) :: {ModelSelection.t() | nil, ModelResolver.resolution_error() | nil}
-  defp resolve_initial_model(resolution, model, provider_opts, snapshot, thinking_level) do
+  defp resolve_initial_model(
+         resolution,
+         model,
+         provider_opts,
+         snapshot,
+         thinking_level,
+         preserved_selection
+       ) do
     config = Keyword.get_lazy(provider_opts, :config, &AgentConfig.resolve/0)
 
     resolver_opts =
@@ -14757,9 +15618,36 @@ defmodule MingaAgent.Session do
       ]
       |> Keyword.merge(Keyword.get(provider_opts, :model_resolver_opts, []))
 
-    case resolve_model_with_reasoning(model, resolver_opts, thinking_level) do
+    result =
+      case preserved_selection do
+        %ModelSelection{} = expected ->
+          if model == ModelSelection.id(expected) do
+            restore_preserved_model_with_reasoning(expected, resolver_opts, thinking_level)
+          else
+            resolve_model_with_reasoning(model, resolver_opts, thinking_level)
+          end
+
+        nil ->
+          resolve_model_with_reasoning(model, resolver_opts, thinking_level)
+      end
+
+    case result do
       {:ok, selection} -> {selection, nil}
       {:error, reason} -> {nil, reason}
+    end
+  end
+
+  @spec restore_preserved_model_with_reasoning(
+          ModelSelection.t(),
+          keyword(),
+          String.t() | {:default, String.t() | nil} | nil
+        ) :: {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}
+  defp restore_preserved_model_with_reasoning(expected, opts, thinking_level) do
+    with {:ok, selection} <- ModelResolver.restore(expected, opts) do
+      case maybe_apply_initial_reasoning(selection, thinking_level) do
+        {:ok, selection} -> {:ok, selection}
+        {:error, message} -> {:error, {:incompatible_selection, message}}
+      end
     end
   end
 
@@ -15032,7 +15920,8 @@ defmodule MingaAgent.Session do
         model_selection: selection,
         pending_thinking_level: nil,
         unresolved_route: nil,
-        credentials_configured: true
+        credentials_configured: true,
+        initial_resolution_problem?: false
     }
   end
 
@@ -15057,8 +15946,8 @@ defmodule MingaAgent.Session do
   end
 
   @spec session_provider_configuration(module(), String.t(), keyword()) :: {String.t(), keyword()}
-  defp session_provider_configuration(provider_module, model, provider_opts) do
-    provider = session_model_provider(provider_module, model)
+  defp session_provider_configuration(MingaAgent.Providers.Native, model, provider_opts) do
+    provider = session_model_provider(model)
 
     provider_opts =
       provider_opts
@@ -15068,15 +15957,56 @@ defmodule MingaAgent.Session do
     {session_provider_name(provider, provider_opts), provider_opts}
   end
 
-  @spec session_model_provider(module(), String.t()) :: String.t() | nil
-  defp session_model_provider(MingaAgent.Providers.Native, model) do
+  defp session_provider_configuration(_provider_module, model, provider_opts) do
+    provider_opts =
+      if model in ["", AgentConfig.unconfigured_model()] do
+        Keyword.delete(provider_opts, :model)
+      else
+        Keyword.put(provider_opts, :model, model)
+      end
+
+    {session_provider_name(nil, provider_opts), provider_opts}
+  end
+
+  @spec external_provider_identity(
+          ModelSelection.t() | nil,
+          ProviderResolver.resolved(),
+          String.t(),
+          String.t()
+        ) :: {String.t(), String.t()}
+  defp external_provider_identity(
+         %ModelSelection{route: %{model_provider: selected_provider}},
+         _resolution,
+         _provider_name,
+         model_name
+       ),
+       do: {selected_provider, model_name}
+
+  defp external_provider_identity(
+         nil,
+         %ProviderResolver.Resolved{module: module, id: id, display_name: display_name},
+         _provider_name,
+         model_name
+       )
+       when module != MingaAgent.Providers.Native and id not in ["explicit", "unconfigured"] do
+    effective_model =
+      if model_name in ["", AgentConfig.unconfigured_model()],
+        do: display_name,
+        else: model_name
+
+    {display_name, effective_model}
+  end
+
+  defp external_provider_identity(nil, _resolution, provider_name, model_name),
+    do: {provider_name, model_name}
+
+  @spec session_model_provider(String.t()) :: String.t() | nil
+  defp session_model_provider(model) do
     case AgentConfig.extract_provider_prefix(model) do
       "" -> nil
       provider -> String.downcase(provider)
     end
   end
-
-  defp session_model_provider(_provider_module, _model), do: nil
 
   @spec session_provider_name(String.t() | nil, keyword()) :: String.t()
   defp session_provider_name(provider, _provider_opts) when is_binary(provider), do: provider
@@ -15098,8 +16028,8 @@ defmodule MingaAgent.Session do
     Keyword.put(provider_opts, :provider, provider)
   end
 
-  @spec session_model_name(keyword(), keyword()) :: String.t()
-  defp session_model_name(opts, provider_opts) do
+  @spec session_model_name(keyword(), keyword(), module()) :: String.t()
+  defp session_model_name(opts, provider_opts, MingaAgent.Providers.Native) do
     unconfigured_model = AgentConfig.unconfigured_model()
 
     case Keyword.get(opts, :model_name) do
@@ -15110,6 +16040,18 @@ defmodule MingaAgent.Session do
         provider_model_name(provider_opts, unconfigured_model) ||
           AgentConfig.configured_model(Keyword.get(opts, :options_server, Options)) ||
           unconfigured_model
+    end
+  end
+
+  defp session_model_name(opts, provider_opts, _provider_module) do
+    unconfigured_model = AgentConfig.unconfigured_model()
+
+    case Keyword.get(opts, :model_name) do
+      model when is_binary(model) and model != "" and model != unconfigured_model ->
+        model
+
+      _ ->
+        provider_model_name(provider_opts, unconfigured_model) || unconfigured_model
     end
   end
 
@@ -15152,7 +16094,10 @@ defmodule MingaAgent.Session do
       {:error, reason, state} ->
         state = report_provider_start_error(state, reason)
 
-        state = maybe_schedule_provider_restart(state)
+        state =
+          if retryable_provider_failure?(reason),
+            do: maybe_schedule_provider_restart(state),
+            else: state
 
         broadcast(state, {:error, TurnExecution.error(state.turn_execution)})
         {state, {:error, TurnExecution.error(state.turn_execution)}}
@@ -15395,6 +16340,25 @@ defmodule MingaAgent.Session do
       persisted
     end
   end
+
+  @spec retryable_provider_failure?(term()) :: boolean()
+  defp retryable_provider_failure?(
+         {:provider_unavailable, {:provider_status_unavailable, _id, _status}}
+       ),
+       do: false
+
+  defp retryable_provider_failure?(
+         {:provider_unavailable, {:provider_model_removed, _id, _display_name, _model}}
+       ),
+       do: false
+
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_disabled, _id}}), do: false
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_not_found, _id}}), do: false
+
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_registry_mismatch, _info}}),
+    do: false
+
+  defp retryable_provider_failure?(_reason), do: true
 
   @spec maybe_schedule_provider_restart(state()) :: state()
   defp maybe_schedule_provider_restart(state) do
@@ -15822,21 +16786,30 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec resolve_provider(keyword()) :: ProviderResolver.resolved()
+  @spec resolve_provider(keyword()) ::
+          {:ok, ProviderResolver.resolved()} | {:error, ProviderResolver.fetch_error()}
   defp resolve_provider(opts) do
     case Keyword.fetch(opts, :provider) do
-      {:ok, module} when is_atom(module) ->
-        %ProviderResolver.Resolved{
-          id: Keyword.get(opts, :provider_id, "explicit"),
-          source: Keyword.get(opts, :provider_source, :config),
-          module: module,
-          name: "explicit",
-          display_name: "explicit",
-          spec: nil
-        }
+      {:ok, module} when is_atom(module) and not is_nil(module) ->
+        {:ok,
+         %ProviderResolver.Resolved{
+           id: Keyword.get(opts, :provider_id) || "explicit",
+           source: Keyword.get(opts, :provider_source, :config),
+           module: module,
+           name: "explicit",
+           display_name: "explicit",
+           spec: nil
+         }}
 
       _ ->
-        ProviderResolver.resolve()
+        case Keyword.get(opts, :provider_id) do
+          provider_id when is_binary(provider_id) and provider_id != "" ->
+            registry = Keyword.get(opts, :provider_registry, ProviderRegistry)
+            ProviderResolver.fetch(provider_id, registry: registry)
+
+          _other ->
+            ProviderResolver.fetch()
+        end
     end
   end
 
@@ -15847,55 +16820,39 @@ defmodule MingaAgent.Session do
           {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
   defp refresh_continuation_prefix(state, operation, wait \\ :wait, admission \\ :not_required)
 
-  defp refresh_continuation_prefix(
-         %{continuation: %Continuation{tool_checkpoint: %{}} = continuation},
-         _operation,
-         _wait,
-         _admission
-       ) do
+  defp refresh_continuation_prefix(state, operation, wait, admission) do
+    case ensure_prefix_transition_idle(state) do
+      :ok -> do_refresh_continuation_prefix(state, operation, wait, admission)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec ensure_prefix_transition_idle(state()) ::
+          :ok | {:error, :effect_reconciliation_required | :request_active}
+  defp ensure_prefix_transition_idle(%{
+         continuation: %Continuation{tool_checkpoint: %{}} = continuation
+       }) do
     if Continuation.interrupted_checkpoint?(continuation) or is_nil(continuation.active_request),
       do: {:error, :effect_reconciliation_required},
       else: {:error, :request_active}
   end
 
-  defp refresh_continuation_prefix(
-         %{continuation: %Continuation{active_request: %Request{}}},
-         _operation,
-         _wait,
-         _admission
-       ),
-       do: {:error, :request_active}
-
-  defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait, _admission),
+  defp ensure_prefix_transition_idle(%{continuation: %Continuation{active_request: %Request{}}}),
     do: {:error, :request_active}
 
-  defp refresh_continuation_prefix(
+  defp ensure_prefix_transition_idle(%{admission: %{}}), do: {:error, :request_active}
+  defp ensure_prefix_transition_idle(_state), do: :ok
+
+  @spec do_refresh_continuation_prefix(state(), term(), :wait | :defer, route_admission()) ::
+          {:ok, state(), term()} | {:pending, reference()} | {:error, term()}
+  defp do_refresh_continuation_prefix(
          %{provider: %{module: MingaAgent.Providers.Native}} = state,
          operation,
          wait,
          admission
        ) do
     provider_pid = ProviderLifecycle.pid(state.provider)
-
-    selected =
-      PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
-
-    preview_operation =
-      case operation do
-        {:model, selection, transition, _previous} -> {:model, selection, transition}
-        other -> other
-      end
-
-    preview_operation =
-      case selected do
-        %Prefix{skills: skills} -> {:selected, preview_operation, skills}
-        :unknown -> preview_operation
-      end
-
-    preview_operation =
-      if question_schema_enabled?(state, selected, operation),
-        do: {:with_questions, preview_operation},
-        else: preview_operation
+    preview_operation = native_preview_operation(state, operation)
 
     case preview_native_prefix(
            provider_pid,
@@ -15915,7 +16872,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(state, :current, _wait, _admission) do
+  defp do_refresh_continuation_prefix(state, :current, _wait, _admission) do
     case state.provider.module.get_state(ProviderLifecycle.pid(state.provider)) do
       {:ok, %{system_prompt: prompt}} when is_binary(prompt) ->
         identity = %{native_contract: :provider_owned, provider: state.provider.module}
@@ -15933,12 +16890,43 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp refresh_continuation_prefix(_state, _operation, _wait, _admission),
+  defp do_refresh_continuation_prefix(_state, _operation, _wait, _admission),
     do: {:error, :provider_prefix_transition_unavailable}
+
+  @spec native_preview_operation(state(), term()) :: term()
+  defp native_preview_operation(state, operation) do
+    selected =
+      PrefixStore.resolve(state.continuation.prefixes, state.continuation.prefixes.selected)
+
+    preview_operation =
+      case operation do
+        {:model, selection, transition, _previous} -> {:model, selection, transition}
+        {:working_folder, _selection, _previous, :refresh} -> :refresh_working_folder
+        {:working_folder, _selection, _previous, :move} -> :current
+        other -> other
+      end
+
+    preview_operation =
+      case selected do
+        %Prefix{skills: skills} -> {:selected, preview_operation, skills}
+        :unknown -> preview_operation
+      end
+
+    if question_schema_enabled?(state, selected, operation),
+      do: {:with_questions, preview_operation},
+      else: preview_operation
+  end
 
   @spec question_schema_enabled?(state(), Prefix.t() | :unknown, term()) :: boolean()
   defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff, _previous}),
     do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
+
+  defp question_schema_enabled?(
+         state,
+         _selected,
+         {:working_folder, _selection, _previous, _mode}
+       ),
+       do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
   defp question_schema_enabled?(
          %{continuation: %Continuation{boundaries: [], messages: []}} = state,
@@ -16036,6 +17024,123 @@ defmodule MingaAgent.Session do
     GenServer.cast(provider, {:discard_prefix_preview, token, self()})
   end
 
+  @typep working_folder_prefix_preview :: {pid(), reference(), Prefix.t()} | nil
+
+  @spec prepare_working_folder_prefix(state(), :move | :refresh) ::
+          {:ok, state(), :applied | :unchanged, working_folder_prefix_preview()}
+          | {:error, term()}
+  defp prepare_working_folder_prefix(state, mode \\ :move)
+
+  defp prepare_working_folder_prefix(
+         %{provider: %{module: MingaAgent.Providers.Native} = provider} = state,
+         mode
+       ) do
+    case ProviderLifecycle.pid(provider) do
+      provider_pid when is_pid(provider_pid) ->
+        operation = {:working_folder, state.model_selection, saved_model_selection(state), mode}
+
+        with :ok <- ensure_prefix_transition_idle(state),
+             {:ok, prefix, token, _result} <-
+               preview_native_prefix(
+                 provider_pid,
+                 native_preview_operation(state, operation),
+                 :wait,
+                 state.prefix_preview_timeout,
+                 working_folder_prefix_count_wait(state)
+               ),
+             {:ok, status, candidate} <-
+               stage_native_prefix_preview(state, operation, prefix, token) do
+          {:ok, candidate, status, {provider_pid, token, prefix}}
+        end
+
+      nil ->
+        prepare_detached_working_folder_prefix(state)
+    end
+  end
+
+  defp prepare_working_folder_prefix(state, _mode), do: {:ok, state, :unchanged, nil}
+
+  @spec working_folder_prefix_count_wait(state()) :: timeout()
+  defp working_folder_prefix_count_wait(%{
+         model_selection: %ModelSelection{route: %{request_provider: :apple}},
+         prefix_count_wait: wait
+       })
+       when is_integer(wait),
+       do: max(wait, MingaAgent.Providers.Apple.prefix_count_timeout() + 2_000)
+
+  defp working_folder_prefix_count_wait(%{prefix_count_wait: wait}), do: wait
+
+  @spec prepare_detached_working_folder_prefix(state()) ::
+          {:ok, state(), :unchanged, nil} | {:error, term()}
+  defp prepare_detached_working_folder_prefix(state) do
+    with :ok <- ensure_prefix_transition_idle(state) do
+      if native_continuation_requires_prefix_transition?(state.continuation),
+        do: {:error, :provider_prefix_transition_unavailable},
+        else: {:ok, state, :unchanged, nil}
+    end
+  end
+
+  @spec native_continuation_requires_prefix_transition?(Continuation.t()) :: boolean()
+  defp native_continuation_requires_prefix_transition?(%Continuation{
+         messages: [],
+         prefixes: %{selected: :unknown}
+       }),
+       do: false
+
+  defp native_continuation_requires_prefix_transition?(%Continuation{}), do: true
+
+  @spec commit_working_folder_prefix(
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview()
+        ) :: state()
+  defp commit_working_folder_prefix(state, _status, nil), do: state
+
+  defp commit_working_folder_prefix(state, status, {provider, token, _prefix}) do
+    commit_native_provider_preview_best_effort(provider, token, state.prefix_preview_timeout)
+    announce_prefix_transition(state, status)
+  end
+
+  @spec discard_working_folder_prefix(working_folder_prefix_preview()) :: :ok
+  defp discard_working_folder_prefix(nil), do: :ok
+
+  defp discard_working_folder_prefix({provider, token, _prefix}),
+    do: discard_native_prefix_preview(provider, token)
+
+  @spec append_working_folder_omission_notice(
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview()
+        ) :: state()
+  defp append_working_folder_omission_notice(state, _status, nil), do: state
+
+  defp append_working_folder_omission_notice(state, status, {_provider, _token, prefix}),
+    do: elem(append_prefix_omission_notice(state, status, prefix), 0)
+
+  @spec commit_native_provider_preview_best_effort(pid(), reference(), timeout()) :: :ok
+  defp commit_native_provider_preview_best_effort(provider, token, timeout) do
+    case GenServer.call(provider, {:commit_prefix_preview, token}, timeout) do
+      :ok ->
+        :ok
+
+      other ->
+        Minga.Log.warning(
+          :agent,
+          "[Agent.Session] unexpected commit_prefix_preview reply during working folder move: #{inspect(other)}"
+        )
+
+        :ok
+    end
+  catch
+    :exit, reason ->
+      Minga.Log.warning(
+        :agent,
+        "[Agent.Session] commit_prefix_preview exited during working folder move: #{inspect(reason)}"
+      )
+
+      :ok
+  end
+
   @spec commit_native_prefix_preview(
           state(),
           term(),
@@ -16055,10 +17160,7 @@ defmodule MingaAgent.Session do
        ) do
     provider = ProviderLifecycle.pid(state.provider)
 
-    with {:ok, status, continuation} <-
-           transition_model_prefix(state.continuation, operation, prefix),
-         :ok <- validate_native_prefix_preview(provider, token, continuation.messages),
-         candidate = prefix_transition_candidate(state, operation, continuation),
+    with {:ok, status, candidate} <- stage_native_prefix_preview(state, operation, prefix, token),
          :ok <- validate_route_admission(admission),
          {:ok, committed} <- commit_prefix_transition(state, candidate, status),
          :ok <- GenServer.call(provider, {:commit_prefix_preview, token}) do
@@ -16068,6 +17170,22 @@ defmodule MingaAgent.Session do
         |> disclose_prefix_omission(status, prefix)
 
       {:ok, committed, result}
+    else
+      {:error, _reason} = error ->
+        discard_native_prefix_preview(provider, token)
+        error
+    end
+  end
+
+  @spec stage_native_prefix_preview(state(), term(), Prefix.t(), reference()) ::
+          {:ok, :applied | :unchanged, state()} | {:error, term()}
+  defp stage_native_prefix_preview(state, operation, prefix, token) do
+    provider = ProviderLifecycle.pid(state.provider)
+
+    with {:ok, status, continuation} <-
+           transition_model_prefix(state.continuation, operation, prefix),
+         :ok <- validate_native_prefix_preview(provider, token, continuation.messages) do
+      {:ok, status, prefix_transition_candidate(state, operation, continuation)}
     else
       {:error, _reason} = error ->
         discard_native_prefix_preview(provider, token)
@@ -16097,8 +17215,40 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp transition_model_prefix(
+         continuation,
+         {:working_folder, selection, previous, _mode},
+         prefix
+       ) do
+    with :ok <- validate_folder_model_replay(continuation, previous, selection, prefix) do
+      case Continuation.change_prefix(continuation, prefix) do
+        {:error, {:portable_context_transition_required, _}} ->
+          handoff_model_prefix(continuation, prefix)
+
+        result ->
+          result
+      end
+    end
+  end
+
   defp transition_model_prefix(continuation, _operation, prefix),
     do: Continuation.change_prefix(continuation, prefix)
+
+  @spec validate_folder_model_replay(
+          Continuation.t(),
+          ModelSelection.t() | Stored.t() | nil,
+          ModelSelection.t() | nil,
+          Prefix.t()
+        ) :: :ok | {:error, String.t()}
+  defp validate_folder_model_replay(
+         continuation,
+         previous,
+         %ModelSelection{} = selection,
+         prefix
+       ),
+       do: Continuation.validate_model_replay(continuation, previous, selection, prefix)
+
+  defp validate_folder_model_replay(_continuation, _previous, nil, _prefix), do: :ok
 
   @spec handoff_model_prefix(Continuation.t(), Prefix.t()) ::
           {:ok, :applied, Continuation.t()} | {:error, term()}
@@ -16137,18 +17287,27 @@ defmodule MingaAgent.Session do
 
   # A route that leaves instruction parts out of its prefix says so in the transcript.
   @spec disclose_prefix_omission(state(), :applied | :unchanged, Prefix.t()) :: state()
-  defp disclose_prefix_omission(
+  defp disclose_prefix_omission(state, status, prefix) do
+    case append_prefix_omission_notice(state, status, prefix) do
+      {updated, true} -> notify_messages_changed(updated)
+      {updated, false} -> updated
+    end
+  end
+
+  @spec append_prefix_omission_notice(state(), :applied | :unchanged, Prefix.t()) ::
+          {state(), boolean()}
+  defp append_prefix_omission_notice(
          %{model_selection: %ModelSelection{route: route}} = state,
          :applied,
          %Prefix{} = prefix
        ) do
     case Prefix.omission_notice(prefix, route.display_name) do
-      nil -> state
-      notice -> state |> append_system_message(notice, :info) |> notify_messages_changed()
+      nil -> {state, false}
+      notice -> {append_system_message(state, notice, :info), true}
     end
   end
 
-  defp disclose_prefix_omission(state, _status, _prefix), do: state
+  defp append_prefix_omission_notice(state, _status, _prefix), do: {state, false}
 
   @spec commit_prefix_transition(state(), state(), :unchanged | :applied) ::
           {:ok, state()} | {:error, term()}
@@ -16444,11 +17603,22 @@ defmodule MingaAgent.Session do
        when is_map(intent),
        do: intent
 
+  defp saved_selection_intent(%{provider: provider})
+       when is_registered_external_provider(provider) do
+    case Keyword.get(provider.opts, :model) do
+      model when is_binary(model) and model != "" ->
+        %{"model" => model, "provider_default" => false}
+
+      _default ->
+        %{"provider" => provider.id, "provider_default" => true}
+    end
+  end
+
   defp saved_selection_intent(state), do: %{"model" => state.provider.model_name}
 
-  @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
+  @spec save_to_disk(state(), snapshot_write_mode(), keyword()) :: :ok | {:error, term()}
 
-  defp save_to_disk(state, draft_revision \\ :preserve) do
+  defp save_to_disk(state, draft_revision \\ :preserve, save_opts \\ []) do
     # A session that can only show a conversation does not write its record.
     # What it adds to the transcript, the line that says where the conversation belongs and a refused prompt,
     # is said here and not kept.
@@ -16499,7 +17669,11 @@ defmodule MingaAgent.Session do
 
         case draft_revision do
           :preserve ->
-            SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
+            SessionStore.save(
+              data,
+              state.session_store_dir,
+              save_opts ++ artifact_store_opts(state)
+            )
 
           :queue_transition ->
             opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
@@ -17192,6 +18366,9 @@ defmodule MingaAgent.Session do
         },
         queued_model_selection: nil,
         pending_thinking_level: nil,
+        validate_initial_external_model?: false,
+        initial_resolution_problem?: false,
+        user_turn_started?: true,
         created_at: Map.get(data, :created_at)
     }
 
@@ -17347,28 +18524,37 @@ defmodule MingaAgent.Session do
          provider_name,
          _selection
        ) do
-    restored_model =
-      if data.model_name != "",
-        do: data.model_name,
-        else: spec.display_name
-
+    restored_model = restored_external_model_id(data, entry)
     saved_level = Map.get(data, :provider_thinking_level)
-    {reported, restored_model, suffix_level} = resolve_reported(entry, restored_model)
+
+    {reported, resolved_model, suffix_level} =
+      case restored_model do
+        nil -> {nil, nil, nil}
+        id -> resolve_reported(entry, id)
+      end
+
     {label, levels, level} = external_model(reported, suffix_level || saved_level)
 
     # Before the extension has reported this model, the saved level still reaches the provider and
     # stays in the record; `refresh_external_model/1` describes the model once it is reported.
     provider_opts =
       state
-      |> external_provider_opts(restored_model)
+      |> external_provider_opts(resolved_model)
       |> put_external_thinking_level(if(reported, do: level, else: saved_level))
+
+    lifecycle_model_name =
+      cond do
+        reported -> resolved_model
+        is_nil(restored_model) -> spec.display_name
+        true -> model_name
+      end
 
     ProviderLifecycle.new(
       module: spec.module,
       id: spec.id,
       source: spec.source,
       provider_opts: provider_opts,
-      model_name: if(reported, do: restored_model, else: model_name),
+      model_name: lifecycle_model_name,
       model_label: label,
       thinking_levels: levels,
       provider_name: provider_name,
@@ -17389,6 +18575,54 @@ defmodule MingaAgent.Session do
       provider_name,
       provider_opts
     )
+  end
+
+  @spec restored_external_model_id(SessionStore.session_data(), ProviderRegistry.Entry.t()) ::
+          String.t() | nil
+  defp restored_external_model_id(%{selection_intent: %{"provider_default" => true}}, _entry),
+    do: nil
+
+  defp restored_external_model_id(
+         %{selection_intent: %{"provider_default" => false, "model" => model}},
+         _entry
+       )
+       when is_binary(model) and model != "",
+       do: model
+
+  defp restored_external_model_id(%{selection_intent: %{"model" => model}} = data, entry)
+       when is_binary(model) and model != "",
+       do: legacy_external_model_id(model, data, entry)
+
+  defp restored_external_model_id(%{model_name: model_name} = data, entry)
+       when is_binary(model_name) and model_name != "",
+       do: legacy_external_model_id(model_name, data, entry)
+
+  defp restored_external_model_id(_data, _entry), do: nil
+
+  @spec legacy_external_model_id(
+          String.t(),
+          SessionStore.session_data(),
+          ProviderRegistry.Entry.t()
+        ) :: String.t() | nil
+  defp legacy_external_model_id(model, data, %ProviderRegistry.Entry{spec: spec} = entry) do
+    saved_provider = Map.get(data, :provider_name)
+
+    placeholder? =
+      model in ["", AgentConfig.unconfigured_model(), spec.display_name, saved_provider]
+
+    cond do
+      not placeholder? -> model
+      reported_external_model?(entry, model) -> model
+      true -> nil
+    end
+  end
+
+  @spec reported_external_model?(ProviderRegistry.Entry.t(), String.t()) :: boolean()
+  defp reported_external_model?(entry, model) do
+    case resolve_reported(entry, model) do
+      {%{}, _id, _suffix} -> true
+      _unreported -> false
+    end
   end
 
   @spec external_unavailable_message(String.t(), term()) :: String.t()
@@ -18140,6 +19374,10 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec format_status(map()) :: map()
+  def format_status(%{message: {:"$gen_call", _from, inner}} = status) do
+    status |> Map.replace(:message, inner) |> format_status()
+  end
+
   def format_status(%{message: {operation, _, _, _}} = status)
       when operation in [:start_attached_task, :admit_attached_task] do
     status
@@ -18183,8 +19421,9 @@ defmodule MingaAgent.Session do
       %{message: {:place_queued_input, _, _, _}} ->
         status |> Map.replace(:message, :place_queued_input) |> Map.replace(:reason, :redacted)
 
-      %{message: {:remote_composer, _, _, _}} ->
-        status |> Map.replace(:message, :remote_composer) |> Map.replace(:reason, :redacted)
+      %{message: {operation, _, _, _}}
+      when operation in [:remote_composer, :recall_volatile_as, :ack_volatile_recall_as] ->
+        status |> Map.replace(:message, operation) |> Map.replace(:reason, :redacted)
 
       _other ->
         status
@@ -18284,21 +19523,233 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder) do
+  @spec current_move_fence(state()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  defp current_move_fence(state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
     with :ok <- ensure_session_idle_for_move(state),
-         :ok <- ensure_movable_folder(state.working_folder),
-         :ok <- ensure_valid_move_destination(new_folder) do
-      perform_working_folder_change(state, new_folder)
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
+         :ok <- ensure_prefix_transition_idle(state),
+         :ok <- ensure_movable_folder(folder) do
+      if is_nil(folder),
+        do: {:error, :no_session},
+        else: {:ok, {folder, move_revision_token(state)}}
     end
+  end
+
+  @spec move_revision_token(state()) :: term()
+  defp move_revision_token(state) do
+    {
+      state.session_id,
+      state.transcript.generation,
+      state.transcript.revision,
+      state.transcript.next_id,
+      state.continuation.revision,
+      length(state.file_changes),
+      state.stopped_request_id,
+      TurnExecution.mode(state.turn_execution)
+    }
+  end
+
+  @max_move_commit_receipts 64
+  @max_pending_volatile_recalls 64
+
+  @spec change_working_folder_workflow(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil,
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          {boolean(), term()},
+          keyword()
+        ) ::
+          {:reply,
+           :ok
+           | {:ok, move_commit_receipt()}
+           | {:error,
+              :session_busy
+              | :read_only
+              | :invalid_folder
+              | :move_target_changed
+              | :session_changed
+              | :source_folder_changed
+              | :stale_move
+              | :move_timed_out
+              | term()}, state()}
+  defp change_working_folder_workflow(
+         state,
+         new_folder,
+         expected_fence,
+         deadline_ms,
+         before_commit,
+         {receipt?, commit_token} = receipt_spec,
+         binding_opts
+       ) do
+    with :ok <- ensure_move_deadline(deadline_ms),
+         :ok <- verify_origin_session_and_source(state, binding_opts),
+         :ok <- ensure_session_idle_for_move(state),
+         :ok <- ensure_prefix_transition_idle(state),
+         :ok <- ensure_movable_folder(state.working_folder),
+         :ok <- ensure_matching_move_fence(state, expected_fence),
+         :ok <- ensure_valid_move_destination(new_folder),
+         :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+         :ok <- run_before_commit(before_commit) do
+      current_folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+      if WorkingFolder.same_place?(current_folder, new_folder) do
+        receipt = {:unchanged, state.move_commit_seq}
+        updated = record_move_commit_receipt(state, commit_token, receipt)
+        {:reply, unchanged_move_reply(receipt, receipt?), updated}
+      else
+        perform_working_folder_change(
+          state,
+          new_folder,
+          deadline_ms,
+          before_commit,
+          receipt_spec,
+          binding_opts
+        )
+      end
+    else
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec verify_origin_session_and_source(state(), keyword()) ::
+          :ok | {:error, :session_changed | :source_folder_changed}
+  defp verify_origin_session_and_source(state, opts) do
+    with :ok <-
+           verify_expected_session_id(
+             state.session_id,
+             Keyword.fetch(opts, :expected_session_id)
+           ) do
+      current_source =
+        state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+      verify_expected_source(current_source, Keyword.fetch(opts, :expected_source))
+    end
+  end
+
+  @spec verify_expected_session_id(String.t(), {:ok, String.t()} | :error) ::
+          :ok | {:error, :session_changed}
+  defp verify_expected_session_id(_current, :error), do: :ok
+  defp verify_expected_session_id(current, {:ok, current}), do: :ok
+  defp verify_expected_session_id(_current, {:ok, _other}), do: {:error, :session_changed}
+
+  @spec verify_expected_source(MingaAgent.WorkingFolder.t() | nil, {:ok, term()} | :error) ::
+          :ok | {:error, :source_folder_changed}
+  defp verify_expected_source(_current, :error), do: :ok
+  defp verify_expected_source(current, {:ok, current}), do: :ok
+  defp verify_expected_source(_current, {:ok, _other}), do: {:error, :source_folder_changed}
+
+  @spec append_stale_move_notice(state()) :: state()
+  defp append_stale_move_notice(state) do
+    state
+    |> append_system_message(
+      "Not moved: the approved destination or its creation status changed before execution. Ask to move again to approve the current destination.",
+      :info
+    )
+    |> notify_messages_changed()
+  end
+
+  @spec validate_move_binding_for_change(MingaAgent.WorkingFolder.t(), keyword()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_move_binding_for_change(new_folder, opts) do
+    case Keyword.fetch(opts, :move_binding) do
+      :error ->
+        :ok
+
+      {:ok, %MoveBinding{} = binding} ->
+        MoveBinding.validate_for_folder_change(
+          binding,
+          new_folder,
+          Keyword.get(opts, :created_identity)
+        )
+
+      {:ok, _invalid} ->
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec pin_validated_move_launch(MingaAgent.WorkingFolder.t(), keyword()) ::
+          {:ok, MingaAgent.WorkingFolder.launch_selection()}
+          | {:error, :move_target_changed}
+  defp pin_validated_move_launch(new_folder, opts) do
+    launch = MingaAgent.WorkingFolder.pin_launch(new_folder)
+
+    with :ok <- validate_pinned_launch_identity(launch, opts) do
+      {:ok, launch}
+    end
+  end
+
+  @spec validate_pinned_launch_identity(
+          MingaAgent.WorkingFolder.launch_selection(),
+          keyword()
+        ) :: :ok | {:error, :move_target_changed}
+  defp validate_pinned_launch_identity(launch, opts) do
+    case Keyword.get(opts, :move_binding) do
+      nil ->
+        :ok
+
+      %MoveBinding{create?: true} ->
+        expected = Keyword.get(opts, :created_identity)
+        if match?({_, {:ok, _, ^expected}}, launch), do: :ok, else: {:error, :move_target_changed}
+
+      %MoveBinding{create?: false, identity: expected} ->
+        if match?({_, {:ok, _, ^expected}}, launch), do: :ok, else: {:error, :move_target_changed}
+    end
+  end
+
+  @spec unchanged_move_reply(move_commit_receipt(), boolean()) ::
+          :ok | {:ok, move_commit_receipt()}
+  defp unchanged_move_reply(receipt, true), do: {:ok, receipt}
+  defp unchanged_move_reply(_receipt, false), do: :ok
+
+  @spec run_before_commit((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
+  defp run_before_commit(nil), do: :ok
+
+  defp run_before_commit(before_commit) when is_function(before_commit, 0) do
+    case before_commit.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      other -> {:error, {:before_commit_failed, other}}
+    end
+  rescue
+    exception -> {:error, {:before_commit_failed, Exception.message(exception)}}
+  catch
+    kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
+  end
+
+  @spec ensure_move_deadline(integer() | nil) :: :ok | {:error, :move_timed_out}
+  defp ensure_move_deadline(nil), do: :ok
+
+  defp ensure_move_deadline(deadline_ms) do
+    if System.monotonic_time(:millisecond) <= deadline_ms,
+      do: :ok,
+      else: {:error, :move_timed_out}
+  end
+
+  @spec ensure_matching_move_fence(state(), move_fence() | nil) :: :ok | {:error, :stale_move}
+  defp ensure_matching_move_fence(_state, nil), do: :ok
+
+  defp ensure_matching_move_fence(state, expected_fence) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+    if {folder, move_revision_token(state)} == expected_fence,
+      do: :ok,
+      else: {:error, :stale_move}
   end
 
   @spec ensure_session_idle_for_move(state()) :: :ok | {:error, :session_busy}
   defp ensure_session_idle_for_move(state) do
-    if TurnExecution.active?(state.turn_execution), do: {:error, :session_busy}, else: :ok
+    if TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
+         not is_nil(state.compaction),
+       do: {:error, :session_busy},
+       else: :ok
   end
 
   @spec ensure_valid_move_destination(MingaAgent.WorkingFolder.t()) ::
@@ -18307,47 +19758,237 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder) do
+  @spec perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          {boolean(), term()},
+          keyword()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp perform_working_folder_change(
+         state,
+         new_folder,
+         deadline_ms,
+         before_commit,
+         receipt_spec,
+         binding_opts
+       ) do
+    case destination_identity(new_folder) do
+      :error ->
+        {:reply, {:error, :invalid_folder}, state}
+
+      dest_identity ->
+        do_perform_working_folder_change(
+          state,
+          new_folder,
+          {deadline_ms, before_commit, dest_identity, receipt_spec},
+          binding_opts
+        )
+    end
+  end
+
+  @spec do_perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp do_perform_working_folder_change(
+         state,
+         new_folder,
+         commit_guard,
+         binding_opts
+       ) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
-    updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
 
-    stopped = stop_provider_lifecycle(state)
+    with {:ok, launch} <- pin_validated_move_launch(new_folder, binding_opts),
+         {:ok, updated_opts} <-
+           rebind_provider_folder_opts(
+             state.provider.opts,
+             new_folder,
+             new_root,
+             launch,
+             binding_opts
+           ) do
+      stopped = stop_provider_lifecycle(state)
 
-    replaced =
-      ProviderLifecycle.replace(
-        stopped.provider,
-        stopped.provider.model_name,
-        stopped.provider.provider_name,
-        updated_opts
-      )
-
-    updated = %{
-      stopped
-      | provider: replaced,
-        place: new_folder,
-        working_folder: new_folder,
-        recorded_folder: :here,
-        stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
-        tool_worktree: nil,
-        workdir: new_root
-    }
-
-    case maybe_start_provider_result(updated) do
-      {restarted, :ok} ->
-        commit_working_folder_change(
-          state,
-          restarted,
-          previous_provider_running?,
-          new_folder,
-          new_root
+      replaced =
+        ProviderLifecycle.replace(
+          stopped.provider,
+          stopped.provider.model_name,
+          stopped.provider.provider_name,
+          updated_opts
         )
 
+      updated = %{
+        stopped
+        | provider: replaced,
+          place: new_folder,
+          working_folder: new_folder,
+          recorded_folder: :here,
+          stored_working_folder: MingaAgent.WorkingFolder.stored(new_folder),
+          tool_worktree: nil,
+          workdir: new_root
+      }
+
+      start_rebound_provider(
+        state,
+        updated,
+        previous_provider_running?,
+        new_folder,
+        new_root,
+        commit_guard,
+        binding_opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(state)}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec start_rebound_provider(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp start_rebound_provider(
+         previous,
+         updated,
+         previous_running?,
+         new_folder,
+         new_root,
+         commit_guard,
+         binding_opts
+       ) do
+    with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+         {restarted, :ok} <- maybe_start_provider_result(updated) do
+      commit_working_folder_change(
+        previous,
+        restarted,
+        previous_running?,
+        new_folder,
+        new_root,
+        commit_guard,
+        binding_opts
+      )
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(updated, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
       {failed, {:error, reason}} ->
-        restored = rollback_working_folder_change(failed, state, previous_provider_running?)
-        {:reply, {:error, reason}, restored}
+        restored = rollback_working_folder_change(failed, previous, previous_running?)
+
+        if ProviderLifecycle.failure_reason(failed.provider) == :launch_folder_changed and
+             Keyword.has_key?(binding_opts, :move_binding) do
+          {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+        else
+          {:reply, {:error, reason}, restored}
+        end
+    end
+  end
+
+  @typep working_folder_prefix_transition ::
+           {:applied | :unchanged, working_folder_prefix_preview()}
+
+  @spec refresh_working_folder_prefix_workflow(state(), MingaAgent.WorkingFolder.t()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp refresh_working_folder_prefix_workflow(state, expected_folder) do
+    if WorkingFolder.same_place?(state.working_folder, expected_folder) do
+      with :ok <- ensure_session_idle_for_move(state),
+           {:ok, transitioned, status, preview_commit} <-
+             prepare_working_folder_prefix(state, :refresh) do
+        apply_refreshed_working_folder_prefix(state, transitioned, status, preview_commit)
+      else
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    else
+      {:reply, :ok, state}
+    end
+  end
+
+  @spec apply_refreshed_working_folder_prefix(
+          state(),
+          state(),
+          :applied | :unchanged,
+          working_folder_prefix_preview()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp apply_refreshed_working_folder_prefix(_previous, transitioned, :unchanged, preview_commit) do
+    {:reply, :ok, commit_working_folder_prefix(transitioned, :unchanged, preview_commit)}
+  end
+
+  defp apply_refreshed_working_folder_prefix(previous, transitioned, :applied, preview_commit) do
+    candidate = append_working_folder_omission_notice(transitioned, :applied, preview_commit)
+
+    case persist_session_transition(candidate) do
+      {:ok, persisted} ->
+        final =
+          persisted
+          |> commit_working_folder_prefix(:applied, preview_commit)
+          |> notify_messages_changed()
+
+        {:reply, :ok, final}
+
+      {:error, {:snapshot_commit_uncertain, save_reason}} ->
+        reconcile_uncertain_prefix_refresh_save(previous, candidate, preview_commit, save_reason)
+
+      {:error, reason} ->
+        discard_working_folder_prefix(preview_commit)
+        {:reply, {:error, reason}, previous}
+    end
+  end
+
+  @spec reconcile_uncertain_prefix_refresh_save(
+          state(),
+          state(),
+          working_folder_prefix_preview(),
+          term()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp reconcile_uncertain_prefix_refresh_save(previous, candidate, preview_commit, save_reason) do
+    expected_selected = candidate.continuation.prefixes.selected
+    previous_selected = previous.continuation.prefixes.selected
+
+    case SessionStore.load(
+           candidate.session_id,
+           candidate.session_store_dir,
+           artifact_store_opts(candidate)
+         ) do
+      {:ok, %{continuation: %{prefixes: %{selected: ^expected_selected}}}} ->
+        persisted =
+          if Persistence.saving?(candidate.persistence),
+            do: candidate,
+            else: finish_synchronous_save(durable_save_candidate(candidate))
+
+        final =
+          persisted
+          |> commit_working_folder_prefix(:applied, preview_commit)
+          |> notify_messages_changed()
+
+        {:reply, :ok, final}
+
+      {:ok, %{continuation: %{prefixes: %{selected: ^previous_selected}}}} ->
+        discard_working_folder_prefix(preview_commit)
+        {:reply, {:error, {:snapshot_commit_reverted, save_reason}}, previous}
+
+      _unreadable_or_other ->
+        uncertain =
+          candidate
+          |> commit_working_folder_prefix(:applied, preview_commit)
+          |> mark_uncertain_persistence(save_reason)
+          |> notify_messages_changed()
+
+        {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, uncertain}
     end
   end
 
@@ -18356,24 +19997,522 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
-        ) :: {:reply, :ok | {:error, term()}, state()}
-  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-    candidate = append_system_message(restarted, notice, :info)
+          String.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          keyword()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         {deadline_ms, before_commit, dest_identity, receipt_spec},
+         binding_opts
+       ) do
+    with :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+         {:ok, transitioned, status, preview_commit} <- prepare_working_folder_prefix(restarted) do
+      notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
 
-    case persist_session_transition(candidate) do
-      {:ok, persisted} ->
-        final =
-          persisted
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+      moved_state =
+        transitioned
+        |> append_working_folder_omission_notice(status, preview_commit)
+        |> append_system_message(notice, :info)
 
-        {:reply, :ok, final}
+      case CancellationGate.begin_task_halt(transitioned.session_id) do
+        {:ok, halt} ->
+          try do
+            run_fenced_working_folder_commit(
+              previous,
+              restarted,
+              moved_state,
+              previous_running?,
+              new_folder,
+              {deadline_ms, before_commit, dest_identity, receipt_spec, binding_opts},
+              {status, preview_commit},
+              halt
+            )
+          after
+            CancellationGate.end_task_halt(halt)
+          end
+
+        {:error, :busy} ->
+          discard_working_folder_prefix(preview_commit)
+          restored = rollback_working_folder_change(restarted, previous, previous_running?)
+          {:reply, {:error, :stale_move}, restored}
+      end
+    else
+      {:error, :move_target_changed} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec run_fenced_working_folder_commit(
+          state(),
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}, keyword()},
+          working_folder_prefix_transition(),
+          CancellationGate.task_halt() | nil
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp run_fenced_working_folder_commit(
+         previous,
+         restarted,
+         moved_state,
+         previous_running?,
+         new_folder,
+         {deadline_ms, before_commit, dest_identity, receipt_spec, binding_opts},
+         {status, preview_commit} = prefix_transition,
+         halt
+       ) do
+    validate = fn ->
+      with :ok <- ensure_move_deadline(deadline_ms),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder),
+           :ok <- run_before_commit(before_commit),
+           :ok <- validate_move_binding_for_change(new_folder, binding_opts),
+           :ok <- ensure_destination_identity(new_folder, dest_identity),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder) do
+        ensure_move_deadline(deadline_ms)
+      end
+    end
+
+    with :ok <- validate.(),
+         {:ok, persisted} <-
+           persist_session_transition(moved_state, before_rename: validate) do
+      persisted
+      |> commit_working_folder_prefix(status, preview_commit)
+      |> finish_moved_session(new_folder, receipt_spec)
+    else
+      {:error, {:snapshot_commit_uncertain, save_reason}} ->
+        reconcile_uncertain_move_save(
+          previous,
+          moved_state,
+          previous_running?,
+          new_folder,
+          save_reason,
+          receipt_spec,
+          prefix_transition
+        )
+
+      {:error, :move_target_changed} ->
+        discard_working_folder_prefix(preview_commit)
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
+      {:error, reason} ->
+        discard_working_folder_prefix(preview_commit)
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec destination_identity(MingaAgent.WorkingFolder.t()) ::
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil | :error
+  defp destination_identity(folder) do
+    case MingaAgent.WorkingFolder.root(folder) do
+      root when is_binary(root) -> MingaAgent.WorkingFolder.directory_identity(root)
+      nil -> nil
+    end
+  end
+
+  @spec ensure_destination_identity(
+          MingaAgent.WorkingFolder.t(),
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil
+        ) :: :ok | {:error, {:destination_changed, String.t()}}
+  defp ensure_destination_identity(_folder, nil), do: :ok
+
+  defp ensure_destination_identity(folder, {:ok, _path, _id} = expected) do
+    root = MingaAgent.WorkingFolder.root(folder)
+
+    if is_binary(root) and MingaAgent.WorkingFolder.directory_identity(root) == expected,
+      do: :ok,
+      else: {:error, {:destination_changed, root || ""}}
+  end
+
+  @spec ensure_no_pending_file_commit(
+          CancellationGate.task_halt() | nil,
+          MingaAgent.WorkingFolder.t()
+        ) ::
+          :ok | {:error, :stale_move}
+  defp ensure_no_pending_file_commit(halt, _new_folder) do
+    if CancellationGate.file_commit_pending?(halt), do: {:error, :stale_move}, else: :ok
+  end
+
+  @spec handle_set_thinking_level_request(state(), String.t()) :: {:reply, term(), state()}
+  defp handle_set_thinking_level_request(state, level) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_set_thinking_level(state, level)
+  end
+
+  @spec handle_cycle_thinking_level_request(state()) :: {:reply, term(), state()}
+  defp handle_cycle_thinking_level_request(state) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_cycle_thinking_level(state)
+  end
+
+  @spec deliver_command_event(state(), pid() | nil, term()) :: state()
+  defp deliver_command_event(state, reply_to, event) do
+    state = broadcast(state, event)
+
+    if SubscriberLifecycle.subscribers(state.subscriber_lifecycle) == [] and
+         is_pid(reply_to) and node(reply_to) == node() do
+      send(reply_to, {:agent_event, self(), event})
+    end
+
+    state
+  end
+
+  @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t(), {boolean(), term()}) ::
+          {:reply, :ok | {:ok, move_commit_receipt()}, state()}
+  defp finish_moved_session(persisted, new_folder, {receipt?, commit_token}) do
+    mark_project_destination_adopted(new_folder)
+    commit_seq = persisted.move_commit_seq + 1
+    receipt = {:committed, commit_seq}
+
+    final =
+      %{persisted | move_commit_seq: commit_seq}
+      |> record_move_commit_receipt(commit_token, receipt)
+      |> notify_messages_changed()
+      |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+
+    reply = if receipt?, do: {:ok, receipt}, else: :ok
+    {:reply, reply, final}
+  end
+
+  @spec handle_volatile_queue_recall(state(), pid(), reference(), String.t(), keyword()) ::
+          {:noreply, state()}
+  defp handle_volatile_queue_recall(state, caller, conversation, owner, opts) do
+    if state.connection.conversation == conversation and
+         not Persistence.enabled?(state.persistence) do
+      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+      recalled = steering ++ follow_up
+
+      reply =
+        if opts == [],
+          do: {:volatile_queue_recalled, self(), conversation, owner, recalled},
+          else: {:volatile_queue_recalled, self(), conversation, owner, recalled, opts}
+
+      send(caller, reply)
+      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @spec do_recall_volatile_as(state(), {pid(), binary()}, reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp do_recall_volatile_as(state, authority, conversation, recall_ref) do
+    with nil <- Map.get(state.pending_volatile_recalls, recall_ref),
+         nil <- Map.get(state.settled_volatile_recalls, recall_ref) do
+      recall_fresh_volatile_queues(
+        state,
+        volatile_recall_owner(authority),
+        conversation,
+        recall_ref
+      )
+    else
+      {^conversation, _owner, entries} ->
+        {:reply, {:ok, recall_ref, entries}, state}
+
+      ^conversation ->
+        {:reply, {:ok, recall_ref, []}, state}
+
+      _other_conversation ->
+        {:reply, {:error, :stale_target}, state}
+    end
+  end
+
+  @spec recall_fresh_volatile_queues(state(), {pid(), binary()}, reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp recall_fresh_volatile_queues(state, owner, conversation, recall_ref) do
+    {orphaned, state} = claim_unacked_volatile_recalls(state, conversation, owner)
+    {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    fresh = steering ++ follow_up
+    combined = orphaned ++ fresh
+    state = %{state | turn_execution: execution}
+
+    if combined == [] do
+      {:reply, {:ok, recall_ref, []},
+       record_settled_volatile_recall(state, recall_ref, conversation)}
+    else
+      state = record_pending_volatile_recall(state, recall_ref, conversation, owner, combined)
+      next = if fresh != [], do: broadcast(state, :queues_recalled), else: state
+      {:reply, {:ok, recall_ref, combined}, next}
+    end
+  end
+
+  @spec claim_unacked_volatile_recalls(state(), reference(), {pid(), binary()}) ::
+          {[TurnExecution.content()], state()}
+  defp claim_unacked_volatile_recalls(state, conversation, owner) do
+    state.pending_volatile_recall_order
+    |> Enum.reverse()
+    |> Enum.reduce({[], state}, fn old_ref, {acc, acc_state} ->
+      case Map.get(acc_state.pending_volatile_recalls, old_ref) do
+        {^conversation, entry_owner, entries} when entry_owner != owner ->
+          next_state = settle_volatile_recall(acc_state, old_ref, conversation)
+          {acc ++ entries, next_state}
+
+        _other ->
+          {acc, acc_state}
+      end
+    end)
+  end
+
+  @spec volatile_recall_owner({pid(), binary()}) :: {pid(), binary()}
+  defp volatile_recall_owner({driver, receipt}), do: {driver, :crypto.hash(:sha256, receipt)}
+
+  @spec record_pending_volatile_recall(
+          state(),
+          reference(),
+          reference(),
+          {pid(), binary()},
+          [TurnExecution.content()]
+        ) :: state()
+  defp record_pending_volatile_recall(state, recall_ref, conversation, owner, entries) do
+    recalls =
+      Map.put(state.pending_volatile_recalls, recall_ref, {conversation, owner, entries})
+
+    order = [recall_ref | state.pending_volatile_recall_order]
+    {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+    %{
+      state
+      | pending_volatile_recalls: Map.drop(recalls, evicted),
+        pending_volatile_recall_order: kept_order
+    }
+  end
+
+  @spec settle_volatile_recall(state(), reference(), reference()) :: state()
+  defp settle_volatile_recall(state, recall_ref, conversation) do
+    state
+    |> drop_pending_volatile_recall(recall_ref, conversation)
+    |> record_settled_volatile_recall(recall_ref, conversation)
+  end
+
+  @spec drop_pending_volatile_recall(state(), reference(), reference()) :: state()
+  defp drop_pending_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.pending_volatile_recalls, recall_ref) do
+      {^conversation, _owner, _entries} ->
+        %{
+          state
+          | pending_volatile_recalls: Map.delete(state.pending_volatile_recalls, recall_ref),
+            pending_volatile_recall_order:
+              List.delete(state.pending_volatile_recall_order, recall_ref)
+        }
+
+      _other ->
+        state
+    end
+  end
+
+  @spec record_settled_volatile_recall(state(), reference(), reference()) :: state()
+  defp record_settled_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.settled_volatile_recalls, recall_ref) do
+      ^conversation ->
+        state
+
+      _other ->
+        settled = Map.put(state.settled_volatile_recalls, recall_ref, conversation)
+        order = [recall_ref | state.settled_volatile_recall_order]
+        {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+        %{
+          state
+          | settled_volatile_recalls: Map.drop(settled, evicted),
+            settled_volatile_recall_order: kept_order
+        }
+    end
+  end
+
+  @spec record_move_commit_receipt(state(), term(), move_commit_receipt()) :: state()
+  defp record_move_commit_receipt(state, nil, _receipt), do: state
+
+  defp record_move_commit_receipt(state, commit_token, receipt) do
+    receipts = Map.put(state.move_commit_receipts, commit_token, receipt)
+
+    {kept_order, evicted} =
+      Enum.split([commit_token | state.move_commit_receipt_order], @max_move_commit_receipts)
+
+    %{
+      state
+      | move_commit_receipts: Map.drop(receipts, evicted),
+        move_commit_receipt_order: kept_order
+    }
+  end
+
+  @spec mark_project_destination_adopted(MingaAgent.WorkingFolder.t()) :: :ok
+  defp mark_project_destination_adopted({:project, root}) when is_binary(root) do
+    Minga.Project.MoveCoordinator.mark_adopted(root)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp mark_project_destination_adopted(_other), do: :ok
+
+  @spec do_toggle_pin(state(), pos_integer()) :: state()
+  defp do_toggle_pin(state, message_id) do
+    transcript = Transcript.toggle_pin(state.transcript, message_id)
+    state = %{state | transcript: transcript}
+    broadcast(state, :messages_changed)
+    schedule_save(state)
+  end
+
+  @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
+  defp do_toggle_tool_collapse(state, message_id) do
+    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
+
+    if transcript == state.transcript do
+      state
+    else
+      state
+      |> Map.put(:transcript, transcript)
+      |> notify_messages_changed()
+    end
+  end
+
+  @spec do_toggle_all_tool_collapses(state()) :: state()
+  defp do_toggle_all_tool_collapses(state) do
+    any_collapsed =
+      Enum.any?(Transcript.messages(state.transcript), fn
+        {:tool_call, %ToolCall{collapsed: true}} -> true
+        {:thinking, _, true, _} -> true
+        _ -> false
+      end)
+
+    target = !any_collapsed
+
+    transcript =
+      Transcript.transform_messages(state.transcript, fn
+        {:tool_call, %ToolCall{} = tool_call} ->
+          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
+
+        {:thinking, text, _collapsed, duration_ms} ->
+          {:thinking, text, target, duration_ms}
+
+        other ->
+          other
+      end)
+
+    state
+    |> Map.put(:transcript, transcript)
+    |> notify_messages_changed()
+  end
+
+  @spec reconcile_uncertain_move_save(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          term(),
+          {boolean(), term()},
+          working_folder_prefix_transition()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp reconcile_uncertain_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         save_reason,
+         receipt_spec,
+         {status, preview_commit} = prefix_transition
+       ) do
+    stored_new = WorkingFolder.stored(new_folder)
+
+    previous_folder =
+      previous.working_folder || Keyword.get(previous.provider.opts, :working_folder)
+
+    stored_previous =
+      if previous_folder,
+        do: WorkingFolder.stored(previous_folder),
+        else: previous.stored_working_folder
+
+    if (not is_nil(stored_previous) and stored_new == stored_previous) or
+         WorkingFolder.same_place?(previous_folder, new_folder) do
+      mark_project_destination_adopted(new_folder)
+
+      uncertain =
+        moved_state
+        |> commit_working_folder_prefix(status, preview_commit)
+        |> mark_uncertain_persistence(save_reason)
+
+      {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, uncertain}
+    else
+      load_and_reconcile_move_save(
+        previous,
+        moved_state,
+        previous_running?,
+        new_folder,
+        {stored_new, stored_previous, save_reason, receipt_spec, prefix_transition}
+      )
+    end
+  end
+
+  @spec load_and_reconcile_move_save(
+          state(),
+          state(),
+          boolean(),
+          WorkingFolder.t(),
+          {WorkingFolder.stored(), WorkingFolder.stored(), term(), {boolean(), term()},
+           working_folder_prefix_transition()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp load_and_reconcile_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         {stored_new, stored_previous, save_reason, receipt_spec, {status, preview_commit}}
+       ) do
+    expected_selected = moved_state.continuation.prefixes.selected
+    previous_selected = previous.continuation.prefixes.selected
+
+    case SessionStore.load(
+           moved_state.session_id,
+           moved_state.session_store_dir,
+           artifact_store_opts(moved_state)
+         ) do
+      {:ok,
+       %{
+         stored_working_folder: ^stored_new,
+         continuation: %{prefixes: %{selected: ^expected_selected}}
+       }} ->
+        persisted =
+          if Persistence.saving?(moved_state.persistence),
+            do: moved_state,
+            else: finish_synchronous_save(durable_save_candidate(moved_state))
+
+        persisted
+        |> commit_working_folder_prefix(status, preview_commit)
+        |> finish_moved_session(new_folder, receipt_spec)
+
+      {:ok,
+       %{
+         stored_working_folder: ^stored_previous,
+         continuation: %{prefixes: %{selected: ^previous_selected}}
+       }} ->
+        discard_working_folder_prefix(preview_commit)
+        restored = rollback_working_folder_change(moved_state, previous, previous_running?)
+        {:reply, {:error, {:snapshot_commit_reverted, save_reason}}, restored}
+
+      _unreadable_or_other ->
+        mark_project_destination_adopted(new_folder)
+
+        uncertain =
+          moved_state
+          |> commit_working_folder_prefix(status, preview_commit)
+          |> mark_uncertain_persistence(save_reason)
+
+        {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, uncertain}
     end
   end
 
@@ -18408,25 +20547,45 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec rebind_provider_folder_opts(keyword(), MingaAgent.WorkingFolder.t(), String.t()) ::
+  @spec rebind_provider_folder_opts(
+          keyword(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          MingaAgent.WorkingFolder.launch_selection(),
           keyword()
-  defp rebind_provider_folder_opts(opts, new_folder, new_root) do
+        ) :: {:ok, keyword()} | {:error, :move_target_changed | :invalid_folder}
+  defp rebind_provider_folder_opts(opts, new_folder, new_root, launch, binding_opts) do
     opts =
       opts
       |> Keyword.put(:working_folder, new_folder)
       |> Keyword.put(:project_root, new_root)
-      |> Keyword.delete(:launch_folder)
 
     case new_folder do
       {:scratch, _dir} ->
-        Keyword.delete(opts, :project_view)
+        {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
 
       {kind, ^new_root} when kind in [:project, :folder] ->
-        case MingaAgent.ProjectView.direct(new_root) do
-          {:ok, view} -> Keyword.put(opts, :project_view, view)
-          {:error, _reason} -> Keyword.delete(opts, :project_view)
+        case MingaAgent.ProjectView.direct(new_root, launch_folder: launch) do
+          {:ok, view} ->
+            {:ok,
+             opts
+             |> Keyword.put(:project_view, view)
+             |> Keyword.put(:launch_folder, launch)}
+
+          {:error, :launch_folder_changed} ->
+            launch_folder_changed_error(binding_opts)
+
+          {:error, _reason} ->
+            {:ok, Keyword.delete(opts, :project_view) |> Keyword.delete(:launch_folder)}
         end
     end
+  end
+
+  @spec launch_folder_changed_error(keyword()) :: {:error, :move_target_changed | :invalid_folder}
+  defp launch_folder_changed_error(binding_opts) do
+    if Keyword.has_key?(binding_opts, :move_binding),
+      do: {:error, :move_target_changed},
+      else: {:error, :invalid_folder}
   end
 
   @spec restore_scratch_place(
@@ -19029,7 +21188,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> finish_branch_switch(run, target, result)
     |> wake_for_job_notices()
-    |> replay_deferred_calls(Enum.reverse(run.deferred))
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -19054,7 +21213,9 @@ defmodule MingaAgent.Session do
           state
       end
 
-    state |> wake_for_job_notices() |> replay_deferred_calls(Enum.reverse(run.deferred))
+    state
+    |> wake_for_job_notices()
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
@@ -19226,6 +21387,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> fail_branch_switch(run, "The move to another branch was cancelled.")
     |> notify_messages_changed()
+    |> maybe_notify_compaction_settled()
   end
 
   defp cancel_compaction(%{compaction: run} = state) do
@@ -19242,6 +21404,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> settle_compaction(%{run | then: :none}, {:error, "Compaction was cancelled."})
     |> stop_held_turn(run.then)
+    |> maybe_notify_compaction_settled()
   end
 
   # A turn that stopped between tool rounds for this compaction does not resume, so whoever
@@ -19255,6 +21418,24 @@ defmodule MingaAgent.Session do
   end
 
   defp stop_held_turn(state, _then), do: state
+
+  @spec replay_compaction_deferred(state(), [{term(), GenServer.from()}]) ::
+          {:noreply, state()} | {:stop, term(), state()}
+  defp replay_compaction_deferred(state, calls) do
+    case replay_deferred_calls(state, calls) do
+      {:noreply, next} -> {:noreply, maybe_notify_compaction_settled(next)}
+      {:stop, reason, next} -> {:stop, reason, next}
+    end
+  end
+
+  @spec maybe_notify_compaction_settled(state()) :: state()
+  defp maybe_notify_compaction_settled(state) do
+    if ensure_session_idle_for_move(state) == :ok do
+      broadcast(state, :compaction_settled)
+    else
+      state
+    end
+  end
 
   # Calls deferred behind a compaction run in arrival order, as if they had just arrived.
   @spec replay_deferred_calls(state(), [{term(), GenServer.from()}]) ::

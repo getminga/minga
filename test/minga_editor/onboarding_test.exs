@@ -8,6 +8,7 @@ defmodule MingaEditor.OnboardingTest do
   alias Minga.Protocol.Opcodes
   alias MingaEditor.Commands
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Onboarding, as: OnboardingInput
@@ -172,14 +173,19 @@ defmodule MingaEditor.OnboardingTest do
                current_onboarding(st).rollback_snapshot.font_size
 
       # Two consecutive relative increments from 13 pt (mixing menu zoom and stepper) save 15 pt on Finish.
-      writer = start_supervised!({Writer, name: nil})
+      writer =
+        start_supervised!({Writer, name: nil, path: current_onboarding(st).gui_settings_path})
+
       st = OnboardingCommands.set_font_size(st, 13)
       st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
       st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
       assert current_onboarding(st).font_size == 15
       config_path = current_onboarding(st).config_path
-      _st = OnboardingCommands.finish(st, writer_server: writer)
-      assert File.read!(config_path) =~ "set :font_size, 15"
+
+      _st =
+        OnboardingCommands.finish(%{st | effect_scheduler: nil}, writer_server: writer)
+
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
       assert current_onboarding(st).custom_font_status == :found
@@ -272,9 +278,11 @@ defmodule MingaEditor.OnboardingTest do
                Enum.map_join(line.tokens, & &1.text) =~ ~s(set :font_family, "DejaVu Sans Mono")
              end)
 
-      st = OnboardingCommands.finish(st, writer_server: writer)
+      st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil, async?: false)
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ ~s(set :font_family, "DejaVu Sans Mono")
+
+      assert File.read!(config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "DejaVu Sans Mono")|
     end
 
     test "first-run with pre-populated available_fonts and zero-font fallback both match preview and saved setting" do
@@ -345,9 +353,18 @@ defmodule MingaEditor.OnboardingTest do
                &{&1.name, &1.selected?}
              ) == [{"monospace", false}]
 
-      st_empty = OnboardingCommands.finish(st_empty, writer_server: empty_writer)
+      st_empty =
+        OnboardingCommands.finish(st_empty,
+          writer_server: empty_writer,
+          loader_server: nil,
+          async?: false
+        )
+
       assert current_onboarding(st_empty) == nil
-      assert File.read!(empty_config_path) =~ ~s(set :font_family, "monospace")
+
+      assert File.read!(empty_config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "monospace")|
+
       assert Options.get(opts, :font_family) == "monospace"
 
       # Reopening :setup with saved "monospace" keeps it selected without flagging :not_found.
@@ -439,9 +456,12 @@ defmodule MingaEditor.OnboardingTest do
       assert Onboarding.effective_font_family(onb) == "monospace"
       assert Onboarding.persisted_font_family(onb) == "My Missing Mono"
 
-      st = OnboardingCommands.finish(st, writer_server: writer)
+      st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil, async?: false)
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ ~s(set :font_family, "My Missing Mono")
+
+      assert File.read!(config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "My Missing Mono")|
+
       assert Options.get(opts, :font_family) == "My Missing Mono"
 
       reopened =
@@ -488,7 +508,7 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.set_available_fonts(["Büro Mono", "Fira Code"])
         |> OnboardingCommands.set_font_family("")
         |> OnboardingCommands.set_custom_font_change("büro mono")
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       assert current_onboarding(st) == nil
       assert Options.get(opts, :font_family) == "büro mono"
@@ -585,12 +605,12 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.set_editing_model(:cua)
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.set_font_size(15)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ "set :editing_model, :cua"
-      assert File.read!(config_path) =~ "set :theme, :astrodark"
-      assert File.read!(config_path) =~ "set :font_size, 15"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       gui_content = File.read!(gui_path)
       refute gui_content =~ "set :theme"
@@ -618,7 +638,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error != ""
@@ -647,7 +667,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error != ""
@@ -656,6 +676,122 @@ defmodule MingaEditor.OnboardingTest do
       st = OnboardingCommands.cancel(st)
       assert current_onboarding(st) == nil
       refute File.exists?(config_path)
+    end
+
+    test "Finish keeps comments-only and non-DSL config.exs valid across repeated :setup runs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      initial = """
+      # Hand-written config without use Minga.Config
+      custom_width = 4
+      Minga.Config.set(:tab_width, custom_width)
+      """
+
+      File.write!(config_path, initial)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(16)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st) == nil
+      after_first = File.read!(config_path)
+      assert after_first =~ "# Hand-written config without use Minga.Config"
+      assert after_first =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_first =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert after_first =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert after_first =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> OnboardingCommands.set_theme(:catppuccin_latte)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st) == nil
+      after_second = File.read!(config_path)
+      assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, after_second)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, after_second)
+      assert after_second =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_second =~ "Elixir.Minga.Config.set(:editing_model, :vim)"
+      assert after_second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+      refute after_second =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      refute after_second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+    end
+
+    test "Finish reports an inline error and preserves bytes when config.exs is invalid UTF-8" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original = <<0x23, 0x20, 0xFF, 0xFE, 0x0A>>
+      File.write!(config_path, original)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "not valid UTF-8"
+      assert File.read!(config_path) == original
+    end
+
+    test "Finish reports an inline error and preserves heredoc bytes when config.exs has a syntax error" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      File.write!(config_path, original)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "syntax error"
+      assert File.read!(config_path) == original
     end
   end
 
@@ -958,17 +1094,192 @@ defmodule MingaEditor.OnboardingTest do
         assert Enum.find(empty_model.keys.palette_items, &(&1.label == "Review")).key == ""
       end
     end
+
+    test "cancel and skip preserve newer live Options edits made outside Setup while reverting wizard-only previews" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+      assert {:ok, _} = Options.set(opts, :font_ligatures, true)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      st =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert Options.get(opts, :theme) == :astrodark
+      assert Options.get(opts, :font_size) == 15
+
+      # External Settings change after Setup opened (and after wizard preview) sets font_size to 17.
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+
+      # Toggling a different Setup control must not clobber the external font_size 17.
+      st = OnboardingCommands.set_font_ligatures(st, false)
+      assert Options.get(opts, :font_size) == 17
+      assert Options.get(opts, :font_ligatures) == false
+
+      cancelled = OnboardingCommands.cancel(st)
+      assert current_onboarding(cancelled) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+      assert Options.get(opts, :font_ligatures) == true
+
+      # Skip on :setup follows the same selective restore contract.
+      st2 =
+        open_setup(cancelled)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 19)
+      skipped = OnboardingCommands.skip(st2)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 19
+      assert skipped.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+    end
+
+    test "cancel and skip preserve latest external Settings baseline even when the same control is previewed again in Setup" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      # Case 1: 13 -> preview 15 -> external 17 -> preview 19 -> cancel -> reverts to 17 (not 13).
+      st1 =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+      st1 = OnboardingCommands.set_font_size(st1, 19)
+      assert Options.get(opts, :font_size) == 19
+
+      cancelled1 = OnboardingCommands.cancel(st1)
+      assert current_onboarding(cancelled1) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled1.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+
+      # Case 2: 17 -> preview 19 -> external 21 -> cancel -> keeps newer 21.
+      st2 =
+        open_setup(cancelled1)
+        |> OnboardingCommands.set_font_size(19)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 21)
+
+      cancelled2 = OnboardingCommands.cancel(st2)
+      assert current_onboarding(cancelled2) == nil
+      assert Options.get(opts, :font_size) == 21
+      assert cancelled2.appearance.font_size_override == nil
+
+      # Case 3: Skip on :setup after re-previewing the same externally edited control -> restores 23.
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+
+      st3 =
+        open_setup(cancelled2)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 23)
+      st3 = OnboardingCommands.set_font_size(st3, 25)
+      skipped = OnboardingCommands.skip(st3)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 23
+      assert skipped.appearance.font_size_override == nil
+    end
   end
 
-  describe "gui_action decoding for 0x94..0xA2" do
-    test "decodes onboarding_set_available_fonts splitting, trimming, and filtering empties" do
+  describe "surface_action decoding and dispatch for onboarding (194)" do
+    test "decodes and dispatches set_available_fonts splitting, trimming, and filtering empties" do
       raw = "  JetBrains Mono \n\n SF Mono\n   \nFira Code"
+      action = "set_available_fonts"
 
-      assert {:ok, {:onboarding_set_available_fonts, ["JetBrains Mono", "SF Mono", "Fira Code"]}} =
+      assert {:ok, {:surface_action_payload, 194, 1, "set_available_fonts", 0, 0, ^raw}} =
                ProtocolGUI.decode_gui_action(
-                 Opcodes.gui_action_onboarding_set_available_fonts(),
-                 <<byte_size(raw)::16, raw::binary>>
+                 Opcodes.gui_action_surface_action_payload(),
+                 <<194::8, 1::64, byte_size(action)::8, action::binary, 0::64, 0::64,
+                   byte_size(raw)::16, raw::binary>>
                )
+
+      ctx = start_home_editor()
+      opened = OnboardingCommands.open(state(ctx), origin: :setup)
+
+      updated =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 1, "set_available_fonts", 0, 0, raw}
+        )
+
+      assert {:onboarding, onboarding} = updated.shell_runtime.state.modal
+      assert onboarding.available_fonts == ["JetBrains Mono", "SF Mono", "Fira Code"]
+    end
+
+    test "ignores mismatched offer on surface 194 without changing onboarding state" do
+      ctx = start_home_editor()
+      opened = OnboardingCommands.open(state(ctx), origin: :setup)
+      assert {:onboarding, initial} = opened.shell_runtime.state.modal
+
+      after_next = GuiActionHandler.dispatch(opened, {:surface_action, 194, 2, "next", 0})
+
+      after_theme =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 2, "set_theme", 0, 0, "astrodark"}
+        )
+
+      after_fonts =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 2, "set_available_fonts", 0, 0, "Menlo\nFira Code"}
+        )
+
+      assert after_next.shell_runtime.state.modal == {:onboarding, initial}
+      assert after_theme.shell_runtime.state.modal == {:onboarding, initial}
+      assert after_fonts.shell_runtime.state.modal == {:onboarding, initial}
+    end
+
+    test "surface_action_payload set_font_family correlates font_selection_seq through state and render model" do
+      ctx = start_home_editor()
+      st = open_setup(state(ctx), available_fonts: ["Menlo", "JetBrains Mono", "Fira Code"])
+
+      st =
+        GuiActionHandler.dispatch(
+          st,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 42, "Fira Code"}
+        )
+
+      onb = current_onboarding(st)
+      assert onb.font_selection_seq == 42
+      assert onb.font_family == "Fira Code"
+      refute onb.custom_font_selected?
+      assert OnboardingBuilder.build_model(onb, nil, :gtk4).font_selection_seq == 42
+
+      st_custom =
+        GuiActionHandler.dispatch(
+          st,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 43, ""}
+        )
+
+      onb_custom = current_onboarding(st_custom)
+      assert onb_custom.font_selection_seq == 43
+      assert onb_custom.custom_font_selected?
+
+      # aux_id == 0 preserves the current font_selection_seq for unsequenced callers.
+      st_unsequenced =
+        GuiActionHandler.dispatch(
+          st_custom,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 0, "JetBrains Mono"}
+        )
+
+      onb_unsequenced = current_onboarding(st_unsequenced)
+      assert onb_unsequenced.font_selection_seq == 43
+      assert onb_unsequenced.font_family == "JetBrains Mono"
+      refute onb_unsequenced.custom_font_selected?
     end
   end
 
@@ -983,6 +1294,73 @@ defmodule MingaEditor.OnboardingTest do
     end)
 
     ctx
+  end
+
+  describe "two-step edit-scoped overlay clear (#6193)" do
+    test "reopening two-step Setup and editing only font_size preserves saved theme in gui_settings.exs" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      st =
+        OnboardingCommands.open(%{Minga.Test.Call.state(ctx.editor) | effect_scheduler: nil},
+          origin: :setup,
+          steps: [:keys, :appearance],
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_font_size(19)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 19)"
+      assert File.read!(gui_path) =~ "set :theme, :astrodark"
+    end
+
+    test "retrying a failed two-step save routes through OnboardingSave and keeps native Quit protection active" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+
+      # First finish fails because the passed writer path does not match gui_path.
+      wrong_gui = Path.join(dir, "other_gui_settings.exs")
+      wrong_writer = start_supervised!({Writer, name: nil, path: wrong_gui}, id: :wrong_writer)
+
+      st_failed =
+        OnboardingCommands.open(%{Minga.Test.Call.state(ctx.editor) | effect_scheduler: nil},
+          origin: :setup,
+          steps: [:keys, :appearance],
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_font_size(19)
+        |> OnboardingCommands.finish(writer_server: wrong_writer)
+
+      assert current_onboarding(st_failed).finish.phase == :failed
+      assert current_onboarding(st_failed).finish.can_retry?
+      refute current_onboarding(st_failed).config_saved?
+
+      # Re-enable EffectScheduler and retry with a matching writer; native Quit guard stays active while saving.
+      good_writer = start_supervised!({Writer, name: nil, path: gui_path}, id: :good_writer)
+
+      sched_state = %{
+        st_failed
+        | effect_scheduler: Minga.Test.Call.state(ctx.editor).effect_scheduler
+      }
+
+      st_retrying = OnboardingCommands.retry_failed(sched_state, writer_server: good_writer)
+
+      assert MingaEditor.State.Interaction.onboarding_save?(st_retrying.interaction)
+      assert Onboarding.saving?(current_onboarding(st_retrying))
+      assert current_onboarding(st_retrying).save_request_id != nil
+    end
   end
 
   defp open_setup(st, opts \\ []) do
@@ -1029,6 +1407,7 @@ defmodule MingaEditor.OnboardingTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     dir = Path.join(System.tmp_dir!(), "minga-onboarding-test-#{suffix}")
     File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
     on_exit(fn -> File.rm_rf(dir) end)
     dir
   end

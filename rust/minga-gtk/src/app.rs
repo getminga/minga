@@ -151,6 +151,8 @@ pub(crate) struct Shell {
     act_menu: Rc<act_menu::ActMenu>,
     picker: picker::Picker,
     home_panel: Option<Rc<panels::Panel>>,
+    sidebar_panel: Option<Rc<panels::Panel>>,
+    edit_timeline_panel: Option<Rc<panels::Panel>>,
     new_project_modal: Rc<new_project_modal::NewProjectModal>,
     onboarding: Rc<onboarding::OnboardingSurface>,
     drawers_box: gtk::Box,
@@ -185,6 +187,20 @@ pub(crate) struct Shell {
 thread_local! {
     /// The shell the main loop pumps when the connection wakes it. The wake comes from the connection's threads, which can only send a `Send` closure to the main context; the closure finds the shell here.
     static PUMP: RefCell<Option<std::rc::Weak<Shell>>> = const { RefCell::new(None) };
+}
+
+fn focus_owner_blocks_panel_focus(
+    focus: Option<&minga_wire::generated::messages::GuiFocusOwner>,
+    act_menu_visible: bool,
+    which_key_open: bool,
+    minibuffer_open: bool,
+) -> bool {
+    act_menu_visible
+        || which_key_open
+        || minibuffer_open
+        || focus.is_some_and(|f| {
+            f.responder != 0 || matches!(f.surface, 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 16)
+        })
 }
 
 impl Shell {
@@ -234,12 +250,18 @@ impl Shell {
         ];
         let mut extension_panels = None;
         let mut home_panel = None;
+        let mut sidebar_panel = None;
+        let mut edit_timeline_panel = None;
         for kind in panels::KINDS {
             let panel = Rc::new(panels::Panel::new(kind, sink.clone()));
             if kind == minga_gtk::surface::SurfaceKind::Extension {
                 extension_panels = Some(Rc::clone(&panel));
             } else if kind == minga_gtk::surface::SurfaceKind::EmptyState {
                 home_panel = Some(Rc::clone(&panel));
+            } else if kind == minga_gtk::surface::SurfaceKind::Sidebar {
+                sidebar_panel = Some(Rc::clone(&panel));
+            } else if kind == minga_gtk::surface::SurfaceKind::EditTimeline {
+                edit_timeline_panel = Some(Rc::clone(&panel));
             }
             surfaces.push(Box::new(panel));
         }
@@ -336,6 +358,8 @@ impl Shell {
             act_menu,
             picker,
             home_panel,
+            sidebar_panel,
+            edit_timeline_panel,
             new_project_modal,
             onboarding,
             drawers_box,
@@ -818,6 +842,14 @@ impl Shell {
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         let picker_had_focus = self.picker.query_has_focus();
         let modal_was_open = self.new_project_modal.owns_input() || self.onboarding.owns_input();
+        let panel_had_focus = self
+            .sidebar_panel
+            .as_deref()
+            .is_some_and(panels::Panel::focus_inside)
+            || self
+                .edit_timeline_panel
+                .as_deref()
+                .is_some_and(panels::Panel::focus_inside);
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -862,6 +894,44 @@ impl Shell {
                 }
             },
         );
+        if panel_had_focus
+            && !picker_owns_focus
+            && !self.resync.retry_has_focus()
+            && !self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::has_pending_focus)
+            && self
+                .window
+                .widget()
+                .root()
+                .and_then(|r| r.focus())
+                .is_none()
+            && let Some(view) = self.editor.active_view()
+        {
+            view.grab_focus();
+        }
+        if self.committed_owner_blocks_panel_focus() {
+            let panel_focused = self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::focus_inside)
+                || self
+                    .edit_timeline_panel
+                    .as_deref()
+                    .is_some_and(panels::Panel::focus_inside);
+            if self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::has_pending_focus)
+                && let Some(sidebar) = self.sidebar_panel.as_deref()
+            {
+                sidebar.clear_pending_focus();
+            }
+            if panel_focused {
+                self.restore_primary_focus();
+            }
+        }
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
         self.ime().check_target();
@@ -908,8 +978,25 @@ impl Shell {
         *self.theme.borrow_mut() = Some(theme.clone());
     }
 
+    fn committed_owner_blocks_panel_focus(&self) -> bool {
+        let chrome = self.chrome.borrow();
+        let act_menu_visible = chrome.act_menu().is_some_and(|m| m.visible != 0);
+        let which_key_open = chrome.which_key().is_some()
+            || chrome.which_key_panel().is_some_and(|p| p.visible != 0);
+        let minibuffer_open = chrome.minibuffer().is_some();
+        focus_owner_blocks_panel_focus(
+            chrome.focus(),
+            act_menu_visible,
+            which_key_open,
+            minibuffer_open,
+        )
+    }
+
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
     fn restore_primary_focus(&self) {
+        if let Some(sidebar) = self.sidebar_panel.as_deref() {
+            sidebar.clear_pending_focus();
+        }
         focus::restore_primary_focus(
             self.chrome.borrow().picker_query_owns_focus(),
             &self.picker,
@@ -1150,6 +1237,20 @@ impl Shell {
                 |codepoint, modifiers| {
                     shell.send_key(codepoint, modifiers);
                 },
+            ) {
+                return propagation;
+            }
+            if let Some(propagation) = panels::route_panel_key_press(
+                shell.sidebar_panel.as_deref(),
+                shell.edit_timeline_panel.as_deref(),
+                || {
+                    if let Some(view) = shell.editor.active_view() {
+                        view.grab_focus();
+                    }
+                },
+                keyval,
+                state,
+                !shell.committed_owner_blocks_panel_focus(),
             ) {
                 return propagation;
             }
@@ -1643,7 +1744,14 @@ fn layout(
         .hexpand(true)
         .vexpand(true)
         .build();
+    let body_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     let panes = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
+    let mut sidebars = Vec::new();
+    let mut strips = Vec::new();
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
@@ -1659,6 +1767,8 @@ fn layout(
         let widget = surface.widget();
         match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
+            Placement::Sidebar => sidebars.push(widget),
+            Placement::Strip => strips.push(widget),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
             Placement::Over { halign, valign } => {
@@ -1684,7 +1794,14 @@ fn layout(
             Placement::Window => window_overlays.push(widget),
         }
     }
-    split_box.append(&panes);
+    for widget in sidebars {
+        body_box.append(&widget);
+    }
+    body_box.append(&panes);
+    split_box.append(&body_box);
+    for widget in strips {
+        split_box.append(&widget);
+    }
     let drawers_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
@@ -1747,6 +1864,68 @@ fn layout(
 mod tests {
     use super::*;
     use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
+    use minga_wire::generated::messages::GuiFocusOwner;
+
+    #[test]
+    fn focus_owner_blocks_panel_focus_for_prompts_modals_and_non_editor_responders() {
+        let owner = |responder, surface| GuiFocusOwner {
+            responder,
+            surface,
+            window_id: 1,
+            generation: 1,
+        };
+        let editor = owner(0, 0);
+        assert!(!focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            false,
+            false
+        ));
+        assert!(!focus_owner_blocks_panel_focus(None, false, false, false));
+
+        // Command prompt (minibuffer_open + surface 10).
+        let cmd_prompt = owner(0, 10);
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&cmd_prompt),
+            false,
+            false,
+            true
+        ));
+        // Confirmation prompt (7), conflict (4), inline edit/ask (5/6), picker (8), completion (9), command completion (10), search (11), hover (12), act menu (16).
+        for surface in [4, 5, 6, 7, 8, 9, 10, 11, 12, 16] {
+            let f = owner(0, surface);
+            assert!(
+                focus_owner_blocks_panel_focus(Some(&f), false, false, false),
+                "surface {surface} should block panel focus"
+            );
+        }
+        // Any non-zero responder blocks panel focus.
+        let non_editor = owner(1, 0);
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&non_editor),
+            false,
+            false,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            true,
+            false,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            true,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            false,
+            true
+        ));
+    }
 
     type RecordedKeys = Rc<RefCell<Vec<(char, u8)>>>;
 

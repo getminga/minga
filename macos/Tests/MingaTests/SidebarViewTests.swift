@@ -5,6 +5,7 @@
 /// shared resize handle) didn't break text rendering or button counts.
 /// Cosmetic details (opacity, padding, colors) are left to visual QA.
 
+import MingaCore
 @testable import MingaUI
 import Testing
 import SwiftUI
@@ -51,23 +52,28 @@ struct SidebarContainerViewTests {
         let gitStatus = sidebarItem(id: "git_status", displayName: "Git Status", kind: "git_status")
         let observatory = sidebarItem(id: "observatory", displayName: "BEAM Observatory", kind: "observatory")
 
-        let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, item: fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
-        let gitStatusHeader = NativeSidebarHeader(input: guiState.shellInput, item: gitStatus, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
-        let observatoryHeader = NativeSidebarHeader(input: guiState.shellInput, item: observatory, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        let gitStatusHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
+        guiState.observatoryListState.update(Wire.StructuredList(
+            surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1, focused: true, flags: [], status: .ready, statusLabel: "0",
+            selectedID: 0, currentID: 0, title: "BEAM Observatory", hints: [], empty: nil
+        ))
+        let observatorySlot = ActiveSidebarSlot.structuredList(guiState.observatoryListState)
+        let observatoryHeader = NativeSidebarHeader(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
 
         #expect(try fileTreeHeader.inspect().findAll(FileTreeHeaderView.self).count == 1)
         #expect(try gitStatusHeader.inspect().findAll(GitStatusHeaderView.self).count == 1)
         let observatoryHeaderText = try observatoryHeader.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(observatoryHeaderText.contains("BEAM Observatory"))
-        #expect(observatoryHeaderText.contains("0 processes"))
 
-        let fileTreeBody = NativeSidebarBody(input: guiState.shellInput, item: fileTree, sendAction: nil, frameProbe: nil)
-        let gitStatusBody = NativeSidebarBody(input: guiState.shellInput, item: gitStatus, sendAction: nil, frameProbe: nil)
-        let observatoryBody = NativeSidebarBody(input: guiState.shellInput, item: observatory, sendAction: nil, frameProbe: nil)
+        let fileTreeBody = NativeSidebarBody(input: guiState.shellInput, slot: .fileTree, sendAction: nil, frameProbe: nil)
+        let gitStatusBody = NativeSidebarBody(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, frameProbe: nil)
+        let observatoryBody = NativeSidebarBody(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, frameProbe: nil)
 
         #expect(try fileTreeBody.inspect().findAll(FileTreeView.self).count == 1)
         #expect(try gitStatusBody.inspect().findAll(GitStatusView.self).count == 1)
-        #expect(try observatoryBody.inspect().findAll(ObservatoryView.self).count == 1)
+        #expect(try observatoryBody.inspect().findAll(StructuredListView.self).count == 1)
     }
 
     @Test("Observatory preferred width expands initial and maximum sidebar width")
@@ -104,37 +110,1044 @@ struct SidebarContainerViewTests {
         _ = try handle.gesture(DragGesture.self)
     }
 
-    @Test("Unknown visible sidebar renders generic fallback")
-    @MainActor func unknownSidebarFallback() throws {
+    @Test("Extension sidebar renders through StructuredListView instead of a fallback")
+    @MainActor func extensionSidebarRendersStructuredList() throws {
         let guiState = GUIState()
-        let item = Wire.SidebarMetadata(id: "custom", displayName: "Custom Tools", semanticKind: "custom_sidebar", icon: "sparkles", order: 40, visible: true, focused: true, preferredWidth: 30, badgeCount: nil)
-        guiState.sidebarHostState.update(activeId: "custom", sidebars: [item])
-        let active = try #require(guiState.sidebarHostState.activeSidebar)
-        let sut = SidebarContainer(input: guiState.shellInput, activeSidebar: active, sendAction: nil, sidebarWidth: .constant(240))
+        let extList = Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 9,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Custom Tools",
+            hints: [],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Check status")]
+        )
+        guiState.extensionSidebarsState.update([(list: extList, rows: StructuredListState.Rows(extList.rows))])
+        let slot = try #require(guiState.shellInput.activeSidebarSlot)
+        let sut = SidebarContainer(input: guiState.shellInput, activeSlot: slot, sendAction: nil, sidebarWidth: .constant(240))
             .environment(\.themeColors, ThemeColors())
         let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
-        #expect(strings.contains("Unsupported sidebar"))
-        #expect(strings.contains("The native frontend does not have an adapter for \"custom_sidebar\"."))
+        #expect(strings.contains("Custom Tools"))
+        #expect(!strings.contains("Unsupported sidebar"))
     }
 
-    @Test("Switching to an unknown kind replaces the previous supported composition")
-    @MainActor func unknownSidebarReplacesSupportedBody() throws {
-        let guiState = GUIState()
-        let fileTree = sidebarItem(id: "file_tree", displayName: "File Tree", kind: "file_tree")
-        let custom = sidebarItem(id: "custom", displayName: "Custom Tools", kind: "custom_sidebar")
+    @Test("Extension sidebar renders section headers and routes toolbar and secondary row actions")
+    @MainActor func extensionSidebarSectionsAndActions() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let toolbar = Wire.StructuredListControl(kind: .toolbar, label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh outline", tone: .accent)
+        let rowAction = Wire.StructuredListControl(kind: .rowAction, label: "Pin", actionID: "pin", accessibilityLabel: "Pin item", tone: .none)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 12,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [toolbar],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Pinned"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "foo/1", actions: [rowAction]),
+            ]
+        ))
 
-        let supported = NativeSidebarBody(input: guiState.shellInput, item: fileTree, sendAction: nil, frameProbe: nil)
+        let spy = SpyEncoder()
+        let sut = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let inspected = try sut.inspect()
+        let buttons = inspected.findAll(ViewType.Button.self)
+        #expect(!buttons.contains { (try? $0.accessibilityLabel().string()) == "Pinned" })
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Pinned"))
+
+        let refreshButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Refresh outline" })
+        try refreshButton.tap()
+
+        let pinButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Pin item" })
+        try pinButton.tap()
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "refresh", rowID: 0),
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "pin", rowID: 2),
+        ])
+    }
+
+    @Test("Disabled extension toolbar and row actions are disabled and emit nothing")
+    @MainActor func disabledExtensionControlsEmitNoActions() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let disabledToolbar = Wire.StructuredListControl(
+            kind: .toolbar, label: "Locked", actionID: "locked",
+            accessibilityLabel: "Locked toolbar", tone: .none, flags: [.disabled]
+        )
+        let disabledRowAction = Wire.StructuredListControl(
+            kind: .rowAction, label: "Mute", actionID: "mute",
+            accessibilityLabel: "Mute item", tone: .none, flags: [.disabled]
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 12,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [disabledToolbar],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 2, flags: [.actionable], title: "foo/1", actions: [disabledRowAction])]
+        ))
+
+        let spy = SpyEncoder()
+        let sut = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let locked = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Locked toolbar" })
+        let mute = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Mute item" })
+        #expect(locked.isDisabled())
+        #expect(mute.isDisabled())
+        #expect(throws: (any Error).self) { try locked.tap() }
+        #expect(throws: (any Error).self) { try mute.tap() }
+        #expect(spy.actions.isEmpty)
+    }
+
+    @Test("F6 cycles Editor -> Sidebar -> Edit Timeline -> Editor with Tab traversal and Escape return")
+    @MainActor func keyboardNavigationCyclesEditorSidebarTimelineAndBack() throws {
+        final class TestPanelCycleEditor: NSView {
+            weak var focusPolicy: EditorFocusPolicy?
+            override var acceptsFirstResponder: Bool { true }
+            override func keyDown(with event: NSEvent) {
+                if event.keyCode == 97,
+                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                   focusPolicy?.cycleNativePanelFocus(reverse: event.modifierFlags.contains(.shift)) == true {
+                    return
+                }
+                super.keyDown(with: event)
+            }
+        }
+
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let editor = TestPanelCycleEditor(frame: NSRect(x: 240, y: 24, width: 560, height: 576))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        editor.focusPolicy = policy
+
+        let sidebarState = StructuredListState(surface: .extensionSidebar)
+        sidebarState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh outline", tone: .accent),
+                Wire.StructuredListControl(kind: .toolbar, label: "Locked", actionID: "locked", accessibilityLabel: "Locked toolbar", tone: .none, flags: [.disabled]),
+            ],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Pinned"),
+                Wire.StructuredListRow(
+                    id: 2,
+                    flags: [.actionable],
+                    title: "foo/1",
+                    actions: [
+                        Wire.StructuredListControl(kind: .rowAction, label: "Pin", actionID: "pin", accessibilityLabel: "Pin item"),
+                        Wire.StructuredListControl(kind: .rowAction, label: "Mute", actionID: "mute", accessibilityLabel: "Mute item", flags: [.disabled]),
+                    ]
+                ),
+            ]
+        ))
+
+        let timelineState = StructuredListState(surface: .editTimeline)
+        timelineState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 20,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)
+            ],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review")]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }
+        let hostView = NSHostingView(rootView: VStack {
+            StructuredListView(state: sidebarState, sendAction: sendAction, availableHeight: 240)
+            StructuredListView(state: timelineState, sendAction: sendAction, availableHeight: 24)
+        }
+        .environment(\.themeColors, ThemeColors())
+        .environment(\.editorFocusPolicy, policy))
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        editor.frame = NSRect(x: 240, y: 24, width: 560, height: 576)
+        hostView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(
+            contentRect: container.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        #expect(window.firstResponder === editor)
+
+        func key(_ keyCode: UInt16, chars: String = "", mods: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        // Verify disabled controls and section headers are skipped in target order.
+        let targets = StructuredListView.keyboardTargets(for: sidebarState.list, rows: sidebarState.rows)
+        #expect(targets.map(\.actionID) == ["refresh", "visit", "pin"])
+
+        // F6 from editor enters sidebar responder.
+        editor.keyDown(with: try key(97))
+        let sidebarResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(sidebarResponder !== editor)
+
+        // Tab twice skips disabled/section controls: refresh -> visit -> pin; Return emits pin on row 2.
+        sidebarResponder.keyDown(with: try key(48, chars: "\t"))
+        sidebarResponder.keyDown(with: try key(48, chars: "\t"))
+        sidebarResponder.keyDown(with: try key(36, chars: "\r"))
+
+        // F6 from sidebar enters Edit Timeline responder; Tab moves to file pill; Space emits review_file on row 1.
+        sidebarResponder.keyDown(with: try key(97))
+        let timelineResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(timelineResponder !== sidebarResponder)
+        timelineResponder.keyDown(with: try key(48, chars: "\t"))
+        timelineResponder.keyDown(with: try key(49, chars: " "))
+
+        // Escape returns focus to the editor.
+        timelineResponder.keyDown(with: try key(53, chars: "\u{1B}"))
+        #expect(window.firstResponder === editor)
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 10, actionID: "pin", rowID: 2),
+            .surfaceAction(surface: .structuredList(.editTimeline), offer: 20, actionID: "review_file", rowID: 1),
+        ])
+    }
+
+    @Test("Agent overlay event monitor yields Tab and Return when Edit Timeline holds focus")
+    @MainActor func agentOverlayYieldsKeysToFocusedTimeline() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 240, y: 24, width: 560, height: 576)
+        let policy = editor.focusPolicy
+        policy.agentOverlayVisibilityDidChange(true)
+
+        let timelineState = StructuredListState(surface: .editTimeline)
+        timelineState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 30,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)
+            ],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review")]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }
+        let hostView = NSHostingView(
+            rootView: StructuredListView(state: timelineState, sendAction: sendAction, availableHeight: 24)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        hostView.frame = NSRect(x: 0, y: 0, width: 800, height: 24)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        #expect(policy.routeAgentOverlayEvent(tabEvent) === tabEvent)
+        responder.keyDown(with: tabEvent)
+        #expect(policy.routeAgentOverlayEvent(returnEvent) === returnEvent)
+        responder.keyDown(with: returnEvent)
+
+        let surfaceActions = spy.actions.filter {
+            if case .surfaceAction = $0 { return true }
+            return false
+        }
+        let keyActions = spy.actions.filter {
+            if case .keyPress = $0 { return true }
+            return false
+        }
+        #expect(keyActions.isEmpty)
+        #expect(surfaceActions == [
+            .surfaceAction(surface: .structuredList(.editTimeline), offer: 30, actionID: "review_file", rowID: 1),
+        ])
+    }
+
+    @Test("StructuredListKeyboardResponder tracks unique stableID across updates and invalidates on removal or ambiguity")
+    @MainActor func keyboardFocusTracksIdentityAcrossUpdates() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .editTimeline)
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 40,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        responder.enterPanelFocus(fromEnd: false)
+
+        // Metadata-only update (same offer, currentID moves) preserves focus on lib/a.ex.
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 40,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 2,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil
+        ), rows: nil)
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 40, actionID: "review_file", rowID: 1),
+        ])
+
+        // Reorder where lib/a.ex uniquely shifts to rowID 2 tracks lib/a.ex instead of firing lib/b.ex.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 41,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 2,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 41, actionID: "review_file", rowID: 2),
+        ])
+
+        // Removal of lib/a.ex invalidates focus so Space emits nothing until Tab selects a new target.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 42,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(49, chars: " "))
+        #expect(received.isEmpty)
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(49, chars: " "))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 42, actionID: "review_file", rowID: 1),
+        ])
+
+        // Ambiguous duplicate stableID invalidates focus so Return emits nothing.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 43,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received.isEmpty)
+    }
+
+    @Test("Extension sidebar offer change invalidates row focus even when visible title matches")
+    @MainActor func extensionSidebarOfferChangeInvalidatesSameTitleRowFocus() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Item"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        responder.enterPanelFocus(fromEnd: false)
+        #expect(state.focusedKeyboardTarget?.rowID == 1)
+
+        // New offer with a different item sharing the same visible title clears row focus.
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 11,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Item"),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(state.focusedKeyboardTarget == nil)
+        responder.keyDown(with: ret)
+        #expect(received.isEmpty)
+    }
+
+    @Test("Reconfiguring keyboard responder to a different sidebar instance clears hint focus")
+    @MainActor func reconfiguringResponderToDifferentInstanceClearsHintFocus() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let closeHint = Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close sidebar")
+
+        let stateA = StructuredListState(surface: .extensionSidebar)
+        stateA.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sidebar A",
+            hints: [closeHint],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+        let stateB = StructuredListState(surface: .extensionSidebar)
+        stateB.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 99,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 20,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sidebar B",
+            hints: [closeHint],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: stateA, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.enterPanelFocus(fromEnd: false)
+        #expect(stateA.focusedKeyboardTarget?.stableID == "hint:close")
+
+        responder.configure(state: stateB, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(stateA.focusedKeyboardTarget == nil)
+        #expect(stateB.focusedKeyboardTarget == nil)
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received.isEmpty)
+    }
+
+    @Test("Duplicate extension rows highlight and activate only the exact focused rowID and actionID")
+    @MainActor func duplicateExtensionRowsFocusOnlyExactRowID() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 8,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 20,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Matches",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Same", subtitle: "Detail"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Same", subtitle: "Detail"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.enterPanelFocus(fromEnd: false)
+
+        let focused = try #require(state.focusedKeyboardTarget)
+        #expect(focused.rowID == 1 && focused.actionID == "visit")
+        #expect(!(focused.rowID == 2 && focused.actionID == "visit"))
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 20, actionID: "visit", rowID: 1),
+        ])
+    }
+
+    @Test("Committed Act menu owner blocks F6 panel cycling on macOS")
+    @MainActor func actMenuOwnerBlocksF6PanelCycling() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 240, y: 0, width: 560, height: 400)
+        let policy = editor.focusPolicy
+
+        let obsState = StructuredListState(surface: .observatory)
+        obsState.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 70,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+        let sbHost = NSHostingView(
+            rootView: StructuredListView(state: obsState, sendAction: nil, availableHeight: 400)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        sbHost.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+        container.addSubview(sbHost)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 16, windowID: 1, generation: 2))
+        #expect(guiState.focusOwnerState.decodedOwner?.ownsActMenu == true)
+
+        #expect(!policy.cycleNativePanelFocus(reverse: false))
+        let f6 = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 97
+        ))
+        editor.keyDown(with: f6)
+        #expect(window.firstResponder === editor)
+        #expect(obsState.focusedKeyboardTarget == nil)
+    }
+
+    @Test("Command completion, list-only picker, and hover owners block F6 and clear focused native panel")
+    @MainActor func overlayOwnersBlockAndClearNativePanelFocus() throws {
+        for surface in [
+            Wire.FocusOwner.commandCompletionSurface,
+            Wire.FocusOwner.pickerSurface,
+            Wire.FocusOwner.hoverPopupSurface,
+        ] {
+            let guiState = GUIState()
+            let editor = NSView(frame: NSRect(x: 240, y: 0, width: 560, height: 400))
+            let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+
+            let obsState = StructuredListState(surface: .observatory)
+            obsState.update(Wire.StructuredList(
+                surface: .observatory,
+                placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: 71,
+                focused: true,
+                flags: [],
+                status: .ready,
+                selectedID: 0,
+                currentID: 0,
+                title: "BEAM Observatory",
+                hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+                controls: [],
+                empty: nil,
+                rows: []
+            ))
+            let sbHost = NSHostingView(
+                rootView: StructuredListView(state: obsState, sendAction: { _ in }, availableHeight: 400)
+                    .environment(\.themeColors, ThemeColors())
+                    .environment(\.editorFocusPolicy, policy)
+            )
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+            sbHost.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+            container.addSubview(sbHost)
+            container.addSubview(editor)
+
+            let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = container
+            window.layoutIfNeeded()
+            policy.attach(to: window)
+            policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+            #expect(policy.cycleNativePanelFocus(reverse: false))
+            #expect(obsState.focusedKeyboardTarget != nil)
+
+            policy.focusOwnerDidChange(.init(responder: 0, surface: surface, windowID: 1, generation: 2))
+            #expect(guiState.focusOwnerState.decodedOwner?.ownsBlockingOverlay == true)
+            #expect(obsState.focusedKeyboardTarget == nil)
+            #expect(!policy.cycleNativePanelFocus(reverse: false))
+        }
+    }
+
+    @Test("Observatory refresh keeps focus on the same PID with new offer and rowID; exit invalidates focus")
+    @MainActor func observatoryRefreshPreservesProcessFocusAndExitInvalidates() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .observatory)
+        let inspect = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 100,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerA", subtitle: "Worker #PID<0.20.0>", badge: "2 KB", actions: [inspect]),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        // Focus WorkerA's inspect button (RootSup visit, RootSup inspect, WorkerA visit, WorkerA inspect).
+        responder.enterPanelFocus(fromEnd: true)
+        #expect(state.focusedKeyboardTarget?.stableID == "row:inspect:Worker #PID<0.20.0>")
+
+        // Sample refresh adds WorkerNew and shifts WorkerA to rowID 3 with updated badge.
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 101,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerNew", subtitle: "Worker #PID<0.30.0>", badge: "512 B", actions: [inspect]),
+                Wire.StructuredListRow(id: 3, flags: [.actionable], title: "WorkerA", subtitle: "Worker #PID<0.20.0>", badge: "4 KB", actions: [inspect]),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .observatory, offer: 101, actionID: "inspect", rowID: 3),
+        ])
+
+        // WorkerA exits on next refresh: focus invalidates and Return emits nothing.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 102,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerNew", subtitle: "Worker #PID<0.30.0>", badge: "512 B", actions: [inspect]),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(state.focusedKeyboardTarget == nil)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received.isEmpty)
+    }
+
+    @Test("Loading Observatory accepts F6, focuses Close hint, and handles Return and q shortcuts")
+    @MainActor func loadingObservatoryAcceptsF6AndCloseShortcuts() throws {
+        var received: [StructuredListView.Action] = []
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 240, y: 0, width: 560, height: 400))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+
+        let obsState = StructuredListState(surface: .observatory)
+        obsState.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 50,
+            focused: true,
+            flags: [],
+            status: .loading,
+            statusLabel: "Collecting processes...",
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+        let hostView = NSHostingView(
+            rootView: StructuredListView(state: obsState, sendAction: sendAction, availableHeight: 400)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        hostView.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(obsState.focusedKeyboardTarget?.stableID == "hint:close")
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        let q = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12
+        ))
+
+        responder.keyDown(with: ret)
+        responder.keyDown(with: q)
+        #expect(received == [
+            .trigger(surface: .observatory, offer: 50, actionID: "close", rowID: 0),
+            .trigger(surface: .observatory, offer: 50, actionID: "close", rowID: 0),
+        ])
+    }
+
+    @Test("Overflowing sidebar and Edit Timeline scroll focused row into view and activate it")
+    @MainActor func overflowingSidebarAndTimelineScrollFocusedRowIntoView() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+
+        let sbState = StructuredListState(surface: .extensionSidebar)
+        let sbRows = (1...25).map { Wire.StructuredListRow(id: UInt64($0), flags: [.actionable], title: "Item \($0)") }
+        sbState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 11,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 60,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Long List",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: sbRows
+        ))
+
+        let tlState = StructuredListState(surface: .editTimeline)
+        let tlRows = (1...10).map { Wire.StructuredListRow(id: UInt64($0), tone: .muted, flags: [.actionable], title: "src/file_\($0).ex", subtitle: "Review") }
+        tlState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 61,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: tlRows
+        ))
+
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 0, y: 164, width: 300, height: 16))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        let sbHost = NSHostingView(rootView: StructuredListView(state: sbState, sendAction: sendAction, availableHeight: 140).environment(\.themeColors, ThemeColors()).environment(\.editorFocusPolicy, policy))
+        let tlHost = NSHostingView(rootView: StructuredListView(state: tlState, sendAction: sendAction, availableHeight: 24).environment(\.themeColors, ThemeColors()).environment(\.editorFocusPolicy, policy))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 180))
+        sbHost.frame = NSRect(x: 0, y: 24, width: 300, height: 140)
+        tlHost.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        container.addSubview(sbHost)
+        container.addSubview(tlHost)
+        container.addSubview(editor)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        // Shift+F6 enters Edit Timeline at its last (offscreen) card; Return activates row 10.
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let tlResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(tlState.focusedKeyboardTarget?.rowID == 10)
+        #expect(tlState.lastScrolledRowID == 10)
+        tlResponder.keyDown(with: ret)
+
+        // Shift+F6 moves to Sidebar at its last (offscreen) row; Return activates row 25.
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let sbResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(sbState.focusedKeyboardTarget?.rowID == 25)
+        #expect(sbState.lastScrolledRowID == 25)
+        sbResponder.keyDown(with: ret)
+
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 61, actionID: "review_file", rowID: 10),
+            .trigger(surface: .extensionSidebar, offer: 60, actionID: "visit", rowID: 25),
+        ])
+    }
+
+    @Test("Switching to an extension sidebar replaces the file tree body")
+    @MainActor func extensionSidebarReplacesFileTreeBody() throws {
+        let guiState = GUIState()
+        let extState = StructuredListState(surface: .extensionSidebar)
+        extState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 77,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 5,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Custom Tools",
+            hints: [],
+            empty: nil
+        ))
+
+        let supported = NativeSidebarBody(input: guiState.shellInput, slot: .fileTree, sendAction: nil, frameProbe: nil)
         #expect(try supported.inspect().findAll(FileTreeView.self).count == 1)
 
-        let fallback = NativeSidebarBody(input: guiState.shellInput, item: custom, sendAction: nil, frameProbe: nil)
+        let extBody = NativeSidebarBody(input: guiState.shellInput, slot: .structuredList(extState), sendAction: nil, frameProbe: nil)
             .environment(\.themeColors, ThemeColors())
-        let fallbackBody = try fallback.inspect()
-        let strings = fallbackBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let inspected = try extBody.inspect()
 
-        #expect(fallbackBody.findAll(FileTreeView.self).isEmpty)
-        #expect(strings.contains("Unsupported sidebar"))
-        #expect(strings.contains("The native frontend does not have an adapter for \"custom_sidebar\"."))
+        #expect(inspected.findAll(FileTreeView.self).isEmpty)
+        #expect(try inspected.findAll(StructuredListView.self).count == 1)
     }
 
     @MainActor private func sidebarItem(id: String, displayName: String, kind: String) -> SidebarItem {
@@ -916,22 +1929,321 @@ struct ObservatoryViewTests {
 
     @Test("Header and process rows render readable labels and metrics")
     @MainActor func headerAndRowsRenderMetrics() throws {
-        let state = ObservatoryState()
-        state.update(visible: true, rawNodes: [
-            Wire.ObservatoryNode(pid: "<0.100.0>", parentPid: "", name: "Elixir.Minga.Application", processClass: 0, depth: 0, memory: 184_320, messageQueueLen: 0, reductions: 91_204, sparkline: [0.1, 0.2]),
-            Wire.ObservatoryNode(pid: "<0.101.0>", parentPid: "<0.100.0>", name: "Elixir.MingaEditor", processClass: 5, depth: 1, memory: 214_016, messageQueueLen: 3, reductions: 182_394, sparkline: [0.2, 0.4])
-        ])
+        let state = StructuredListState(surface: .observatory)
+        let inspectAction = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1,
+            focused: true,
+            flags: [],
+            status: .ready,
+            statusLabel: "2",
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            subtitle: "389.0 KB",
+            hints: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, parentID: 0, depth: 0, glyph: .supervisor, tone: .success, flags: [.actionable, .expandable, .expanded], title: "Minga.Application", subtitle: "Supervisor · <0.100.0>", badge: "180.0 KB", samples: [0.1, 0.2], actions: [inspectAction]),
+                Wire.StructuredListRow(id: 2, parentID: 1, depth: 1, glyph: .worker, tone: .warning, flags: [.actionable], title: "MingaEditor", subtitle: "Worker · <0.101.0>", badge: "209.0 KB", samples: [0.2, 0.4], actions: [inspectAction]),
+            ]
+        ))
 
-        let sut = ObservatoryView(state: state, sendAction: nil)
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 600)
             .environment(\.themeColors, ThemeColors())
         let strings = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
 
-        #expect(strings.contains("BEAM Observatory"))
         #expect(strings.contains("2"))
         #expect(strings.contains("389.0 KB"))
         #expect(strings.contains("Minga.Application"))
-        #expect(strings.contains("supervisor · <0.100.0>"))
+        #expect(strings.contains("Supervisor · <0.100.0>"))
         #expect(strings.contains("180.0 KB"))
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(labels.contains("Minga.Application, Supervisor · <0.100.0>, 180.0 KB"))
+        #expect(labels.contains("MingaEditor, Worker · <0.101.0>, 209.0 KB"))
+    }
+
+    @Test("Section header rows render as headings without wrapping in a Button")
+    @MainActor func sectionHeaderUsesHeadingSemanticsWithoutButton() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 9,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Functions"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "render/1", subtitle: "public", badge: "line 42"),
+            ]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+        let inspected = try sut.inspect()
+        let buttons = inspected.findAll(ViewType.Button.self)
+        let buttonLabels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(!buttonLabels.contains(where: { $0.contains("Functions") }))
+        #expect(buttonLabels.contains("render/1, public, line 42"))
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Functions"))
+    }
+
+    @Test("Extension sidebar renders filter, toolbar, and footer controls and traverses them by keyboard")
+    @MainActor func extensionSidebarFilterToolbarFooterControlsAndKeyboard() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let filter = Wire.StructuredListControl(
+            kind: .filter, label: "Scope", value: "Public", actionID: "set_scope",
+            accessibilityLabel: "Filter scope", flags: [.active]
+        )
+        let disabledFilter = Wire.StructuredListControl(
+            kind: .filter, label: "Locked", value: "None", actionID: "locked_filter",
+            accessibilityLabel: "Locked filter", flags: [.disabled]
+        )
+        let toolbar = Wire.StructuredListControl(
+            kind: .toolbar, label: "Refresh", actionID: "refresh",
+            accessibilityLabel: "Refresh list"
+        )
+        let footer = Wire.StructuredListControl(
+            kind: .footer, label: "Clear", actionID: "clear",
+            accessibilityLabel: "Clear items"
+        )
+        let disabledFooter = Wire.StructuredListControl(
+            kind: .footer, label: "Export", actionID: "export",
+            accessibilityLabel: "Export items", flags: [.disabled]
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 55,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 77,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            footerCaption: "1 item",
+            hints: [],
+            controls: [filter, disabledFilter, toolbar, footer, disabledFooter],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "render/1")
+            ]
+        ))
+
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let sut = StructuredListView(state: state, sendAction: sendAction, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+
+        let filterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Filter scope" })
+        let lockedFilterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Locked filter" })
+        let toolbarBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Refresh list" })
+        let footerBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Clear items" })
+        let disabledFooterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Export items" })
+
+        #expect(try lockedFilterBtn.isDisabled())
+        #expect(try disabledFooterBtn.isDisabled())
+        try filterBtn.tap()
+        try toolbarBtn.tap()
+        try footerBtn.tap()
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "set_scope", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "refresh", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "clear", rowID: 0),
+        ])
+
+        received.removeAll()
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+        responder.enterPanelFocus(fromEnd: false)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "set_scope", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "refresh", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "visit", rowID: 1),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "clear", rowID: 0),
+        ])
+    }
+
+    @Test("Narrow sidebar scrolls overflowing keyboard-focused filter controls into view")
+    @MainActor func narrowSidebarScrollsFocusedFilterControlIntoView() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let filters = (1...6).map { i in
+            Wire.StructuredListControl(
+                kind: .filter, label: "Filter \(i)", value: "Option \(i)",
+                actionID: "filter_\(i)", accessibilityLabel: "Filter \(i)"
+            )
+        }
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 56,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 88,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: filters,
+            empty: nil,
+            rows: []
+        ))
+
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 180, y: 0, width: 420, height: 300))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        let host = NSHostingView(
+            rootView: StructuredListView(state: state, sendAction: sendAction, availableHeight: 300)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 180, height: 300)
+        container.addSubview(host)
+        container.addSubview(editor)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(state.focusedKeyboardTarget?.stableID == "filter:filter_6")
+        #expect(state.lastScrolledControlID == "filter:filter_6")
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 88, actionID: "filter_6", rowID: 0),
+        ])
+    }
+
+    @Test("Extension sidebar distinguishes currentID from selectedID visually and accessibly")
+    @MainActor func extensionSidebarDistinguishesCurrentFromSelected() throws {
+        let row1 = Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Alpha")
+        let row2 = Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Beta")
+        #expect(StructuredListView.rowAccessibleLabel(row1, isCurrent: false) == "Alpha")
+        #expect(StructuredListView.rowAccessibleLabel(row2, isCurrent: true) == "Beta, current")
+
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 77,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 95,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 1,
+            currentID: 2,
+            title: "Outline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [row1, row2]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: { _ in }, availableHeight: 320)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let alphaButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Alpha" })
+        let betaButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Beta, current" })
+
+        let alphaText = try alphaButton.find(ViewInspectorQuery.text)
+        let betaText = try betaButton.find(ViewInspectorQuery.text)
+        #expect(try alphaText.attributes().font() == Typography.font(.emphasis, weight: .medium))
+        #expect(try betaText.attributes().font() == Typography.font(.emphasis, weight: .semibold))
+        let alphaShapes = try alphaButton.labelView().findAll(ViewType.Shape.self)
+        let betaShapes = try betaButton.labelView().findAll(ViewType.Shape.self)
+        #expect(betaShapes.count == alphaShapes.count + 1)
+    }
+
+    @Test("Extension sidebar renders non-empty row meta and includes it in the accessible label")
+    @MainActor func extensionSidebarRendersRowMetaAndIncludesAccessibleLabel() throws {
+        let withMeta = Wire.StructuredListRow(
+            id: 1,
+            flags: [.actionable],
+            title: "file.ex",
+            subtitle: "lib/",
+            badge: "M",
+            meta: "+2 -1"
+        )
+        let withoutMeta = Wire.StructuredListRow(
+            id: 2,
+            flags: [.actionable],
+            title: "clean.ex",
+            subtitle: "lib/",
+            meta: ""
+        )
+
+        #expect(StructuredListView.rowAccessibleLabel(withMeta) == "file.ex, lib/, M, +2 -1")
+        #expect(StructuredListView.rowAccessibleLabel(withMeta, isCurrent: true) == "file.ex, lib/, M, +2 -1, current")
+        #expect(StructuredListView.rowAccessibleLabel(withoutMeta) == "clean.ex, lib/")
+
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 78,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 96,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Changes",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [withMeta, withoutMeta]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: { _ in }, availableHeight: 320)
+            .environment(\.themeColors, ThemeColors())
+        let texts = try sut.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("+2 -1"))
     }
 }
 
