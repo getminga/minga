@@ -550,6 +550,34 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert :restored ==
                OnboardingWriter.verify_restored_config(link, snap, receipt, :worker_lost)
+
+      # Byte-identical forward receipt on disk with matching mode and target also verifies :restored.
+      identical_bytes = OnboardingWriter.generate_fresh(%{theme: :catppuccin_latte})
+      File.write!(target, identical_bytes)
+      assert {:ok, snap_identical} = OnboardingWriter.snapshot(link)
+
+      assert {:ok, receipt_identical} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap_identical
+               )
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 link,
+                 snap_identical,
+                 receipt_identical,
+                 :helper_terminated
+               )
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 link,
+                 snap_identical,
+                 receipt_identical,
+                 :worker_lost
+               )
     end
   end
 

@@ -225,15 +225,12 @@ defmodule Minga.Config.OnboardingWriter do
            symlink?: expected_symlink?,
            bytes: original_bytes,
            stat: %File.Stat{mode: original_mode}
-         } = entry},
+         }},
         receipt,
         outcome_kind
       )
       when is_binary(config_path) and is_binary(original_bytes) and
              outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
-    original_hash =
-      Map.get_lazy(entry, :content_hash, fn -> :crypto.hash(:sha256, original_bytes) end)
-
     case Writer.inspect_target(config_path) do
       {:ok,
        %{
@@ -243,14 +240,7 @@ defmodule Minga.Config.OnboardingWriter do
          stat: %File.Stat{mode: current_mode} = stat
        }} ->
         if band(current_mode, 0o7777) == band(original_mode, 0o7777) do
-          classify_restored_file(
-            expected_target,
-            stat,
-            original_bytes,
-            original_hash,
-            receipt,
-            outcome_kind
-          )
+          classify_restored_file(expected_target, stat, original_bytes, receipt, outcome_kind)
         else
           :ambiguous
         end
@@ -266,18 +256,10 @@ defmodule Minga.Config.OnboardingWriter do
           String.t(),
           File.Stat.t(),
           binary(),
-          binary(),
           write_receipt() | nil,
           :committed | Writer.unconfirmed_outcome()
         ) :: :restored | :not_restored | :ambiguous
-  defp classify_restored_file(
-         target_path,
-         stat,
-         original_bytes,
-         _original_hash,
-         receipt,
-         outcome_kind
-       ) do
+  defp classify_restored_file(target_path, stat, original_bytes, receipt, outcome_kind) do
     current_stamp = WriteTarget.regular_stamp(stat)
 
     with {:ok, current_bytes} <- File.read(target_path),
@@ -303,7 +285,8 @@ defmodule Minga.Config.OnboardingWriter do
       end
 
     cond do
-      stamp_advanced? and current_bytes == original_bytes ->
+      current_bytes == original_bytes and
+          (stamp_advanced? or outcome_kind in [:committed, :noproc, :helper_terminated]) ->
         :restored
 
       matches_receipt_revision?(current_stamp, current_bytes, receipt) and

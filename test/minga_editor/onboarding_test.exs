@@ -1348,6 +1348,55 @@ defmodule MingaEditor.OnboardingTest do
       assert onb3.save_error =~ "could not be confirmed"
       assert onb3.save_error =~ "Recovery:"
       refute onb3.save_error =~ "failed ("
+
+      # Case 4: Repeat Setup writes byte-identical managed block and rollback helper stops before restoring.
+      config4 = Path.join(dir, "config4.exs")
+      gui4 = Path.join(dir, "gui4.exs")
+
+      repeat_draft_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config4,
+          gui_settings_path: gui4
+        )
+
+      identical_bytes =
+        OnboardingWriter.generate_fresh(
+          Onboarding.draft_options(current_onboarding(repeat_draft_state))
+        )
+
+      File.write!(config4, identical_bytes)
+      File.chmod!(config4, 0o600)
+      File.write!(gui4, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      gated4 = start_gated_writer(test_pid, gui4)
+
+      task4 =
+        Task.async(fn ->
+          OnboardingCommands.finish(repeat_draft_state,
+            writer_server: gated4,
+            config_write_opts: [
+              restore_fn: fn _target_info, _bytes, _stat, opts ->
+                spawn_simulated_participant(
+                  Keyword.get(opts, :commit_observer),
+                  fn -> {:unconfirmed, :helper_terminated} end
+                )
+
+                {:error, :write_outcome_unconfirmed}
+              end
+            ]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated4}
+      send(gated4, {:reply_clear, {:error, :eacces}})
+
+      st4 = Task.await(task4, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb4 = current_onboarding(st4)
+      assert onb4.save_error =~ "permission denied"
+      refute onb4.save_error =~ "rollback"
+      refute onb4.save_error =~ "Recovery:"
+      assert File.read!(config4) == identical_bytes
+      assert band(File.stat!(config4).mode, 0o7777) == 0o600
     end
 
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
