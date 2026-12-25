@@ -3421,6 +3421,118 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(canon_target)
       assert File.dir?(Path.join(canon_target, ".git"))
     end
+
+    test "retains newly published target and .git when another chat adopts it concurrently before first move is refused",
+         %{tmp_dir: dir} do
+      source_a = Path.join(dir, "overlap-source-a")
+      source_b = Path.join(dir, "overlap-source-b")
+      target = Path.join(dir, "overlap-created-target")
+      File.mkdir_p!(Path.join(source_a, ".git"))
+      File.mkdir_p!(Path.join(source_b, ".git"))
+      {:ok, canon_source_a} = Minga.Project.Root.canonical_path(source_a)
+      {:ok, canon_source_b} = Minga.Project.Root.canonical_path(source_b)
+
+      id_a = "overlap-a-#{System.unique_integer([:positive])}"
+      id_b = "overlap-b-#{System.unique_integer([:positive])}"
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:overlap_provider_restarting, self()})
+
+          receive do
+            :proceed_restart -> :ok
+          end
+        end
+      end
+
+      session_a =
+        start_session(
+          session_id: id_a,
+          provider: __MODULE__.RestartEditingProvider,
+          provider_opts: [
+            working_folder: {:project, canon_source_a},
+            project_root: canon_source_a,
+            on_start: on_start
+          ]
+        )
+
+      session_b =
+        start_session(
+          session_id: id_b,
+          provider_opts: [
+            working_folder: {:project, canon_source_b},
+            project_root: canon_source_b
+          ]
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      move_a_task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session_a,
+            {:project, canon_source_a},
+            {:create, target},
+            false,
+            session_id: id_a,
+            review_context: clean_context
+          )
+        end)
+
+      assert_receive {:overlap_provider_restarting, gate_pid}
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert File.dir?(canon_target)
+      assert File.dir?(Path.join(canon_target, ".git"))
+
+      # Concurrent second chat adopts the published target via {:existing, canon_target} and succeeds.
+      assert {:ok, ^canon_target, false, false} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 {:project, canon_source_b},
+                 {:existing, canon_target},
+                 false,
+                 session_id: id_b,
+                 review_context: clean_context
+               )
+
+      assert Session.working_folder(session_b) == {:project, canon_target}
+
+      # An edit becomes pending in source_a before session_a finishes committing, so move A is vetoed.
+      edited_path = Path.join(canon_source_a, "late_overlap_edit.ex")
+      File.write!(edited_path, "defmodule LateOverlap do end\n")
+
+      {:ok, buf} =
+        start_supervised(
+          {BufferProcess, file_path: edited_path, swap_dir: Path.join(dir, "overlap-swap")}
+        )
+
+      assert :ok =
+               BufferProcess.apply_edit(
+                 buf,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# pending\n",
+                 EditSource.minga(id_a, "step-1")
+               )
+
+      send(gate_pid, :proceed_restart)
+
+      assert {:error, {:unreviewed_edits, label}} = Task.await(move_a_task)
+      assert label == Path.basename(canon_source_a)
+      assert Session.working_folder(session_a) == {:project, canon_source_a}
+      assert Session.working_folder(session_b) == {:project, canon_target}
+      assert File.dir?(canon_target)
+      assert File.dir?(Path.join(canon_target, ".git"))
+    end
   end
 
   defp timeout_shim_loop(session, test_pid) do

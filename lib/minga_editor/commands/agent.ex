@@ -1775,7 +1775,7 @@ defmodule MingaEditor.Commands.Agent do
   @spec scope_toggle_all_collapse(state()) :: state()
   def scope_toggle_all_collapse(state) do
     if session = MingaEditor.State.Conversations.session(state) do
-      Session.toggle_all_tool_collapses(session)
+      Session.request_toggle_all_tool_collapses(session)
     end
 
     state

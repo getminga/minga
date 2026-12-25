@@ -1794,10 +1794,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:toggle_tool_collapse, message_id})
   end
 
+  @doc "Requests toggling a tool or thinking message collapse state without waiting on the session."
+  @spec request_toggle_tool_collapse(GenServer.server(), non_neg_integer()) :: :ok
+  def request_toggle_tool_collapse(session, message_id) do
+    GenServer.cast(session, {:toggle_tool_collapse, message_id})
+  end
+
   @doc "Toggles all tool call messages between collapsed and expanded."
   @spec toggle_all_tool_collapses(GenServer.server()) :: :ok
   def toggle_all_tool_collapses(session) do
     GenServer.call(session, :toggle_all_tool_collapses)
+  end
+
+  @doc "Requests toggling all tool call messages without waiting on the session."
+  @spec request_toggle_all_tool_collapses(GenServer.server()) :: :ok
+  def request_toggle_all_tool_collapses(session) do
+    GenServer.cast(session, :toggle_all_tool_collapses)
   end
 
   @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
@@ -3793,46 +3805,11 @@ defmodule MingaAgent.Session do
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:toggle_tool_collapse, message_id}, _from, state) do
-    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
-
-    if transcript == state.transcript do
-      {:reply, :ok, state}
-    else
-      state =
-        state
-        |> Map.put(:transcript, transcript)
-        |> notify_messages_changed()
-
-      {:reply, :ok, state}
-    end
+    {:reply, :ok, do_toggle_tool_collapse(state, message_id)}
   end
 
   defp session_call(:toggle_all_tool_collapses, _from, state) do
-    # If any tool call is collapsed, expand all; otherwise collapse all.
-    any_collapsed =
-      Enum.any?(Transcript.messages(state.transcript), fn
-        {:tool_call, %ToolCall{collapsed: true}} -> true
-        {:thinking, _, true, _} -> true
-        _ -> false
-      end)
-
-    target = !any_collapsed
-
-    transcript =
-      Transcript.transform_messages(state.transcript, fn
-        {:tool_call, %ToolCall{} = tool_call} ->
-          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
-
-        {:thinking, text, _collapsed, duration_ms} ->
-          {:thinking, text, target, duration_ms}
-
-        other ->
-          other
-      end)
-
-    state = %{state | transcript: transcript}
-    state = notify_messages_changed(state)
-    {:reply, :ok, state}
+    {:reply, :ok, do_toggle_all_tool_collapses(state)}
   end
 
   defp session_call({:branch_at, turn_index, opts}, _from, state),
@@ -6865,6 +6842,14 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:add_system_message_for_id, _expected_session_id, _text, _level}, state) do
     {:noreply, state}
+  end
+
+  def handle_cast({:toggle_tool_collapse, message_id}, state) do
+    {:noreply, do_toggle_tool_collapse(state, message_id)}
+  end
+
+  def handle_cast(:toggle_all_tool_collapses, state) do
+    {:noreply, do_toggle_all_tool_collapses(state)}
   end
 
   def handle_cast(:refresh_credentials, state) do
@@ -18569,12 +18554,62 @@ defmodule MingaAgent.Session do
 
   @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
   defp finish_moved_session(persisted, new_folder) do
+    mark_project_destination_adopted(new_folder)
+
     final =
       persisted
       |> notify_messages_changed()
       |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
     {:reply, :ok, final}
+  end
+
+  @spec mark_project_destination_adopted(MingaAgent.WorkingFolder.t()) :: :ok
+  defp mark_project_destination_adopted({:project, root}) when is_binary(root) do
+    Minga.Project.MoveCoordinator.mark_adopted(root)
+  end
+
+  defp mark_project_destination_adopted(_other), do: :ok
+
+  @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
+  defp do_toggle_tool_collapse(state, message_id) do
+    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
+
+    if transcript == state.transcript do
+      state
+    else
+      state
+      |> Map.put(:transcript, transcript)
+      |> notify_messages_changed()
+    end
+  end
+
+  @spec do_toggle_all_tool_collapses(state()) :: state()
+  defp do_toggle_all_tool_collapses(state) do
+    any_collapsed =
+      Enum.any?(Transcript.messages(state.transcript), fn
+        {:tool_call, %ToolCall{collapsed: true}} -> true
+        {:thinking, _, true, _} -> true
+        _ -> false
+      end)
+
+    target = !any_collapsed
+
+    transcript =
+      Transcript.transform_messages(state.transcript, fn
+        {:tool_call, %ToolCall{} = tool_call} ->
+          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
+
+        {:thinking, text, _collapsed, duration_ms} ->
+          {:thinking, text, target, duration_ms}
+
+        other ->
+          other
+      end)
+
+    state
+    |> Map.put(:transcript, transcript)
+    |> notify_messages_changed()
   end
 
   @spec reconcile_uncertain_move_save(
@@ -18619,6 +18654,7 @@ defmodule MingaAgent.Session do
         {:reply, {:error, {:snapshot_commit_reverted, save_reason}}, restored}
 
       _unreadable_or_other ->
+        mark_project_destination_adopted(new_folder)
         {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, moved_state}
     end
   end

@@ -1,0 +1,457 @@
+defmodule Minga.Project.MoveCoordinator do
+  @moduledoc """
+  Coordinates per-destination claims, adoptions, and rollbacks for project moves.
+
+  When one chat creates and publishes a project directory before its `Session` finishes committing, another chat can adopt that directory through the existing-project path while the first chat is still validating. Serializing short publish, claim, adoption, and rollback transitions per canonical destination path ensures a refused move never deletes a directory or `.git` repository that another chat has claimed or adopted.
+  """
+
+  use GenServer
+
+  alias Minga.Core.FileIdentity
+
+  @typep lock_waiter :: {GenServer.from(), reference(), pid(), reference()}
+
+  @typep entry :: %{
+           locked_by: reference() | nil,
+           locked_monitor: reference() | nil,
+           lock_waiters: :queue.queue(lock_waiter()),
+           identity: FileIdentity.t() | nil,
+           claims: MapSet.t(reference()),
+           adopted?: boolean()
+         }
+
+  @typep monitor_info ::
+           {:lock, String.t(), reference()}
+           | {:waiter, String.t(), reference()}
+           | {:claim, String.t(), reference()}
+
+  @typep state :: %{
+           destinations: %{String.t() => entry()},
+           monitors: %{reference() => monitor_info()}
+         }
+
+  @doc "Starts the move destination coordinator."
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) do
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, :ok, name: name)
+  end
+
+  @doc "Runs `fun` while holding the per-destination serialization lock for `canonical`."
+  @spec with_lock(String.t(), (-> result), GenServer.server()) :: result when result: var
+  def with_lock(canonical, fun, server \\ __MODULE__)
+      when is_binary(canonical) and is_function(fun, 0) do
+    if server_available?(server) do
+      lock_ref = make_ref()
+
+      case GenServer.call(server, {:acquire_lock, canonical, lock_ref, self()}, 30_000) do
+        :ok ->
+          try do
+            fun.()
+          after
+            release_lock(server, canonical, lock_ref)
+          end
+      end
+    else
+      fun.()
+    end
+  end
+
+  @doc "Records a claim on a newly published destination while already holding its lock."
+  @spec record_created_claim(String.t(), FileIdentity.t() | nil, pid(), GenServer.server()) ::
+          reference() | nil
+  def record_created_claim(canonical, identity, pid \\ self(), server \\ __MODULE__)
+      when is_binary(canonical) and is_pid(pid) do
+    if server_available?(server) do
+      GenServer.call(server, {:claim, canonical, identity, pid})
+    else
+      nil
+    end
+  end
+
+  @doc "Marks `canonical` as adopted while already holding its lock."
+  @spec record_adopted(String.t(), reference() | nil, GenServer.server()) :: :ok
+  def record_adopted(canonical, claim_ref \\ nil, server \\ __MODULE__)
+      when is_binary(canonical) do
+    if server_available?(server) do
+      GenServer.call(server, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+    else
+      :ok
+    end
+  end
+
+  @doc "Claims an existing destination path under its per-destination lock."
+  @spec claim_existing(String.t(), pid(), GenServer.server()) :: reference() | nil
+  def claim_existing(canonical, pid \\ self(), server \\ __MODULE__)
+      when is_binary(canonical) and is_pid(pid) do
+    with_lock(
+      canonical,
+      fn ->
+        if server_available?(server) do
+          GenServer.call(server, {:claim, canonical, dir_identity(canonical), pid})
+        else
+          nil
+        end
+      end,
+      server
+    )
+  end
+
+  @doc "Marks `canonical` as adopted and releases `claim_ref` if provided."
+  @spec mark_adopted(String.t(), reference() | nil, GenServer.server()) :: :ok
+  def mark_adopted(canonical, claim_ref \\ nil, server \\ __MODULE__)
+      when is_binary(canonical) do
+    with_lock(
+      canonical,
+      fn ->
+        if server_available?(server) do
+          GenServer.call(server, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+        else
+          :ok
+        end
+      end,
+      server
+    )
+  end
+
+  @doc "Releases an active destination claim without removing anything on disk."
+  @spec release_claim(String.t(), reference() | nil, GenServer.server()) :: :ok
+  def release_claim(canonical, claim_ref, server \\ __MODULE__)
+  def release_claim(_canonical, nil, _server), do: :ok
+
+  def release_claim(canonical, claim_ref, server)
+      when is_binary(canonical) and is_reference(claim_ref) do
+    with_lock(
+      canonical,
+      fn ->
+        if server_available?(server) do
+          GenServer.call(server, {:release_claim, canonical, claim_ref})
+        else
+          :ok
+        end
+      end,
+      server
+    )
+  end
+
+  @doc "Runs `rollback_fn` under `canonical`'s lock only if no other claim or adoption protects `identity`."
+  @spec rollback_if_unadopted(
+          String.t(),
+          reference() | nil,
+          FileIdentity.t() | nil,
+          (-> term()),
+          GenServer.server()
+        ) :: :rolled_back | :retained
+  def rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, server \\ __MODULE__)
+      when is_binary(canonical) and is_function(rollback_fn, 0) do
+    with_lock(
+      canonical,
+      fn ->
+        proceed? =
+          if server_available?(server) do
+            GenServer.call(
+              server,
+              {:begin_rollback, canonical, claim_ref, dir_identity(canonical), identity}
+            ) == :proceed_rollback
+          else
+            true
+          end
+
+        if proceed? do
+          _ = rollback_fn.()
+          :rolled_back
+        else
+          :retained
+        end
+      end,
+      server
+    )
+  end
+
+  @impl true
+  @spec init(:ok) :: {:ok, state()}
+  def init(:ok) do
+    {:ok, %{destinations: %{}, monitors: %{}}}
+  end
+
+  @impl true
+  @spec handle_call(term(), GenServer.from(), state()) ::
+          {:reply, term(), state()} | {:noreply, state()}
+  def handle_call({:acquire_lock, canonical, lock_ref, pid}, from, state) do
+    entry = Map.get(state.destinations, canonical, empty_entry())
+
+    if is_nil(entry.locked_by) do
+      mon_ref = Process.monitor(pid)
+      updated = %{entry | locked_by: lock_ref, locked_monitor: mon_ref}
+
+      {:reply, :ok,
+       %{
+         state
+         | destinations: Map.put(state.destinations, canonical, updated),
+           monitors: Map.put(state.monitors, mon_ref, {:lock, canonical, lock_ref})
+       }}
+    else
+      mon_ref = Process.monitor(pid)
+      waiters = :queue.in({from, lock_ref, pid, mon_ref}, entry.lock_waiters)
+      updated = %{entry | lock_waiters: waiters}
+
+      {:noreply,
+       %{
+         state
+         | destinations: Map.put(state.destinations, canonical, updated),
+           monitors: Map.put(state.monitors, mon_ref, {:waiter, canonical, lock_ref})
+       }}
+    end
+  end
+
+  def handle_call({:release_lock, canonical, lock_ref}, _from, state) do
+    {:reply, :ok, do_release_lock(state, canonical, lock_ref)}
+  end
+
+  def handle_call({:claim, canonical, identity, pid}, _from, state) do
+    entry =
+      state.destinations
+      |> Map.get(canonical, empty_entry())
+      |> sync_identity(identity)
+
+    claim_ref = make_ref()
+    mon_ref = Process.monitor(pid)
+
+    updated = %{
+      entry
+      | identity: identity || entry.identity,
+        claims: MapSet.put(entry.claims, claim_ref)
+    }
+
+    {:reply, claim_ref,
+     %{
+       state
+       | destinations: Map.put(state.destinations, canonical, updated),
+         monitors: Map.put(state.monitors, mon_ref, {:claim, canonical, claim_ref})
+     }}
+  end
+
+  def handle_call({:mark_adopted, canonical, identity, claim_ref}, _from, state) do
+    entry =
+      state.destinations
+      |> Map.get(canonical, empty_entry())
+      |> sync_identity(identity)
+
+    {updated_claims, monitors} = drop_claim(entry.claims, state.monitors, canonical, claim_ref)
+
+    updated = %{
+      entry
+      | identity: identity || entry.identity,
+        claims: updated_claims,
+        adopted?: true
+    }
+
+    {:reply, :ok,
+     %{
+       state
+       | destinations: Map.put(state.destinations, canonical, updated),
+         monitors: monitors
+     }}
+  end
+
+  def handle_call({:release_claim, canonical, claim_ref}, _from, state) do
+    case Map.get(state.destinations, canonical) do
+      nil ->
+        {:reply, :ok, state}
+
+      entry ->
+        {updated_claims, monitors} =
+          drop_claim(entry.claims, state.monitors, canonical, claim_ref)
+
+        updated = %{entry | claims: updated_claims}
+        {:reply, :ok, put_or_prune_entry(%{state | monitors: monitors}, canonical, updated)}
+    end
+  end
+
+  def handle_call(
+        {:begin_rollback, canonical, claim_ref, current_identity, expected_identity},
+        _from,
+        state
+      ) do
+    case Map.get(state.destinations, canonical) do
+      nil ->
+        {:reply, :retain, state}
+
+      entry ->
+        {updated_claims, monitors} =
+          drop_claim(entry.claims, state.monitors, canonical, claim_ref)
+
+        updated = %{entry | claims: updated_claims}
+
+        can_rollback? =
+          MapSet.size(updated_claims) == 0 and not updated.adopted? and
+            is_tuple(expected_identity) and current_identity == expected_identity
+
+        next_entry =
+          if can_rollback?,
+            do: %{updated | identity: nil, adopted?: false},
+            else: updated
+
+        next_state = put_or_prune_entry(%{state | monitors: monitors}, canonical, next_entry)
+        {:reply, if(can_rollback?, do: :proceed_rollback, else: :retain), next_state}
+    end
+  end
+
+  @impl true
+  @spec handle_info(term(), state()) :: {:noreply, state()}
+  def handle_info({:DOWN, mon_ref, :process, _pid, _reason}, state) do
+    case Map.pop(state.monitors, mon_ref) do
+      {nil, monitors} ->
+        {:noreply, %{state | monitors: monitors}}
+
+      {{:lock, canonical, lock_ref}, monitors} ->
+        {:noreply, do_release_lock(%{state | monitors: monitors}, canonical, lock_ref)}
+
+      {{:waiter, canonical, lock_ref}, monitors} ->
+        {:noreply, drop_waiter(%{state | monitors: monitors}, canonical, lock_ref)}
+
+      {{:claim, canonical, claim_ref}, monitors} ->
+        {:noreply, drop_down_claim(%{state | monitors: monitors}, canonical, claim_ref)}
+    end
+  end
+
+  def handle_info(_msg, state), do: {:noreply, state}
+
+  @spec empty_entry() :: entry()
+  defp empty_entry do
+    %{
+      locked_by: nil,
+      locked_monitor: nil,
+      lock_waiters: :queue.new(),
+      identity: nil,
+      claims: MapSet.new(),
+      adopted?: false
+    }
+  end
+
+  @spec sync_identity(entry(), FileIdentity.t() | nil) :: entry()
+  defp sync_identity(%{identity: existing} = entry, identity)
+       when is_tuple(existing) and is_tuple(identity) and existing != identity do
+    %{entry | identity: identity, claims: MapSet.new(), adopted?: false}
+  end
+
+  defp sync_identity(entry, _identity), do: entry
+
+  @spec release_lock(GenServer.server(), String.t(), reference()) :: :ok
+  defp release_lock(server, canonical, lock_ref) do
+    GenServer.call(server, {:release_lock, canonical, lock_ref}, 30_000)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec do_release_lock(state(), String.t(), reference()) :: state()
+  defp do_release_lock(state, canonical, lock_ref) do
+    case Map.get(state.destinations, canonical) do
+      %{locked_by: ^lock_ref} = entry ->
+        monitors = demonitor_ref(state.monitors, entry.locked_monitor)
+        grant_next_lock(%{state | monitors: monitors}, canonical, entry)
+
+      _other ->
+        state
+    end
+  end
+
+  @spec grant_next_lock(state(), String.t(), entry()) :: state()
+  defp grant_next_lock(state, canonical, entry) do
+    case :queue.out(entry.lock_waiters) do
+      {:empty, waiters} ->
+        updated = %{entry | locked_by: nil, locked_monitor: nil, lock_waiters: waiters}
+        put_or_prune_entry(state, canonical, updated)
+
+      {{:value, {from, next_ref, _pid, mon_ref}}, waiters} ->
+        GenServer.reply(from, :ok)
+        updated = %{entry | locked_by: next_ref, locked_monitor: mon_ref, lock_waiters: waiters}
+
+        %{
+          state
+          | destinations: Map.put(state.destinations, canonical, updated),
+            monitors: Map.put(state.monitors, mon_ref, {:lock, canonical, next_ref})
+        }
+    end
+  end
+
+  @spec drop_waiter(state(), String.t(), reference()) :: state()
+  defp drop_waiter(state, canonical, lock_ref) do
+    case Map.get(state.destinations, canonical) do
+      nil ->
+        state
+
+      entry ->
+        waiters =
+          entry.lock_waiters
+          |> :queue.to_list()
+          |> Enum.reject(fn {_from, ref, _pid, _mon} -> ref == lock_ref end)
+          |> :queue.from_list()
+
+        put_or_prune_entry(state, canonical, %{entry | lock_waiters: waiters})
+    end
+  end
+
+  @spec drop_down_claim(state(), String.t(), reference()) :: state()
+  defp drop_down_claim(state, canonical, claim_ref) do
+    case Map.get(state.destinations, canonical) do
+      nil ->
+        state
+
+      entry ->
+        updated = %{entry | claims: MapSet.delete(entry.claims, claim_ref)}
+        put_or_prune_entry(state, canonical, updated)
+    end
+  end
+
+  @spec drop_claim(MapSet.t(reference()), map(), String.t(), reference() | nil) ::
+          {MapSet.t(reference()), map()}
+  defp drop_claim(claims, monitors, _canonical, nil), do: {claims, monitors}
+
+  defp drop_claim(claims, monitors, canonical, claim_ref) do
+    monitors =
+      case Enum.find(monitors, fn {_mon_ref, info} ->
+             info == {:claim, canonical, claim_ref}
+           end) do
+        {mon_ref, _info} -> demonitor_ref(monitors, mon_ref)
+        nil -> monitors
+      end
+
+    {MapSet.delete(claims, claim_ref), monitors}
+  end
+
+  @spec demonitor_ref(map(), reference() | nil) :: map()
+  defp demonitor_ref(monitors, nil), do: monitors
+
+  defp demonitor_ref(monitors, mon_ref) do
+    Process.demonitor(mon_ref, [:flush])
+    Map.delete(monitors, mon_ref)
+  end
+
+  @spec put_or_prune_entry(state(), String.t(), entry()) :: state()
+  defp put_or_prune_entry(state, canonical, entry) do
+    empty? =
+      is_nil(entry.locked_by) and :queue.is_empty(entry.lock_waiters) and
+        MapSet.size(entry.claims) == 0 and not entry.adopted?
+
+    destinations =
+      if empty?,
+        do: Map.delete(state.destinations, canonical),
+        else: Map.put(state.destinations, canonical, entry)
+
+    %{state | destinations: destinations}
+  end
+
+  @spec dir_identity(String.t()) :: FileIdentity.t() | nil
+  defp dir_identity(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory} = stat} -> FileIdentity.from_stat(stat)
+      _other -> nil
+    end
+  end
+
+  @spec server_available?(GenServer.server()) :: boolean()
+  defp server_available?(server) when is_pid(server), do: true
+  defp server_available?(server) when is_atom(server), do: Process.whereis(server) != nil
+  defp server_available?(_server), do: true
+end

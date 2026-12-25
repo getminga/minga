@@ -3,7 +3,11 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
   alias Minga.Project
   alias Minga.Test.Call
+  alias Minga.Test.SessionCase
+  alias Minga.Test.SessionSlowMockProvider
+  alias MingaAgent.Event
   alias MingaAgent.Session
+  alias MingaAgent.Session.ProviderLifecycle
   alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
@@ -11,8 +15,6 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   defmodule RestartGateProvider do
     @moduledoc false
     @behaviour MingaAgent.Provider
-
-    alias Minga.Test.SessionSlowMockProvider
 
     @impl MingaAgent.Provider
     def start_link(opts) do
@@ -44,7 +46,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
   @moduletag :tmp_dir
 
-  test "agent_tool_toggle during move validation never deadlocks Editor and Session or causes false pending-edits refusal",
+  test "editor keeps processing input including tool-row toggle while review validation scan is held open",
        %{tmp_dir: dir} = ctx do
     source_proj = Path.join(dir, "live-source")
     target_proj = Path.join(dir, "live-target")
@@ -65,6 +67,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     session_id = "session-live-editor-#{System.unique_integer([:positive])}"
     test_pid = self()
     starts = :atomics.new(1, [])
+    hold_scan = :atomics.new(1, [])
 
     on_start = fn _opts ->
       if :atomics.add_get(starts, 1, 1) == 2 do
@@ -92,6 +95,40 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
         id: {:live_session, System.unique_integer([:positive])}
       )
 
+    # Record a collapsed tool call in the session before moving so toggling flips its state.
+    assert :ok = Session.send_prompt(session, "run tool")
+
+    SessionCase.send_provider_event(
+      session,
+      %Event.ToolStart{tool_call_id: "tc-live", name: "bash", args: %{}}
+    )
+
+    SessionCase.send_provider_event(
+      session,
+      %Event.ToolEnd{tool_call_id: "tc-live", name: "bash", outcome: :complete, result: "ok"}
+    )
+
+    SessionSlowMockProvider.proceed(ProviderLifecycle.pid(Call.state(session).provider))
+    _ = Call.state(session)
+
+    {tool_id, {:tool_call, tc_before}} =
+      session
+      |> Session.messages_with_ids()
+      |> Enum.find(fn {_id, msg} -> match?({:tool_call, _}, msg) end)
+
+    assert tc_before.collapsed == true
+
+    # Register a shim buffer in source so Session's before_commit validation scan blocks on it.
+    shim_path = Path.join(canon_source, "held_scan.ex")
+
+    shim_buf =
+      start_supervised!(
+        {Task, fn -> held_scan_buffer_loop(shim_path, hold_scan, test_pid) end},
+        id: {:held_scan_buf, System.unique_integer([:positive])}
+      )
+
+    assert_receive {:shim_registered, ^shim_buf}
+
     editor = ctx.editor
 
     :sys.replace_state(editor, fn state ->
@@ -108,23 +145,33 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     end)
 
     assert_receive {:provider_restarting, gate_pid}
+    :atomics.put(hold_scan, 1, 1)
+    send(gate_pid, :proceed_restart)
 
+    assert_receive {:validation_scan_held, ^shim_buf}
+
+    # While Session is blocked waiting on the held validation scan, editor input must not stall.
     :erlang.trace(session, true, [:receive])
 
     try do
-      send(editor, {:minga_input, {:gui_action, {:agent_tool_toggle, 0}}})
+      send(editor, {:minga_input, {:gui_action, {:agent_tool_toggle, tool_id}}})
 
       assert_receive {:trace, ^session, :receive,
-                      {:"$gen_call", {^editor, _ref}, {:toggle_tool_collapse, 0}}}
+                      {:"$gen_cast", {:toggle_tool_collapse, ^tool_id}}}
     after
       :erlang.trace(session, false, [:receive])
     end
 
-    # Session finishes provider restart and runs before_commit while Editor is blocked waiting on Session.
+    # Prove the editor GenServer still processes subsequent input while validation remains open.
+    initial_tree_visibility = Call.state(editor).workspace.file_tree.visibility
+    send(editor, {:minga_input, {:gui_action, {:toggle_panel, 0}}})
+    assert Call.state(editor).workspace.file_tree.visibility != initial_tree_visibility
+
+    # Release the held validation scan and verify the move and queued tool toggle both complete.
     :erlang.trace(editor, true, [:receive])
 
     try do
-      send(gate_pid, :proceed_restart)
+      send(shim_buf, :proceed_scan)
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event, {:moved, ^session_id, _, _, _}}}
@@ -137,7 +184,41 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert Session.working_folder(session) == {:project, canon_target}
 
+    {:tool_call, tc_after} =
+      session
+      |> Session.messages()
+      |> Enum.find(&match?({:tool_call, _}, &1))
+
+    assert tc_after.collapsed == false
+
     expected_notice = "Moved chat to #{Project.collapse_home(canon_target)}."
     assert editor_state.shell_runtime.state.notice.message == expected_notice
+  end
+
+  defp held_scan_buffer_loop(path, hold_scan, test_pid) do
+    {:ok, _} = Registry.register(Minga.Buffer.Registry, path, nil)
+    send(test_pid, {:shim_registered, self()})
+    do_held_scan_loop(hold_scan, test_pid)
+  end
+
+  defp do_held_scan_loop(hold_scan, test_pid) do
+    receive do
+      {:"$gen_call", from, {:prepare_task_reject, _task, _candidate}} ->
+        if :atomics.get(hold_scan, 1) == 1 do
+          :atomics.put(hold_scan, 1, 0)
+          send(test_pid, {:validation_scan_held, self()})
+
+          receive do
+            :proceed_scan -> :ok
+          end
+        end
+
+        GenServer.reply(from, :empty)
+        do_held_scan_loop(hold_scan, test_pid)
+
+      {:"$gen_call", from, :pending_task_ids} ->
+        GenServer.reply(from, [])
+        do_held_scan_loop(hold_scan, test_pid)
+    end
   end
 end

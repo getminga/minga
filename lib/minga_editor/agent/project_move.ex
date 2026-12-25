@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Buffer.TaskReject
   alias Minga.Core.FileIdentity
   alias Minga.Project
+  alias Minga.Project.MoveCoordinator
   alias Minga.Project.Root
   alias Minga.Project.WorkspaceSnapshot
   alias Minga.Session.ReviewIndex
@@ -526,13 +527,25 @@ defmodule MingaEditor.Agent.ProjectMove do
   Creates the target directory with `git init` when `target` is `{:create, path}`, or returns `{:ok, path, false}` when it already exists.
   """
   @spec ensure_project_dir(WorkingFolder.move_target()) :: create_result()
-  def ensure_project_dir({:existing, canonical}), do: {:ok, canonical, false}
+  def ensure_project_dir({:existing, canonical}) do
+    MoveCoordinator.mark_adopted(resolve_canonical_dir(canonical))
+    {:ok, canonical, false}
+  end
 
   def ensure_project_dir({:create, path}) do
+    MoveCoordinator.with_lock(canonical_target_key(path), fn ->
+      create_locked_project_dir(path)
+    end)
+  end
+
+  @spec create_locked_project_dir(String.t()) :: create_result()
+  defp create_locked_project_dir(path) do
     with {:ok, created_dirs} <- create_missing_dirs(path) do
       case git_init(path) do
         :ok ->
-          {:ok, resolve_canonical_dir(path), created_dirs != []}
+          canonical = resolve_canonical_dir(path)
+          MoveCoordinator.record_adopted(canonical)
+          {:ok, canonical, created_dirs != []}
 
         {:error, _reason} = error ->
           cleanup_created_dirs(created_dirs)
@@ -972,7 +985,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep owned_tree :: {FileIdentity.t() | nil, [owned_entry()], [owned_entry()]}
   @typep published_git :: {:published, String.t(), owned_tree()} | :not_published
 
-  @typep rollback_target :: :none | {:created, published_git(), [created_dir()]}
+  @typep rollback_target ::
+           {:existing, String.t(), reference() | nil}
+           | {:created, published_git(), [created_dir()], String.t(), reference() | nil,
+              FileIdentity.t() | nil}
 
   @spec prepare_target_and_commit(
           pid(),
@@ -982,18 +998,35 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
   defp prepare_target_and_commit(session, source, fence, {:existing, canonical}, opts) do
-    new_folder = WorkingFolder.at(canonical)
+    canonical = resolve_canonical_dir(canonical)
+    claim_ref = MoveCoordinator.claim_existing(canonical)
+    rollback_info = {:existing, canonical, claim_ref}
 
-    with :ok <- ensure_movable_destination(new_folder),
-         {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
-      commit_move_to_session(session, source, new_folder, fence, canonical, false, :none, opts)
-    else
-      {:error, :stale_move} ->
-        {:error, reconcile_stale_after_refresh(source, opts)}
+    try do
+      new_folder = WorkingFolder.at(canonical)
 
-      {:error, _reason} = error ->
-        error
+      with :ok <- ensure_movable_destination(new_folder),
+           {:ok, refreshed_opts} <- refresh_opts(opts, source),
+           :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+        commit_move_to_session(
+          session,
+          source,
+          new_folder,
+          fence,
+          canonical,
+          false,
+          rollback_info,
+          opts
+        )
+      else
+        {:error, :stale_move} ->
+          {:error, reconcile_stale_after_refresh(source, opts)}
+
+        {:error, _reason} = error ->
+          error
+      end
+    after
+      MoveCoordinator.release_claim(canonical, claim_ref)
     end
   end
 
@@ -1090,24 +1123,16 @@ defmodule MingaEditor.Agent.ProjectMove do
          opts
        ) do
     with {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts),
-         {:ok, created_dirs} <- claim_target_dir(path, created_parents) do
-      case publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
-        {:ok, published_git} ->
-          commit_created_target(
-            session,
-            source,
-            fence,
-            resolve_canonical_dir(path),
-            created_dirs,
-            published_git,
-            opts
-          )
-
-        {:error, _reason} = error ->
-          cleanup_created_dirs(created_dirs)
-          error
-      end
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+      publish_locked_target(
+        session,
+        source,
+        fence,
+        path,
+        created_parents,
+        {stage_dir, stage_identity, owned_git},
+        opts
+      )
     else
       {:error, :stale_move} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -1117,6 +1142,108 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, _reason} = error ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
         cleanup_created_dirs(created_parents)
+        error
+    end
+  end
+
+  @spec publish_locked_target(
+          pid(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          [created_dir()],
+          {String.t(), FileIdentity.t() | nil, owned_tree()},
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp publish_locked_target(
+         session,
+         source,
+         fence,
+         path,
+         created_parents,
+         {stage_dir, stage_identity, owned_git},
+         opts
+       ) do
+    claim_result =
+      MoveCoordinator.with_lock(canonical_target_key(path), fn ->
+        claim_and_publish_under_lock(
+          path,
+          created_parents,
+          {stage_dir, stage_identity, owned_git},
+          opts
+        )
+      end)
+
+    case claim_result do
+      {:ok, canonical, created_dirs, published_git, identity, claim_ref} ->
+        rollback_info =
+          {:created, published_git, created_dirs, canonical, claim_ref, identity}
+
+        try do
+          commit_created_target(session, source, fence, canonical, rollback_info, opts)
+        after
+          MoveCoordinator.release_claim(canonical, claim_ref)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec claim_and_publish_under_lock(
+          String.t(),
+          [created_dir()],
+          {String.t(), FileIdentity.t() | nil, owned_tree()},
+          keyword()
+        ) ::
+          {:ok, String.t(), [created_dir()], published_git(), FileIdentity.t() | nil,
+           reference() | nil}
+          | {:error, move_error()}
+  defp claim_and_publish_under_lock(
+         path,
+         created_parents,
+         {stage_dir, stage_identity, owned_git},
+         opts
+       ) do
+    case claim_target_dir(path, created_parents) do
+      {:ok, created_dirs} ->
+        publish_claimed_dir(
+          path,
+          created_dirs,
+          stage_dir,
+          stage_identity,
+          owned_git,
+          opts
+        )
+
+      {:error, _reason} = error ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        cleanup_created_dirs(created_parents)
+        error
+    end
+  end
+
+  @spec publish_claimed_dir(
+          String.t(),
+          [created_dir()],
+          String.t(),
+          FileIdentity.t() | nil,
+          owned_tree(),
+          keyword()
+        ) ::
+          {:ok, String.t(), [created_dir()], published_git(), FileIdentity.t() | nil,
+           reference() | nil}
+          | {:error, move_error()}
+  defp publish_claimed_dir(path, created_dirs, stage_dir, stage_identity, owned_git, opts) do
+    case publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
+      {:ok, published_git} ->
+        canonical = resolve_canonical_dir(path)
+        identity = dir_identity(canonical)
+        claim_ref = MoveCoordinator.record_created_claim(canonical, identity)
+        {:ok, canonical, created_dirs, published_git, identity, claim_ref}
+
+      {:error, _reason} = error ->
+        cleanup_created_dirs(created_dirs)
         error
     end
   end
@@ -1236,21 +1363,12 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           Session.move_fence(),
           String.t(),
-          [created_dir()],
-          published_git(),
+          rollback_target(),
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp commit_created_target(
-         session,
-         source,
-         fence,
-         canonical,
-         created_dirs,
-         published_git,
-         opts
-       ) do
+  defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
-    rollback_info = {:created, published_git, created_dirs}
+    {:created, _published_git, created_dirs, _canon, _claim_ref, _identity} = rollback_info
 
     with :ok <- ensure_created_project_destination(new_folder, canonical),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
@@ -1267,11 +1385,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     else
       {:error, :stale_move} ->
-        rollback_published_target(published_git, created_dirs)
+        rollback_target(rollback_info)
         {:error, reconcile_stale_after_refresh(source, opts)}
 
       {:error, _reason} = error ->
-        rollback_published_target(published_git, created_dirs)
+        rollback_target(rollback_info)
         error
     end
   end
@@ -1306,12 +1424,15 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     case call_change_working_folder(session, source, new_folder, fence, opts) do
       :ok ->
+        adopt_claim(rollback_info)
         {:ok, canonical, created?}
 
       {:uncertain_commit, reason} ->
+        adopt_claim(rollback_info)
         reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts)
 
       {:error, {:snapshot_commit_uncertain, _reason}} = uncertain ->
+        adopt_claim(rollback_info)
         uncertain
 
       {:error, {:snapshot_commit_reverted, _reason}} = reverted ->
@@ -1406,11 +1527,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec rollback_target(rollback_target()) :: :ok
-  defp rollback_target(:none), do: :ok
+  @spec adopt_claim(rollback_target()) :: :ok
+  defp adopt_claim({:existing, canonical, claim_ref}),
+    do: MoveCoordinator.mark_adopted(canonical, claim_ref)
 
-  defp rollback_target({:created, published_git, created_dirs}),
-    do: rollback_published_target(published_git, created_dirs)
+  defp adopt_claim({:created, _published_git, _created_dirs, canonical, claim_ref, _identity}),
+    do: MoveCoordinator.mark_adopted(canonical, claim_ref)
+
+  @spec rollback_target(rollback_target()) :: :ok
+  defp rollback_target({:existing, canonical, claim_ref}),
+    do: MoveCoordinator.release_claim(canonical, claim_ref)
+
+  defp rollback_target({:created, published_git, created_dirs, canonical, claim_ref, identity}) do
+    _ =
+      MoveCoordinator.rollback_if_unadopted(canonical, claim_ref, identity, fn ->
+        rollback_published_target(published_git, created_dirs)
+      end)
+
+    :ok
+  end
 
   @spec rollback_published_target(published_git(), [created_dir()]) :: :ok
   defp rollback_published_target({:published, dest_git, owned_git}, created_dirs) do
@@ -1443,6 +1578,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, resolved} -> resolved
       {:error, _reason} -> path
     end
+  end
+
+  @spec canonical_target_key(String.t()) :: String.t()
+  defp canonical_target_key(path) do
+    normalized = Path.expand(path)
+    Path.join(resolve_canonical_dir(Path.dirname(normalized)), Path.basename(normalized))
   end
 
   @spec refresh_opts(keyword(), WorkingFolder.t()) ::
