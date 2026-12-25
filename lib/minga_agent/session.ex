@@ -16750,7 +16750,8 @@ defmodule MingaAgent.Session do
     preview_operation =
       case operation do
         {:model, selection, transition, _previous} -> {:model, selection, transition}
-        {:working_folder, _selection, _previous} -> :current
+        {:working_folder, _selection, _previous, :refresh} -> :refresh_working_folder
+        {:working_folder, _selection, _previous, :move} -> :current
         other -> other
       end
 
@@ -16769,8 +16770,12 @@ defmodule MingaAgent.Session do
   defp question_schema_enabled?(state, _selected, {:model, _selection, :handoff, _previous}),
     do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
-  defp question_schema_enabled?(state, _selected, {:working_folder, _selection, _previous}),
-    do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
+  defp question_schema_enabled?(
+         state,
+         _selected,
+         {:working_folder, _selection, _previous, _mode}
+       ),
+       do: SubscriberLifecycle.driver_supports_questions?(state.subscriber_lifecycle)
 
   defp question_schema_enabled?(
          %{continuation: %Continuation{boundaries: [], messages: []}} = state,
@@ -16870,15 +16875,18 @@ defmodule MingaAgent.Session do
 
   @typep working_folder_prefix_preview :: {pid(), reference(), Prefix.t()} | nil
 
-  @spec prepare_working_folder_prefix(state()) ::
+  @spec prepare_working_folder_prefix(state(), :move | :refresh) ::
           {:ok, state(), :applied | :unchanged, working_folder_prefix_preview()}
           | {:error, term()}
+  defp prepare_working_folder_prefix(state, mode \\ :move)
+
   defp prepare_working_folder_prefix(
-         %{provider: %{module: MingaAgent.Providers.Native} = provider} = state
+         %{provider: %{module: MingaAgent.Providers.Native} = provider} = state,
+         mode
        ) do
     case ProviderLifecycle.pid(provider) do
       provider_pid when is_pid(provider_pid) ->
-        operation = {:working_folder, state.model_selection, saved_model_selection(state)}
+        operation = {:working_folder, state.model_selection, saved_model_selection(state), mode}
 
         with :ok <- ensure_prefix_transition_idle(state),
              {:ok, prefix, token, _result} <-
@@ -16899,7 +16907,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  defp prepare_working_folder_prefix(state), do: {:ok, state, :unchanged, nil}
+  defp prepare_working_folder_prefix(state, _mode), do: {:ok, state, :unchanged, nil}
 
   @spec working_folder_prefix_count_wait(state()) :: timeout()
   defp working_folder_prefix_count_wait(%{
@@ -17058,7 +17066,7 @@ defmodule MingaAgent.Session do
 
   defp transition_model_prefix(
          continuation,
-         {:working_folder, selection, previous},
+         {:working_folder, selection, previous, _mode},
          prefix
        ) do
     with :ok <- validate_folder_model_replay(continuation, previous, selection, prefix) do
@@ -19590,7 +19598,8 @@ defmodule MingaAgent.Session do
   defp refresh_working_folder_prefix_workflow(state, expected_folder) do
     if WorkingFolder.same_place?(state.working_folder, expected_folder) do
       with :ok <- ensure_session_idle_for_move(state),
-           {:ok, transitioned, status, preview_commit} <- prepare_working_folder_prefix(state) do
+           {:ok, transitioned, status, preview_commit} <-
+             prepare_working_folder_prefix(state, :refresh) do
         apply_refreshed_working_folder_prefix(state, transitioned, status, preview_commit)
       else
         {:error, reason} -> {:reply, {:error, reason}, state}

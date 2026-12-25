@@ -1613,6 +1613,115 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req3_system =~ "- Project root: #{canon_dest}"
   end
 
+  test "moving a Scratch git repository into an existing plain folder refreshes Git tools, continues live, and stays compatible on reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    previous_git_module = Application.get_env(:minga, :git_module)
+    Application.put_env(:minga, :git_module, Minga.Git.System)
+    on_exit(fn -> Application.put_env(:minga, :git_module, previous_git_module) end)
+
+    git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
+    assert git_status_spec != nil
+    assert :ok = ToolRegistry.register(context.registry, git_status_spec)
+
+    dest = Path.join(context.dir, "plain-git-dest")
+    File.mkdir_p!(dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    assert {:folder, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    session_id = "moved-scratch-git-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    # Initialize .git inside Scratch after provider startup so Turn 1 has no git tools yet.
+    {_, 0} = System.cmd("git", ["init"], cd: scratch_dir)
+
+    assert :ok = Session.send_prompt(session, "turn in scratch before moving git repo")
+    assert_receive {:transport_request, 1, _req1_messages, req1_options}
+    await_idle(session)
+    refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
+
+    config_file = Path.join(context.dir, "known-projects-git-refresh")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_git_refresh, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:folder, canon_dest}
+    assert File.dir?(Path.join(canon_dest, ".git"))
+    refute File.exists?(scratch_dir)
+    assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    # Live follow-up must now advertise git_status without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up after moving .git repo")
+    assert_receive {:transport_request, 2, req2_messages, req2_options}
+    await_idle(session)
+    assert "git_status" in Enum.map(req2_options[:tools], & &1.name)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "- Project root: #{canon_dest}"
+
+    # Reopening in canon_dest (now discovered as :project with real Git tools) continues cleanly.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        tool_call?: false,
+        provider_opts: [
+          working_folder: MingaAgent.WorkingFolder.at(canon_dest),
+          project_root: canon_dest
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, session_id)
+    refute read_only_line?(reopened)
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen with moved git repo")
+    assert_receive {:transport_request, 1, _req3_messages, req3_options}
+    await_idle(reopened)
+    assert "git_status" in Enum.map(req3_options[:tools], & &1.name)
+  end
+
   test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
        context do
     alias MingaEditor.Agent.ProjectMove
