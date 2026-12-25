@@ -2173,8 +2173,77 @@ fn exercise_surfaces() {
     settle(&window);
     assert!(
         sidebar.text_entry_focused(),
-        "focused set_query GtkEntry must bypass window capture interception"
+        "focused set_query GtkEntry must bypass editor key interception"
     );
+
+    // While the filter entry has focus, normal typing (even a hint key like 'q') and Ctrl+A
+    // must proceed to the entry, while Escape and F6 still run panel focus routing.
+    let restored = std::cell::Cell::new(false);
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::q,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "typing 'q' into focused filter entry must proceed to the entry"
+    );
+    assert!(!restored.get());
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::a,
+            gdk::ModifierType::CONTROL_MASK,
+            true,
+        ),
+        Some(glib::Propagation::Proceed),
+        "Ctrl+A inside focused filter entry must proceed to the entry"
+    );
+    assert!(!restored.get());
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "Escape inside focused filter entry must stop propagation and restore editor focus"
+    );
+    assert!(restored.get(), "Escape must invoke restore_editor_focus");
+
+    restored.set(false);
+    entry.grab_focus();
+    settle(&window);
+    assert!(sidebar.text_entry_focused());
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || restored.set(true),
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+            true,
+        ),
+        Some(glib::Propagation::Stop),
+        "F6 inside focused filter entry must cycle panel focus"
+    );
+    settle(&window);
+    assert!(
+        restored.get() || !sidebar.text_entry_focused(),
+        "F6 must move focus away from the filter entry"
+    );
+
+    entry.grab_focus();
+    settle(&window);
+    assert!(sidebar.text_entry_focused());
     sent.borrow_mut().clear();
     payloads.borrow_mut().clear();
     entry.set_text("picker");

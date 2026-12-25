@@ -97,13 +97,18 @@ pub fn route_panel_key_press(
         }
         return None;
     }
+    let entry_focused = sidebar.is_some_and(Panel::text_entry_focused);
     let has_non_shift_mod = state.intersects(
         gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK
             | gdk::ModifierType::SUPER_MASK,
     );
     if has_non_shift_mod {
-        return None;
+        return if entry_focused {
+            Some(glib::Propagation::Proceed)
+        } else {
+            None
+        };
     }
     let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
     let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
@@ -168,6 +173,9 @@ pub fn route_panel_key_press(
         }
         restore_editor_focus();
         return Some(glib::Propagation::Stop);
+    }
+    if entry_focused {
+        return Some(glib::Propagation::Proceed);
     }
     if sidebar_focused
         && !state.contains(gdk::ModifierType::SHIFT_MASK)

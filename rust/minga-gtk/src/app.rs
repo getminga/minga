@@ -1253,13 +1253,6 @@ impl Shell {
             {
                 return glib::Propagation::Proceed;
             }
-            if shell
-                .sidebar_panel
-                .as_deref()
-                .is_some_and(panels::Panel::text_entry_focused)
-            {
-                return glib::Propagation::Proceed;
-            }
             if let Some(propagation) = panels::route_panel_key_press(
                 shell.sidebar_panel.as_deref(),
                 shell.edit_timeline_panel.as_deref(),
