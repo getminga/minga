@@ -43,6 +43,7 @@ defmodule MingaEditor.Agent.UIState do
           queue: QueueSurface.t(),
           connection: ConnectionSnapshot.t() | nil,
           connection_prompt: ConnectionPrompt.t() | nil,
+          pending_volatile_recall: {pid(), reference(), reference()} | nil,
           chat_lifecycle: chat_lifecycle()
         }
 
@@ -55,6 +56,7 @@ defmodule MingaEditor.Agent.UIState do
             queue: %QueueSurface{},
             connection: nil,
             connection_prompt: nil,
+            pending_volatile_recall: nil,
             chat_lifecycle: :starting
 
   # Placeholder prefix used in input lines to represent a collapsed paste block.
@@ -193,11 +195,62 @@ defmodule MingaEditor.Agent.UIState do
       | connection: connection,
         panel: panel,
         connection_prompt: prompt,
-        queue: queue
+        queue: queue,
+        pending_volatile_recall:
+          pending_volatile_recall_for_connection(state.pending_volatile_recall, connection)
     }
 
     restore_chat(state, connection_lifecycle(connection, state.chat_lifecycle))
   end
+
+  @spec pending_volatile_recall_for_connection(
+          {pid(), reference(), reference()} | nil,
+          ConnectionSnapshot.t()
+        ) :: {pid(), reference(), reference()} | nil
+  defp pending_volatile_recall_for_connection(
+         {session, conversation, _recall_ref} = pending,
+         %ConnectionSnapshot{target: %{session: session}, conversation: conversation}
+       ),
+       do: pending
+
+  defp pending_volatile_recall_for_connection(_pending, _connection), do: nil
+
+  @doc "Starts or reuses a pending remote volatile recall receipt for the exact connection."
+  @spec begin_volatile_recall(t(), pid(), reference()) :: {reference(), t()}
+  def begin_volatile_recall(
+        %__MODULE__{
+          connection: %{target: %{session: session}, conversation: conversation},
+          pending_volatile_recall: {session, conversation, existing_ref}
+        } = state,
+        session,
+        conversation
+      )
+      when is_pid(session) and is_reference(conversation) and is_reference(existing_ref),
+      do: {existing_ref, state}
+
+  def begin_volatile_recall(
+        %__MODULE__{connection: %{target: %{session: session}, conversation: conversation}} =
+          state,
+        session,
+        conversation
+      )
+      when is_pid(session) and is_reference(conversation) do
+    recall_ref = make_ref()
+    {recall_ref, %{state | pending_volatile_recall: {session, conversation, recall_ref}}}
+  end
+
+  @doc "Clears the pending remote volatile recall receipt when the exact attempt finishes."
+  @spec clear_volatile_recall(t(), pid(), reference(), reference() | nil) :: t()
+  def clear_volatile_recall(
+        %__MODULE__{pending_volatile_recall: {session, conversation, recall_ref}} = state,
+        session,
+        conversation,
+        recall_ref
+      ),
+      do: %{state | pending_volatile_recall: nil}
+
+  def clear_volatile_recall(%__MODULE__{} = state, _session, _conversation, _recall_ref),
+    do: state
 
   @spec queue_for_connection(QueueSurface.t(), ConnectionSnapshot.t()) :: QueueSurface.t()
   defp queue_for_connection(

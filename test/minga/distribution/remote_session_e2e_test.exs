@@ -1496,6 +1496,175 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {[], ["keep when unavailable"]} = Session.get_queued_messages(session)
   end
 
+  test "recovers remote volatile queued prompts after timeout and after disconnect-reattach before ack",
+       %{server: server} do
+    assert {:ok, %{session_id: id, pid: session}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    register_connected_peer("fixture", server)
+    editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
+
+    :erlang.trace(editor.editor, true, [:receive])
+
+    driver =
+      try do
+        Call.replace_state(
+          editor.editor,
+          &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+        )
+
+        state =
+          wait_until(
+            editor,
+            fn editor_state ->
+              Conversations.focused_id(editor_state) == id and
+                match?(
+                  %Attachment{session: ^session},
+                  SessionClient.driver(editor_state, session)
+                )
+            end,
+            message: "expected the remote volatile Session to attach"
+          )
+
+        driver = SessionClient.driver(state, session)
+        endpoint = driver.pid
+        assert_receive {:trace, _, :receive, {:remote_agent_authority_ready, ^endpoint, ^session}}
+        driver
+      after
+        :erlang.trace(editor.editor, false, [:receive])
+      end
+
+    assert :ok = SessionClient.drive(driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "recover after timeout"})
+
+    # 1. Timeout after the request enters Session: pause Session so :erpc times out at 10s,
+    #    then resume Session so it drains TurnExecution into pending_volatile_recalls[recall_ref].
+    :ok = :sys.suspend(session)
+
+    after_dequeue =
+      Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+
+    {^session, conv, recall_ref} = after_dequeue.workspace.agent_ui.pending_volatile_recall
+    assert is_reference(recall_ref)
+
+    timed_out =
+      wait_until(
+        editor,
+        fn editor_state ->
+          editor_state.shell_runtime.state.notice != nil and
+            editor_state.shell_runtime.state.notice.message ==
+              "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
+        end,
+        timeout: 15_000,
+        message: "expected remote dequeue timeout notice"
+      )
+
+    assert timed_out.workspace.agent_ui.pending_volatile_recall == {session, conv, recall_ref}
+    assert PromptBuffer.prompt_text(timed_out.workspace.agent_ui) == ""
+
+    :ok = :sys.resume(session)
+
+    wait_until(
+      editor,
+      fn _editor_state ->
+        %{pending_volatile_recalls: pending} = Call.state(session)
+        Session.get_queued_messages(session) == {[], []} and Map.has_key?(pending, recall_ref)
+      end,
+      observe: [session],
+      message: "expected resumed Session to retain recoverable copy under recall_ref"
+    )
+
+    # Retrying dequeue reuses the same recall_ref, installs the prompt, and acks Session.
+    Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+
+    recovered =
+      wait_until(
+        editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) == "recover after timeout" and
+            editor_state.workspace.agent_ui.pending_volatile_recall == nil
+        end,
+        message: "expected retry dequeue to recover timed-out volatile prompt"
+      )
+
+    assert recovered.shell_runtime.state.notice.message ==
+             "Restored 1 queued message to editor"
+
+    wait_until(
+      editor,
+      fn _editor_state -> Call.state(session).pending_volatile_recalls == %{} end,
+      observe: [session],
+      message: "expected ack to clear pending_volatile_recalls after installation"
+    )
+
+    # 2. Disconnect before the editor installs or acks the recall receipt, then reattach.
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "recover after disconnect"})
+
+    staged_state =
+      Call.replace_state(editor.editor, fn editor_state ->
+        {_ref, ui} = UIState.begin_volatile_recall(editor_state.workspace.agent_ui, session, conv)
+        MingaEditor.Shell.Traditional.Workflow.install_agent_ui(editor_state, ui)
+      end)
+
+    {^session, ^conv, disconnect_ref} = staged_state.workspace.agent_ui.pending_volatile_recall
+
+    # Reach Session with disconnect_ref without installing or acking on the editor.
+    assert {:ok, ^disconnect_ref, ["recover after disconnect"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, disconnect_ref})
+
+    assert {[], []} = Session.get_queued_messages(session)
+    assert Map.has_key?(Call.state(session).pending_volatile_recalls, disconnect_ref)
+
+    # Detach the old driver before any ack, then reattach with a fresh driver.
+    Call.replace_state(
+      editor.editor,
+      &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
+    )
+
+    wait_until(
+      editor,
+      fn editor_state ->
+        SessionClient.driver(editor_state, session) == nil and
+          Session.subscriber_role(session, driver.pid) == nil
+      end,
+      observe: [session],
+      message: "expected old driver retirement before reattach"
+    )
+
+    Call.replace_state(
+      editor.editor,
+      &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+    )
+
+    reattached =
+      wait_until(
+        editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) ==
+            "recover after disconnect\n\nrecover after timeout" and
+            editor_state.workspace.agent_ui.pending_volatile_recall == nil
+        end,
+        message: "expected reattached driver to recover unacked volatile recall"
+      )
+
+    fresh_driver = SessionClient.driver(reattached, session)
+    assert %Attachment{session: ^session} = fresh_driver
+    refute fresh_driver == driver
+
+    wait_until(
+      editor,
+      fn _editor_state -> Call.state(session).pending_volatile_recalls == %{} end,
+      observe: [session],
+      message: "expected reattached editor to ack and clear pending_volatile_recalls"
+    )
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 

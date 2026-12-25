@@ -329,16 +329,40 @@ defmodule MingaEditor.Remote.SessionClient do
     end
   end
 
-  @doc "Recalls volatile queued input through the broker using the captured driver receipt."
-  @spec recall_volatile({pid(), String.t()}, {pid(), binary()}, reference()) ::
-          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
-  def recall_volatile({session, id}, {driver, receipt} = authority, conversation)
+  @doc "Recalls volatile queued input idempotently through the broker using the captured driver receipt."
+  @spec recall_volatile({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile({session, id}, {driver, receipt} = authority, conversation, recall_ref)
       when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
-             is_reference(conversation) do
+             is_reference(conversation) and is_reference(recall_ref) do
     remote_node = node(session)
 
     with {:ok, token} <- session_token(remote_node, id) do
-      erpc(remote_node, :recall_volatile, [session, token, authority, id, conversation], 10_000)
+      erpc(
+        remote_node,
+        :recall_volatile,
+        [session, token, authority, id, conversation, recall_ref],
+        10_000
+      )
+    end
+  end
+
+  @doc "Acknowledges a remote volatile recall receipt through the broker after installation."
+  @spec ack_volatile_recall({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+          :ok | {:error, term()}
+  def ack_volatile_recall({session, id}, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
+             is_reference(conversation) and is_reference(recall_ref) do
+    remote_node = node(session)
+
+    with {:ok, token} <- session_token(remote_node, id) do
+      erpc(
+        remote_node,
+        :ack_volatile_recall,
+        [session, token, authority, id, conversation, recall_ref],
+        10_000
+      )
     end
   end
 

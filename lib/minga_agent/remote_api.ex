@@ -398,15 +398,58 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
-  @doc "Recalls volatile queued input only as the driver attached to the original Session."
-  @spec recall_volatile(pid(), String.t(), {pid(), binary()}, String.t(), reference()) ::
-          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
-  def recall_volatile(session, token, {driver, receipt} = authority, id, conversation)
+  @doc "Recalls volatile queued input idempotently only as the driver attached to the original Session."
+  @spec recall_volatile(
+          pid(),
+          String.t(),
+          {pid(), binary()},
+          String.t(),
+          reference(),
+          reference()
+        ) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile(
+        session,
+        token,
+        {driver, receipt} = authority,
+        id,
+        conversation,
+        recall_ref
+      )
       when is_pid(session) and is_binary(token) and is_pid(driver) and is_binary(receipt) and
-             is_binary(id) and is_reference(conversation) do
+             is_binary(id) and is_reference(conversation) and is_reference(recall_ref) do
     with :ok <- authorize(id, token),
          {:ok, ^session} <- SessionManager.get_session(id) do
-      Session.recall_volatile_as(session, authority, conversation)
+      Session.recall_volatile_as(session, authority, conversation, recall_ref)
+    else
+      {:ok, _replacement} -> {:error, :stale_target}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc "Acknowledges a volatile recall receipt after the attached editor installs the prompts."
+  @spec ack_volatile_recall(
+          pid(),
+          String.t(),
+          {pid(), binary()},
+          String.t(),
+          reference(),
+          reference()
+        ) :: :ok | {:error, term()}
+  def ack_volatile_recall(
+        session,
+        token,
+        {driver, receipt} = authority,
+        id,
+        conversation,
+        recall_ref
+      )
+      when is_pid(session) and is_binary(token) and is_pid(driver) and is_binary(receipt) and
+             is_binary(id) and is_reference(conversation) and is_reference(recall_ref) do
+    with :ok <- authorize(id, token),
+         {:ok, ^session} <- SessionManager.get_session(id) do
+      Session.ack_volatile_recall_as(session, authority, conversation, recall_ref)
     else
       {:ok, _replacement} -> {:error, :stale_target}
       {:error, _reason} = error -> error

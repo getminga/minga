@@ -239,6 +239,10 @@ defmodule MingaAgent.Session do
           move_commit_seq: non_neg_integer(),
           move_commit_receipts: %{optional(term()) => move_commit_receipt()},
           move_commit_receipt_order: [term()],
+          pending_volatile_recalls: %{
+            optional(reference()) => {reference(), [TurnExecution.content()]}
+          },
+          pending_volatile_recall_order: [reference()],
           tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
@@ -2164,12 +2168,32 @@ defmodule MingaAgent.Session do
     GenServer.cast(session, message)
   end
 
-  @doc "Recalls volatile queued input as the driver of the exact broker attachment."
-  @spec recall_volatile_as(GenServer.server(), {pid(), binary()}, reference()) ::
-          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
-  def recall_volatile_as(session, {driver, receipt} = authority, conversation)
-      when is_pid(driver) and is_binary(receipt) and is_reference(conversation),
-      do: GenServer.call(session, {:recall_volatile_as, authority, conversation}, 10_000)
+  @doc "Recalls volatile queued input idempotently for the exact broker driver receipt."
+  @spec recall_volatile_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:recall_volatile_as, authority, conversation, recall_ref},
+          10_000
+        )
+
+  @doc "Acknowledges that the exact remote driver installed a volatile recall receipt."
+  @spec ack_volatile_recall_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          :ok | {:error, term()}
+  def ack_volatile_recall_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:ack_volatile_recall_as, authority, conversation, recall_ref},
+          10_000
+        )
 
   @doc "Clears both queues without returning their contents."
   @spec clear_queues(GenServer.server()) :: :ok | {:error, term()}
@@ -2415,6 +2439,8 @@ defmodule MingaAgent.Session do
       move_commit_seq: 0,
       move_commit_receipts: %{},
       move_commit_receipt_order: [],
+      pending_volatile_recalls: %{},
+      pending_volatile_recall_order: [],
       tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
@@ -2987,11 +3013,11 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(
-         {:recall_volatile_as, {_driver, _receipt} = authority, conversation},
+         {:recall_volatile_as, {_driver, _receipt} = authority, conversation, recall_ref},
          {caller, _tag},
          state
        )
-       when node(caller) == node() and is_reference(conversation) do
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
     cond do
       not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
         {:reply, {:error, :not_driver}, state}
@@ -3003,15 +3029,41 @@ defmodule MingaAgent.Session do
         {:reply, {:error, :stale_target}, state}
 
       true ->
-        {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
-
-        {:reply, {:ok, steering ++ follow_up},
-         broadcast(%{state | turn_execution: execution}, :queues_recalled)}
+        do_recall_volatile_as(state, conversation, recall_ref)
     end
   end
 
-  defp session_call({:recall_volatile_as, _authority, _conversation}, _from, state),
-    do: {:reply, {:error, :not_driver}, state}
+  defp session_call(
+         {:recall_volatile_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
+
+  defp session_call(
+         {:ack_volatile_recall_as, {_driver, _receipt} = authority, conversation, recall_ref},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        {:reply, :ok, drop_pending_volatile_recall(state, recall_ref, conversation)}
+    end
+  end
+
+  defp session_call(
+         {:ack_volatile_recall_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
 
   defp session_call(:clear_queues, _from, state) do
     candidate = %{state | turn_execution: TurnExecution.clear_queues(state.turn_execution)}
@@ -6675,6 +6727,8 @@ defmodule MingaAgent.Session do
         working_folder: state.place,
         stored_working_folder: nil,
         tool_worktree: nil,
+        pending_volatile_recalls: %{},
+        pending_volatile_recall_order: [],
         created_at: now
     }
 
@@ -18598,6 +18652,7 @@ defmodule MingaAgent.Session do
   end
 
   @max_move_commit_receipts 64
+  @max_pending_volatile_recalls 64
 
   @spec change_working_folder_workflow(
           state(),
@@ -18969,6 +19024,70 @@ defmodule MingaAgent.Session do
       {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
     else
       {:noreply, state}
+    end
+  end
+
+  @spec do_recall_volatile_as(state(), reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp do_recall_volatile_as(state, conversation, recall_ref) do
+    {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    fresh = steering ++ follow_up
+
+    existing =
+      case Map.get(state.pending_volatile_recalls, recall_ref) do
+        {^conversation, entries} -> entries
+        _other -> []
+      end
+
+    combined = existing ++ fresh
+
+    state =
+      state
+      |> Map.put(:turn_execution, execution)
+      |> maybe_record_pending_volatile_recall(recall_ref, conversation, combined)
+
+    state = if fresh != [], do: broadcast(state, :queues_recalled), else: state
+    {:reply, {:ok, recall_ref, combined}, state}
+  end
+
+  @spec maybe_record_pending_volatile_recall(
+          state(),
+          reference(),
+          reference(),
+          [TurnExecution.content()]
+        ) :: state()
+  defp maybe_record_pending_volatile_recall(state, _recall_ref, _conversation, []), do: state
+
+  defp maybe_record_pending_volatile_recall(state, recall_ref, conversation, entries) do
+    recalls = Map.put(state.pending_volatile_recalls, recall_ref, {conversation, entries})
+
+    order =
+      if Map.has_key?(state.pending_volatile_recalls, recall_ref),
+        do: state.pending_volatile_recall_order,
+        else: [recall_ref | state.pending_volatile_recall_order]
+
+    {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+    %{
+      state
+      | pending_volatile_recalls: Map.drop(recalls, evicted),
+        pending_volatile_recall_order: kept_order
+    }
+  end
+
+  @spec drop_pending_volatile_recall(state(), reference(), reference()) :: state()
+  defp drop_pending_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.pending_volatile_recalls, recall_ref) do
+      {^conversation, _entries} ->
+        %{
+          state
+          | pending_volatile_recalls: Map.delete(state.pending_volatile_recalls, recall_ref),
+            pending_volatile_recall_order:
+              List.delete(state.pending_volatile_recall_order, recall_ref)
+        }
+
+      _other ->
+        state
     end
   end
 

@@ -19,7 +19,8 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
           | {:continue, {String.t(), String.t()}}
           | {:stop, MingaAgent.Session.stop_target()}
           | {:volatile_follow_up, String.t() | [ReqLLM.Message.ContentPart.t()]}
-          | {:recall_volatile, reference()}
+          | {:recall_volatile, reference(), reference()}
+          | {:ack_volatile_recall, reference(), reference()}
           | {:question, MingaAgent.Question.Target.t(), MingaAgent.Question.response()}
           | {:composer, MingaAgent.Session.remote_composer_operation()}
           | {:approve, MingaAgent.Session.approval_target(),
@@ -299,9 +300,28 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
        when is_binary(receipt),
        do: SessionClient.composer({session, id}, {self(), receipt}, operation)
 
-  defp perform(%{session: session, id: id}, {:recall_volatile, conversation}, receipt)
-       when is_binary(receipt) and is_reference(conversation),
-       do: SessionClient.recall_volatile({session, id}, {self(), receipt}, conversation)
+  defp perform(
+         %{session: session, id: id},
+         {:recall_volatile, conversation, recall_ref},
+         receipt
+       )
+       when is_binary(receipt) and is_reference(conversation) and is_reference(recall_ref),
+       do:
+         SessionClient.recall_volatile({session, id}, {self(), receipt}, conversation, recall_ref)
+
+  defp perform(
+         %{session: session, id: id},
+         {:ack_volatile_recall, conversation, recall_ref},
+         receipt
+       )
+       when is_binary(receipt) and is_reference(conversation) and is_reference(recall_ref),
+       do:
+         SessionClient.ack_volatile_recall(
+           {session, id},
+           {self(), receipt},
+           conversation,
+           recall_ref
+         )
 
   defp perform(%{session: session}, {:continue, target}, receipt)
        when is_binary(receipt),
