@@ -31,7 +31,7 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListControl, StructuredListRow,
+    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::outbound::{GuiAction, Outbound};
 
@@ -860,4 +860,207 @@ fn exercise_surfaces() {
         b"inspect".to_vec(),
         3
     )));
+
+    // Finding 1: Pressing `q` inside a focused Observatory dispatches its Close hint instead of leaking to the editor.
+    sent.borrow_mut().clear();
+    let obs_with_hint = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 102,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        hints: vec![StructuredListHint {
+            key: b"q".to_vec(),
+            label: b"Close".to_vec(),
+            action_id: b"close".to_vec(),
+            accessibility_label: b"Close BEAM Observatory".to_vec(),
+        }],
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"WorkerA".to_vec(),
+            subtitle: b"Worker #PID<0.20.0>".to_vec(),
+            actions: inspect_action(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_with_hint, &sidebar, &timeline);
+    flush();
+    assert!(sidebar.focus_inside());
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::q,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Stop),
+        "q inside Observatory should dispatch its close hint"
+    );
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::Observatory as u8,
+        102,
+        b"close".to_vec(),
+        0
+    )));
+
+    // Finding 2: Removing/disabling a focused Observatory action clears pending focus, and leaving via Escape prevents later refresh from stealing focus.
+    let obs_inspect_btn = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Inspect process"))
+        .expect("WorkerA inspect button");
+    assert!(obs_inspect_btn.grab_focus());
+    flush();
+    let disabled_inspect = || {
+        vec![StructuredListControl {
+            kind: StructuredListControlKind::RowAction,
+            key: Vec::new(),
+            label: b"info.circle".to_vec(),
+            value: Vec::new(),
+            action_id: b"inspect".to_vec(),
+            accessibility_label: b"Inspect process".to_vec(),
+            tone: StructuredListTone::None,
+            flags: CONTROL_DISABLED,
+        }]
+    };
+    let obs_disabled = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 103,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"WorkerA".to_vec(),
+            subtitle: b"Worker #PID<0.20.0>".to_vec(),
+            actions: disabled_inspect(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_disabled, &sidebar, &timeline);
+    flush();
+    assert!(
+        !sidebar.has_pending_focus(),
+        "disabled row action must not leave pending focus behind"
+    );
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Stop)
+    );
+    flush();
+    assert!(editor.has_focus());
+    let obs_reenabled = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 104,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"WorkerA".to_vec(),
+            subtitle: b"Worker #PID<0.20.0>".to_vec(),
+            actions: inspect_action(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_reenabled, &sidebar, &timeline);
+    flush();
+    assert!(
+        editor.has_focus(),
+        "re-enabling a row action must not pull focus back from the editor"
+    );
+    assert!(!sidebar.focus_inside());
+
+    // Finding 3: Extension sidebar offer change clears row focus even when replacement shares the visible title.
+    let hide_obs = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 0,
+        ..Default::default()
+    };
+    session.apply(hide_obs, &sidebar, &timeline);
+    let ext_offer_10 = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 99,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 10,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"Symbols".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"foo/1".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(ext_offer_10, &sidebar, &timeline);
+    flush();
+    let foo_button = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.is_visible() && b.is_sensitive())
+        .expect("extension foo/1 row button");
+    assert!(foo_button.grab_focus());
+    flush();
+    assert!(sidebar.focus_inside());
+    let ext_offer_11 = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 99,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 11,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"Symbols".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"foo/1".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(ext_offer_11, &sidebar, &timeline);
+    flush();
+    assert!(
+        !sidebar.has_pending_focus(),
+        "extension offer change must not retain pending row focus"
+    );
+    assert!(
+        !sidebar.focus_inside(),
+        "replacement extension row with same title must not inherit focus"
+    );
 }

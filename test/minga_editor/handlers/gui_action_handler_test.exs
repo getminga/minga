@@ -1000,6 +1000,44 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert_receive {:ext_sidebar_action, "pin", %{row_id: 1, item_id: "sym_1"}}
   end
 
+  test "host close action hides an extension sidebar even when it registers a custom action handler",
+       %{sidebar_registry: table} do
+    alias MingaEditor.Extension.Sidebar.Snapshot
+
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn editor_state, action, context ->
+      send(test_pid, {:custom_sidebar_action, action, context})
+      editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "custom_close_test",
+               display_name: "Custom",
+               visible?: true,
+               focused?: true,
+               action_handler: handler,
+               snapshot:
+                 Snapshot.new(
+                   rows: [
+                     %{id: "item_1", text: "One"}
+                   ]
+                 )
+             })
+
+    offer = Sidebar.get(table, "custom_close_test").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "visit", 1}) == state
+    assert_receive {:custom_sidebar_action, "visit", %{row_id: 1, item_id: "item_1"}}
+    assert Sidebar.get(table, "custom_close_test").visible?
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "close", 0}) == state
+    assert_receive {:custom_sidebar_action, "close", %{row_id: 0}}
+    refute Sidebar.get(table, "custom_close_test").visible?
+  end
+
   test "rejects extension sidebar actions for visible sidebars that did not win active_left", %{
     sidebar_registry: table
   } do

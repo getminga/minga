@@ -2382,19 +2382,32 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           |> Map.put(:row_id, row_id)
           |> put_extension_sidebar_row_key(entry, row_id)
 
-        if action_id == "close" and row_id == 0 and is_nil(entry.action_handler) do
-          _ = Sidebar.set_visible(table, entry.source, entry.id, false)
-          state
-        else
-          Sidebar.dispatch_action(
-            table,
-            state,
-            entry.id,
-            action_id,
-            context
-          )
-        end
+        apply_extension_sidebar_action(table, state, entry, action_id, row_id, context)
     end
+  end
+
+  @spec apply_extension_sidebar_action(
+          Sidebar.table(),
+          state(),
+          Sidebar.entry(),
+          binary(),
+          non_neg_integer(),
+          map()
+        ) :: state()
+  defp apply_extension_sidebar_action(table, state, entry, "close", 0, context) do
+    state =
+      if is_nil(entry.action_handler) do
+        state
+      else
+        Sidebar.dispatch_action(table, state, entry.id, "close", context)
+      end
+
+    _ = Sidebar.set_visible(table, entry.source, entry.id, false)
+    state
+  end
+
+  defp apply_extension_sidebar_action(table, state, entry, action_id, _row_id, context) do
+    Sidebar.dispatch_action(table, state, entry.id, action_id, context)
   end
 
   @spec put_extension_sidebar_row_key(

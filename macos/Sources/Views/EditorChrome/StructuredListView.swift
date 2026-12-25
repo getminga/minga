@@ -1508,15 +1508,26 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         offer: UInt64
     ) -> StructuredListKeyboardTarget? {
         guard let current = focusedEntry else { return nil }
-        if offer == current.offer, targets.contains(current.target) {
-            return current.target
+        if offer == current.offer {
+            if targets.contains(current.target) {
+                return current.target
+            }
+            focusedEntry = nil
+            state?.focusedKeyboardTarget = nil
+            return nil
         }
-        let matches = targets.filter { $0.stableID == current.target.stableID }
-        if matches.count == 1 {
-            let matched = matches[0]
-            focusedEntry = (offer: offer, target: matched)
-            state?.focusedKeyboardTarget = matched
-            return matched
+        let allowsCrossOfferReconcile =
+            current.target.rowID == 0
+            || state?.list.surface == .observatory
+            || state?.list.surface == .editTimeline
+        if allowsCrossOfferReconcile {
+            let matches = targets.filter { $0.stableID == current.target.stableID }
+            if matches.count == 1 {
+                let matched = matches[0]
+                focusedEntry = (offer: offer, target: matched)
+                state?.focusedKeyboardTarget = matched
+                return matched
+            }
         }
         focusedEntry = nil
         state?.focusedKeyboardTarget = nil

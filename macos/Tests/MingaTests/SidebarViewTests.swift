@@ -596,6 +596,69 @@ struct SidebarContainerViewTests {
         #expect(received.isEmpty)
     }
 
+    @Test("Extension sidebar offer change invalidates row focus even when visible title matches")
+    @MainActor func extensionSidebarOfferChangeInvalidatesSameTitleRowFocus() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Item"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        responder.enterPanelFocus(fromEnd: false)
+        #expect(state.focusedKeyboardTarget?.rowID == 1)
+
+        // New offer with a different item sharing the same visible title clears row focus.
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 7,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 11,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Item"),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(state.focusedKeyboardTarget == nil)
+        responder.keyDown(with: ret)
+        #expect(received.isEmpty)
+    }
+
     @Test("Observatory refresh keeps focus on the same PID with new offer and rowID; exit invalidates focus")
     @MainActor func observatoryRefreshPreservesProcessFocusAndExitInvalidates() throws {
         var received: [StructuredListView.Action] = []

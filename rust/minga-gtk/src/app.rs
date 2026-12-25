@@ -955,6 +955,9 @@ impl Shell {
 
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
     fn restore_primary_focus(&self) {
+        if let Some(sidebar) = self.sidebar_panel.as_deref() {
+            sidebar.clear_pending_focus();
+        }
         if self.chrome.borrow().picker_query_owns_focus() {
             self.picker.grab_query_focus();
         } else if self.composer_focused() {

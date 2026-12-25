@@ -125,11 +125,19 @@ pub fn route_panel_key_press(
                 }
             }
             2 => {
+                if let Some(p) = sidebar {
+                    p.clear_pending_focus();
+                }
                 if let Some(p) = timeline_ready {
                     let _ = p.focus_first_control();
                 }
             }
-            _ => restore_editor_focus(),
+            _ => {
+                if let Some(p) = sidebar {
+                    p.clear_pending_focus();
+                }
+                restore_editor_focus();
+            }
         }
         return Some(glib::Propagation::Stop);
     }
@@ -138,7 +146,17 @@ pub fn route_panel_key_press(
         return None;
     }
     if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+        if let Some(p) = sidebar {
+            p.clear_pending_focus();
+        }
         restore_editor_focus();
+        return Some(glib::Propagation::Stop);
+    }
+    if sidebar_focused
+        && !state.contains(gdk::ModifierType::SHIFT_MASK)
+        && let Some(ch) = keyval.to_unicode()
+        && sidebar.is_some_and(|p| p.dispatch_hint_key(ch))
+    {
         return Some(glib::Propagation::Stop);
     }
     let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
@@ -218,6 +236,26 @@ impl SidebarStructuredListView {
                 .borrow()
                 .values()
                 .any(|drawer| drawer.has_pending_focus())
+    }
+
+    fn clear_pending_focus(&self) {
+        self.observatory.clear_pending_focus();
+        for drawer in self.extensions.borrow().values() {
+            drawer.clear_pending_focus();
+        }
+    }
+
+    fn dispatch_hint_key(&self, key_char: char) -> bool {
+        if self.observatory.root_widget().is_visible() {
+            return self.observatory.dispatch_hint_key(key_char);
+        }
+        let visible_ext = self
+            .extensions
+            .borrow()
+            .values()
+            .find(|drawer| drawer.root_widget().is_visible())
+            .cloned();
+        visible_ext.is_some_and(|drawer| drawer.dispatch_hint_key(key_char))
     }
 
     fn present(&self, model: Presented<'_>) {
@@ -694,6 +732,24 @@ impl Panel {
     pub fn has_pending_focus(&self) -> bool {
         match &self.inner {
             PanelInner::Sidebar(view) => view.has_pending_focus(),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => false,
+        }
+    }
+
+    /// Cancels any deferred row focus restoration on this panel.
+    pub fn clear_pending_focus(&self) {
+        if let PanelInner::Sidebar(view) = &self.inner {
+            view.clear_pending_focus();
+        }
+    }
+
+    /// Dispatches an actionable header hint matching `key_char` when this panel supports header hints.
+    pub fn dispatch_hint_key(&self, key_char: char) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.dispatch_hint_key(key_char),
             PanelInner::Home(_)
             | PanelInner::EditTimeline(_)
             | PanelInner::ExtensionCards(_)
