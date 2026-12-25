@@ -744,6 +744,43 @@ defmodule Minga.Config.OnboardingWriterTest do
                OnboardingWriter.restore(path, snap, expected_receipt: receipt)
 
       assert File.read!(path) == newer
+
+      # Same-second chmod refuses write_with_outcome/2 against snapshot and restore/3 against receipt.
+      chmod_path = Path.join(root, "chmod_config.exs")
+      File.write!(chmod_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.chmod!(chmod_path, 0o600)
+      assert {:ok, chmod_snap} = OnboardingWriter.snapshot(chmod_path)
+
+      File.chmod!(chmod_path, 0o640)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: chmod_path,
+                 mode: :managed,
+                 expected_snapshot: chmod_snap
+               )
+
+      File.chmod!(chmod_path, 0o600)
+      assert {:ok, chmod_snap2} = OnboardingWriter.snapshot(chmod_path)
+
+      assert {:ok, chmod_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: chmod_path,
+                 mode: :managed,
+                 expected_snapshot: chmod_snap2
+               )
+
+      assert :ok = OnboardingWriter.verify_written_receipt(chmod_path, chmod_receipt)
+
+      File.chmod!(chmod_path, 0o640)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.verify_written_receipt(chmod_path, chmod_receipt)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(chmod_path, chmod_snap2, expected_receipt: chmod_receipt)
+
+      assert band(File.stat!(chmod_path).mode, 0o7777) == 0o640
     end
 
     test "write/2 declines symlink with unresolved parent traversal before replacing unrelated file" do
@@ -1005,6 +1042,25 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       File.rm!(absent_path)
 
+      assert {:ok, absent_receipt2} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: absent_path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      File.chmod!(absent_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt2,
+                 :helper_terminated
+               )
+
+      File.rm!(absent_path)
+
       assert :restored ==
                OnboardingWriter.verify_restored_config(
                  absent_path,
@@ -1093,6 +1149,30 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert msg_conflict_dangling =~ "/tmp/dotfiles/config.exs (linked from /tmp/config.exs)"
       assert msg_conflict_dangling =~ "newer changes that were preserved"
       refute msg_conflict_dangling =~ "remove"
+
+      msg_ambig_stopped =
+        OnboardingWriter.format_ambiguous_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_ambig_stopped =~ "without verifying its contents"
+      assert msg_ambig_stopped =~ "Recovery: inspect /tmp/config.exs"
+      refute msg_ambig_stopped =~ "remove"
+
+      msg_pair =
+        OnboardingWriter.format_pair_mismatch_error(
+          "/tmp/config.exs",
+          "/tmp/gui_settings.exs",
+          :write_target_changed
+        )
+
+      assert msg_pair =~ "Cleared /tmp/gui_settings.exs"
+      assert msg_pair =~ "/tmp/config.exs changed before setup finished"
+      assert msg_pair =~ "Recovery: inspect /tmp/config.exs"
 
       msg_symlink =
         OnboardingWriter.format_rollback_error(

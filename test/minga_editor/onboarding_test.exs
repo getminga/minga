@@ -1527,6 +1527,77 @@ defmodule MingaEditor.OnboardingTest do
       assert onb7.save_error =~ "could not confirm"
       assert File.read!(config7) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert File.read!(gui7_target_a) == original_gui7
+
+      # Case 8: Missing config.exs created by Finish is replaced by a newer read-only file before rollback;
+      # stopped rollback fails inspection with :eacces, stays :ambiguous, and does not advise removal.
+      config8 = Path.join(dir, "config8.exs")
+      gui8 = Path.join(dir, "gui8.exs")
+      File.write!(gui8, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      gated8 = start_gated_writer(test_pid, gui8)
+      on_exit(fn -> File.chmod(config8, 0o644) end)
+
+      ro_replace_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config8,
+          gui_settings_path: gui8
+        )
+
+      task8 =
+        Task.async(fn ->
+          OnboardingCommands.finish(ro_replace_state, writer_server: gated8)
+        end)
+
+      assert_receive {:clear_options_called, ^gated8}
+      newer_ro_config = "use Minga.Config\nset :tab_width, 12\n"
+      File.write!(config8, newer_ro_config)
+      File.chmod!(config8, 0o444)
+      send(gated8, {:reply_clear, {:error, :eacces}})
+
+      st8 = Task.await(task8, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb8 = current_onboarding(st8)
+      assert onb8.save_error =~ "without verifying its contents"
+      assert onb8.save_error =~ "Recovery: inspect"
+      refute onb8.save_error =~ "remove"
+      assert File.read!(config8) == newer_ro_config
+      assert band(File.stat!(config8).mode, 0o7777) == 0o444
+
+      # Case 9: Intervening config.exs replacement / symlink retargeting after config write when GUI clear succeeds;
+      # OnboardingSave rechecks config.exs at the GUI commit boundary and refuses false success.
+      config9_target_a = Path.join(dir, "config9_a.exs")
+      config9_target_b = Path.join(dir, "config9_b.exs")
+      config9_link = Path.join(dir, "config9.exs")
+      gui9 = Path.join(dir, "gui9.exs")
+      File.write!(config9_target_a, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      stale_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
+      File.write!(config9_target_b, stale_b)
+      File.ln_s!(config9_target_a, config9_link)
+      File.write!(gui9, "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n")
+      gated9 = start_gated_writer(test_pid, gui9)
+
+      pair_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config9_link,
+          gui_settings_path: gui9
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task9 =
+        Task.async(fn ->
+          OnboardingCommands.finish(pair_state, writer_server: gated9)
+        end)
+
+      assert_receive {:clear_options_called, ^gated9}
+      File.rm!(config9_link)
+      File.ln_s!(config9_target_b, config9_link)
+      send(gated9, {:reply_clear, :ok})
+
+      st9 = Task.await(task9, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb9 = current_onboarding(st9)
+      assert onb9.save_error =~ "changed before setup finished"
+      assert onb9.save_error =~ "Recovery: inspect"
+      assert File.read!(config9_target_b) == stale_b
     end
 
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do

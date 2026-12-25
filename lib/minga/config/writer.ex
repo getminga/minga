@@ -35,7 +35,8 @@ defmodule Minga.Config.Writer do
           expected_content_hash: binary() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
-  @type loaded_revision :: {WriteTarget.stamp(), binary()} | :missing | nil
+  @type loaded_revision ::
+          {WriteTarget.stamp(), binary(), non_neg_integer()} | :missing | nil
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
@@ -239,7 +240,14 @@ defmodule Minga.Config.Writer do
     remaining = Map.drop(state.values, names)
     pending_options = drop_pending_options(state.pending_options, names)
     expected_target = Keyword.get(opts, :expected_target)
-    native_opts = Keyword.take(opts, [:commit_observer, :expected_stamp, :expected_content_hash])
+
+    native_opts =
+      Keyword.take(opts, [
+        :commit_observer,
+        :expected_stamp,
+        :expected_content_hash,
+        :expected_mode
+      ])
 
     with :ok <- verify_loaded_overlay(state.load_error),
          {:ok, target_info} <- inspect_target(state.path),
@@ -484,7 +492,7 @@ defmodule Minga.Config.Writer do
   end
 
   defp read_disk_overlay_for_rebase(
-         %{exists?: true, target_path: target_path},
+         %{exists?: true, target_path: target_path, stat: %File.Stat{mode: mode}},
          current_stamp,
          current_hash
        )
@@ -492,7 +500,7 @@ defmodule Minga.Config.Writer do
     with {:ok, content} <- File.read(target_path),
          {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path),
          {:ok, disk_values} <- parse_verified_overlay_for_rebase(content, current_hash) do
-      {:ok, {current_stamp, current_hash}, disk_values}
+      {:ok, {current_stamp, current_hash, band(mode, 0o7777)}, disk_values}
     else
       {:ok, _changed} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
@@ -513,9 +521,9 @@ defmodule Minga.Config.Writer do
   end
 
   @spec loaded_revision_write_opts(target_info(), loaded_revision()) :: keyword()
-  defp loaded_revision_write_opts(%{exists?: true}, {stamp, hash})
-       when is_tuple(stamp) and is_binary(hash),
-       do: [expected_stamp: stamp, expected_content_hash: hash]
+  defp loaded_revision_write_opts(%{exists?: true}, {stamp, hash, mode})
+       when is_tuple(stamp) and is_binary(hash) and is_integer(mode),
+       do: [expected_stamp: stamp, expected_content_hash: hash, expected_mode: mode]
 
   defp loaded_revision_write_opts(_target_info, _loaded_revision), do: []
 
@@ -531,9 +539,11 @@ defmodule Minga.Config.Writer do
 
   @spec capture_written_revision(String.t(), binary()) :: loaded_revision()
   defp capture_written_revision(target_path, bytes) do
-    case WriteTarget.file_stamp(target_path) do
-      {:ok, stamp} -> {stamp, :crypto.hash(:sha256, bytes)}
-      {:error, _reason} -> nil
+    with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(target_path, time: :posix),
+         {:ok, stamp} <- WriteTarget.file_stamp(target_path) do
+      {stamp, :crypto.hash(:sha256, bytes), band(mode, 0o7777)}
+    else
+      _other -> nil
     end
   end
 
@@ -905,11 +915,15 @@ defmodule Minga.Config.Writer do
   defp matches_preflight_revision?(:missing, %{target_info: %{exists?: false}}), do: true
 
   defp matches_preflight_revision?(
-         {stamp, hash},
-         %{target_info: %{exists?: true}, expected_stamp: stamp, expected_content_hash: hash}
+         {stamp, hash, mode},
+         %{
+           target_info: %{exists?: true, stat: %File.Stat{mode: pre_mode}},
+           expected_stamp: stamp,
+           expected_content_hash: hash
+         }
        )
-       when is_tuple(stamp) and is_binary(hash),
-       do: true
+       when is_tuple(stamp) and is_binary(hash) and is_integer(mode),
+       do: band(pre_mode, 0o7777) == mode
 
   defp matches_preflight_revision?(_loaded_revision, _preflight), do: false
 
@@ -918,16 +932,18 @@ defmodule Minga.Config.Writer do
   defp verified_committed_revision(path, expected_bytes, previous_revision, expected_target) do
     expected_hash = :crypto.hash(:sha256, expected_bytes)
 
-    with {:ok, %{exists?: true} = current} <- inspect_target(path),
+    with {:ok, %{exists?: true, stat: %File.Stat{mode: mode}} = current} <- inspect_target(path),
          :ok <- check_target_place(current, expected_target),
          {:ok, current_stamp, ^expected_hash} <- capture_target_revision(current) do
       stamp_advanced? =
         case previous_revision do
-          {pre_stamp, _pre_hash} -> current_stamp != pre_stamp
+          {pre_stamp, _pre_hash, _pre_mode} -> current_stamp != pre_stamp
           _other -> true
         end
 
-      if stamp_advanced?, do: {:ok, {current_stamp, expected_hash}}, else: :unverified
+      if stamp_advanced?,
+        do: {:ok, {current_stamp, expected_hash, band(mode, 0o7777)}},
+        else: :unverified
     else
       _unconfirmed -> :unverified
     end
@@ -945,9 +961,15 @@ defmodule Minga.Config.Writer do
         ) :: :ok | {:error, :write_target_changed}
   defp verify_loaded_revision(%{exists?: false}, _stamp, _hash, :missing), do: :ok
 
-  defp verify_loaded_revision(%{exists?: true}, stamp, hash, {stamp, hash})
-       when is_tuple(stamp) and is_binary(hash),
-       do: :ok
+  defp verify_loaded_revision(
+         %{exists?: true, stat: %File.Stat{mode: mode}},
+         stamp,
+         hash,
+         {stamp, hash, loaded_mode}
+       )
+       when is_tuple(stamp) and is_binary(hash) and is_integer(loaded_mode) do
+    if band(mode, 0o7777) == loaded_mode, do: :ok, else: {:error, :write_target_changed}
+  end
 
   defp verify_loaded_revision(_target_info, _stamp, _hash, _loaded_revision),
     do: {:error, :write_target_changed}
@@ -1380,8 +1402,10 @@ defmodule Minga.Config.Writer do
       Keyword.get(opts, :expected_stamp) || WriteTarget.regular_stamp(expected_stat)
 
     expected_hash = Keyword.get(opts, :expected_content_hash)
+    expected_mode = Keyword.get(opts, :expected_mode) || band(expected_stat.mode, 0o7777)
 
     FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat) and
+      band(current_stat.mode, 0o7777) == expected_mode and
       WriteTarget.regular_stamp(current_stat) == expected_stamp and
       content_hash_matches?(target_path, expected_hash)
   end
@@ -1441,7 +1465,7 @@ defmodule Minga.Config.Writer do
          {:ok, values} <- parse_strict_overlay_values(content, :unsupported_overlay) do
       revision =
         if WriteTarget.regular_stamp(post_stat) == stamp do
-          {stamp, :crypto.hash(:sha256, content)}
+          {stamp, :crypto.hash(:sha256, content), band(post_stat.mode, 0o7777)}
         else
           nil
         end

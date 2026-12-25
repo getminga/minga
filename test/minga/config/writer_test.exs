@@ -951,6 +951,47 @@ defmodule Minga.Config.WriterTest do
       assert Process.alive?(bad_writer)
       assert File.read!(bad_utf8_gui) == bad_bytes
     end
+
+    test "same-second chmod refuses preflight_clear, clear_options, and write_target_preserving" do
+      root = tmp_dir("writer-same-second-chmod")
+      gui_path = Path.join(root, "gui_settings.exs")
+
+      original =
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+
+      writer_a =
+        start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000}, id: :wa)
+
+      assert {:ok, preflight} = Writer.preflight_clear(writer_a, [:theme], gui_path)
+
+      # Mode change within the same second keeps mtime/ctime second on POSIX, so mode must be checked.
+      File.chmod!(gui_path, 0o640)
+
+      assert {:error, :write_target_changed} =
+               Writer.clear_options(writer_a, [:theme],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert {:error, :write_target_changed} =
+               Writer.write_target_preserving(
+                 preflight.target_info,
+                 preflight.expected_bytes,
+                 nil,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert {:error, :write_target_changed} =
+               Writer.preflight_clear(writer_a, [:theme], gui_path)
+
+      assert band(File.stat!(gui_path).mode, 0o7777) == 0o640
+      assert File.read!(gui_path) == original
+    end
   end
 
   defp tmp_dir(prefix) do

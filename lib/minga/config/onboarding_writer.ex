@@ -45,6 +45,7 @@ defmodule Minga.Config.OnboardingWriter do
           requested_path: String.t(),
           target_path: String.t(),
           symlink?: boolean(),
+          mode: non_neg_integer(),
           stamp: WriteTarget.stamp(),
           content_hash: binary()
         }
@@ -297,16 +298,20 @@ defmodule Minga.Config.OnboardingWriter do
           write_receipt() | nil,
           :committed | Writer.unconfirmed_outcome()
         ) :: :not_restored | :ambiguous
-  defp classify_present_when_expected_missing(current, receipt, outcome_kind)
-       when outcome_kind in [:noproc, :helper_terminated] do
+  defp classify_present_when_expected_missing(
+         %{stat: %File.Stat{mode: current_mode} = stat} = current,
+         receipt,
+         outcome_kind
+       )
+       when outcome_kind in [:noproc, :helper_terminated] and band(current_mode, 0o7777) == 0o600 do
     expected_target = current.target_path
     expected_symlink? = current.symlink?
 
     with %{target_path: ^expected_target, symlink?: ^expected_symlink?} <- receipt,
-         current_stamp = WriteTarget.regular_stamp(current.stat),
+         current_stamp = WriteTarget.regular_stamp(stat),
          {:ok, current_bytes} <- File.read(expected_target),
          {:ok, ^current_stamp} <- WriteTarget.file_stamp(expected_target) do
-      if matches_receipt_revision?(current_stamp, current_bytes, receipt),
+      if matches_receipt_revision?(current_stamp, current_bytes, 0o600, receipt),
         do: :not_restored,
         else: :ambiguous
     else
@@ -325,10 +330,18 @@ defmodule Minga.Config.OnboardingWriter do
         ) :: :restored | :not_restored | :ambiguous
   defp classify_restored_file(target_path, stat, original_bytes, receipt, outcome_kind) do
     current_stamp = WriteTarget.regular_stamp(stat)
+    current_mode = band(stat.mode, 0o7777)
 
     with {:ok, current_bytes} <- File.read(target_path),
          {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
-      decide_restored_file(current_stamp, current_bytes, original_bytes, receipt, outcome_kind)
+      decide_restored_file(
+        current_stamp,
+        current_bytes,
+        current_mode,
+        original_bytes,
+        receipt,
+        outcome_kind
+      )
     else
       _changed_or_error -> :ambiguous
     end
@@ -337,11 +350,19 @@ defmodule Minga.Config.OnboardingWriter do
   @spec decide_restored_file(
           WriteTarget.stamp(),
           binary(),
+          non_neg_integer(),
           binary(),
           write_receipt() | nil,
           :committed | Writer.unconfirmed_outcome()
         ) :: :restored | :not_restored | :ambiguous
-  defp decide_restored_file(current_stamp, current_bytes, original_bytes, receipt, outcome_kind) do
+  defp decide_restored_file(
+         current_stamp,
+         current_bytes,
+         current_mode,
+         original_bytes,
+         receipt,
+         outcome_kind
+       ) do
     stamp_advanced? =
       case receipt do
         %{stamp: receipt_stamp} when is_tuple(receipt_stamp) -> current_stamp != receipt_stamp
@@ -353,7 +374,7 @@ defmodule Minga.Config.OnboardingWriter do
           (stamp_advanced? or outcome_kind in [:committed, :noproc, :helper_terminated]) ->
         :restored
 
-      matches_receipt_revision?(current_stamp, current_bytes, receipt) and
+      matches_receipt_revision?(current_stamp, current_bytes, current_mode, receipt) and
           outcome_kind in [:noproc, :helper_terminated] ->
         :not_restored
 
@@ -362,18 +383,27 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec matches_receipt_revision?(WriteTarget.stamp(), binary(), write_receipt() | nil) ::
+  @spec matches_receipt_revision?(
+          WriteTarget.stamp(),
+          binary(),
+          non_neg_integer(),
+          write_receipt() | nil
+        ) ::
           boolean()
   defp matches_receipt_revision?(
          current_stamp,
          current_bytes,
-         %{stamp: receipt_stamp, content_hash: receipt_hash}
+         current_mode,
+         %{mode: receipt_mode, stamp: receipt_stamp, content_hash: receipt_hash}
        )
-       when is_tuple(receipt_stamp) and is_binary(receipt_hash) do
-    current_stamp == receipt_stamp and :crypto.hash(:sha256, current_bytes) == receipt_hash
+       when is_integer(receipt_mode) and is_tuple(receipt_stamp) and is_binary(receipt_hash) do
+    current_mode == receipt_mode and
+      current_stamp == receipt_stamp and
+      :crypto.hash(:sha256, current_bytes) == receipt_hash
   end
 
-  defp matches_receipt_revision?(_current_stamp, _current_bytes, _receipt), do: false
+  defp matches_receipt_revision?(_current_stamp, _current_bytes, _current_mode, _receipt),
+    do: false
 
   @spec restore_preserving_with_receipt(
           Writer.target_info(),
@@ -391,13 +421,14 @@ defmodule Minga.Config.OnboardingWriter do
          current,
          bytes,
          original_stat,
-         %{stamp: stamp, content_hash: content_hash},
+         %{mode: mode, stamp: stamp, content_hash: content_hash},
          restore_opts
        ) do
     {restore_fn, passthrough_opts} = pop_restore_fn(restore_opts)
 
     write_opts =
       Keyword.merge(passthrough_opts,
+        expected_mode: mode,
         expected_stamp: stamp,
         expected_content_hash: content_hash
       )
@@ -493,12 +524,55 @@ defmodule Minga.Config.OnboardingWriter do
   defp verify_restore_existing(_current, _target_path, _symlink?, nil),
     do: {:error, :write_target_changed}
 
+  @doc "Verifies that `config_path` still matches a previously committed `write_receipt`."
+  @spec verify_written_receipt(String.t(), write_receipt() | nil) ::
+          :ok | {:error, term()}
+  def verify_written_receipt(_config_path, nil), do: :ok
+
+  def verify_written_receipt(
+        config_path,
+        %{
+          target_path: expected_target,
+          symlink?: expected_symlink?,
+          mode: expected_mode,
+          stamp: expected_stamp,
+          content_hash: expected_hash
+        }
+      )
+      when is_binary(config_path) do
+    with {:ok,
+          %{
+            exists?: true,
+            target_path: ^expected_target,
+            symlink?: ^expected_symlink?,
+            stat: %File.Stat{mode: current_mode}
+          }} <- Writer.inspect_target(config_path),
+         {:ok, ^expected_stamp} <- WriteTarget.file_stamp(expected_target),
+         {:ok, bytes} <- File.read(expected_target) do
+      if band(current_mode, 0o7777) == expected_mode and
+           :crypto.hash(:sha256, bytes) == expected_hash do
+        :ok
+      else
+        {:error, :write_target_changed}
+      end
+    else
+      {:ok, _mismatched} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @spec verify_receipt_revision(String.t(), write_receipt()) ::
           :ok | {:error, :rollback_conflict}
-  defp verify_receipt_revision(target_path, %{stamp: expected_stamp, content_hash: expected_hash}) do
-    with {:ok, ^expected_stamp} <- WriteTarget.file_stamp(target_path),
+  defp verify_receipt_revision(
+         target_path,
+         %{mode: expected_mode, stamp: expected_stamp, content_hash: expected_hash}
+       ) do
+    with {:ok, %File.Stat{type: :regular, mode: current_mode}} <-
+           File.lstat(target_path, time: :posix),
+         {:ok, ^expected_stamp} <- WriteTarget.file_stamp(target_path),
          {:ok, bytes} <- File.read(target_path) do
-      if :crypto.hash(:sha256, bytes) == expected_hash do
+      if band(current_mode, 0o7777) == expected_mode and
+           :crypto.hash(:sha256, bytes) == expected_hash do
         :ok
       else
         {:error, :rollback_conflict}
@@ -698,6 +772,7 @@ defmodule Minga.Config.OnboardingWriter do
            requested_path: intended.requested_path,
            target_path: current.target_path,
            symlink?: current.symlink?,
+           mode: band(current.stat.mode, 0o7777),
            stamp: current_stamp,
            content_hash: intended.content_hash
          }}
@@ -765,12 +840,21 @@ defmodule Minga.Config.OnboardingWriter do
     do: {:error, :write_target_changed}
 
   @spec snapshot_revision_matches?(String.t(), File.Stat.t(), snapshot_entry()) :: boolean()
-  defp snapshot_revision_matches?(target_path, stat, %{stamp: stamp, content_hash: hash}) do
-    WriteTarget.regular_stamp(stat) == stamp and
+  defp snapshot_revision_matches?(
+         target_path,
+         stat,
+         %{stat: %File.Stat{mode: expected_mode}, stamp: stamp, content_hash: hash}
+       ) do
+    band(stat.mode, 0o7777) == band(expected_mode, 0o7777) and
+      WriteTarget.regular_stamp(stat) == stamp and
       case File.read(target_path) do
         {:ok, bytes} -> :crypto.hash(:sha256, bytes) == hash
         {:error, _reason} -> false
       end
+  end
+
+  defp snapshot_revision_matches?(_target_path, stat, %{stat: %File.Stat{mode: expected_mode}}) do
+    band(stat.mode, 0o7777) == band(expected_mode, 0o7777)
   end
 
   defp snapshot_revision_matches?(_target_path, _stat, _entry), do: true
@@ -820,12 +904,14 @@ defmodule Minga.Config.OnboardingWriter do
          %{exists?: true} = target_info,
          :managed,
          options,
-         {:existing, %{bytes: existing, stamp: stamp, content_hash: hash}},
+         {:existing,
+          %{bytes: existing, stat: %File.Stat{mode: mode}, stamp: stamp, content_hash: hash}},
          opts
        ) do
     write_opts =
       Keyword.merge(
         Keyword.take(opts, [:before_commit, :commit_observer]),
+        expected_mode: band(mode, 0o7777),
         expected_stamp: stamp,
         expected_content_hash: hash
       )
@@ -841,7 +927,8 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   defp write_to_target(
-         %{exists?: true, target_path: target_path, stat: stat} = target_info,
+         %{exists?: true, target_path: target_path, stat: %File.Stat{mode: mode} = stat} =
+           target_info,
          :managed,
          options,
          _expected_snapshot,
@@ -854,6 +941,7 @@ defmodule Minga.Config.OnboardingWriter do
       write_opts =
         Keyword.merge(
           Keyword.take(opts, [:before_commit, :commit_observer]),
+          expected_mode: band(mode, 0o7777),
           expected_stamp: stamp,
           expected_content_hash: :crypto.hash(:sha256, existing)
         )
@@ -890,6 +978,12 @@ defmodule Minga.Config.OnboardingWriter do
     write_fn = Keyword.get(hooks, :write_fn, &Writer.write_target_preserving/4)
     stamp_fn = Keyword.get(hooks, :stamp_fn, &WriteTarget.file_stamp/1)
 
+    receipt_mode =
+      case target_info do
+        %{exists?: true, stat: %File.Stat{mode: mode}} -> band(mode, 0o7777)
+        %{exists?: false} -> 0o600
+      end
+
     case write_fn.(target_info, bytes, nil, write_opts) do
       :ok ->
         case stamp_fn.(target_path) do
@@ -899,6 +993,7 @@ defmodule Minga.Config.OnboardingWriter do
                requested_path: requested_path,
                target_path: target_path,
                symlink?: symlink?,
+               mode: receipt_mode,
                stamp: stamp,
                content_hash: intended.content_hash
              }}
@@ -1010,6 +1105,59 @@ defmodule Minga.Config.OnboardingWriter do
       {:existing, _info} ->
         "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
     end
+  end
+
+  @doc "Returns an actionable message when rollback stopped without confirming the file contents, preserving newer files."
+  @spec format_ambiguous_rollback_error(String.t(), snapshot(), term(), String.t(), term()) ::
+          String.t()
+  def format_ambiguous_rollback_error(
+        config_path,
+        snapshot,
+        rollback_reason,
+        gui_settings_path,
+        clear_reason
+      )
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    gui_display = bounded_display_path(gui_settings_path)
+    config_display = bounded_display_path(config_path)
+    clear_msg = error_detail(clear_reason)
+    rollback_msg = error_detail(rollback_reason)
+
+    target_note =
+      case snapshot do
+        {:existing, %{symlink?: true, target_path: target_path}} ->
+          "#{bounded_display_path(target_path)} (linked from #{config_display})"
+
+        {:missing_target, target_path} ->
+          "#{bounded_display_path(target_path)} (linked from #{config_display})"
+
+        _other ->
+          config_display
+      end
+
+    gui_note =
+      case snapshot do
+        :missing -> "#{gui_display} was not updated."
+        {:missing_target, _target_path} -> "#{gui_display} was not updated."
+        _existing -> "#{gui_display} still holds your previous settings."
+      end
+
+    cap_wire_error(
+      "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} stopped (#{rollback_msg}) without verifying its contents. Recovery: inspect #{target_note} and preserve any newer contents manually; #{gui_note}"
+    )
+  end
+
+  @doc "Returns an actionable message when gui_settings.exs was cleared but config.exs changed before setup finished."
+  @spec format_pair_mismatch_error(String.t(), String.t(), term()) :: String.t()
+  def format_pair_mismatch_error(config_path, gui_settings_path, reason)
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    detail = error_detail(reason)
+
+    cap_wire_error(
+      "Cleared #{gui_display}, but #{config_display} changed before setup finished (#{detail}). Recovery: inspect #{config_display} and #{gui_display} to restore or re-apply your settings before running :setup again."
+    )
   end
 
   @doc "Returns an actionable message when clearing GUI settings fails and config rollback status could not be confirmed, bounded for the wire protocol."

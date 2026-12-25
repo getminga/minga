@@ -429,7 +429,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case result do
       :ok ->
         drain_commit_observer(commit_token)
-        {:ok, :committed}
+        verify_committed_pair(ctx, receipt)
 
       {:error, {:writer_exited, _exit_reason} = reason} ->
         resolve_writer_exit(commit_token, reason, ctx, receipt)
@@ -560,7 +560,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case Writer.verify_cleared_overlay(ctx.gui_settings_path, ctx.gui_preflight, outcome_kind) do
       :committed ->
         Writer.reconcile_cleared_options(ctx.writer_server, ctx.keys, ctx.gui_preflight)
-        {:ok, :committed}
+        verify_committed_pair(ctx, receipt)
 
       :not_committed ->
         rollback_config(ctx, receipt, reason)
@@ -569,6 +569,29 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {:error,
          {:save_error,
           OnboardingWriter.format_ambiguous_settings_error(
+            ctx.config_path,
+            ctx.gui_settings_path,
+            reason
+          )}}
+    end
+  end
+
+  @spec verify_committed_pair(save_context(), OnboardingWriter.write_receipt() | nil) ::
+          {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp verify_committed_pair(ctx, receipt) do
+    case OnboardingWriter.verify_written_receipt(ctx.config_path, receipt) do
+      :ok ->
+        {:ok, :committed}
+
+      {:error, reason} ->
+        Minga.Log.warning(
+          :config,
+          "Setup cleared #{ctx.gui_settings_path} but #{ctx.config_path} could not be verified (#{inspect(reason)})"
+        )
+
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_pair_mismatch_error(
             ctx.config_path,
             ctx.gui_settings_path,
             reason
@@ -706,9 +729,38 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {:error,
          {:save_error, OnboardingWriter.format_error(ctx.gui_settings_path, clear_reason)}}
 
-      _other ->
+      :not_restored ->
         report_rollback_failure(ctx, rollback_reason, clear_reason)
+
+      :ambiguous when rollback_reason in [:rollback_conflict, :write_target_changed] ->
+        report_rollback_failure(ctx, rollback_reason, clear_reason)
+
+      :ambiguous ->
+        report_ambiguous_stopped_rollback(ctx, rollback_reason, clear_reason)
     end
+  end
+
+  @spec report_ambiguous_stopped_rollback(save_context(), term(), term()) ::
+          {:error, {:save_error, String.t()}}
+  defp report_ambiguous_stopped_rollback(
+         %{config_path: config_path, snapshot: snapshot, gui_settings_path: gui_settings_path},
+         rollback_reason,
+         clear_reason
+       ) do
+    Minga.Log.warning(
+      :config,
+      "Rollback of #{config_path} stopped (#{inspect(rollback_reason)}) without verifying contents after gui_settings clear failure"
+    )
+
+    {:error,
+     {:save_error,
+      OnboardingWriter.format_ambiguous_rollback_error(
+        config_path,
+        snapshot,
+        rollback_reason,
+        gui_settings_path,
+        clear_reason
+      )}}
   end
 
   @spec report_rollback_failure(save_context(), term(), term()) ::
