@@ -4714,7 +4714,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       Process.exit(old_1, :kill)
       after_exit_1 = await_editor_move_event(in_flight_1)
 
-      assert after_exit_1.agent_connection.early_exit_scratch_checks[id_1] == target_1
+      assert {_ref_exit_1, ^target_1, :unmoved} =
+               after_exit_1.agent_connection.early_exit_scratch_checks[id_1]
 
       new_1 =
         start_session(
@@ -4817,6 +4818,86 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert [err_card_2] = done_2.feedback.notifications.items
       assert err_card_2.repeat_count == 1
       assert err_card_2.title =~ "scratch files were not moved"
+
+      # 3. Same-target retry after an uncommitted early exit does not trigger a false failure card.
+      id_3 = "session-early-exit-same-target-#{System.unique_integer([:positive])}"
+      {:scratch, dir_3} = scratch_3 = WorkingFolder.scratch(id_3)
+      File.mkdir_p!(dir_3)
+      File.write!(Path.join(dir_3, "proto.ex"), "defmodule ProtoSameTargetRetry do end")
+      on_exit(fn -> File.rm_rf(dir_3) end)
+
+      old_3 = spawn(fn -> blocking_session_loop(parent, scratch_3, true) end)
+      target_same = Path.join(outside_base, "early-exit-same-target")
+      File.mkdir_p!(Path.join(target_same, ".git"))
+      {:ok, canon_same} = Minga.Project.Root.canonical_path(target_same)
+
+      prompted_3 =
+        %{
+          done_2
+          | feedback: %{done_2.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_3, old_3)
+        |> ConversationWorkflow.open(id_3)
+        |> dispatch_editor_event(
+          {:agent_event, old_3, {:move_to_project_requested, id_3, target_same, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
+               prompted_3.shell_runtime.state.modal
+
+      in_flight_3 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
+
+      assert_receive {:change_working_folder_blocked, _worker_3, {:project, ^canon_same}}
+      Process.exit(old_3, :kill)
+      after_exit_3 = await_editor_move_event(in_flight_3)
+
+      # Replacement session restarts still in Scratch (old_3 exited before persisting).
+      new_3 =
+        start_session(
+          session_id: id_3,
+          provider_opts: [working_folder: scratch_3, project_root: dir_3]
+        )
+
+      restarted_3 =
+        after_exit_3
+        |> Conversations.update(id_3, &Conversation.refresh_session_pid(&1, old_3, new_3))
+        |> ProjectMove.session_restarted(id_3, old_3, new_3)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_3, ^new_3, _, _, _, _}} =
+                       reconcile_3
+
+      # User retries the SAME target_same and accepts scratch transfer before reconcile_3 arrives.
+      retry_prompted =
+        restarted_3
+        |> dispatch_editor_event(
+          {:agent_event, new_3, {:move_to_project_requested, id_3, target_same, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: retry_ctx}}} =
+               retry_prompted.shell_runtime.state.modal
+
+      retry_in_flight =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(retry_prompted), retry_ctx)
+
+      # Even if :working_folder_changed arrives while Move 2 is in flight, no false card fires!
+      during_move_2 =
+        dispatch_editor_event(
+          retry_in_flight,
+          {:agent_event, new_3, {:working_folder_changed, id_3, {:project, canon_same}}}
+        )
+
+      done_3 =
+        during_move_2
+        |> await_editor_move_event()
+        |> dispatch_editor_event(reconcile_3)
+
+      assert done_3.agent_connection.early_exit_scratch_checks == %{}
+      assert done_3.feedback.notifications.items == []
+      assert File.exists?(Path.join(canon_same, "proto.ex"))
     end
 
     test "retains accepted scratch transfer intent across a worker crash and second restart before crash-reconcile completes",
@@ -4898,10 +4979,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^canon_c}} = Conversations.fetch(reconciled, id_c)
       assert File.exists?(Path.join(dir_c, "proto.ex"))
       assert reconciled.shell_runtime.state.notice.message =~ "Moved chat to"
-      assert reconciled.shell_runtime.state.notice.message =~ "scratch files were not moved"
+      assert reconciled.shell_runtime.state.notice.message =~ "could not be confirmed"
+      refute reconciled.shell_runtime.state.notice.message =~ "remain in Scratch"
       assert [err_card] = reconciled.feedback.notifications.items
       assert err_card.repeat_count == 1
-      assert err_card.title =~ "scratch files were not moved"
+      assert err_card.title =~ "could not be confirmed"
     end
   end
 

@@ -77,7 +77,9 @@ defmodule MingaEditor.State.AgentConnection do
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           },
           unattached_restart_pids: %{optional(String.t()) => [pid()]},
-          early_exit_scratch_checks: %{optional(String.t()) => String.t()}
+          early_exit_scratch_checks: %{
+            optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
+          }
         }
 
   defstruct agent_ingest: nil,
@@ -678,7 +680,8 @@ defmodule MingaEditor.State.AgentConnection do
              is_boolean(move_files?) do
     early_checks =
       if move_files?,
-        do: Map.put(connection.early_exit_scratch_checks, session_id, target_path),
+        do:
+          Map.put(connection.early_exit_scratch_checks, session_id, {ref, target_path, :unmoved}),
         else: connection.early_exit_scratch_checks
 
     %{
@@ -695,12 +698,33 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
-  @doc "Pops any pending unmoved-scratch verification target recorded for `session_id`."
-  @spec pop_early_exit_scratch_check(t(), String.t()) :: {String.t() | nil, t()}
+  @doc "Pops any pending unmoved/unconfirmed scratch verification entry recorded for `session_id`."
+  @spec pop_early_exit_scratch_check(t(), String.t()) ::
+          {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
   def pop_early_exit_scratch_check(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
-    {target_path, remaining} = Map.pop(connection.early_exit_scratch_checks, session_id)
-    {target_path, %{connection | early_exit_scratch_checks: remaining}}
+    {entry, remaining} = Map.pop(connection.early_exit_scratch_checks, session_id)
+    {entry, %{connection | early_exit_scratch_checks: remaining}}
+  end
+
+  @doc "Clears any stale early-exit scratch verification entry whose request ref differs from `committed_ref`."
+  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil) :: t()
+  def clear_stale_early_exit_scratch_check(%__MODULE__{} = connection, session_id, committed_ref)
+      when is_binary(session_id) do
+    case Map.get(connection.early_exit_scratch_checks, session_id) do
+      {^committed_ref, _target, _kind} ->
+        connection
+
+      {_older_ref, _target, _kind} ->
+        %{
+          connection
+          | early_exit_scratch_checks:
+              Map.delete(connection.early_exit_scratch_checks, session_id)
+        }
+
+      nil ->
+        connection
+    end
   end
 
   @doc "Returns true when `session_id` has an unverified early-exit scratch transfer target."
@@ -929,7 +953,11 @@ defmodule MingaEditor.State.AgentConnection do
 
         early_checks =
           if phase != :executing and move_files? do
-            Map.put(connection.early_exit_scratch_checks, session_id, target_path)
+            Map.put(
+              connection.early_exit_scratch_checks,
+              session_id,
+              {ref, target_path, :unconfirmed}
+            )
           else
             connection.early_exit_scratch_checks
           end

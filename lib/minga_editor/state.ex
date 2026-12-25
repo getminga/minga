@@ -737,13 +737,27 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
-  @doc "Pops any pending unmoved-scratch verification target recorded for `session_id`."
-  @spec pop_early_exit_scratch_check(t(), String.t()) :: {String.t() | nil, t()}
+  @doc "Pops any pending unmoved/unconfirmed scratch verification entry recorded for `session_id`."
+  @spec pop_early_exit_scratch_check(t(), String.t()) ::
+          {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
   def pop_early_exit_scratch_check(%__MODULE__{} = state, session_id) do
-    {target_path, connection} =
+    {entry, connection} =
       AgentConnection.pop_early_exit_scratch_check(state.agent_connection, session_id)
 
-    {target_path, %{state | agent_connection: connection}}
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any stale early-exit scratch verification entry whose request ref differs from `committed_ref`."
+  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil) :: t()
+  def clear_stale_early_exit_scratch_check(%__MODULE__{} = state, session_id, committed_ref) do
+    connection =
+      AgentConnection.clear_stale_early_exit_scratch_check(
+        state.agent_connection,
+        session_id,
+        committed_ref
+      )
+
+    %{state | agent_connection: connection}
   end
 
   @doc "Returns true when `session_id` has an unverified early-exit scratch transfer target."
