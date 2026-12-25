@@ -130,12 +130,9 @@ defmodule MingaEditor.Remote.SessionClient do
   defp prepare(%Attachment{pid: endpoint, id: id, session: session} = driver, token, _request) do
     case erpc(node(session), :prepare_editor_attachment, [{id, session}, token, endpoint], 5_000) do
       {:ok, reservation} -> {:ok, Attachment.prepared(driver, reservation)}
+      {:error, :unsupported} -> {:ok, driver}
       {:error, _reason} = error -> error
     end
-  catch
-    :error,
-    {:exception, :undef, [{RemoteAPI, :prepare_editor_attachment, _arity, _location} | _stack]} ->
-      {:ok, driver}
   end
 
   @spec stage(

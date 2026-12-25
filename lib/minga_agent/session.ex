@@ -19043,21 +19043,7 @@ defmodule MingaAgent.Session do
   defp do_recall_volatile_as(state, conversation, recall_ref) do
     with nil <- Map.get(state.pending_volatile_recalls, recall_ref),
          nil <- Map.get(state.settled_volatile_recalls, recall_ref) do
-      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
-      fresh = steering ++ follow_up
-      state = %{state | turn_execution: execution}
-
-      if fresh == [] do
-        {:reply, {:ok, recall_ref, []},
-         record_settled_volatile_recall(state, recall_ref, conversation)}
-      else
-        next =
-          state
-          |> record_pending_volatile_recall(recall_ref, conversation, fresh)
-          |> broadcast(:queues_recalled)
-
-        {:reply, {:ok, recall_ref, fresh}, next}
-      end
+      recall_fresh_volatile_queues(state, conversation, recall_ref)
     else
       {^conversation, entries} ->
         {:reply, {:ok, recall_ref, entries}, state}
@@ -19068,6 +19054,42 @@ defmodule MingaAgent.Session do
       _other_conversation ->
         {:reply, {:error, :stale_target}, state}
     end
+  end
+
+  @spec recall_fresh_volatile_queues(state(), reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp recall_fresh_volatile_queues(state, conversation, recall_ref) do
+    {orphaned, state} = claim_unacked_volatile_recalls(state, conversation)
+    {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    fresh = steering ++ follow_up
+    combined = orphaned ++ fresh
+    state = %{state | turn_execution: execution}
+
+    if combined == [] do
+      {:reply, {:ok, recall_ref, []},
+       record_settled_volatile_recall(state, recall_ref, conversation)}
+    else
+      state = record_pending_volatile_recall(state, recall_ref, conversation, combined)
+      next = if fresh != [], do: broadcast(state, :queues_recalled), else: state
+      {:reply, {:ok, recall_ref, combined}, next}
+    end
+  end
+
+  @spec claim_unacked_volatile_recalls(state(), reference()) ::
+          {[TurnExecution.content()], state()}
+  defp claim_unacked_volatile_recalls(state, conversation) do
+    state.pending_volatile_recall_order
+    |> Enum.reverse()
+    |> Enum.reduce({[], state}, fn old_ref, {acc, acc_state} ->
+      case Map.get(acc_state.pending_volatile_recalls, old_ref) do
+        {^conversation, entries} ->
+          next_state = settle_volatile_recall(acc_state, old_ref, conversation)
+          {acc ++ entries, next_state}
+
+        _other ->
+          {acc, acc_state}
+      end
+    end)
   end
 
   @spec record_pending_volatile_recall(

@@ -1730,7 +1730,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
                persist?: false
              )
 
-    # Strip recall_volatile/6 and ack_volatile_recall/6 from RemoteAPI on the peer while keeping API v2.
+    # Strip prepare_editor_attachment/3, recall_volatile/6, and ack_volatile_recall/6 from
+    # RemoteAPI on the peer while keeping API v2.
     {MingaAgent.RemoteAPI, beam_binary, _beam_path} =
       :erpc.call(server, :code, :get_object_code, [MingaAgent.RemoteAPI])
 
@@ -1740,6 +1741,12 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     legacy_forms =
       forms
       |> Enum.reject(fn
+        {:function, _, :prepare_editor_attachment, 3, _} ->
+          true
+
+        {:attribute, _, :spec, {{:prepare_editor_attachment, 3}, _}} ->
+          true
+
         {:function, _, name, 6, _} when name in [:recall_volatile, :ack_volatile_recall] ->
           true
 
@@ -1753,8 +1760,10 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
       |> Enum.map(fn
         {:attribute, line, :export, exports} ->
           {:attribute, line, :export,
-           Enum.reject(exports, fn {name, arity} ->
-             name in [:recall_volatile, :ack_volatile_recall] and arity == 6
+           Enum.reject(exports, fn
+             {:prepare_editor_attachment, 3} -> true
+             {name, 6} when name in [:recall_volatile, :ack_volatile_recall] -> true
+             _other -> false
            end)}
 
         other ->
@@ -1772,6 +1781,13 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              ])
 
     assert :ok = ConnectionManager.check_remote_api_version(server)
+
+    assert false ==
+             :erpc.call(server, Kernel, :function_exported?, [
+               MingaAgent.RemoteAPI,
+               :prepare_editor_attachment,
+               3
+             ])
 
     assert false ==
              :erpc.call(server, Kernel, :function_exported?, [
@@ -1896,6 +1912,99 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert is_atom(reason)
     refute inspect(killed_result) =~ secret_receipt
     refute inspect(killed_result) =~ token2
+  end
+
+  test "a brand-new editor recovers unacked volatile recalls from an earlier retired driver", %{
+    server: server
+  } do
+    assert {:ok, %{session_id: id, pid: session, token: token}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    old_driver = attach_editor(id, session, token)
+    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    assert :ok = SessionClient.drive(old_driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(old_driver, {:volatile_follow_up, "stranded prompt"})
+
+    old_ref = make_ref()
+
+    assert {:ok, ^old_ref, ["stranded prompt"]} =
+             SessionClient.drive(old_driver, {:recall_volatile, conv, old_ref})
+
+    # Retire the old driver without sending ack_volatile_recall.
+    assert :ok = SessionClient.drive(old_driver, :detach)
+    assert nil == Session.subscriber_role(session, old_driver.pid)
+    assert Map.has_key?(Call.state(session).pending_volatile_recalls, old_ref)
+
+    # Queue an extra prompt before a brand-new editor attaches with zero old UIState.
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "newer queued prompt")
+
+    register_connected_peer("fixture", server)
+    fresh_editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
+
+    :erlang.trace(fresh_editor.editor, true, [:receive])
+
+    fresh_driver =
+      try do
+        Call.replace_state(
+          fresh_editor.editor,
+          &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+        )
+
+        state =
+          wait_until(
+            fresh_editor,
+            fn editor_state ->
+              Conversations.focused_id(editor_state) == id and
+                match?(
+                  %Attachment{session: ^session},
+                  SessionClient.driver(editor_state, session)
+                )
+            end,
+            message: "expected fresh editor to attach to existing volatile session"
+          )
+
+        fresh_driver = SessionClient.driver(state, session)
+        endpoint = fresh_driver.pid
+        assert_receive {:trace, _, :receive, {:remote_agent_authority_ready, ^endpoint, ^session}}
+        fresh_driver
+      after
+        :erlang.trace(fresh_editor.editor, false, [:receive])
+      end
+
+    assert fresh_driver.pid != old_driver.pid
+    assert Call.state(fresh_editor.editor).workspace.agent_ui.pending_volatile_recall == nil
+
+    # Fresh editor issues dequeue with a brand-new recall_ref and recovers both prompts.
+    Call.replace_state(fresh_editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+
+    recovered =
+      wait_until(
+        fresh_editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) ==
+            "stranded prompt\n\nnewer queued prompt" and
+            editor_state.workspace.agent_ui.pending_volatile_recall == nil
+        end,
+        message: "expected fresh editor dequeue to recover unacked and newly queued prompts"
+      )
+
+    assert recovered.shell_runtime.state.notice.message == "Restored 2 queued messages to editor"
+
+    wait_until(
+      fresh_editor,
+      fn _editor_state -> Call.state(session).pending_volatile_recalls == %{} end,
+      observe: [session],
+      message: "expected fresh editor ack to clear all pending_volatile_recalls"
+    )
+
+    # An old stray retry using old_ref now returns [] cleanly.
+    assert {:ok, ^old_ref, []} =
+             SessionClient.drive(fresh_driver, {:recall_volatile, conv, old_ref})
   end
 
   defp register_connected_peer(name, node) do
