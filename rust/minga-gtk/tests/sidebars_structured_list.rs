@@ -1474,7 +1474,7 @@ fn exercise_surfaces() {
         }
     };
     session.apply(make_many_rows(300, 1), &sidebar, &timeline);
-    flush();
+    settle(&window);
     let scroller = find_scrolled_window(&sidebar.widget()).expect("Observatory ScrolledWindow");
     let vadj = scroller.vadjustment();
     assert!(
@@ -1483,20 +1483,20 @@ fn exercise_surfaces() {
     );
     let scrolled_to = ((vadj.upper() - vadj.page_size()) * 0.5).max(10.0);
     vadj.set_value(scrolled_to);
-    flush();
+    settle(&window);
     let baseline = vadj.value();
     assert!(baseline > 0.0);
     session.apply(make_many_rows(301, 1), &sidebar, &timeline);
-    flush();
+    settle(&window);
     session.apply(make_many_rows(302, 1), &sidebar, &timeline);
-    flush();
+    settle(&window);
     assert!(
         (vadj.value() - baseline).abs() < 1.0,
         "Observatory refreshes with the same selected PID must preserve scroll (was {baseline}, now {})",
         vadj.value()
     );
     session.apply(make_many_rows(303, 40), &sidebar, &timeline);
-    flush();
+    settle(&window);
     assert!(
         vadj.value() > baseline,
         "changing selected_id to row 40 should reveal it (baseline {baseline}, now {})",
