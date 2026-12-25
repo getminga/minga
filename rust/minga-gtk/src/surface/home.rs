@@ -215,7 +215,7 @@ pub enum ProviderDisplay {
     ConnectProvider(String),
     /// `provider_status == 1`: clickable `"● Model · Thinking ▾"` emitting `pick_model`.
     Connected(String),
-    /// `provider_status == 2`: background extension install status with orbit ring.
+    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `EmptyStatePickModel`.
     Installing(String),
 }
 
@@ -1277,6 +1277,18 @@ impl HomeInner {
                     meta_row.append(&age_lbl);
                 }
                 info.append(&meta_row);
+            } else {
+                let status = decode_utf8(&home.status);
+                if !status.is_empty() {
+                    let status_lbl = gtk::Label::builder()
+                        .label(&status)
+                        .xalign(0.0)
+                        .ellipsize(pango::EllipsizeMode::End)
+                        .single_line_mode(true)
+                        .css_classes(["minga-home-header-meta"])
+                        .build();
+                    info.append(&status_lbl);
+                }
             }
         }
         self.header_box.append(&info);
@@ -1463,23 +1475,30 @@ impl HomeInner {
                 self.composer_controls_box.append(&btn);
             }
             ProviderDisplay::Installing(label) => {
-                let row = gtk::Box::builder()
+                let btn = gtk::Button::builder()
+                    .css_classes(["minga-home-provider-btn", "minga-home-installing"])
+                    .build();
+                let content = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(metrics::spacing::SM as i32)
                     .valign(gtk::Align::Center)
-                    .css_classes(["minga-home-installing"])
                     .build();
-                row.append(&build_orbit_mark(
+                content.append(&build_orbit_mark(
                     metrics::home::SMALL_ICON_SIZE_PX as i32,
                     "minga-role-minga",
                 ));
-                row.append(
+                content.append(
                     &gtk::Label::builder()
                         .label(&label)
                         .single_line_mode(true)
                         .build(),
                 );
-                self.composer_controls_box.append(&row);
+                btn.set_child(Some(&content));
+                let sink = self.sink.clone();
+                btn.connect_clicked(move |_| {
+                    sink.action(pick_model_action());
+                });
+                self.composer_controls_box.append(&btn);
             }
         }
 

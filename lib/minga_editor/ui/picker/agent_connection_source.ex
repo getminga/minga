@@ -64,17 +64,7 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
   def async_fetch(%Context{picker_ui: %{context: %{mode: :standalone} = origin}}) do
-    connected = Credentials.snapshot()
-
-    items =
-      (Enum.map(
-         oauth_actions(Snapshot.oauth_ref(connected)),
-         &action_item(&1, "ChatGPT", origin)
-       ) ++
-         Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)))
-      |> Enum.reject(&match?(%Item{meta: %{intent: {:sign_out, _}}}, &1))
-
-    {:ok, items, %{}}
+    {:ok, standalone_items(origin), %{}}
   end
 
   def async_fetch(%Context{
@@ -86,6 +76,19 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
 
   def async_fetch(_context),
     do: {:error, "The original connection is unavailable. Reopen the conversation."}
+
+  @doc "Connection items when no active conversation exists (for `*home*` setup)."
+  @spec standalone_items(map()) :: [Item.t()]
+  def standalone_items(origin) do
+    connected = Credentials.snapshot()
+
+    (Enum.map(
+       oauth_actions(Snapshot.oauth_ref(connected)),
+       &action_item(&1, "ChatGPT", origin)
+     ) ++
+       Enum.map(api_key_actions(connected), &action_item(&1, "API keys", origin)))
+    |> Enum.reject(&match?(%Item{meta: %{intent: {:sign_out, _}}}, &1))
+  end
 
   @doc """
   Rows that start or check a connection: route setup checks, ChatGPT sign-in, API keys, and retry.
@@ -326,7 +329,7 @@ defmodule MingaEditor.UI.Picker.AgentConnectionSource do
   end
 
   @spec with_origin(Item.t(), map(), term()) :: Item.t()
-  defp with_origin(item, %{mode: :standalone} = origin, intent) do
+  defp with_origin(item, %{mode: mode} = origin, intent) when mode in [:standalone, :home] do
     %{item | meta: %{standalone: true, draft: Map.get(origin, :draft, ""), intent: intent}}
   end
 

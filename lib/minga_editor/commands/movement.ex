@@ -965,6 +965,12 @@ defmodule MingaEditor.Commands.Movement do
           |> MingaEditor.Session.State.set_windows(new_windows)
           |> maybe_materialize_home_split(source_window, active_id, buffer, checkpoint, seq)
 
+        MingaEditor.State.Launchpad.maybe_release_git_watches(
+          state.workspace.launchpad,
+          workspace.launchpad,
+          state.extension_surfaces.events_registry
+        )
+
         Layout.fit_windows(%{state | workspace: workspace})
 
       :error ->

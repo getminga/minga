@@ -11,6 +11,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.Render
 
   @doc "Every `start` entry."
   @spec entries() :: [Entry.t()]
@@ -80,7 +81,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
           ]
         ],
         recognize: fn model ->
-          home_view?(model, :outside) and model.ui.empty_state.provider_status == :installing
+          home_view?(model, :outside) and model.ui.empty_state.provider_status == :installing and
+            model.ui.empty_state.installing_label == "Installing 2 extensions…"
         end,
         click_reach: [],
         checks: [
@@ -103,6 +105,58 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
 
             model
           end)
+        ]
+      ),
+      Entry.built("start.empty.checking_models",
+        reach: "",
+        start: [
+          place: :outside,
+          no_projects: true,
+          native_models?: true,
+          home_overrides: [provider_status: :installing]
+        ],
+        recognize: fn model ->
+          home_view?(model, :outside) and model.ui.empty_state.provider_status == :installing and
+            model.ui.empty_state.installing_label == "Checking models…"
+        end,
+        click_reach: [],
+        checks: [
+          Check.new("cold launch home shows Checking models… loading status", fn model ->
+            home = model.ui.empty_state
+            assert home.provider_status == :installing
+            assert home.installing_label == "Checking models…"
+            assert home.model_label == ""
+            assert home.thinking_label == ""
+            model
+          end)
+        ]
+      ),
+      Entry.built("start.empty.model_picker",
+        reach: "SPC : agent_pick_model ↩",
+        start: [
+          place: :outside,
+          no_projects: true,
+          native_models?: true,
+          home_overrides: [provider_status: :installing]
+        ],
+        recognize: fn model ->
+          Model.open?(model, :empty_state) and Model.open?(model, :picker) and
+            model.picker_title == "Models and connections"
+        end,
+        click_reach: [{:gui_action, :empty_state_pick_model}],
+        checks: [
+          Check.new(
+            "Home model picker opens over Checking models… and lists grouped models",
+            fn model ->
+              home = model.ui.empty_state
+              assert home.provider_status == :installing
+              assert home.installing_label == "Checking models…"
+              assert model.picker_title == "Models and connections"
+              assert Enum.any?(model.ui.picker.items, &(&1.label == "Claude Sonnet 4.5"))
+              assert Enum.any?(model.ui.picker.items, &(&1.label == "GPT-4o"))
+              assert_focus(model, :picker)
+            end
+          )
         ]
       ),
       Entry.built("start.empty.no_provider",
@@ -261,7 +315,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.onboarding.keys",
         reach: "esc : setup ↩",
-        start: [place: :outside, no_projects: true],
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
         recognize: &onboarding_step?(&1, "keys"),
         click_reach: {:pending, 6096},
         checks: [
@@ -277,7 +331,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.onboarding.appearance",
         reach: "esc : setup ↩ ↩",
-        start: [place: :outside, no_projects: true],
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
         recognize: &onboarding_step?(&1, "appearance"),
         click_reach: {:pending, 6096},
         checks: [

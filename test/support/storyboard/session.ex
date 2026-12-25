@@ -218,10 +218,10 @@ defmodule Minga.Test.Storyboard.Session do
     initial_file? = Keyword.get(opts, :initial_file, false)
 
     {conversation_opts, conversation_children} =
-      if opts[:new_task?] do
-        new_task_editor_opts()
-      else
-        conversation_editor_opts(Keyword.get(opts, :conversation), root)
+      cond do
+        opts[:new_task?] -> new_task_editor_opts()
+        opts[:native_models?] -> native_models_editor_opts()
+        true -> conversation_editor_opts(Keyword.get(opts, :conversation), root)
       end
 
     editor_opts =

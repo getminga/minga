@@ -343,59 +343,61 @@ fn sample_appearance(
     }
 }
 
+// Assign fields onto `Default::default()` so additive `GuiOnboarding` schema PRs compile without updating this fixture.
+#[allow(clippy::field_reassign_with_default)]
 fn build_payload(
     step_index: u8,
     save_error: &[u8],
     appearance: OnboardingAppearanceSection,
 ) -> GuiOnboarding {
-    GuiOnboarding {
-        visible: 1,
-        step_index,
-        steps: base_steps(if step_index > 0 { 1 } else { 0 }),
-        header: OnboardingHeader {
-            header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
-            config_path_display: b"~/.config/minga/config.exs".to_vec(),
-            save_error: save_error.to_vec(),
-            status_label: if step_index == 0 {
-                b"1 of 2".to_vec()
-            } else {
-                b"2 of 2".to_vec()
-            },
+    let mut payload = GuiOnboarding::default();
+    payload.visible = 1;
+    payload.step_index = step_index;
+    payload.steps = base_steps(if step_index > 0 { 1 } else { 0 });
+    payload.header = OnboardingHeader {
+        header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
+        config_path_display: b"~/.config/minga/config.exs".to_vec(),
+        save_error: save_error.to_vec(),
+        status_label: if step_index == 0 {
+            b"1 of 2".to_vec()
+        } else {
+            b"2 of 2".to_vec()
         },
-        keys: sample_cua_keys(),
-        appearance,
-        config_preview_lines: vec![OnboardingConfigPreviewLine {
-            line_number: 1,
-            is_active_step: 1,
-            twist_kind: OnboardingTwistKind::None,
-            tokens: vec![OnboardingToken {
-                text: b"use Minga.Config".to_vec(),
-                tone: OnboardingTone::SyntaxKeyword,
-            }],
+    };
+    payload.keys = sample_cua_keys();
+    payload.appearance = appearance;
+    payload.config_preview_lines = vec![OnboardingConfigPreviewLine {
+        line_number: 1,
+        is_active_step: 1,
+        twist_kind: OnboardingTwistKind::None,
+        tokens: vec![OnboardingToken {
+            text: b"use Minga.Config".to_vec(),
+            tone: OnboardingTone::SyntaxKeyword,
         }],
-        nav: OnboardingNav {
-            can_back: if step_index > 0 { 1 } else { 0 },
-            can_next: 1,
-            next_label: if step_index == 0 {
-                b"Next: Appearance".to_vec()
-            } else {
-                b"Finish".to_vec()
-            },
-            next_key: "\u{21a9}".as_bytes().to_vec(),
-            back_label: b"Back".to_vec(),
-            back_key: "\u{232b}".as_bytes().to_vec(),
-            skip_label: b"Skip with defaults".to_vec(),
-            skip_key: b"esc".to_vec(),
-            footer_move_key: b"\xe2\x86\x91\xe2\x86\x93".to_vec(),
-            footer_move_label: b"move".to_vec(),
-            footer_next_key: "\u{21a9}".as_bytes().to_vec(),
-            footer_next_label: if step_index == 0 {
-                b"next".to_vec()
-            } else {
-                b"finish".to_vec()
-            },
+    }];
+    payload.nav = OnboardingNav {
+        can_back: if step_index > 0 { 1 } else { 0 },
+        can_next: 1,
+        next_label: if step_index == 0 {
+            b"Next: Appearance".to_vec()
+        } else {
+            b"Finish".to_vec()
         },
-    }
+        next_key: "\u{21a9}".as_bytes().to_vec(),
+        back_label: b"Back".to_vec(),
+        back_key: "\u{232b}".as_bytes().to_vec(),
+        skip_label: b"Skip with defaults".to_vec(),
+        skip_key: b"esc".to_vec(),
+        footer_move_key: b"\xe2\x86\x91\xe2\x86\x93".to_vec(),
+        footer_move_label: b"move".to_vec(),
+        footer_next_key: "\u{21a9}".as_bytes().to_vec(),
+        footer_next_label: if step_index == 0 {
+            b"next".to_vec()
+        } else {
+            b"finish".to_vec()
+        },
+    };
+    payload
 }
 
 fn child() {

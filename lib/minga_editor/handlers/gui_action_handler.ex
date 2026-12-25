@@ -982,14 +982,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.InlineObjects.run(state, object_id, action)
 
   defp dispatch_action(state, {:agent_tool_toggle, message_id}) do
-    session = MingaEditor.State.Conversations.session(state)
-
-    if session do
-      try do
-        AgentSession.toggle_tool_collapse(session, message_id)
-      catch
-        :exit, _ -> :ok
-      end
+    if session = MingaEditor.State.Conversations.session(state) do
+      AgentSession.request_toggle_tool_collapse(session, message_id)
     end
 
     state

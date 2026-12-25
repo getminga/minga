@@ -539,5 +539,33 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_onboarding_copy_config_preview, do: 0xA1
   @spec gui_action_onboarding_set_available_fonts() :: non_neg_integer()
   def gui_action_onboarding_set_available_fonts, do: 0xA2
+  @spec gui_action_onboarding_toggle_ai_plugin() :: non_neg_integer()
+  def gui_action_onboarding_toggle_ai_plugin, do: 0xA3
+  @spec gui_action_onboarding_set_apple_intelligence() :: non_neg_integer()
+  def gui_action_onboarding_set_apple_intelligence, do: 0xA4
+  @spec gui_action_onboarding_oauth_start() :: non_neg_integer()
+  def gui_action_onboarding_oauth_start, do: 0xA5
+  @spec gui_action_onboarding_oauth_cancel() :: non_neg_integer()
+  def gui_action_onboarding_oauth_cancel, do: 0xA6
+  @spec gui_action_onboarding_oauth_sign_out() :: non_neg_integer()
+  def gui_action_onboarding_oauth_sign_out, do: 0xA7
+  @spec gui_action_onboarding_api_key_save() :: non_neg_integer()
+  def gui_action_onboarding_api_key_save, do: 0xA8
+  @spec gui_action_onboarding_api_key_delete() :: non_neg_integer()
+  def gui_action_onboarding_api_key_delete, do: 0xA9
+  @spec gui_action_onboarding_gateway_toggle() :: non_neg_integer()
+  def gui_action_onboarding_gateway_toggle, do: 0xAA
+  @spec gui_action_onboarding_gateway_update() :: non_neg_integer()
+  def gui_action_onboarding_gateway_update, do: 0xAB
+  @spec gui_action_onboarding_gateway_verify() :: non_neg_integer()
+  def gui_action_onboarding_gateway_verify, do: 0xAC
+  @spec gui_action_onboarding_gateway_discard_draft() :: non_neg_integer()
+  def gui_action_onboarding_gateway_discard_draft, do: 0xAD
+  @spec gui_action_onboarding_ai_input_focus() :: non_neg_integer()
+  def gui_action_onboarding_ai_input_focus, do: 0xAE
+  @spec gui_action_onboarding_retry_failed() :: non_neg_integer()
+  def gui_action_onboarding_retry_failed, do: 0xAF
+  @spec gui_action_onboarding_open_home() :: non_neg_integer()
+  def gui_action_onboarding_open_home, do: 0xB0
 
 end

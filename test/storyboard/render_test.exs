@@ -27,7 +27,7 @@ defmodule Minga.Storyboard.RenderTest do
   @designed Inventory.designed_ids()
   @built for entry <- Registry.built(), entry.id in @designed, do: entry.id
 
-  for id <- @built, {cols, rows} <- Render.tui_sizes() do
+  for id <- @built, {cols, rows} <- Render.tui_sizes(id) do
     @id id
     @size "#{cols}x#{rows}"
     @tag scenario: id
@@ -346,6 +346,42 @@ defmodule Minga.Storyboard.RenderTest do
     end
   end
 
+  test "desktop-only target selection excludes terminal targets for onboarding and preserves them elsewhere" do
+    for scenario <- ["start.onboarding.keys", "start.onboarding.appearance"] do
+      assert Render.desktop_only?(scenario)
+      assert Render.tui_sizes(scenario) == []
+      assert Render.desktop_frontends(scenario) == [:macos, :gtk4]
+
+      scenario_targets = Render.targets(scenario)
+      assert Enum.all?(scenario_targets, &(&1.frontend in [:macos, :gtk4]))
+
+      macos_keys =
+        for %{frontend: :macos, theme: theme, size: size} <- scenario_targets,
+            into: MapSet.new(),
+            do: {theme, size}
+
+      gtk4_keys =
+        for %{frontend: :gtk4, theme: theme, size: size} <- scenario_targets,
+            into: MapSet.new(),
+            do: {theme, size}
+
+      assert macos_keys == gtk4_keys
+      assert MapSet.member?(macos_keys, {:catppuccin_frappe, "480"})
+      assert MapSet.member?(gtk4_keys, {:catppuccin_frappe, "480"})
+    end
+
+    assert Render.desktop_only?("start.onboarding.ai")
+    assert Render.tui_sizes("start.onboarding.ai") == []
+    assert Render.desktop_frontends("start.onboarding.ai") == [:macos]
+    assert Enum.all?(Render.targets("start.onboarding.ai"), &(&1.frontend == :macos))
+
+    for scenario <- ["edit.whichkey.leader", "edit.plain"] do
+      refute Render.desktop_only?(scenario)
+      assert Render.tui_sizes(scenario) == Render.tui_sizes()
+      assert Enum.any?(Render.targets(scenario), &(&1.frontend == :tui))
+    end
+  end
+
   for scenario <- ["start.onboarding.keys", "start.onboarding.appearance"] do
     @tag scenario: scenario
     @tag skip: Registry.skip_unselected(scenario)
@@ -366,6 +402,51 @@ defmodule Minga.Storyboard.RenderTest do
       after
         Session.stop(gtk4_session)
       end
+    end
+  end
+
+  @tag scenario: "start.onboarding.keys"
+  @tag skip: Registry.skip_unselected("start.onboarding.keys")
+  test "start.onboarding.keys omits displaced CUA and unbound Vim shortcuts in :gtk4 packets" do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC p n")
+    :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+
+    session =
+      Registry.drive("start.onboarding.keys",
+        keymap_server: keymap,
+        capabilities: Render.capabilities(:gtk4),
+        record_packets: true
+      )
+
+    try do
+      vim_model = Session.model(session)
+      assert vim_model.ui.onboarding.visible?
+      assert vim_model.ui.onboarding.keys.editing_model == :vim
+
+      assert Enum.find(
+               vim_model.ui.onboarding.keys.preview_rows,
+               &(&1.description =~ "new project")
+             ).key == ""
+
+      assert Enum.find(vim_model.ui.onboarding.keys.palette_items, &(&1.label == "New project")).key ==
+               ""
+
+      cua_session = Session.press(session, "j")
+      cua_model = Session.model(cua_session)
+      assert cua_model.ui.onboarding.keys.editing_model == :cua
+
+      assert Enum.find(
+               cua_model.ui.onboarding.keys.preview_rows,
+               &(&1.description =~ "new project")
+             ).key == ""
+
+      assert Enum.find(cua_model.ui.onboarding.keys.palette_items, &(&1.label == "New project")).key ==
+               ""
+
+      assert Enum.all?(Session.packets(cua_session), &(:binary.match(&1, "⌘") == :nomatch))
+    after
+      Session.stop(session)
     end
   end
 

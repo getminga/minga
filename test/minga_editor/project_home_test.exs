@@ -151,7 +151,15 @@ defmodule MingaEditor.ProjectHomeTest do
 
     assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
 
-    connected = open_home(ctx)
+    connected =
+      open_home(ctx,
+        agent_provider_opts:
+          Minga.Test.ScriptedProvider.script([
+            {:event, %MingaAgent.Event.AgentStart{}},
+            {:event, %MingaAgent.Event.TextDelta{delta: "Reply"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ])
+      )
 
     send(
       connected.editor,
@@ -172,11 +180,27 @@ defmodule MingaEditor.ProjectHomeTest do
     )
 
     refute showing_home?(connected)
-    assert is_binary(Conversations.focused_id(editor_state(connected)))
+    state = editor_state(connected)
+    id = Conversations.focused_id(state)
+    assert is_binary(id)
+    assert map_size(state.conversations) == 1
+    assert editor_state(connected).workspace.launchpad.composer_text == ""
+    assert_receive {:scripted_provider_prompt, _provider, "Draft prompt\n"}
+    refute_receive {:scripted_provider_prompt, _provider, _duplicate}
   end
 
   test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
-    editor = open_home(ctx, editing_model: :cua)
+    editor =
+      open_home(ctx,
+        editing_model: :cua,
+        agent_provider_opts:
+          Minga.Test.ScriptedProvider.script([
+            {:event, %MingaAgent.Event.AgentStart{}},
+            {:event, %MingaAgent.Event.TextDelta{delta: "Reply"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ])
+      )
+
     max_draft = String.duplicate("λ", div(Launchpad.max_composer_bytes(), 2))
     assert byte_size(max_draft) == Launchpad.max_composer_bytes()
 
@@ -199,11 +223,8 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(editor, "<CR>")
     refute showing_home?(editor)
 
-    state_after = editor_state(editor)
-    convo_id = Conversations.focused_id(state_after)
-    assert is_binary(convo_id)
-    {:ok, convo} = Conversations.fetch(state_after, convo_id)
-    assert MingaEditor.Agent.PromptBuffer.prompt_text(convo.ui) == max_draft
+    assert_receive {:scripted_provider_prompt, _provider, ^max_draft}
+    refute_receive {:scripted_provider_prompt, _provider, _duplicate}
   end
 
   test "input beyond the composer draft limit is handled visibly without losing the existing draft",
@@ -1918,5 +1939,1153 @@ defmodule MingaEditor.ProjectHomeTest do
     mode = Enum.find(left, &(&1.id == :mode)).text
     file = Enum.find(left, &(&1.id == :filename)).text
     {mode, file}
+  end
+
+  describe "Home Native provider readiness, model selection, and first send (#6127)" do
+    test "shows :none when Native has no credentials and :connected when Native credentials are configured without an open conversation",
+         ctx do
+      unconfigured =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: :"unconfigured_home_routes_#{System.unique_integer([:positive])}",
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      configured_options = start_supervised!({Minga.Config.Options, name: nil})
+      Minga.Config.Options.set(configured_options, :agent_model, "openai:gpt-6.1-sol")
+      Minga.Config.Options.set(configured_options, :agent_thinking_level, "medium")
+
+      unconfigured_model = home_empty_state(editor_state(unconfigured))
+      assert unconfigured_model.provider_status == :none
+      assert unconfigured_model.composer_placeholder =~ "connects a provider"
+      assert editor_state(unconfigured).conversations == %{}
+
+      send(
+        unconfigured.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep draft"}}}
+      )
+
+      send(unconfigured.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+               editor_state(unconfigured).shell_runtime.state.modal
+
+      assert editor_state(unconfigured).workspace.launchpad.composer_text == "Keep draft"
+
+      configured =
+        open_home(ctx,
+          options_server: configured_options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+                model_id: "gpt-6.1-sol",
+                display_name: "GPT 6.1 Sol"
+              )
+          ]
+        )
+
+      configured_state = editor_state(configured)
+      assert configured_state.conversations == %{}
+      configured_model = home_empty_state(configured_state)
+      assert configured_model.provider_status == :connected
+      assert configured_model.model_label == "GPT 6.1 Sol"
+      assert configured_model.thinking_label == "Medium"
+      refute configured_model.composer_placeholder =~ "connects a provider"
+    end
+
+    test "model selector on Home picks a model and thinking level, updates Home, and sends the first prompt on that exact model",
+         ctx do
+      test_pid = self()
+      options = start_supervised!({Minga.Config.Options, name: nil})
+
+      resolver_opts =
+        [
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
+          models: [
+            native_test_model("gpt-first", "GPT First", ["low", "high"]),
+            native_test_model("gpt-second", "GPT Second", ["low", "high"])
+          ],
+          providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+        ]
+
+      provider_opts = [
+        credential_opts: [
+          env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+          credentials_reader: fn _path -> {:ok, %{}} end
+        ],
+        model_resolver_opts: resolver_opts,
+        config: %MingaAgent.Config{tool_approval: :none},
+        max_retries: 0,
+        llm_client: fn model, messages, opts ->
+          send(test_pid, {:llm_request, model.id, messages, opts})
+          stream_text_reply("Confirmed from Home")
+        end
+      ]
+
+      editor =
+        open_home(ctx,
+          options_server: options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: provider_opts
+        )
+
+      # Clicking the model selector opens available model choices, not provider setup.
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {second_idx, _index, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT Second"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, second_idx}}}
+      )
+
+      # Selecting a model with multiple thinking levels opens AgentModelLevelSource.
+      assert {:picker,
+              %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelLevelSource} = lpui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {high_idx, _index, _item} =
+        Enum.find(lpui.activation_offer.items, fn {_id, _idx, item} -> item.id == "high" end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, lpui.activation_offer.generation, high_idx}}}
+      )
+
+      assert editor_state(editor).shell_runtime.state.modal == :none
+      home_model = home_empty_state(editor_state(editor))
+      assert home_model.provider_status == :connected
+      assert home_model.model_label == "GPT Second"
+      assert home_model.thinking_label == "High"
+
+      # Send starts one conversation and submits the prompt once after the session is ready.
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Explain home send"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      assert_receive {:llm_request, "gpt-second", messages, llm_opts}
+      assert Enum.any?(messages, &match?(%{role: :user}, &1))
+      assert Keyword.get(llm_opts, :reasoning_effort) == :high
+      refute_receive {:llm_request, _, _, _}
+
+      wait_until(editor, fn state ->
+        session = Conversations.session(state)
+
+        is_pid(session) and
+          match?({:conversation, ^session}, state.workspace.agent_ui.chat_lifecycle) and
+          state.workspace.agent_ui.panel.model_name == "GPT Second" and
+          state.workspace.agent_ui.panel.thinking_level == "high" and
+          state.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle and
+          match?(
+            {:ok, %{pending_home_draft: nil}},
+            Conversations.fetch(state, Conversations.focused_id(state))
+          )
+      end)
+
+      state = editor_state(editor)
+      assert map_size(state.conversations) == 1
+      assert state.shell_runtime.state.agent_surfaces.presentation.error == nil
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) == ""
+      session = Conversations.session(state)
+
+      assert Enum.count(
+               MingaAgent.Session.messages(session),
+               &match?({:user, "Explain home send"}, &1)
+             ) == 1
+
+      # After the first turn succeeds, a later turn's error does not restore the already-sent Home draft.
+      send(
+        editor.editor,
+        {:agent_event, session, {:error, "Later turn failed"}}
+      )
+
+      wait_until(editor, fn st ->
+        st.shell_runtime.state.agent_surfaces.presentation.error == "Later turn failed"
+      end)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+               ""
+    end
+
+    test "retains draft and shows error when Native rejects the initial request asynchronously at the service",
+         ctx do
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+                model_id: "gpt-6.1-sol",
+                display_name: "GPT 6.1 Sol"
+              ),
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn _model, _messages, _opts ->
+              {:error, :upstream_service_unavailable}
+            end
+          ]
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep on async refusal"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+          "Keep on async refusal" and
+          is_binary(st.shell_runtime.state.agent_surfaces.presentation.error)
+      end)
+
+      state = editor_state(editor)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
+               "Keep on async refusal"
+
+      assert is_binary(state.shell_runtime.state.agent_surfaces.presentation.error)
+    end
+
+    test "editing or clearing the restored draft before Retry does not send the original Home prompt",
+         ctx do
+      test_pid = self()
+
+      for action <- [:edit, :clear] do
+        editor =
+          open_home(ctx,
+            agent_provider_module: MingaAgent.Providers.Native,
+            agent_session_manager: self(),
+            agent_provider_opts: [
+              credential_opts: [
+                env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+                credentials_reader: fn _path -> {:ok, %{}} end
+              ],
+              model_resolver_opts:
+                MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+            ]
+          )
+
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:empty_state_composer_change, "Original draft"}}}
+        )
+
+        send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+        assert_receive {:"$gen_call", from, {:start_session, _opts}}
+        GenServer.reply(from, {:error, :start_rejected})
+
+        wait_until(editor, fn st ->
+          match?({:failed, _}, st.workspace.agent_ui.chat_lifecycle)
+        end)
+
+        buf = editor_state(editor).workspace.agent_ui.panel.prompt_buffer
+        expected_text = if action == :edit, do: "Edited after failure", else: ""
+        :ok = Minga.Buffer.replace_content(buf, expected_text)
+
+        Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
+        assert_receive {:"$gen_call", retry_from, {:start_session, retry_opts}}
+        retry_id = Keyword.fetch!(retry_opts, :session_id)
+
+        session =
+          start_supervised!(
+            {Task,
+             fn ->
+               receive do
+                 {:"$gen_call", call_from, {:send_prompt, text}} ->
+                   send(test_pid, {:unexpected_retry_send, text})
+                   GenServer.reply(call_from, :ok)
+               after
+                 200 -> :ok
+               end
+             end},
+            id: :"retry_stand_in_#{action}_#{System.unique_integer([:positive])}"
+          )
+
+        GenServer.reply(retry_from, {:ok, retry_id, session})
+
+        wait_until(editor, fn st ->
+          Conversations.session(st) == session
+        end)
+
+        refute_receive {:unexpected_retry_send, _}, 100
+
+        assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+                 expected_text
+      end
+    end
+
+    test "retains draft and shows the reason when session start fails before binding", ctx do
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+          ]
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Preserve on start failure"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", from, {:start_session, _opts}}
+      GenServer.reply(from, {:error, :start_rejected})
+
+      wait_until(editor, fn state ->
+        match?({:failed, _failure}, state.workspace.agent_ui.chat_lifecycle)
+      end)
+
+      state = editor_state(editor)
+      assert {:failed, failure} = state.workspace.agent_ui.chat_lifecycle
+      assert failure.message != ""
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
+               "Preserve on start failure"
+
+      # Retrying a failed Home start does not duplicate the restored draft.
+      Call.replace_state(editor.editor, &MingaEditor.Commands.AgentSession.retry_start/1)
+      assert_receive {:"$gen_call", retry_from, {:start_session, _opts}}
+      GenServer.reply(retry_from, {:error, :start_rejected_again})
+
+      wait_until(editor, fn st ->
+        match?({:failed, _failure}, st.workspace.agent_ui.chat_lifecycle)
+      end)
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(editor_state(editor).workspace.agent_ui) ==
+               "Preserve on start failure"
+    end
+
+    test "FrameIntent returns nil Home fields off Home and reads cached readiness on Home without disk I/O",
+         ctx do
+      off_home =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> MingaEditor.RenderPipeline.FrameIntent.from_editor_state()
+
+      assert off_home.home_provider_status == nil
+      assert off_home.home_model_label == ""
+      assert off_home.home_thinking_label == ""
+
+      reads = :atomics.new(1, [])
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{},
+              credentials_reader: fn _path ->
+                :atomics.add(reads, 1, 1)
+                {:ok, %{}}
+              end
+            ],
+            model_resolver_opts: [
+              inference_routes: :"frame_intent_routes_#{System.unique_integer([:positive])}",
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      state = editor_state(editor)
+      reads_after_open = :atomics.get(reads, 1)
+
+      intent = MingaEditor.RenderPipeline.FrameIntent.from_editor_state(state)
+      assert intent.home_provider_status == :none
+      assert :atomics.get(reads, 1) == reads_after_open
+    end
+
+    test "removing credentials after picking a Native model on Home drops readiness to :none and retains the draft",
+         ctx do
+      config_dir = Minga.Test.TempDir.create!()
+      File.mkdir_p!(Path.join(config_dir, "minga"))
+
+      credential_opts = [
+        config_dir: config_dir,
+        env: %{},
+        oauth_path: Path.join(config_dir, "oauth.json")
+      ]
+
+      :ok = MingaAgent.Credentials.store("openai", "fixture-key", credential_opts)
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: credential_opts,
+            model_resolver_opts: [
+              backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+              credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :file}, nil),
+              models: [native_test_model("gpt-file", "GPT File", [])],
+              providers: [
+                %{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}
+              ]
+            ]
+          ]
+        )
+
+      # Click model selector and choose the Native model; Home shows :connected.
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+
+      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx, _i, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT File"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
+      )
+
+      assert editor_state(editor).shell_runtime.state.modal == :none
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+
+      # Remove credentials and notify the editor; Home drops back to :none and blocks submit.
+      File.rm!(Path.join([config_dir, "minga", "credentials.json"]))
+      send(editor.editor, {:minga_event, :agent_shared_model_discovery_changed, %{}})
+
+      wait_until(editor, fn st ->
+        home_empty_state(st).provider_status == :none
+      end)
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      assert editor_state(editor).workspace.launchpad.composer_text == "Keep me"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+
+    test "retains draft and shows the reason when the started session rejects the prompt", ctx do
+      test_pid = self()
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+          ]
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep rejected draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", from, {:start_session, opts}}
+      id = Keyword.fetch!(opts, :session_id)
+
+      # Start a session stand-in that rejects the send_prompt follow-up.
+      session =
+        start_supervised!(
+          {Task,
+           fn ->
+             reject_loop(test_pid)
+           end},
+          id: :home_reject_session
+        )
+
+      GenServer.reply(from, {:ok, id, session})
+      assert_receive {:rejected_send_prompt, "Keep rejected draft"}
+
+      wait_until(editor, fn state ->
+        MingaEditor.Agent.PromptBuffer.prompt_text(state.workspace.agent_ui) ==
+          "Keep rejected draft" and
+          is_binary(state.shell_runtime.state.notice.message) and
+          state.shell_runtime.state.notice.message =~ "Could not send prompt"
+      end)
+    end
+
+    test "implicit Codex OAuth-only or Apple-only setup shows :connected with empty label until a model is picked, while keeping the picker available",
+         ctx do
+      oauth_dir = Minga.Test.TempDir.create!()
+      oauth_path = Path.join(oauth_dir, "oauth.json")
+
+      File.write!(
+        oauth_path,
+        JSON.encode!(%{"openai-codex" => %{"accountId" => "codex-acct-1"}})
+      )
+
+      codex_only =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{},
+              credentials_reader: fn _path -> {:ok, %{}} end,
+              oauth_path: oauth_path
+            ],
+            model_resolver_opts: [
+              inference_routes: :"codex_only_routes_#{System.unique_integer([:positive])}",
+              models: [native_test_model("gpt-5.4", "GPT 5.4", [])],
+              providers: [
+                %{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}
+              ]
+            ]
+          ]
+        )
+
+      codex_model = home_empty_state(editor_state(codex_only))
+      assert codex_model.provider_status == :connected
+      assert codex_model.model_label == ""
+      refute MingaEditor.State.Launchpad.send_ready?(editor_state(codex_only))
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(codex_only))
+
+      send(
+        codex_only.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Codex"}}}
+      )
+
+      send(codex_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      codex_state = editor_state(codex_only)
+      assert codex_state.workspace.launchpad.composer_text == "Use Codex"
+      assert codex_state.shell_runtime.state.notice.message =~ "Codex"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               codex_state.shell_runtime.state.modal
+
+      await_picker_fetch(codex_only)
+      {:picker, %{picker_ui: cpui}} = editor_state(codex_only).shell_runtime.state.modal
+
+      {codex_idx, _i, _item} =
+        Enum.find(cpui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT 5.4"
+        end)
+
+      send(
+        codex_only.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, cpui.activation_offer.generation, codex_idx}}}
+      )
+
+      assert home_empty_state(editor_state(codex_only)).provider_status == :connected
+      assert home_empty_state(editor_state(codex_only)).model_label == "GPT 5.4"
+      assert editor_state(codex_only).workspace.launchpad.composer_text == "Use Codex"
+
+      apple_only =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: :"apple_only_routes_#{System.unique_integer([:positive])}",
+              apple_discovery: {:ok, 4096},
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      apple_model = home_empty_state(editor_state(apple_only))
+      assert apple_model.provider_status == :connected
+      assert apple_model.model_label == ""
+      refute MingaEditor.State.Launchpad.send_ready?(editor_state(apple_only))
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(apple_only))
+
+      send(
+        apple_only.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Use Apple"}}}
+      )
+
+      send(apple_only.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert editor_state(apple_only).workspace.launchpad.composer_text == "Use Apple"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               editor_state(apple_only).shell_runtime.state.modal
+
+      await_picker_fetch(apple_only)
+      {:picker, %{picker_ui: apui}} = editor_state(apple_only).shell_runtime.state.modal
+
+      {apple_idx, _i, _item} =
+        Enum.find(apui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label =~ "Apple Intelligence"
+        end)
+
+      send(
+        apple_only.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, apui.activation_offer.generation, apple_idx}}}
+      )
+
+      assert home_empty_state(editor_state(apple_only)).provider_status == :connected
+      assert home_empty_state(editor_state(apple_only)).model_label =~ "Apple Intelligence"
+      assert editor_state(apple_only).workspace.launchpad.composer_text == "Use Apple"
+    end
+
+    test "selected Native contributed route going offline drops readiness to :none while another route stays ready, and Home switches without losing the draft",
+         ctx do
+      events = :"route_home_events_#{System.unique_integer([:positive])}"
+      registry = :"route_home_registry_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events})
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-a",
+          display_name: "Model A",
+          reasoning_levels: ["off"]
+        )
+
+      model_b =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-b",
+          display_name: "Model B",
+          reasoning_levels: ["off"]
+        )
+
+      {:ok, reporter_a} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_a},
+            id: "route_a",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route A"
+          ],
+          config: [models: [model_a]]
+        )
+
+      {:ok, reporter_b} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_b},
+            id: "route_b",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route B"
+          ],
+          config: [models: [model_b]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_a, {:ready, "acct"})
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_b, {:ready, "acct"})
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: registry,
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      # Open an unrelated ready conversation so we also verify open chats do not mask an offline route.
+      ready_pid = start_supervised!({Minga.Test.StubServer, []}, id: :unrelated_ready_chat)
+
+      Call.replace_state(editor.editor, fn st ->
+        conn = %MingaAgent.Session.ConnectionSnapshot{
+          target:
+            MingaAgent.Session.ConnectionTarget.new(ready_pid, "chat-ready", nil, make_ref()),
+          credential_readiness: :configured,
+          model_selection: nil,
+          provider_phase: :idle,
+          operation: :idle,
+          problem: nil
+        }
+
+        conv =
+          MingaEditor.State.Conversation.new(
+            "chat-ready",
+            MingaEditor.Agent.UIState.new()
+            |> MingaEditor.Agent.UIState.project_connection(conn)
+          )
+          |> MingaEditor.State.Conversation.attach(ready_pid)
+
+        MingaEditor.State.Conversations.open(st, conv)
+      end)
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      await_picker_fetch(editor)
+      {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx_a, _i, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "Model A"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx_a}}}
+      )
+
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+      assert home_empty_state(editor_state(editor)).model_label == "Model A"
+
+      # Route A goes offline while Route B and the unrelated chat remain ready.
+      offline = {:unavailable, :disconnected, "Start Route A daemon."}
+      :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_a, offline)
+      {:ok, validated} = MingaAgent.InferenceRoute.Status.new(offline)
+
+      send(
+        editor.editor,
+        {:minga_event, :inference_route_status_changed,
+         %MingaAgent.InferenceRoute.StatusChangedEvent{
+           route_id: "route_a",
+           short_name: "Route A",
+           status: validated
+         }}
+      )
+
+      wait_until(editor, fn st ->
+        home_empty_state(st).provider_status == :none
+      end)
+
+      assert home_empty_state(editor_state(editor)).model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(editor))
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep route draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.composer_text == "Keep route draft"
+      assert state.shell_runtime.state.notice.message =~ "Start Route A daemon."
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               state.shell_runtime.state.modal
+
+      await_picker_fetch(editor)
+      {:picker, %{picker_ui: pui2}} = editor_state(editor).shell_runtime.state.modal
+
+      {idx_b, _i, _item} =
+        Enum.find(pui2.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "Model B"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui2.activation_offer.generation, idx_b}}}
+      )
+
+      assert home_empty_state(editor_state(editor)).provider_status == :connected
+      assert home_empty_state(editor_state(editor)).model_label == "Model B"
+      assert editor_state(editor).workspace.launchpad.composer_text == "Keep route draft"
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", _from, {:start_session, start_opts}}
+      assert Keyword.get(start_opts, :model_name) =~ "ms2_"
+    end
+
+    test "Home readiness refresh and Submit do not block while InferenceRouteRegistry persists a connection",
+         ctx do
+      registry = :"blocked_route_registry_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(id: "model-ets", display_name: "ETS Model")
+
+      {:ok, reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_ets},
+            id: "route_ets",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route ETS"
+          ],
+          config: [models: [model_a]]
+        )
+
+      :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+      {:ok, entry} = MingaAgent.InferenceRouteRegistry.lookup(registry, "route_ets")
+
+      editor =
+        open_home(ctx,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_session_manager: self(),
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [
+              inference_routes: registry,
+              models: [],
+              providers: []
+            ]
+          ]
+        )
+
+      test_pid = self()
+
+      blocker =
+        Task.async(fn ->
+          MingaAgent.InferenceRouteRegistry.commit_connection(
+            registry,
+            "route_ets",
+            entry.registration,
+            entry.models,
+            {:ready, "acct"},
+            fn ->
+              send(test_pid, {:registry_blocked, self()})
+
+              receive do
+                :release_registry -> :ok
+              end
+            end
+          )
+        end)
+
+      assert_receive {:registry_blocked, registry_pid}
+
+      # Typing, FrameIntent, and Submit all complete promptly while the registry mailbox is blocked.
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Nonblocking send"}}}
+      )
+
+      state = editor_state(editor)
+      assert home_empty_state(state).provider_status == :connected
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:"$gen_call", _from, {:start_session, _opts}}
+
+      send(registry_pid, :release_registry)
+      assert :ok = Task.await(blocker)
+    end
+
+    test "missing configured hosted or contributed model under an otherwise-ready provider reports :none, retains draft, and opens the model picker",
+         ctx do
+      hosted_options =
+        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_hosted_opts)
+
+      {:ok, _} = Minga.Config.Options.set(hosted_options, :agent_model, "openai:gpt-missing")
+
+      hosted =
+        open_home(ctx,
+          options_server: hosted_options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts:
+              MingaAgent.Test.ModelSelectionFixture.resolver_opts(
+                model_id: "gpt-6.1-sol",
+                display_name: "GPT 6.1 Sol"
+              )
+          ]
+        )
+
+      hosted_model = home_empty_state(editor_state(hosted))
+      assert hosted_model.provider_status == :none
+      assert hosted_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(hosted))
+
+      send(
+        hosted.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale hosted draft"}}}
+      )
+
+      send(hosted.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      hosted_after = editor_state(hosted)
+      assert hosted_after.workspace.launchpad.composer_text == "Keep stale hosted draft"
+      assert hosted_after.shell_runtime.state.notice.message =~ "openai:gpt-missing"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               hosted_after.shell_runtime.state.modal
+
+      # Missing contributed route model under a ready contributed route behaves identically.
+      route_registry = :"missing_route_model_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: route_registry})
+
+      model_a =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: "model-a",
+          display_name: "Model A",
+          reasoning_levels: ["off"]
+        )
+
+      {:ok, reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          route_registry,
+          [
+            source: {:extension, :route_missing_model},
+            id: "route_m",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route M"
+          ],
+          config: [models: [model_a]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(
+          registry_or_name(route_registry),
+          reporter,
+          {:ready, "acct"}
+        )
+
+      route_options =
+        start_supervised!({Minga.Config.Options, name: nil}, id: :missing_route_opts)
+
+      {:ok, _} = Minga.Config.Options.set(route_options, :agent_model, "route_m:model-missing")
+
+      route_home =
+        open_home(ctx,
+          options_server: route_options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+            model_resolver_opts: [inference_routes: route_registry, models: [], providers: []]
+          ]
+        )
+
+      route_model = home_empty_state(editor_state(route_home))
+      assert route_model.provider_status == :none
+      assert route_model.model_label == ""
+      assert MingaEditor.State.Launchpad.any_provider_ready?(editor_state(route_home))
+
+      send(
+        route_home.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep stale route draft"}}}
+      )
+
+      send(route_home.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      route_after = editor_state(route_home)
+      assert route_after.workspace.launchpad.composer_text == "Keep stale route draft"
+      assert route_after.shell_runtime.state.notice.message =~ "route_m:model-missing"
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               route_after.shell_runtime.state.modal
+    end
+
+    test "returning to Home displays Home's configured default instead of the previous chat's changed model and sends on it",
+         ctx do
+      test_pid = self()
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, _} = Minga.Config.Options.set(options, :agent_model, "openai:gpt-first")
+
+      resolver_opts = [
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
+        models: [
+          native_test_model("gpt-first", "GPT First", ["low", "high"]),
+          native_test_model("gpt-second", "GPT Second", ["low", "high"])
+        ],
+        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+      ]
+
+      editor =
+        open_home(ctx,
+          options_server: options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts: resolver_opts,
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn model, _messages, _opts ->
+              send(test_pid, {:llm_request, model.id})
+              stream_text_reply("Reply from #{model.id}")
+            end
+          ]
+        )
+
+      assert home_empty_state(editor_state(editor)).model_label == "GPT First"
+
+      # Send the first conversation on the configured default, then switch that conversation to GPT Second.
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "First chat"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:llm_request, "gpt-first"}
+
+      wait_until(editor, fn st ->
+        st.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle
+      end)
+
+      send_keys_sync(editor, "<Space>mm")
+      await_picker_fetch(editor)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {second_idx, _idx, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT Second"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, second_idx}}}
+      )
+
+      assert {:picker,
+              %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelLevelSource} = lpui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {low_idx, _idx, _item} =
+        Enum.find(lpui.activation_offer.items, fn {_id, _idx, item} -> item.id == "low" end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, lpui.activation_offer.generation, low_idx}}}
+      )
+
+      wait_until(editor, fn st ->
+        st.workspace.agent_ui.panel.model_name == "GPT Second"
+      end)
+
+      # Returning to Home must show Home's choice (GPT First) and send the new chat with GPT First.
+      send_keys_sync(editor, "<Space>ph")
+      assert showing_home?(editor)
+      assert home_empty_state(editor_state(editor)).model_label == "GPT First"
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Second chat"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:llm_request, "gpt-first"}
+    end
+  end
+
+  defp registry_or_name(name), do: name
+
+  defp reject_loop(test_pid) do
+    receive do
+      {:"$gen_call", from, {:composer_send, :prompt, text, _authored}} ->
+        send(test_pid, {:rejected_send_prompt, text})
+        GenServer.reply(from, {:error, :provider_not_ready})
+        reject_loop(test_pid)
+
+      {:"$gen_call", from, {:send_prompt, text}} ->
+        send(test_pid, {:rejected_send_prompt, text})
+        GenServer.reply(from, {:error, :provider_not_ready})
+        reject_loop(test_pid)
+
+      {:"$gen_cast", _msg} ->
+        reject_loop(test_pid)
+    end
+  end
+
+  defp home_empty_state(state) do
+    state
+    |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+    |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+  end
+
+  defp native_test_model(model_id, display_name, reasoning_options) do
+    %{
+      id: "openai/#{model_id}",
+      provider: :openai,
+      name: display_name,
+      provider_model_id: model_id,
+      aliases: [],
+      deprecated: false,
+      retired: false,
+      catalog_only: false,
+      modalities: %{"input" => ["text"], "output" => ["text"]},
+      capabilities: %{
+        "tools" => %{"enabled" => true},
+        "streaming" => %{"text" => true}
+      },
+      limits: %{"context" => 200_000, "input" => nil, "output" => 8_192},
+      execution: %{
+        text: %{
+          supported: true,
+          family: "openai_chat_compatible",
+          wire_protocol: "openai_chat",
+          transport: "http",
+          provider_model_id: model_id,
+          base_url: "https://api.openai.example/v1",
+          path: "/chat/completions"
+        }
+      },
+      extra: %{"reasoning_options" => reasoning_options},
+      cost: %{}
+    }
+  end
+
+  defp stream_text_reply(text) do
+    {:ok, metadata_handle} =
+      ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+        %{usage: %{input_tokens: 1, output_tokens: 1}, finish_reason: :stop}
+      end)
+
+    {:ok,
+     %ReqLLM.StreamResponse{
+       stream: [
+         ReqLLM.StreamChunk.text(text),
+         ReqLLM.StreamChunk.meta(%{finish_reason: :stop, terminal?: true})
+       ],
+       metadata_handle: metadata_handle,
+       cancel: fn -> :ok end,
+       model: %LLMDB.Model{provider: :openai, id: "gpt-second", model: "gpt-second"},
+       context: ReqLLM.Context.new([])
+     }}
   end
 end

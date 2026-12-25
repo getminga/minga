@@ -556,6 +556,317 @@ defmodule Minga.Git.RepoTest do
                {:ok, {true, :status_timeout}}
     end
 
+    test "resident_status_for_path reads refreshed snapshots without calling a suspended repo process",
+         %{tmp_dir: dir} do
+      events_registry = start_events_registry()
+      GitStub.set_root(dir, dir)
+      GitStub.set_branch(dir, "main")
+      entry = %StatusEntry{path: "lib/foo.ex", status: :modified, staged: false}
+      GitStub.set_status(dir, [entry])
+      on_exit(fn -> GitStub.clear(dir) end)
+
+      repo = start_repo(dir, events_registry: events_registry)
+      Repo.await_refresh(repo)
+
+      :sys.suspend(repo)
+      on_exit(fn -> if Process.alive?(repo), do: :sys.resume(repo) end)
+
+      assert {:ok, %StatusSnapshot{branch: "main", entries: [^entry]}} =
+               Repo.resident_status_for_path(Path.join(dir, "lib/foo.ex"))
+    end
+
+    test "resident_status_for_path returns :pending when registered without a published snapshot",
+         %{tmp_dir: dir} do
+      test_pid = self()
+
+      repo =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, dir, nil)
+          send(test_pid, {:registered, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      repo_pid = repo.pid
+      assert_receive {:registered, ^repo_pid}
+      assert Repo.resident_status_for_path(Path.join(dir, "lib/foo.ex")) == :pending
+
+      send(repo_pid, :stop)
+      assert Task.await(repo, wait_timeout()) == :ok
+    end
+
+    test "tracked_git_root_for_path finds the longest matching root without copying Registry snapshot values",
+         %{tmp_dir: dir} do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(nested)
+
+      huge_snapshot = %StatusSnapshot{
+        git_root: nested,
+        entry_base_path: nested,
+        entries: [
+          %StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+        ],
+        branch: "topic"
+      }
+
+      test_pid = self()
+
+      parent_task =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, parent, :parent_value)
+          send(test_pid, {:registered, parent, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      nested_task =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, nested, huge_snapshot)
+          send(test_pid, {:registered, nested, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      parent_pid = parent_task.pid
+      nested_pid = nested_task.pid
+      assert_receive {:registered, ^parent, ^parent_pid}
+      assert_receive {:registered, ^nested, ^nested_pid}
+
+      tracer =
+        Task.async(fn ->
+          receive do
+            {:trace, _, :return_from, {Registry, :select, 2}, selected} -> selected
+          end
+        end)
+
+      trace = :trace.session_create(:repo_select_trace, tracer.pid, [])
+
+      try do
+        assert 1 =
+                 :trace.function(
+                   trace,
+                   {Registry, :select, 2},
+                   [{:_, [], [{:return_trace}]}],
+                   [:global]
+                 )
+
+        assert 1 = :trace.process(trace, self(), true, [:call])
+        assert Repo.tracked_git_root_for_path(Path.join(nested, "lib/a.ex")) == nested
+
+        ref = :erlang.trace_delivered(self())
+        assert_receive {:trace_delivered, _, ^ref}
+
+        selected = Task.await(tracer, wait_timeout())
+        assert Enum.all?(selected, fn entry -> tuple_size(entry) == 2 end)
+        assert Enum.member?(selected, {nested, nested_pid})
+      after
+        :trace.session_destroy(trace)
+        send(parent_pid, :stop)
+        send(nested_pid, :stop)
+        assert Task.await(parent_task, wait_timeout()) == :ok
+        assert Task.await(nested_task, wait_timeout()) == :ok
+      end
+    end
+
+    test "ignores an outside project_root so nested repository entries stay intact", %{
+      tmp_dir: dir
+    } do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(nested)
+
+      events_registry = start_events_registry()
+      GitStub.set_root(nested, nested)
+      GitStub.set_branch(nested, "topic")
+      entry = %StatusEntry{path: "lib/nested.ex", status: :modified, staged: false}
+      GitStub.set_status(nested, [entry])
+
+      on_exit(fn -> GitStub.clear(nested) end)
+
+      repo = start_repo(nested, project_root: parent, events_registry: events_registry)
+      Repo.await_refresh(repo)
+
+      assert {:ok,
+              %StatusSnapshot{git_root: ^nested, entry_base_path: ^nested, entries: [^entry]}} =
+               Repo.resident_status_for_path(Path.join(nested, "lib/nested.ex"))
+    end
+
+    test "ensure_started widens a subproject-scoped repo when a sibling subproject is requested",
+         %{
+           tmp_dir: dir
+         } do
+      mono = Path.join(dir, "mono-widen")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      events_registry = start_events_registry()
+      Events.subscribe(:git_status_changed, events_registry)
+      GitStub.set_root(mono, mono)
+      GitStub.set_branch(mono, "main")
+
+      entry_a = %StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false}
+      entry_b = %StatusEntry{path: "apps/b/two.ex", status: :added, staged: true}
+      GitStub.set_status(mono, [entry_a, entry_b])
+
+      on_exit(fn ->
+        if pid = Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        GitStub.clear(mono)
+      end)
+
+      assert {:ok, pid} = Repo.ensure_started(mono, app_a, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^app_a,
+                        entries: [%StatusEntry{path: "one.ex", status: :modified, staged: false}]
+                      }}
+
+      # Same-subproject lookup keeps subproject scope intact.
+      assert {:ok, ^pid} = Repo.ensure_started(mono, Path.join(app_a, "lib"), events_registry)
+
+      assert {:ok, %StatusSnapshot{entry_base_path: ^app_a}} =
+               Repo.resident_status_for_path(Path.join(app_a, "one.ex"))
+
+      # Sibling subproject widens to whole-repo scope and publishes entries for both apps.
+      assert {:ok, ^pid} = Repo.ensure_started(mono, app_b, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono,
+                        entries: [^entry_a, ^entry_b]
+                      }}
+
+      assert {:ok,
+              %StatusSnapshot{
+                git_root: ^mono,
+                entry_base_path: ^mono,
+                entries: [^entry_a, ^entry_b]
+              }} = Repo.resident_status_for_path(Path.join(app_b, "two.ex"))
+    end
+
+    test "ensure_started broadcasts widened base path even when clean entries are unchanged", %{
+      tmp_dir: dir
+    } do
+      mono = Path.join(dir, "mono-clean-widen")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      events_registry = start_events_registry()
+      Events.subscribe(:git_status_changed, events_registry)
+      GitStub.set_root(mono, mono)
+      GitStub.set_branch(mono, "main")
+      GitStub.set_status(mono, [])
+
+      on_exit(fn ->
+        if pid = Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        GitStub.clear(mono)
+      end)
+
+      assert {:ok, pid} = Repo.ensure_started(mono, app_a, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^app_a,
+                        entries: []
+                      }}
+
+      assert {:ok, ^pid} = Repo.ensure_started(mono, app_b, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono,
+                        entries: []
+                      }}
+    end
+
+    test "concurrent ensure_started calls for narrower and broader scopes widen the winning repo",
+         %{tmp_dir: dir} do
+      events_registry = start_events_registry()
+
+      for i <- 1..10 do
+        mono = Path.join(dir, "mono-race-#{i}")
+        app_a = Path.join(mono, "apps/a")
+        app_b = Path.join(mono, "apps/b")
+        for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+        GitStub.set_root(mono, mono)
+        GitStub.set_branch(mono, "main")
+
+        entry_a = %StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false}
+        entry_b = %StatusEntry{path: "apps/b/two.ex", status: :added, staged: true}
+        GitStub.set_status(mono, [entry_a, entry_b])
+
+        on_exit(fn ->
+          if pid = Repo.lookup(mono) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+
+          GitStub.clear(mono)
+        end)
+
+        parent = self()
+
+        task_a =
+          Task.async(fn ->
+            send(parent, {:ready, :a, self()})
+
+            receive do
+              :go -> Repo.ensure_started(mono, app_a, events_registry)
+            end
+          end)
+
+        task_b =
+          Task.async(fn ->
+            send(parent, {:ready, :b, self()})
+
+            receive do
+              :go -> Repo.ensure_started(mono, app_b, events_registry)
+            end
+          end)
+
+        assert_receive {:ready, :a, pid_a}
+        assert_receive {:ready, :b, pid_b}
+        send(pid_a, :go)
+        send(pid_b, :go)
+
+        assert {:ok, repo_a} = Task.await(task_a, wait_timeout())
+        assert {:ok, repo_b} = Task.await(task_b, wait_timeout())
+        assert repo_a == repo_b
+
+        assert :ok = Repo.await_refresh(repo_a)
+
+        assert %StatusSnapshot{
+                 git_root: ^mono,
+                 entry_base_path: ^mono,
+                 entries: [^entry_a, ^entry_b],
+                 entries_complete?: true
+               } = Repo.status_snapshot(repo_a)
+      end
+    end
+
     test "clears the degraded flag once status succeeds again", %{tmp_dir: dir} do
       events_registry = start_events_registry()
       GitStub.set_root(dir, dir)
