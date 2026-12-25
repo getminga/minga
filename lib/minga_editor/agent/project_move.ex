@@ -1581,18 +1581,20 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp handle_execute_timeout(state, session_id, _target_path, ref, false, live_session) do
+  defp handle_execute_timeout(state, session_id, target_path, ref, false, live_session) do
     current? = EditorState.current_project_move?(state, session_id, ref)
     state = EditorState.finish_project_move(state, session_id, ref)
 
     if current? do
       state
       |> sync_active_workspace_to_conversation(session_id)
+      |> settle_deferred_checks_after_error(session_id, target_path)
       |> NoticeWorkflow.publish(format_error(:session_timeout))
       |> MingaEditor.schedule_render(16)
     else
       state
       |> run_pending_for_session(session_id, live_session)
+      |> settle_deferred_checks_after_error(session_id, target_path)
       |> MingaEditor.schedule_render(16)
     end
   end
@@ -1768,6 +1770,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         normalized
       )
       |> EditorState.prune_attempt_seq_if_unused(ref)
+      |> EditorState.prune_stopped_scratch_transferred(session_id)
     end
   end
 
@@ -4398,8 +4401,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           boolean()
   defp newer_in_flight_move_to?(state, session_id, early_ref, committed_target) do
     case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
-      {active_ref, _pid, _mon, _src, active_target, true, _phase} when active_ref != early_ref ->
-        committed_target_if_moved(WorkingFolder.at(committed_target), active_target) != nil
+      {active_ref, _pid, _mon, _src, active_target, move_files?, _phase}
+      when active_ref != early_ref ->
+        (move_files? or EditorState.scratch_transferred?(state, session_id)) and
+          committed_target_if_moved(WorkingFolder.at(committed_target), active_target) != nil
 
       _other ->
         false

@@ -1112,13 +1112,23 @@ defmodule MingaEditor.State do
     }
   end
 
-  @doc "Clears scratch-transferred tracking for `session_id`."
+  @doc "Clears scratch-transferred tracking for `session_id`, deferring cleanup while pending watches remain."
   @spec clear_scratch_transferred(t(), String.t()) :: t()
   def clear_scratch_transferred(%__MODULE__{} = state, session_id) do
     %{
       state
       | agent_connection:
           AgentConnection.clear_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Clears deferred scratch-transferred tracking once a stopped session's last pending watch resolves."
+  @spec prune_stopped_scratch_transferred(t(), String.t()) :: t()
+  def prune_stopped_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.prune_stopped_scratch_transferred(state.agent_connection, session_id)
     }
   end
 

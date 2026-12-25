@@ -102,7 +102,7 @@ defmodule MingaEditor.State.AgentConnection do
             optional(String.t()) => [{reference(), String.t(), boolean()}]
           },
           unconfirmed_folder_sessions: MapSet.t(String.t()),
-          scratch_transferred_sessions: MapSet.t(String.t())
+          scratch_transferred_sessions: %{optional(String.t()) => :active | :cleanup_pending}
         }
 
   defstruct agent_ingest: nil,
@@ -143,7 +143,7 @@ defmodule MingaEditor.State.AgentConnection do
             retained_early_exit_scratch_checks: %{},
             retained_timeout_resyncs: %{},
             unconfirmed_folder_sessions: MapSet.new(),
-            scratch_transferred_sessions: MapSet.new()
+            scratch_transferred_sessions: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -339,7 +339,9 @@ defmodule MingaEditor.State.AgentConnection do
           Map.delete(connection.pending_project_move_confirms, session_id),
         preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
         restart_pending_project_moves:
-          Map.delete(connection.restart_pending_project_moves, session_id)
+          Map.delete(connection.restart_pending_project_moves, session_id),
+        scratch_transferred_sessions:
+          Map.replace(connection.scratch_transferred_sessions, session_id, :active)
     }
     |> prune_attempt_seq_if_unused(prev_ref)
   end
@@ -1278,7 +1280,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Returns true when a move with `move_files?: true` has already transferred scratch files for `session_id`."
   @spec scratch_transferred?(t(), String.t()) :: boolean()
   def scratch_transferred?(%__MODULE__{} = connection, session_id) when is_binary(session_id),
-    do: MapSet.member?(connection.scratch_transferred_sessions, session_id)
+    do: Map.has_key?(connection.scratch_transferred_sessions, session_id)
 
   @doc "Records that scratch files have been transferred out of Scratch for `session_id`."
   @spec mark_scratch_transferred(t(), String.t()) :: t()
@@ -1287,19 +1289,39 @@ defmodule MingaEditor.State.AgentConnection do
     %{
       connection
       | scratch_transferred_sessions:
-          MapSet.put(connection.scratch_transferred_sessions, session_id)
+          Map.put(connection.scratch_transferred_sessions, session_id, :active)
     }
   end
 
-  @doc "Clears scratch-transferred tracking for `session_id`."
+  @doc "Clears scratch-transferred tracking for `session_id`, deferring cleanup while pending watches remain."
   @spec clear_scratch_transferred(t(), String.t()) :: t()
   def clear_scratch_transferred(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
-    %{
+    next_sessions =
+      if Map.has_key?(connection.scratch_transferred_sessions, session_id) and
+           has_pending_scratch_transfer_watch?(connection, session_id) do
+        Map.put(connection.scratch_transferred_sessions, session_id, :cleanup_pending)
+      else
+        Map.delete(connection.scratch_transferred_sessions, session_id)
+      end
+
+    %{connection | scratch_transferred_sessions: next_sessions}
+  end
+
+  @doc "Clears deferred scratch-transferred tracking once a stopped session's last pending watch resolves."
+  @spec prune_stopped_scratch_transferred(t(), String.t()) :: t()
+  def prune_stopped_scratch_transferred(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    if Map.get(connection.scratch_transferred_sessions, session_id) == :cleanup_pending and
+         not has_pending_scratch_transfer_watch?(connection, session_id) do
+      %{
+        connection
+        | scratch_transferred_sessions:
+            Map.delete(connection.scratch_transferred_sessions, session_id)
+      }
+    else
       connection
-      | scratch_transferred_sessions:
-          MapSet.delete(connection.scratch_transferred_sessions, session_id)
-    }
+    end
   end
 
   @doc "Returns true when `session_id` has a pending scratch-transfer watch."
@@ -1338,6 +1360,7 @@ defmodule MingaEditor.State.AgentConnection do
         %{connection | scratch_transfer_watches: Map.new(remaining)},
         &prune_attempt_seq_if_unused(&2, &1)
       )
+      |> prune_stopped_scratch_transferred(session_id)
 
     {entries, next_connection}
   end
