@@ -3105,6 +3105,264 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(Path.join(empty_git_target, ".git"))
       assert Path.wildcard(Path.join(dir, ".minga-project-stage-*")) == []
     end
+
+    test "keeps source in place with no snapshot rename or broadcast when an edit becomes pending before_session_snapshot_rename",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "rename-race-store")
+      session_id = "session-rename-race-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "rename-race-source")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: session_id,
+                   model_name: "anthropic/claude-sonnet-4",
+                   provider_name: "anthropic",
+                   working_folder: {:project, canon_source},
+                   messages: [],
+                   usage: %MingaAgent.TurnUsage{},
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 store_dir
+               )
+
+      late_file = Path.join(canon_source, "rename_race.ex")
+      File.write!(late_file, "initial\n")
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :rename_race_buf)
+
+      new_target = Path.join(dir, "rename-race-target")
+      tmp_path = Path.join(SessionStore.sessions_dir(store_dir), "#{session_id}.json.tmp")
+      armed = :atomics.new(1, [])
+
+      injector = fn
+        :before_session_snapshot_rename ->
+          if :atomics.get(armed, 1) == 1 and File.exists?(tmp_path) and
+               File.read!(tmp_path) =~ Path.basename(new_target) do
+            :ok =
+              BufferProcess.apply_edit(
+                late_buf,
+                0,
+                0,
+                0,
+                0,
+                "pending ",
+                EditSource.minga(session_id, "rename-race-call")
+              )
+          end
+
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session =
+        start_session(
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      assert :ok = Session.load_session(session, session_id)
+      :atomics.put(armed, 1, 1)
+      assert :ok = Session.subscribe(session)
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      assert {:error, {:unreviewed_edits, "rename-race-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, new_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      refute_received {:agent_event, ^session, {:working_folder_changed, _, _}}
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(new_target)
+      refute File.exists?(tmp_path)
+      assert {:ok, loaded} = SessionStore.load(session_id, store_dir)
+      assert loaded.stored_working_folder == WorkingFolder.stored({:project, canon_source})
+    end
+
+    test "retains destination and allows reopening conversation after :snapshot_commit_uncertain failure",
+         %{tmp_dir: dir} do
+      # Case A: after-rename sync fails, disk verification succeeds -> reconciles to new folder & reopens writable.
+      store_a = Path.join(dir, "uncertain-save-store-a")
+      id_a = "session-uncertain-a-#{System.unique_integer([:positive])}"
+      source_a = Path.join(dir, "uncertain-source-a")
+      target_a = Path.join(dir, "uncertain-target-a")
+      File.mkdir_p!(Path.join(source_a, ".git"))
+      {:ok, canon_source_a} = Minga.Project.Root.canonical_path(source_a)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id_a,
+                   model_name: "anthropic/claude-sonnet-4",
+                   provider_name: "anthropic",
+                   working_folder: {:project, canon_source_a},
+                   messages: [],
+                   usage: %MingaAgent.TurnUsage{},
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 store_a
+               )
+
+      armed_a = :atomics.new(1, [])
+
+      injector_a = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(armed_a, 1) == 1, do: {:error, :sync_failed}, else: :ok
+
+        _other ->
+          :ok
+      end
+
+      session_a =
+        start_session(
+          persist?: true,
+          session_store_dir: store_a,
+          session_store_fault_injector: injector_a,
+          provider_opts: [
+            working_folder: {:project, canon_source_a},
+            project_root: canon_source_a
+          ]
+        )
+
+      assert :ok = Session.load_session(session_a, id_a)
+      :atomics.put(armed_a, 1, 1)
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      assert {:ok, canon_target_a, true, false} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 {:project, canon_source_a},
+                 {:create, target_a},
+                 false,
+                 session_id: id_a,
+                 review_context: clean_context
+               )
+
+      assert File.dir?(canon_target_a)
+      assert File.dir?(Path.join(canon_target_a, ".git"))
+      stop_and_wait(session_a)
+
+      reopened_a =
+        start_session(
+          persist?: true,
+          session_store_dir: store_a,
+          provider_opts: [
+            working_folder: {:project, canon_target_a},
+            project_root: canon_target_a
+          ]
+        )
+
+      assert :ok = Session.load_session(reopened_a, id_a)
+      assert Session.working_folder(reopened_a) == {:project, canon_target_a}
+      refute WorkingFolder.read_only?(Session.working_folder(reopened_a))
+
+      # Case B: after-rename sync AND recovery sync both fail -> returns uncertain error,
+      # retains target directory + .git intact, and reopening once readable keeps the moved folder writable.
+      store_b = Path.join(dir, "uncertain-save-store-b")
+      id_b = "session-uncertain-b-#{System.unique_integer([:positive])}"
+      source_b = Path.join(dir, "uncertain-source-b")
+      target_b = Path.join(dir, "uncertain-target-b")
+      File.mkdir_p!(Path.join(source_b, ".git"))
+      {:ok, canon_source_b} = Minga.Project.Root.canonical_path(source_b)
+
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   id: id_b,
+                   model_name: "anthropic/claude-sonnet-4",
+                   provider_name: "anthropic",
+                   working_folder: {:project, canon_source_b},
+                   messages: [],
+                   usage: %MingaAgent.TurnUsage{},
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 store_b
+               )
+
+      armed_b = :atomics.new(1, [])
+
+      injector_b = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(armed_b, 1) == 1 do
+            :atomics.put(armed_b, 1, 2)
+            {:error, :sync_failed}
+          else
+            :ok
+          end
+
+        :before_session_snapshot_recovery_sync ->
+          if :atomics.get(armed_b, 1) == 2, do: {:error, :recovery_sync_failed}, else: :ok
+
+        _other ->
+          :ok
+      end
+
+      session_b =
+        start_session(
+          persist?: true,
+          session_store_dir: store_b,
+          session_store_fault_injector: injector_b,
+          provider_opts: [
+            working_folder: {:project, canon_source_b},
+            project_root: canon_source_b
+          ]
+        )
+
+      assert :ok = Session.load_session(session_b, id_b)
+      :atomics.put(armed_b, 1, 1)
+
+      assert {:error, {:snapshot_commit_uncertain, :sync_failed} = err} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 {:project, canon_source_b},
+                 {:create, target_b},
+                 false,
+                 session_id: id_b,
+                 review_context: clean_context
+               )
+
+      assert ProjectMove.format_error(err) =~ "Kept the destination directory intact"
+      {:ok, canon_target_b} = Minga.Project.Root.canonical_path(target_b)
+      assert File.dir?(canon_target_b)
+      assert File.dir?(Path.join(canon_target_b, ".git"))
+      stop_and_wait(session_b)
+
+      reopened_b =
+        start_session(
+          persist?: true,
+          session_store_dir: store_b,
+          provider_opts: [
+            working_folder: {:project, canon_target_b},
+            project_root: canon_target_b
+          ]
+        )
+
+      assert :ok = Session.load_session(reopened_b, id_b)
+      assert Session.working_folder(reopened_b) == {:project, canon_target_b}
+      refute WorkingFolder.read_only?(Session.working_folder(reopened_b))
+    end
   end
 
   defp timeout_shim_loop(session, test_pid) do

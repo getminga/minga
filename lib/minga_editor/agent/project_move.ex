@@ -47,6 +47,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :stale_move
           | :move_timed_out
           | {:uncertain_commit, term()}
+          | {:snapshot_commit_uncertain, term()}
+          | {:snapshot_commit_reverted, term()}
           | {:unreviewed_edits, String.t()}
           | {:review_unavailable, String.t()}
           | {:before_commit_failed, term()}
@@ -609,6 +611,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:uncertain_commit, reason}),
     do:
       "Could not confirm whether the chat finished moving (#{inspect(reason)}). Check the current folder before retrying."
+
+  def format_error({:snapshot_commit_uncertain, reason}),
+    do:
+      "Could not confirm the saved folder after moving (#{inspect(reason)}). Kept the destination directory intact; check the chat folder before retrying."
+
+  def format_error({:snapshot_commit_reverted, reason}),
+    do:
+      "Could not finish saving the conversation (#{inspect(reason)}). The chat stayed in its source folder."
 
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
@@ -1300,6 +1310,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:uncertain_commit, reason} ->
         reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts)
+
+      {:error, {:snapshot_commit_uncertain, _reason}} = uncertain ->
+        uncertain
+
+      {:error, {:snapshot_commit_reverted, _reason}} = reverted ->
+        rollback_target(rollback_info)
+        reverted
 
       {:error, :stale_move} ->
         rollback_target(rollback_info)

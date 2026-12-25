@@ -8455,12 +8455,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec persist_session_transition(state()) :: {:ok, state()} | {:error, term()}
-  defp persist_session_transition(state) do
+  @spec persist_session_transition(state(), keyword()) :: {:ok, state()} | {:error, term()}
+  defp persist_session_transition(state, save_opts \\ []) do
     if Persistence.enabled?(state.persistence) do
       candidate = durable_save_candidate(state)
 
-      case save_to_disk(candidate) do
+      case save_to_disk(candidate, :preserve, save_opts) do
         :ok -> {:ok, finish_synchronous_save(candidate)}
         {:error, reason} -> {:error, reason}
       end
@@ -16518,7 +16518,7 @@ defmodule MingaAgent.Session do
 
   @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
 
-  defp save_to_disk(state, draft_revision \\ :preserve) do
+  defp save_to_disk(state, draft_revision \\ :preserve, save_opts \\ []) do
     # A session that can only show a conversation does not write its record.
     # What it adds to the transcript, the line that says where the conversation belongs and a refused prompt,
     # is said here and not kept.
@@ -16569,7 +16569,11 @@ defmodule MingaAgent.Session do
 
         case draft_revision do
           :preserve ->
-            SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
+            SessionStore.save(
+              data,
+              state.session_store_dir,
+              save_opts ++ artifact_store_opts(state)
+            )
 
           :queue_transition ->
             opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
@@ -18533,29 +18537,83 @@ defmodule MingaAgent.Session do
          deadline_ms,
          before_commit
        ) do
+    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+    moved_state = append_system_message(restarted, notice, :info)
+
+    before_rename = fn ->
+      with :ok <- ensure_move_deadline(deadline_ms) do
+        run_before_commit(before_commit)
+      end
+    end
+
     with :ok <- ensure_move_deadline(deadline_ms),
          :ok <- run_before_commit(before_commit),
-         {:ok, persisted} <- persist_moved_session(restarted, new_root) do
-      final =
-        persisted
-        |> notify_messages_changed()
-        |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
-
-      {:reply, :ok, final}
+         {:ok, persisted} <-
+           persist_session_transition(moved_state, before_rename: before_rename) do
+      finish_moved_session(persisted, new_folder)
     else
+      {:error, {:snapshot_commit_uncertain, save_reason}} ->
+        reconcile_uncertain_move_save(
+          previous,
+          moved_state,
+          previous_running?,
+          new_folder,
+          save_reason
+        )
+
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
     end
   end
 
-  @spec persist_moved_session(state(), String.t()) :: {:ok, state()} | {:error, term()}
-  defp persist_moved_session(restarted, new_root) do
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+  @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
+  defp finish_moved_session(persisted, new_folder) do
+    final =
+      persisted
+      |> notify_messages_changed()
+      |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
-    restarted
-    |> append_system_message(notice, :info)
-    |> persist_session_transition()
+    {:reply, :ok, final}
+  end
+
+  @spec reconcile_uncertain_move_save(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          term()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp reconcile_uncertain_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         save_reason
+       ) do
+    stored_new = MingaAgent.WorkingFolder.stored(new_folder)
+    stored_previous = MingaAgent.WorkingFolder.stored(previous.working_folder)
+
+    case SessionStore.load(
+           moved_state.session_id,
+           moved_state.session_store_dir,
+           artifact_store_opts(moved_state)
+         ) do
+      {:ok, %{stored_working_folder: ^stored_new}} ->
+        persisted =
+          if Persistence.saving?(moved_state.persistence),
+            do: moved_state,
+            else: finish_synchronous_save(durable_save_candidate(moved_state))
+
+        finish_moved_session(persisted, new_folder)
+
+      {:ok, %{stored_working_folder: ^stored_previous}} ->
+        restored = rollback_working_folder_change(moved_state, previous, previous_running?)
+        {:reply, {:error, {:snapshot_commit_reverted, save_reason}}, restored}
+
+      _unreadable_or_other ->
+        {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, moved_state}
+    end
   end
 
   @spec rollback_working_folder_change(state(), state(), boolean()) :: state()
