@@ -689,4 +689,98 @@ defmodule MingaEditor.State.LaunchpadTest do
              git_proj => %{branch: "feat/live-home", changed: 2}
            }
   end
+
+  test "parent Home resolves recent file Git statuses from nested owning repositories on entry and live updates",
+       %{tmp_dir: dir} do
+    parent = Path.join(dir, "parent-repo")
+    nested = Path.join(parent, "nested-repo")
+    File.mkdir_p!(Path.join(parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(parent, "mix.exs"), "")
+    File.write!(Path.join(parent, "README.md"), "parent\n")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(nested, "lib/b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    Minga.Git.Stub.set_root(canonical_parent, canonical_parent)
+    Minga.Git.Stub.set_branch(canonical_parent, "main")
+
+    Minga.Git.Stub.set_status(canonical_parent, [
+      %Minga.Git.StatusEntry{path: "README.md", status: :modified, staged: false}
+    ])
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, parent_repo} = Minga.Git.Repo.ensure_started(canonical_parent)
+    {:ok, nested_repo} = Minga.Git.Repo.ensure_started(canonical_nested)
+    :ok = Minga.Git.Repo.await_refresh(parent_repo)
+    :ok = Minga.Git.Repo.await_refresh(nested_repo)
+
+    on_exit(fn ->
+      for root <- [canonical_nested, canonical_parent] do
+        if pid = Minga.Git.Repo.lookup(root) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(root)
+      end
+    end)
+
+    # 1. Resident nested snapshot on entry while Home is opened in parent.
+    lp =
+      Launchpad.new(
+        project_root: canonical_parent,
+        place: :project,
+        recents: ["README.md", "nested-repo/lib/a.ex", "nested-repo/lib/b.ex"],
+        projects: []
+      )
+
+    assert lp.git == %{branch: "main", changed: 1}
+    assert lp.git_statuses[Path.join(canonical_parent, "README.md")] == "M"
+    assert lp.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+    refute Map.has_key?(lp.git_statuses, Path.join(canonical_nested, "lib/b.ex"))
+
+    # 2. Live nested update while Home is open leaves header on parent and updates nested files.
+    nested_update = %Minga.Events.GitStatusEvent{
+      git_root: canonical_nested,
+      entry_base_path: canonical_nested,
+      branch: "topic",
+      ahead: 0,
+      behind: 0,
+      entries: [
+        %Minga.Git.StatusEntry{path: "lib/b.ex", status: :untracked, staged: false}
+      ]
+    }
+
+    after_nested = Launchpad.accept_git(lp, nested_update)
+    assert after_nested.git == %{branch: "main", changed: 1}
+    assert after_nested.git_statuses[Path.join(canonical_parent, "README.md")] == "M"
+    refute Map.has_key?(after_nested.git_statuses, Path.join(canonical_nested, "lib/a.ex"))
+    assert after_nested.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
+
+    # 3. Subsequent parent update leaves nested recent file status intact.
+    parent_update = %Minga.Events.GitStatusEvent{
+      git_root: canonical_parent,
+      entry_base_path: canonical_parent,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [
+        %Minga.Git.StatusEntry{path: "README.md", status: :added, staged: true}
+      ]
+    }
+
+    after_parent = Launchpad.accept_git(after_nested, parent_update)
+    assert after_parent.git == %{branch: "main", changed: 1}
+    assert after_parent.git_statuses[Path.join(canonical_parent, "README.md")] == "A"
+    assert after_parent.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
+  end
 end

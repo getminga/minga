@@ -18,6 +18,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle.FileIdentities
+  alias MingaEditor.State.Conversation
   alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Pins
   alias MingaEditor.State.TabBar
@@ -473,16 +474,58 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   @spec timeline_edited_paths(EditorState.t(), [String.t()]) :: MapSet.t(String.t())
   defp timeline_edited_paths(state, roots) do
-    timelines =
-      [state.workspace.agent_ui.edit_timeline] ++
-        for {_id, %{ui: %{edit_timeline: timeline}}} <- state.conversations, do: timeline
+    active_timelines = active_timeline_entries(state, roots)
 
-    for timeline <- timelines,
+    conversation_timelines =
+      for {_id, %Conversation{remote_session: nil, session: session} = conv} <-
+            state.conversations,
+          not is_pid(session) or node(session) == node() do
+        timeline_roots = conversation_timeline_roots(conv, roots)
+        {conv.ui.edit_timeline, timeline_roots}
+      end
+
+    for {timeline, timeline_roots} <- active_timelines ++ conversation_timelines,
         path <- Map.keys(timeline.entries) ++ Map.keys(timeline.recovered_files),
-        expanded <- expand_under_roots(path, roots),
+        expanded <- expand_under_roots(path, timeline_roots),
         into: MapSet.new(),
         do: expanded
   end
+
+  @spec active_timeline_entries(EditorState.t(), [String.t()]) ::
+          [{MingaEditor.Agent.EditTimeline.t(), [String.t()]}]
+  defp active_timeline_entries(%EditorState{last_conversation: id} = state, roots)
+       when is_binary(id) do
+    case Map.fetch(state.conversations, id) do
+      {:ok, %Conversation{} = conv} ->
+        if local_conversation?(conv),
+          do: [{state.workspace.agent_ui.edit_timeline, conversation_timeline_roots(conv, roots)}],
+          else: []
+
+      :error ->
+        [{state.workspace.agent_ui.edit_timeline, roots}]
+    end
+  end
+
+  defp active_timeline_entries(%EditorState{} = state, roots) do
+    case MingaEditor.State.Conversations.session(state) do
+      pid when is_pid(pid) and node(pid) != node() -> []
+      _local_or_none -> [{state.workspace.agent_ui.edit_timeline, roots}]
+    end
+  end
+
+  @spec local_conversation?(Conversation.t()) :: boolean()
+  defp local_conversation?(%Conversation{remote_session: nil, session: session}) do
+    not is_pid(session) or node(session) == node()
+  end
+
+  defp local_conversation?(%Conversation{}), do: false
+
+  @spec conversation_timeline_roots(Conversation.t(), [String.t()]) :: [String.t()]
+  defp conversation_timeline_roots(%Conversation{project_root: root}, _fallback)
+       when is_binary(root),
+       do: [root]
+
+  defp conversation_timeline_roots(%Conversation{}, fallback), do: fallback
 
   @spec expand_under_roots(String.t(), [String.t()]) :: [String.t()]
   defp expand_under_roots(path, roots) do

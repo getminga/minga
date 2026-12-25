@@ -512,6 +512,109 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
              section(model_from_timeline, :recent).items
   end
 
+  @tag :tmp_dir
+  test "remote conversation edit timeline sharing a local path does not mark the local recent file as Minga-edited",
+       %{tmp_dir: dir} do
+    file_a = Path.join(dir, "lib/a.ex")
+    file_b = Path.join(dir, "lib/b.ex")
+    File.mkdir_p!(Path.dirname(file_a))
+    File.write!(file_a, "defmodule A, do: nil\n")
+    File.write!(file_b, "defmodule B, do: nil\n")
+
+    remote_timeline =
+      MingaEditor.Agent.EditTimeline.record_edit(
+        MingaEditor.Agent.EditTimeline.new(),
+        %MingaEditor.Agent.FileChange{
+          path: file_a,
+          before_content: "old",
+          after_content: "new",
+          tool_call_id: "tc-remote-1",
+          tool_name: "write_file"
+        }
+      )
+
+    local_timeline =
+      MingaEditor.Agent.EditTimeline.record_edit(
+        MingaEditor.Agent.EditTimeline.new(),
+        %MingaEditor.Agent.FileChange{
+          path: file_b,
+          before_content: "old",
+          after_content: "new",
+          tool_call_id: "tc-local-1",
+          tool_name: "write_file"
+        }
+      )
+
+    remote_ui =
+      MingaEditor.Agent.UIState.replace_edit_timeline(
+        MingaEditor.Agent.UIState.new(),
+        remote_timeline
+      )
+
+    local_ui =
+      MingaEditor.Agent.UIState.replace_edit_timeline(
+        MingaEditor.Agent.UIState.new(),
+        local_timeline
+      )
+
+    remote_conv =
+      MingaEditor.State.Conversation.new("remote-1", remote_ui, dir)
+      |> MingaEditor.State.Conversation.set_remote_session(
+        MingaEditor.State.Conversation.RemoteSession.new("dev", "remote-1")
+      )
+
+    local_conv = MingaEditor.State.Conversation.new("local-1", local_ui, dir)
+
+    lp =
+      Launchpad.new(
+        project_root: dir,
+        place: :project,
+        recents: ["lib/a.ex", "lib/b.ex"],
+        projects: [],
+        git: nil
+      )
+
+    empty_win = Window.new_empty_state(1, 24, 80)
+    empty_windows = %Windows{tree: {:leaf, 1}, map: %{1 => empty_win}, active: 1, next_id: 2}
+
+    base = TestHelpers.base_state()
+
+    state = %{
+      base
+      | workspace: %{
+          base.workspace
+          | launchpad: lp,
+            windows: empty_windows,
+            agent_ui: remote_ui
+        },
+        conversations: %{"remote-1" => remote_conv, "local-1" => local_conv},
+        last_conversation: "remote-1"
+    }
+
+    input = Input.from_editor_state(state)
+
+    context = %Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: %Windows{
+        tree: {:leaf, 1},
+        map: %{1 => render_window(empty_win)},
+        active: 1,
+        next_id: 2
+      },
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(context)
+
+    assert [
+             %{filename: "a.ex", minga_edit?: false},
+             %{filename: "b.ex", minga_edit?: true}
+           ] = section(model, :recent).items
+  end
+
   test "empty recent_chats shows calm empty-card copy and keeps All sessions footer" do
     chats = section(EmptyStateBuilder.build(ctx(home([]))), :recent_chats)
 
