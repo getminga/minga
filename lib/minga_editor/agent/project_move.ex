@@ -1856,22 +1856,40 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       true ->
-        recorded = conversation_project_root(state, session_id)
+        apply_settled_watched_timeout_unmoved(state, session_id, ref, target_path, stale_folder?)
+    end
+  end
 
-        if not stale_folder? and is_binary(recorded) and
-             same_canonical_target?(recorded, target_path) do
-          state
-          |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-          |> publish_same_target_timeout_unmoved_notice(session_id, target_path, recorded)
-          |> MingaEditor.schedule_render(16)
-        else
-          state
-          |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-          |> NoticeWorkflow.publish(
-            timeout_unmoved_rollback_message(state, session_id, target_path)
-          )
-          |> MingaEditor.schedule_render(16)
-        end
+  @spec apply_settled_watched_timeout_unmoved(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          String.t(),
+          boolean()
+        ) :: EditorState.t()
+  defp apply_settled_watched_timeout_unmoved(state, session_id, ref, target_path, stale_folder?) do
+    recorded = conversation_project_root(state, session_id)
+    same_recorded? = is_binary(recorded) and same_canonical_target?(recorded, target_path)
+
+    cond do
+      not stale_folder? and same_recorded? ->
+        state
+        |> EditorState.downgrade_pending_folder_resync(session_id, ref)
+        |> publish_same_target_timeout_unmoved_notice(session_id, target_path, recorded)
+        |> MingaEditor.schedule_render(16)
+
+      stale_folder? and same_recorded? and EditorState.scratch_transferred?(state, session_id) ->
+        state
+        |> EditorState.downgrade_pending_folder_resync(session_id, ref)
+        |> clear_matching_early_exit_check(session_id, ref)
+
+      true ->
+        state
+        |> EditorState.downgrade_pending_folder_resync(session_id, ref)
+        |> NoticeWorkflow.publish(
+          timeout_unmoved_rollback_message(state, session_id, target_path)
+        )
+        |> MingaEditor.schedule_render(16)
     end
   end
 
@@ -4614,6 +4632,11 @@ defmodule MingaEditor.Agent.ProjectMove do
             timeout_target,
             committed_target
           )
+
+        stale_folder? and is_binary(recorded) and
+          same_canonical_target?(recorded, committed_target) and
+            EditorState.scratch_transferred?(state, session_id) ->
+          state
 
         true ->
           publish_stale_early_exit_scratch_notice(
