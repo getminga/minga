@@ -967,13 +967,70 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert PromptBuffer.prompt_text(after_stop.workspace.agent_ui) == ""
     end
 
-    test "background_conversation_event clears pending_home_draft on tool_executing, approval_pending, and question_requested",
+    test "aborting an already-admitted Home turn emits :turn_aborted and retires pending_home_draft without resurrecting it on normal stop" do
+      state = persisted_state()
+      manager = state.agent_connection.session_manager
+      id = unique_id("aborted-home")
+
+      {:ok, ^id, session} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id,
+          provider: HoldingTurnProvider,
+          persist?: false
+        )
+
+      Session.subscribe(session)
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+      sent_state =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionFollowUp.run(id, session, {:home_prompt, "Aborted prompt"})
+        |> settle_through_editor()
+
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+      Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.TextDelta{
+        delta: "Partial answer"
+      })
+
+      assert :ok = Session.abort(session)
+
+      assert_receive {:agent_event, ^session, :turn_aborted} = aborted_msg
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      {:noreply, after_aborted} = MingaEditor.handle_info(aborted_msg, sent_state)
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_aborted, id)
+
+      stopped_event = %MingaAgent.SessionManager.SessionStoppedEvent{
+        session_id: id,
+        pid: session,
+        reason: :normal
+      }
+
+      after_stop =
+        MingaEditor.Handlers.EventDispatcher.dispatch(
+          after_aborted,
+          :agent_session_stopped,
+          stopped_event,
+          {:minga_event, :agent_session_stopped, stopped_event}
+        )
+
+      assert PromptBuffer.prompt_text(after_stop.workspace.agent_ui) == ""
+    end
+
+    test "background_conversation_event clears pending_home_draft on completion, abort, tool_executing, approval_pending, and question_requested",
          %{state: state} do
       alias MingaAgent.Question
       alias MingaAgent.Question.Target, as: QuestionTarget
       alias MingaAgent.ToolApproval.{Preview, Public, Target}
 
       events = [
+        :turn_completed,
+        :turn_aborted,
         {:tool_executing, "tc1", "shell", %{}},
         {:approval_pending,
          Public.new(
@@ -1158,6 +1215,86 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       MingaEditor.handle_info({:agent_event, session, :turn_completed}, after_idle)
 
     assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(final_state, id)
+  end
+
+  @tag :tmp_dir
+  test "aborting a pre-send admission before it settles does not emit :turn_aborted and preserves draft recovery",
+       %{state: state, tmp_dir: dir} do
+    owner = self()
+    root = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(root, ".git"))
+    uncounted_rule = "Slow rule for cancelled admission"
+    File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+      if held?, do: send(owner, {:admission_prefix_counting, self()})
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      receive do
+        :count -> {:ok, %{counts: counts, context: 4_096}}
+      after
+        if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+      end
+    end
+
+    credential_opts = [
+      config_dir: dir,
+      oauth_path: Path.join(dir, "oauth.json"),
+      env: %{}
+    ]
+
+    session =
+      start_supervised!(
+        {Session,
+         provider: MingaAgent.Providers.Native,
+         provider_opts: [
+           credential_opts: credential_opts,
+           project_root: root,
+           apple_counter: counter,
+           model_resolver_opts:
+             MingaAgent.Test.ModelSelectionFixture.resolver_opts()
+             |> Keyword.delete(:credential_snapshot)
+             |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+         ],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false},
+        id: :home_cancelled_admission_session
+      )
+
+    assert :ok = Session.set_model(session, "apple:system", Minga.Test.Call.timeout())
+    Minga.Test.Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
+    File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    id = unique_id("home-cancelled-admission")
+    conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+    Session.subscribe(session)
+
+    armed =
+      state
+      |> Conversations.open(conv)
+      |> Conversations.open_in_split(id)
+      |> MingaEditor.Agent.SessionFollowUp.run(
+        id,
+        session,
+        {:home_prompt, "Cancelled admission draft"}
+      )
+
+    assert_receive {:admission_prefix_counting, _counter_pid}
+    assert :ok = Session.abort(session)
+    refute_receive {:agent_event, ^session, :turn_aborted}, 50
+
+    settled = settle_through_editor(armed)
+    assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(settled, id)
+
+    assert PromptBuffer.prompt_text(settled.workspace.agent_ui) ==
+             "Cancelled admission draft"
   end
 
   # The held provider must not block startup follow-up dispatch from source.

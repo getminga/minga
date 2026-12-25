@@ -7469,6 +7469,7 @@ defmodule MingaAgent.Session do
     CancellationGate.cancel_turn(self(), active_turn_target(state))
     source_execution = state.turn_execution
     source_request = state.continuation.active_request
+    already_admitted? = is_nil(state.admission) and not is_nil(source_request)
     execution = interrupted_execution(source_execution, cause)
 
     state =
@@ -7496,6 +7497,7 @@ defmodule MingaAgent.Session do
         message -> settle_task_turn(state, source_request, :failed, message)
       end
 
+    state = if already_admitted?, do: broadcast(state, :turn_aborted), else: state
     state = announce_turn_status(state, final_execution)
     %{state | turn_execution: final_execution, reply_facts: nil}
   end
