@@ -1217,6 +1217,264 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert SessionsSidebarWorkflow.focused?(cleared)
   end
 
+  test "finish_filter and clear_filter surface actions and release/1 exit text-entry mode so the next key routes normally",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    p_needs =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    approval = fake_approval(p_needs, "mix test --only surface-exit")
+
+    put_fake_entry(ctx, p_needs, %Entry{
+      pid: p_needs,
+      seq: 1,
+      task_id: "t-filter-exit",
+      title: "Filter exit target",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: approval
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
+    {:handled, typed} = MingaEditor.Input.SessionsSidebar.handle_key(filtering, ?f, 0)
+    assert SessionsSidebarWorkflow.filter_open?(typed)
+    assert SessionsSidebarWorkflow.state(typed).query == "f"
+
+    list = SessionsSidebarBuilder.build_for_editor(typed, true, now: now, saved_sessions: [])
+
+    # Native Enter / blur emits finish_filter: exits filter editing, retains query, and the next key routes as a shortcut.
+    finished =
+      SessionsSidebarWorkflow.handle_surface_action(
+        typed,
+        list.offer,
+        "finish_filter",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(finished)
+    assert SessionsSidebarWorkflow.state(finished).query == "f"
+    assert SessionsSidebarWorkflow.focused?(finished)
+
+    {:handled, _approved} = MingaEditor.Input.SessionsSidebar.handle_key(finished, ?y, 0)
+    expected_target = approval.approval.target
+    expected_decision = Offer.decision_for_key(approval.approval.offer, "y")
+    assert_receive {:approval_decision, ^expected_target, ^expected_decision}
+
+    # Native Escape emits clear_filter: exits filter editing and clears query.
+    {:handled, filtering2} = MingaEditor.Input.SessionsSidebar.handle_key(finished, ?/, 0)
+
+    list2 =
+      SessionsSidebarBuilder.build_for_editor(filtering2, true, now: now, saved_sessions: [])
+
+    cleared =
+      SessionsSidebarWorkflow.handle_surface_action(
+        filtering2,
+        list2.offer,
+        "clear_filter",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(cleared)
+    assert SessionsSidebarWorkflow.state(cleared).query == ""
+
+    # release/1 also exits filter editing while retaining query.
+    {:handled, filtering3} = MingaEditor.Input.SessionsSidebar.handle_key(cleared, ?/, 0)
+    {:handled, typed3} = MingaEditor.Input.SessionsSidebar.handle_key(filtering3, ?z, 0)
+    released = SessionsSidebarWorkflow.release(typed3)
+    refute SessionsSidebarWorkflow.focused?(released)
+    refute SessionsSidebarWorkflow.filter_open?(released)
+    assert SessionsSidebarWorkflow.state(released).query == "z"
+  end
+
+  @tag :tmp_dir
+  test "Review changes on a saved session waits for async attachment and opens Review on that session's edits",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    id = "saved-review-async-1"
+    project_root = Path.join(dir, "project")
+    File.mkdir_p!(project_root)
+    edited_path = Path.join(project_root, "review_target.ex")
+    File.write!(edited_path, "before\n")
+
+    events = :"sessions_sidebar_review_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+
+    {:ok, buffer} =
+      Minga.Buffer.Process.start_link(
+        file_path: edited_path,
+        project_root: project_root,
+        events_registry: events
+      )
+
+    on_exit(fn -> if Process.alive?(buffer), do: Process.exit(buffer, :normal) end)
+
+    assert {:ok, _} =
+             Minga.Buffer.replace_content_if_version(
+               buffer,
+               Minga.Buffer.version(buffer),
+               "after\n",
+               {:minga, id, "step-1"}
+             )
+
+    tasks_sup = start_supervised!({Task.Supervisor, []})
+    scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks_sup})
+    assert :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: project_root}
+
+    buffers =
+      MingaEditor.State.Buffers.add_background(
+        %MingaEditor.State.Buffers{active: buffer, list: [buffer], active_index: 0},
+        buffer
+      )
+
+    windows =
+      MingaEditor.State.Windows.new(
+        base.workspace.windows.tree,
+        1,
+        2,
+        %{1 => MingaEditor.Window.new(1, buffer, 24, 80)}
+      )
+
+    saved_entry = %{
+      id: id,
+      title: "Saved review target",
+      timestamp: "2026-11-01T12:00:00Z",
+      model_name: "test:test-model",
+      working_folder: {:project, project_root},
+      project: Path.basename(project_root),
+      project_path: project_root,
+      archived?: false
+    }
+
+    state0 =
+      %{
+        base
+        | effect_scheduler: scheduler,
+          extension_surfaces:
+            MingaEditor.State.ExtensionSurfaces.install_events_registry(
+              base.extension_surfaces,
+              events
+            ),
+          workspace:
+            base.workspace
+            |> MingaEditor.Session.State.set_buffers(buffers)
+            |> MingaEditor.Session.State.set_windows(windows)
+            |> Map.put(:file_tree, ft)
+      }
+      |> SessionsSidebarWorkflow.open(
+        now: now,
+        saved_sessions: [saved_entry],
+        selected_key: "session:#{id}"
+      )
+
+    # Trigger :sessions_review before the saved session is attached.
+    waiting =
+      SessionsSidebarWorkflow.run(state0, :sessions_review,
+        now: now,
+        saved_sessions: [saved_entry]
+      )
+
+    assert SessionsSidebarWorkflow.state(waiting).pending_review_session_id == id
+    refute SessionsSidebarWorkflow.focused?(waiting)
+
+    # Now simulate the async ConversationRestore completion attaching a local conversation + snapshot.
+    session_pid = spawn_link(fn -> Process.sleep(:infinity) end)
+    token = make_ref()
+
+    conv =
+      id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(session_pid)
+      |> MingaEditor.State.Conversation.in_project(project_root)
+
+    waiting = %{
+      waiting
+      | conversations: Map.put(waiting.conversations, id, conv),
+        last_conversation: id
+    }
+
+    waiting = MingaEditor.State.Conversations.open_in_split(waiting, id)
+
+    pending_arrival = %MingaEditor.Agent.Arrival{
+      token: token,
+      conversation: id,
+      session: session_pid,
+      phase: :forwarded
+    }
+
+    waiting = MingaEditor.State.install_agent_arrival(waiting, pending_arrival)
+
+    snapshot = %{
+      messages: [],
+      status: :idle,
+      display_status: :idle,
+      model_name: "test:test-model",
+      error: nil,
+      pending_approval: nil,
+      pending_question: nil,
+      active_tools: [],
+      connection: %MingaAgent.Session.ConnectionSnapshot{
+        target: MingaAgent.Session.ConnectionTarget.new(session_pid, id, nil, make_ref()),
+        credential_readiness: :configured,
+        model_selection: nil,
+        provider_phase: :running,
+        operation: :idle,
+        problem: nil
+      }
+    }
+
+    attached =
+      MingaEditor.Agent.Arrival.ready(
+        waiting,
+        session_pid,
+        token,
+        {snapshot, {0, {:unchanged, waiting.workspace.agent_ui.panel.transcript.source_cursor}}}
+      )
+
+    assert SessionsSidebarWorkflow.state(attached).pending_review_session_id == nil
+
+    # Drain the scheduled TaskReviewWorkflow :open effect and verify Review mounted on that session's edit.
+    assert_receive {:effect_result, _worker,
+                    %MingaEditor.Effect.Outcome{
+                      request: %{
+                        effect: %MingaEditor.Shell.Traditional.TaskReviewWorkflow{action: :open}
+                      }
+                    } = outcome},
+                   1_000
+
+    {reviewed, _} = MingaEditor.Shell.Traditional.TaskReviewWorkflow.apply(attached, outcome)
+    assert {review_model, _} = MingaEditor.Shell.Traditional.TaskReviewWorkflow.focused(reviewed)
+    assert review_model.task == id
+    assert Enum.any?(review_model.pending, &match?({_, ^edited_path, _, _, _}, &1))
+
+    # A failed restore clears pending_review_session_id and publishes the unavailable notice.
+    waiting_fail =
+      SessionsSidebarWorkflow.run(state0, :sessions_review,
+        now: now,
+        saved_sessions: [saved_entry]
+      )
+
+    assert SessionsSidebarWorkflow.state(waiting_fail).pending_review_session_id == id
+    failed = SessionsSidebarWorkflow.fail_pending_review(waiting_fail, id)
+    assert SessionsSidebarWorkflow.state(failed).pending_review_session_id == nil
+  end
+
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do
     s = %SessionsSidebar{}
     assert s.scope == :all
@@ -1227,5 +1485,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
            |> SessionsSidebar.set_query("abc")
            |> SessionsSidebar.clear_filter()
            |> Map.get(:query) == ""
+
+    assert SessionsSidebar.set_filter_open(s, false).offer == s.offer
   end
 end

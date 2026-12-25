@@ -287,9 +287,14 @@ struct SidebarContainerViewTests {
         let textField = NSTextField(string: "")
         textField.isEditable = true
         textField.frame = NSRect(x: 0, y: 180, width: 280, height: 24)
+        var recordedActions: [(actionID: String, offer: UInt64, rowID: UInt64)] = []
         let responder = StructuredListKeyboardResponder()
         responder.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
-        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { action in
+            if case .trigger(_, let offer, let actionID, let rowID) = action {
+                recordedActions.append((actionID: actionID, offer: offer, rowID: rowID))
+            }
+        })
         container.addSubview(editor)
         container.addSubview(textField)
         container.addSubview(responder)
@@ -309,13 +314,14 @@ struct SidebarContainerViewTests {
         responder.keyDown(with: ret)
         #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
 
-        // Clicking back into the editor leaves the sidebar mounted, restores editor first responder,
-        // and routes the next key to the editor instead of the filter field.
+        // Clicking back into the editor leaves the sidebar mounted, notifies the BEAM with finish_filter,
+        // restores editor first responder, and routes the next key to the editor instead of the filter field.
         policy.pointerReturnedToEditor()
         await policy.deferredReclaimSettled()
 
         #expect(window.firstResponder === editor)
         #expect(!(window.firstResponder is NSText))
+        #expect(recordedActions.contains { $0.actionID == "finish_filter" && $0.offer == 21 && $0.rowID == 0 })
 
         let letterJ = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -326,7 +332,36 @@ struct SidebarContainerViewTests {
         #expect(editor.receivedKeys == ["j"])
         #expect(textField.stringValue.isEmpty)
 
-        // Refocusing and then deactivating set_query unregisters the filter field cleanly.
+        // Ending editing with Return emits finish_filter.
+        recordedActions.removeAll()
+        responder.enterPanelFocus(fromEnd: false)
+        responder.keyDown(with: ret)
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
+        NotificationCenter.default.post(
+            name: NSControl.textDidEndEditingNotification,
+            object: textField,
+            userInfo: ["NSTextMovement": NSTextMovement.return.rawValue]
+        )
+        #expect(recordedActions.count == 1)
+        #expect(recordedActions[0].actionID == "finish_filter")
+        #expect(recordedActions[0].offer == 21)
+
+        // Ending editing with Escape (cancel) emits clear_filter.
+        recordedActions.removeAll()
+        responder.enterPanelFocus(fromEnd: false)
+        responder.keyDown(with: ret)
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
+        NotificationCenter.default.post(
+            name: NSControl.textDidEndEditingNotification,
+            object: textField,
+            userInfo: ["NSTextMovement": NSTextMovement.cancel.rawValue]
+        )
+        #expect(recordedActions.count == 1)
+        #expect(recordedActions[0].actionID == "clear_filter")
+        #expect(recordedActions[0].offer == 21)
+
+        // Refocusing and then deactivating set_query from the BEAM unregisters cleanly without a duplicate finish_filter.
+        recordedActions.removeAll()
         responder.enterPanelFocus(fromEnd: false)
         responder.keyDown(with: ret)
         #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
@@ -353,10 +388,15 @@ struct SidebarContainerViewTests {
             rows: []
         )
         state.update(inactiveList)
-        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { action in
+            if case .trigger(_, let offer, let actionID, let rowID) = action {
+                recordedActions.append((actionID: actionID, offer: offer, rowID: rowID))
+            }
+        })
         await policy.deferredReclaimSettled()
 
         #expect(window.firstResponder === editor)
+        #expect(recordedActions.isEmpty)
 
         // Activating set_query from the BEAM (false -> true) auto-focuses the filter field.
         let reactivatedList = Wire.StructuredList(
@@ -376,7 +416,11 @@ struct SidebarContainerViewTests {
             rows: []
         )
         state.update(reactivatedList)
-        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { action in
+            if case .trigger(_, let offer, let actionID, let rowID) = action {
+                recordedActions.append((actionID: actionID, offer: offer, rowID: rowID))
+            }
+        })
         await policy.deferredReclaimSettled()
 
         #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)

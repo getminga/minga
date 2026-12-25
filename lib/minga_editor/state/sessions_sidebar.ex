@@ -32,6 +32,7 @@ defmodule MingaEditor.State.SessionsSidebar do
           expanded_subagents: MapSet.t(String.t()),
           collapsed_projects: MapSet.t(String.t()),
           renaming_key: String.t() | nil,
+          pending_review_session_id: String.t() | nil,
           awaited_key: Bindings.node_t() | nil,
           armed_until_ms: integer() | nil
         }
@@ -52,6 +53,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             expanded_subagents: MapSet.new(),
             collapsed_projects: MapSet.new(),
             renaming_key: nil,
+            pending_review_session_id: nil,
             awaited_key: nil,
             armed_until_ms: nil
 
@@ -69,6 +71,7 @@ defmodule MingaEditor.State.SessionsSidebar do
         focused?: true,
         offer: next_offer(state.offer),
         selected_key: selected_key,
+        pending_review_session_id: nil,
         awaited_key: nil,
         armed_until_ms: armed_until_ms
     }
@@ -81,6 +84,15 @@ defmodule MingaEditor.State.SessionsSidebar do
 
   @doc "Releases keyboard focus from the sidebar while leaving it visible."
   @spec release_focus(t()) :: t()
+  def release_focus(%__MODULE__{filter_open?: true} = state),
+    do: %{
+      state
+      | focused?: false,
+        filter_open?: false,
+        awaited_key: nil,
+        offer: bump_if_visible(state)
+    }
+
   def release_focus(%__MODULE__{} = state), do: %{state | focused?: false, awaited_key: nil}
 
   @doc "Hides and unfocuses the sidebar and resets its active offer to 0."
@@ -93,6 +105,7 @@ defmodule MingaEditor.State.SessionsSidebar do
         offer: 0,
         filter_open?: false,
         renaming_key: nil,
+        pending_review_session_id: nil,
         awaited_key: nil,
         armed_until_ms: nil,
         offered_rows: %{},
@@ -126,6 +139,8 @@ defmodule MingaEditor.State.SessionsSidebar do
 
   @doc "Sets whether the inline filter query field is shown."
   @spec set_filter_open(t(), boolean()) :: t()
+  def set_filter_open(%__MODULE__{filter_open?: open?} = state, open?), do: state
+
   def set_filter_open(%__MODULE__{} = state, open?) when is_boolean(open?),
     do: %{state | filter_open?: open?, offer: bump_if_visible(state)}
 
@@ -185,6 +200,13 @@ defmodule MingaEditor.State.SessionsSidebar do
   @spec set_renaming(t(), String.t() | nil) :: t()
   def set_renaming(%__MODULE__{} = state, key) when is_binary(key) or is_nil(key),
     do: %{state | renaming_key: key}
+
+  @doc "Records or clears a saved session ID awaiting async attachment before opening Review."
+  @spec set_pending_review(t(), String.t() | nil) :: t()
+  def set_pending_review(%__MODULE__{pending_review_session_id: id} = state, id), do: state
+
+  def set_pending_review(%__MODULE__{} = state, id) when is_binary(id) or is_nil(id),
+    do: %{state | pending_review_session_id: id}
 
   @doc "Stores or clears a pending multi-key sequence prefix."
   @spec await_key(t(), Bindings.node_t() | nil) :: t()

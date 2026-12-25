@@ -502,6 +502,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> sync_registry()
   end
 
+  defp dispatch_surface_action(editor, _sidebar, "finish_filter", _entry, _idx, _opts),
+    do: finish_filter(editor)
+
   defp dispatch_surface_action(editor, _sidebar, "clear_filter", _entry, _idx, _opts) do
     editor
     |> update(&SessionsSidebar.clear_filter/1)
@@ -647,7 +650,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp open_entry(editor, %{cross_project?: true, session_id: id} = entry, _focus_chat?) do
     # Cross-project peeks open read-only in Chat without switching the window's active project.
     editor
-    |> update(&SessionsSidebar.set_peeking(&1, entry.key))
+    |> update(fn sidebar ->
+      sidebar
+      |> SessionsSidebar.set_pending_review(nil)
+      |> SessionsSidebar.set_peeking(entry.key)
+    end)
     |> AgentCommands.open_session(id)
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
   end
@@ -655,7 +662,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp open_entry(editor, %{session_id: id} = entry, focus_chat?) do
     editor =
       editor
-      |> update(&SessionsSidebar.set_peeking(&1, nil))
+      |> update(fn sidebar ->
+        sidebar
+        |> SessionsSidebar.set_pending_review(nil)
+        |> SessionsSidebar.set_peeking(nil)
+      end)
       |> AgentCommands.open_session(id)
 
     if focus_chat? do
@@ -669,10 +680,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec review_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
   defp review_entry(editor, %{session_id: id, cross_project?: true, project: project})
-       when is_binary(id),
-       do: NoticeWorkflow.publish(editor, "Switch to #{project} to review its changes")
+       when is_binary(id) do
+    editor
+    |> update(&SessionsSidebar.set_pending_review(&1, nil))
+    |> NoticeWorkflow.publish("Switch to #{project} to review its changes")
+  end
 
   defp review_entry(editor, %{session_id: id, pid: pid} = entry) when is_binary(id) do
+    will_restore? = will_restore_session?(editor, id)
     focused = open_entry(editor, entry, true)
 
     case focused.workspace.agent_ui.connection do
@@ -680,12 +695,77 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         TaskReviewWorkflow.open(focused)
 
       _unavailable ->
-        NoticeWorkflow.publish(focused, "That agent's review is not connected")
+        if will_restore? or
+             match?(
+               %MingaEditor.Agent.Arrival{conversation: ^id},
+               focused.agent_connection.arrival
+             ) do
+          update(focused, &SessionsSidebar.set_pending_review(&1, id))
+        else
+          NoticeWorkflow.publish(focused, "That agent's review is not connected")
+        end
     end
   end
 
-  defp review_entry(editor, _entry),
-    do: NoticeWorkflow.publish(editor, "That agent's review is not connected")
+  defp review_entry(editor, _entry) do
+    editor
+    |> update(&SessionsSidebar.set_pending_review(&1, nil))
+    |> NoticeWorkflow.publish("That agent's review is not connected")
+  end
+
+  @doc "Opens a deferred Review changes request once the target session finishes attaching."
+  @spec continue_pending_review(EditorState.t(), String.t()) :: EditorState.t()
+  def continue_pending_review(%EditorState{} = editor, id) when is_binary(id) do
+    if state(editor).pending_review_session_id == id do
+      cond do
+        match?(%{target: %{session_id: ^id}}, editor.workspace.agent_ui.connection) ->
+          editor
+          |> update(&SessionsSidebar.set_pending_review(&1, nil))
+          |> TaskReviewWorkflow.open()
+
+        match?(%MingaEditor.Agent.Arrival{conversation: ^id}, editor.agent_connection.arrival) ->
+          editor
+
+        true ->
+          editor
+          |> update(&SessionsSidebar.set_pending_review(&1, nil))
+          |> NoticeWorkflow.publish("That agent's review is not connected")
+      end
+    else
+      editor
+    end
+  end
+
+  @doc "Clears a deferred Review changes request when attachment fails or times out."
+  @spec fail_pending_review(EditorState.t(), String.t()) :: EditorState.t()
+  def fail_pending_review(%EditorState{} = editor, id) when is_binary(id) do
+    if state(editor).pending_review_session_id == id do
+      editor
+      |> update(&SessionsSidebar.set_pending_review(&1, nil))
+      |> NoticeWorkflow.publish("That agent's review is not connected")
+    else
+      editor
+    end
+  end
+
+  @spec will_restore_session?(EditorState.t(), String.t()) :: boolean()
+  defp will_restore_session?(%EditorState{effect_scheduler: nil}, _id), do: false
+
+  defp will_restore_session?(%EditorState{} = editor, id) do
+    case Conversations.fetch(editor, id) do
+      :error ->
+        true
+
+      {:ok, %{session: nil, ui: %{chat_lifecycle: :unavailable}}} ->
+        true
+
+      {:ok, %{remote_session: %{connection_status: status}}} when status != :connected ->
+        true
+
+      {:ok, _entry} ->
+        false
+    end
+  end
 
   @spec maybe_focus_question(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
           EditorState.t()

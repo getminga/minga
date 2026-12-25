@@ -169,12 +169,25 @@ pub fn route_panel_key_press(
     }
     if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
         if let Some(p) = sidebar {
+            if entry_focused {
+                p.clear_filter();
+            }
             p.clear_pending_focus();
         }
         restore_editor_focus();
         return Some(glib::Propagation::Stop);
     }
     if entry_focused {
+        if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+            && !state.contains(gdk::ModifierType::SHIFT_MASK)
+        {
+            if let Some(p) = sidebar {
+                p.finish_filter();
+                p.clear_pending_focus();
+            }
+            restore_editor_focus();
+            return Some(glib::Propagation::Stop);
+        }
         return Some(glib::Propagation::Proceed);
     }
     if sidebar_focused
@@ -375,6 +388,44 @@ impl SidebarStructuredListView {
                 .borrow()
                 .values()
                 .any(|drawer| drawer.query_entry_focused())
+    }
+
+    fn finish_filter(&self) {
+        if !self.root.is_visible() {
+            return;
+        }
+        if self.observatory.query_entry_focused() {
+            self.observatory.finish_filter();
+            return;
+        }
+        let target = self
+            .extensions
+            .borrow()
+            .values()
+            .find(|drawer| drawer.query_entry_focused())
+            .cloned();
+        if let Some(drawer) = target {
+            drawer.finish_filter();
+        }
+    }
+
+    fn clear_filter(&self) {
+        if !self.root.is_visible() {
+            return;
+        }
+        if self.observatory.query_entry_focused() {
+            self.observatory.clear_filter();
+            return;
+        }
+        let target = self
+            .extensions
+            .borrow()
+            .values()
+            .find(|drawer| drawer.query_entry_focused())
+            .cloned();
+        if let Some(drawer) = target {
+            drawer.clear_filter();
+        }
     }
 
     fn has_pending_focus(&self) -> bool {
@@ -931,6 +982,20 @@ impl Panel {
             | PanelInner::EditTimeline(_)
             | PanelInner::ExtensionCards(_)
             | PanelInner::Placeholder(_) => false,
+        }
+    }
+
+    /// Commits the focused sidebar filter query and exits filter editing mode.
+    pub fn finish_filter(&self) {
+        if let PanelInner::Sidebar(view) = &self.inner {
+            view.finish_filter();
+        }
+    }
+
+    /// Clears the focused sidebar filter query and exits filter editing mode.
+    pub fn clear_filter(&self) {
+        if let PanelInner::Sidebar(view) = &self.inner {
+            view.clear_filter();
         }
     }
 

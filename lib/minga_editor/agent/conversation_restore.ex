@@ -540,9 +540,18 @@ defmodule MingaEditor.Agent.ConversationRestore do
     remote = if intent, do: Remote.withdraw_open(state.remote), else: state.remote
     {state, result} = settle_withdrawal(%{state | remote: remote}, key, outcome)
 
-    if intent && intent.origin == origin(state) && match?({:failed, _}, outcome.value),
-      do: {report_open_failure(state, outcome.value), result},
-      else: {state, result}
+    if intent && intent.origin == origin(state) && match?({:failed, _}, outcome.value) do
+      {id, _server} = key
+
+      failed =
+        state
+        |> report_open_failure(outcome.value)
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+      {failed, result}
+    else
+      {state, result}
+    end
   end
 
   @spec failed_remote?(reference_key(), Outcome.t()) :: boolean()
@@ -614,12 +623,28 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
       {state, outcome}
     else
-      {ConversationWorkflow.unavailable(retire_unused(state, outcome.value)), outcome}
+      {id, _server} = intent.key
+
+      failed =
+        state
+        |> retire_unused(outcome.value)
+        |> ConversationWorkflow.unavailable()
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+      {failed, outcome}
     end
   end
 
-  defp apply_open_result(state, %Outcome{value: {:failed, _reason}} = outcome, _intent),
-    do: {ConversationWorkflow.unavailable(state), outcome}
+  defp apply_open_result(state, %Outcome{value: {:failed, _reason}} = outcome, intent) do
+    {id, _server} = intent.key
+
+    failed =
+      state
+      |> ConversationWorkflow.unavailable()
+      |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.fail_pending_review(id)
+
+    {failed, outcome}
+  end
 
   defp apply_open_result(state, outcome, _intent), do: {state, outcome}
 
@@ -629,6 +654,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
       state
       |> present(attachment)
       |> MingaEditor.Commands.Agent.arm_provenance_jump(intent.tool_call, intent.source)
+      |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.continue_pending_review(id)
     else
       state
     end

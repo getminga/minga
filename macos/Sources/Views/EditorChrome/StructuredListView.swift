@@ -162,6 +162,15 @@ public struct StructuredListView: View {
                         .onChange(of: queryDraft) { _, next in
                             handleQueryDraftChange(next, list: list)
                         }
+                        .onSubmit {
+                            emit(actionID: "finish_filter", rowID: 0, from: list)
+                        }
+                        .onExitCommand {
+                            pendingQueryDraft = nil
+                            lastSentQueryOffer = 0
+                            setQueryDraftSilently("")
+                            emit(actionID: "clear_filter", rowID: 0, from: list)
+                        }
                         .onAppear {
                             setQueryDraftSilently(pendingQueryDraft ?? queryControl.value)
                         }
@@ -2001,6 +2010,15 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             return
         }
         if event.keyCode == 53, mods.isEmpty {
+            let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+            if queryControl?.flags.contains(.active) == true, state.list.offer != 0 {
+                sendAction?(.trigger(
+                    surface: state.list.surface,
+                    offer: state.list.offer,
+                    actionID: "clear_filter",
+                    rowID: 0
+                ))
+            }
             releaseRegisteredFilterField()
             focusPolicy?.returnFocusFromNativePanel()
             return
@@ -2059,6 +2077,20 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         }
     }
 
+    private func handleFilterFieldDidEndEditing(movement: NSTextMovement?) {
+        let activeState = state
+        let queryControl = activeState?.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        let wasActive = queryControl?.flags.contains(.active) ?? false
+        let offer = activeState?.list.offer ?? 0
+        let surface = activeState?.list.surface
+
+        releaseRegisteredFilterField()
+
+        guard wasActive, offer != 0, let surface else { return }
+        let actionID = (movement == .cancel) ? "clear_filter" : "finish_filter"
+        sendAction?(.trigger(surface: surface, offer: offer, actionID: actionID, rowID: 0))
+    }
+
     private func focusHostedTextFieldIfFilterActive() {
         pendingFilterFocusTask = nil
         guard let state, state.list.focused else { return }
@@ -2082,9 +2114,11 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
                         forName: NSControl.textDidEndEditingNotification,
                         object: field,
                         queue: .main
-                    ) { [weak self] _ in
+                    ) { [weak self] notification in
+                        let movement = (notification.userInfo?["NSTextMovement"] as? Int)
+                            .flatMap(NSTextMovement.init(rawValue:))
                         MainActor.assumeIsolated {
-                            self?.releaseRegisteredFilterField()
+                            self?.handleFilterFieldDidEndEditing(movement: movement)
                         }
                     }
                 }
