@@ -986,13 +986,6 @@ defmodule MingaEditor.State do
     workspace = SessionState.restore_tab_context(state.workspace, context)
     workspace = activate_file_tab_buffer(workspace, runtime)
     workspace = restore_git_status_scope(workspace, runtime)
-
-    MingaEditor.State.Launchpad.maybe_release_git_watches(
-      state.workspace.launchpad,
-      workspace.launchpad,
-      state.extension_surfaces.events_registry
-    )
-
     %{state | workspace: workspace, shell_runtime: runtime}
   end
 

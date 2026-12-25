@@ -176,7 +176,7 @@ defmodule MingaEditor.State.Launchpad do
         bounded_recents
       )
 
-    {project_git, project_git_roots} =
+    {project_git, project_git_roots, project_watched, project_request_dirs} =
       resolve_initial_project_git(opts, projects, canonical_projects)
 
     home = %__MODULE__{
@@ -203,8 +203,10 @@ defmodule MingaEditor.State.Launchpad do
     }
 
     unless Keyword.has_key?(opts, :git) do
-      announce_home_git_watches(watch, resident_watched, project_git_roots, events_registry)
-      Enum.each(request_dirs, &request_git_status(&1, events_registry, watch))
+      watched = MapSet.union(resident_watched, project_watched)
+      all_request_dirs = Enum.uniq(request_dirs ++ project_request_dirs)
+      announce_home_git_watches(watch, watched, project_git_roots, events_registry)
+      Enum.each(all_request_dirs, &request_git_status(&1, events_registry, watch))
     end
 
     initial_chats = ordered_chat_ids(home, [])
@@ -851,10 +853,12 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec resolve_initial_project_git(keyword(), [String.t()], %{String.t() => String.t()}) ::
-          {%{String.t() => git()}, %{String.t() => String.t()}}
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]}
   defp resolve_initial_project_git(opts, projects, canonical_projects) do
     if Keyword.has_key?(opts, :project_git) do
-      {Keyword.get(opts, :project_git, %{}), Keyword.get(opts, :project_git_roots, %{})}
+      {Keyword.get(opts, :project_git, %{}), Keyword.get(opts, :project_git_roots, %{}),
+       MapSet.new(), []}
     else
       project_git_of(projects, canonical_projects)
     end
@@ -1494,32 +1498,98 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec project_git_of([String.t()], %{String.t() => String.t()}) ::
-          {%{String.t() => git()}, %{String.t() => String.t()}}
-  defp project_git_of([], _canonical_projects), do: {%{}, %{}}
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp project_git_of([], _canonical_projects), do: {%{}, %{}, MapSet.new(), []}
 
   defp project_git_of(projects, canonical_projects) do
-    Enum.reduce(projects, {%{}, %{}}, fn proj_root, acc ->
-      proj_canonical = Map.get(canonical_projects, proj_root)
-      put_resident_project_git(acc, proj_root, proj_canonical)
-    end)
+    {git, roots, watched, request_dirs} =
+      Enum.reduce(projects, {%{}, %{}, MapSet.new(), []}, fn proj_root, acc ->
+        proj_canonical = Map.get(canonical_projects, proj_root)
+        put_resident_project_git(acc, proj_root, proj_canonical)
+      end)
+
+    {git, roots, watched, Enum.reverse(request_dirs)}
   end
 
   @spec put_resident_project_git(
-          {%{String.t() => git()}, %{String.t() => String.t()}},
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]},
           String.t(),
           String.t() | nil
-        ) :: {%{String.t() => git()}, %{String.t() => String.t()}}
-  defp put_resident_project_git({git_acc, roots_acc} = acc, proj_root, proj_canonical) do
-    with {:ok, %{branch: branch, git_root: git_root} = snapshot} when is_binary(branch) <-
-           resident_git_status(proj_root),
-         scope_root when is_binary(scope_root) <-
-           Map.get(snapshot, :entry_base_path) || git_root,
-         {:ok, facts} <-
-           owned_project_git_facts(proj_root, proj_canonical, snapshot, scope_root, git_root) do
-      {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, git_root)}
-    else
-      _unavailable -> acc
+        ) ::
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp put_resident_project_git(
+         {git_acc, roots_acc, watched_acc, request_acc},
+         proj_root,
+         proj_canonical
+       ) do
+    case resident_git_status(proj_root) do
+      {:ok, %{branch: branch, git_root: git_root} = snapshot} when is_binary(branch) ->
+        scope_root = Map.get(snapshot, :entry_base_path) || git_root
+
+        apply_resident_project_snapshot(
+          {git_acc, roots_acc, watched_acc, request_acc},
+          proj_root,
+          proj_canonical,
+          snapshot,
+          scope_root,
+          git_root
+        )
+
+      {:ok, %{git_root: git_root}} when is_binary(git_root) ->
+        {git_acc, roots_acc, MapSet.put(watched_acc, {git_root, proj_root}),
+         [proj_root | request_acc]}
+
+      _missing_or_pending ->
+        {git_acc, roots_acc, watched_acc, [proj_root | request_acc]}
     end
+  end
+
+  @spec apply_resident_project_snapshot(
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]},
+          String.t(),
+          String.t() | nil,
+          map(),
+          String.t() | nil,
+          String.t() | nil
+        ) ::
+          {%{String.t() => git()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp apply_resident_project_snapshot(
+         {git_acc, roots_acc, watched_acc, request_acc},
+         proj_root,
+         proj_canonical,
+         snapshot,
+         scope_root,
+         git_root
+       )
+       when is_binary(scope_root) and is_binary(git_root) do
+    case owned_project_git_facts(proj_root, proj_canonical, snapshot, scope_root, git_root) do
+      {:ok, facts} ->
+        {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, git_root),
+         MapSet.put(watched_acc, {git_root, proj_root}), request_acc}
+
+      :clear ->
+        {git_acc, Map.put(roots_acc, proj_root, git_root),
+         MapSet.put(watched_acc, {git_root, proj_root}), request_acc}
+
+      :ignore ->
+        {git_acc, roots_acc, watched_acc, [proj_root | request_acc]}
+    end
+  end
+
+  defp apply_resident_project_snapshot(
+         {git_acc, roots_acc, watched_acc, request_acc},
+         proj_root,
+         _proj_canonical,
+         _snapshot,
+         _scope_root,
+         _git_root
+       ) do
+    {git_acc, roots_acc, watched_acc, [proj_root | request_acc]}
   end
 
   @spec owned_project_git_facts(String.t(), String.t() | nil, map(), String.t(), String.t()) ::

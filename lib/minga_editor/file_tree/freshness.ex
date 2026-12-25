@@ -482,6 +482,7 @@ defmodule MingaEditor.FileTree.Freshness do
         state
         |> set_file_tree(file_tree)
         |> sync_buffer(updated_tree)
+        |> sync_git_watch(updated_tree.root)
     end
   end
 
@@ -493,6 +494,7 @@ defmodule MingaEditor.FileTree.Freshness do
 
     state
     |> set_file_tree(file_tree)
+    |> sync_git_watch(tree.root)
     |> apply_topology(tree, opts)
   end
 
@@ -523,7 +525,7 @@ defmodule MingaEditor.FileTree.Freshness do
   defp install_layout(state, tree, creation) do
     {watchers, file_tree} = FileTreeState.replace_layout(file_tree_state(state), tree)
     file_tree = maybe_begin_creation(file_tree, creation)
-    state = state |> set_file_tree(file_tree) |> sync_buffer(tree)
+    state = state |> set_file_tree(file_tree) |> sync_buffer(tree) |> sync_git_watch(tree.root)
 
     case watchers do
       :retargeted -> synchronize_watchers(state)
@@ -576,6 +578,7 @@ defmodule MingaEditor.FileTree.Freshness do
 
         state
         |> set_file_tree(file_tree)
+        |> sync_git_watch(new_tree.root)
         |> schedule_refresh(new_tree, opts)
 
       nil ->
@@ -600,6 +603,7 @@ defmodule MingaEditor.FileTree.Freshness do
 
         state
         |> set_file_tree(file_tree)
+        |> sync_git_watch(new_tree.root)
         |> schedule_refresh(new_tree, opts)
 
       nil ->
@@ -791,6 +795,99 @@ defmodule MingaEditor.FileTree.Freshness do
   @spec watcher_options(module() | nil, term()) :: keyword()
   defp watcher_options(nil, context), do: [watcher_context: context]
   defp watcher_options(backend, context), do: [watcher_backend: backend, watcher_context: context]
+
+  @doc "Ensures the git repository owning the resident file tree stays watched while the tree is open."
+  @spec sync_git_watch(state(), String.t()) :: state()
+  def sync_git_watch(state, root) when is_binary(root) do
+    registry = state.extension_surfaces.events_registry
+    owner = self()
+
+    case tracked_git_root_for_tree(root) do
+      nil ->
+        broadcast_file_tree_watch(owner, :replace, [], registry)
+        request_file_tree_git_watch(owner, root, registry)
+
+      git_root ->
+        broadcast_file_tree_watch(owner, :replace, [{git_root, root}], registry)
+    end
+
+    state
+  end
+
+  @doc "Releases the Git repository watch held by a closed file tree."
+  @spec release_git_watch(state()) :: state()
+  def release_git_watch(state) do
+    broadcast_file_tree_watch(
+      self(),
+      :release,
+      [],
+      state.extension_surfaces.events_registry
+    )
+
+    state
+  end
+
+  @spec tracked_git_root_for_tree(String.t()) :: String.t() | nil
+  defp tracked_git_root_for_tree(root) do
+    case Minga.Git.Repo.tracked_git_root_for_path(root) do
+      nil ->
+        case Minga.Project.Root.canonical_path(root) do
+          {:ok, canonical} -> Minga.Git.Repo.tracked_git_root_for_path(canonical)
+          _error -> nil
+        end
+
+      git_root ->
+        git_root
+    end
+  end
+
+  @spec request_file_tree_git_watch(pid(), String.t(), Minga.Events.registry()) :: :ok
+  defp request_file_tree_git_watch(owner, root, registry) do
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+        ensure_file_tree_git_repo(owner, root, registry)
+      end)
+    end
+
+    :ok
+  end
+
+  @spec ensure_file_tree_git_repo(pid(), String.t(), Minga.Events.registry()) :: :ok
+  defp ensure_file_tree_git_repo(owner, root, registry) do
+    case Minga.Git.root_for(root) do
+      {:ok, git_root} ->
+        result = Minga.Git.Repo.ensure_started(git_root, root, registry)
+
+        if match?({:ok, _pid}, result) or match?({:error, {:already_started, _pid}}, result) do
+          broadcast_file_tree_watch(owner, :add, [{git_root, root}], registry)
+        end
+
+        :ok
+
+      :not_git ->
+        :ok
+    end
+  end
+
+  @spec broadcast_file_tree_watch(
+          pid(),
+          Minga.Events.HomeGitWatchedEvent.mode(),
+          [Minga.Events.HomeGitWatchedEvent.watch_repo()],
+          Minga.Events.registry()
+        ) :: :ok
+  defp broadcast_file_tree_watch(owner, mode, repos, registry) do
+    Minga.Events.broadcast(
+      :home_git_watched,
+      %Minga.Events.HomeGitWatchedEvent{
+        owner: owner,
+        source: :file_tree,
+        ref: :file_tree,
+        mode: mode,
+        repos: repos
+      },
+      registry
+    )
+  end
 
   @spec sync_buffer(state(), FileTree.t()) :: state()
   defp sync_buffer(state, tree) do

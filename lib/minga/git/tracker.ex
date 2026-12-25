@@ -93,16 +93,18 @@ defmodule Minga.Git.Tracker do
            monitor: reference()
          }
 
+  @typep watch_key :: {pid(), Events.HomeGitWatchedEvent.source()}
+
   @typep home_watch :: %{
-           ref: reference(),
-           monitor: reference(),
+           ref: reference() | :file_tree,
            repos: %{String.t() => String.t() | nil}
          }
 
   @typep tracker_state :: %{
            bindings: %{pid() => binding()},
            repo_buffer_counts: %{String.t() => pos_integer()},
-           home_watches: %{pid() => home_watch()},
+           home_watches: %{watch_key() => home_watch()},
+           owner_monitors: %{pid() => reference()},
            events_registry: Events.registry(),
            registry_table: atom(),
            project_server: GenServer.server()
@@ -135,6 +137,7 @@ defmodule Minga.Git.Tracker do
        bindings: %{},
        repo_buffer_counts: %{},
        home_watches: %{},
+       owner_monitors: %{},
        events_registry: events_registry,
        registry_table: registry_table,
        project_server: project_server
@@ -202,8 +205,8 @@ defmodule Minga.Git.Tracker do
       end
 
     state =
-      case state.home_watches do
-        %{^pid => %{monitor: ^ref}} -> release_home_owner(state, pid)
+      case state.owner_monitors do
+        %{^pid => ^ref} -> release_owner_watches(state, pid)
         _ -> state
       end
 
@@ -346,8 +349,9 @@ defmodule Minga.Git.Tracker do
   @spec handle_home_git_watched(tracker_state(), Events.HomeGitWatchedEvent.t()) ::
           tracker_state()
   defp handle_home_git_watched(state, %Events.HomeGitWatchedEvent{mode: :replace} = event) do
-    {old_entry, watches} = Map.pop(state.home_watches, event.owner)
-    monitor = if old_entry, do: old_entry.monitor, else: Process.monitor(event.owner)
+    key = {event.owner, event.source}
+    {old_entry, watches} = Map.pop(state.home_watches, key)
+    owner_monitors = ensure_owner_monitor(state.owner_monitors, event.owner)
     new_repos = merge_watch_repos(%{}, event.repos)
 
     Enum.each(new_repos, fn {git_root, scope_root} ->
@@ -356,8 +360,8 @@ defmodule Minga.Git.Tracker do
 
     next = %{
       state
-      | home_watches:
-          Map.put(watches, event.owner, %{ref: event.ref, monitor: monitor, repos: new_repos})
+      | home_watches: Map.put(watches, key, %{ref: event.ref, repos: new_repos}),
+        owner_monitors: owner_monitors
     }
 
     release_removed_home_watches(old_entry, new_repos, next)
@@ -365,7 +369,9 @@ defmodule Minga.Git.Tracker do
   end
 
   defp handle_home_git_watched(state, %Events.HomeGitWatchedEvent{mode: :add} = event) do
-    case Map.get(state.home_watches, event.owner) do
+    key = {event.owner, event.source}
+
+    case Map.get(state.home_watches, key) do
       %{ref: ref} = entry when ref == event.ref ->
         merged = merge_watch_repos(entry.repos, event.repos)
 
@@ -373,10 +379,7 @@ defmodule Minga.Git.Tracker do
           ensure_home_repo(git_root, Map.fetch!(merged, git_root), state.events_registry)
         end)
 
-        %{
-          state
-          | home_watches: Map.put(state.home_watches, event.owner, %{entry | repos: merged})
-        }
+        %{state | home_watches: Map.put(state.home_watches, key, %{entry | repos: merged})}
 
       _stale_or_released ->
         Enum.each(event.repos, fn {git_root, _scope} ->
@@ -388,10 +391,61 @@ defmodule Minga.Git.Tracker do
   end
 
   defp handle_home_git_watched(state, %Events.HomeGitWatchedEvent{mode: :release} = event) do
-    case Map.get(state.home_watches, event.owner) do
-      %{ref: ref} when ref == event.ref -> release_home_owner(state, event.owner)
+    key = {event.owner, event.source}
+
+    case Map.get(state.home_watches, key) do
+      %{ref: ref} when ref == event.ref -> release_watch_key(state, key)
       _stale_or_absent -> state
     end
+  end
+
+  @spec ensure_owner_monitor(%{pid() => reference()}, pid()) :: %{pid() => reference()}
+  defp ensure_owner_monitor(monitors, owner) do
+    if Map.has_key?(monitors, owner),
+      do: monitors,
+      else: Map.put(monitors, owner, Process.monitor(owner))
+  end
+
+  @spec release_watch_key(tracker_state(), watch_key()) :: tracker_state()
+  defp release_watch_key(state, {owner, _source} = key) do
+    case Map.pop(state.home_watches, key) do
+      {nil, _watches} ->
+        state
+
+      {entry, watches} ->
+        owner_monitors = prune_owner_monitor(state.owner_monitors, watches, owner)
+        next = %{state | home_watches: watches, owner_monitors: owner_monitors}
+        Enum.each(Map.keys(entry.repos), &maybe_stop_unused_repo(next, &1))
+        next
+    end
+  end
+
+  @spec prune_owner_monitor(
+          %{pid() => reference()},
+          %{watch_key() => home_watch()},
+          pid()
+        ) :: %{pid() => reference()}
+  defp prune_owner_monitor(monitors, watches, owner) do
+    still_watching? = Enum.any?(watches, fn {{entry_owner, _src}, _} -> entry_owner == owner end)
+
+    if still_watching? do
+      monitors
+    else
+      case Map.pop(monitors, owner) do
+        {nil, rest} ->
+          rest
+
+        {ref, rest} ->
+          Process.demonitor(ref, [:flush])
+          rest
+      end
+    end
+  end
+
+  @spec release_owner_watches(tracker_state(), pid()) :: tracker_state()
+  defp release_owner_watches(state, owner) do
+    keys = for {^owner, _source} = key <- Map.keys(state.home_watches), do: key
+    Enum.reduce(keys, state, &release_watch_key(&2, &1))
   end
 
   @spec release_removed_home_watches(
@@ -405,22 +459,6 @@ defmodule Minga.Git.Tracker do
     Enum.each(Map.keys(old_repos), fn git_root ->
       unless Map.has_key?(new_repos, git_root), do: maybe_stop_unused_repo(state, git_root)
     end)
-  end
-
-  @spec release_home_owner(tracker_state(), pid()) :: tracker_state()
-  defp release_home_owner(state, owner) do
-    case Map.pop(state.home_watches, owner) do
-      {nil, _watches} ->
-        state
-
-      {entry, watches} ->
-        Process.demonitor(entry.monitor, [:flush])
-        next = %{state | home_watches: watches}
-
-        Enum.each(Map.keys(entry.repos), &maybe_stop_unused_repo(next, &1))
-
-        next
-    end
   end
 
   @spec merge_watch_repos(

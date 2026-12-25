@@ -788,6 +788,290 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert Minga.Git.Repo.lookup(canonical_root) == nil
   end
 
+  test "opening File tree from Project Home keeps its Git.Repo alive and updated after opening an outside file until File tree closes",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "tree-watch-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule T.MixProject, do: nil\n")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, "defmodule A, do: :ok\n")
+    outside_file = Path.join(tmp, "outside.txt")
+    File.write!(outside_file, "outside\n")
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+
+    events_registry = :"tree_watch_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"tree_watch_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_root, canonical_root)
+    Minga.Git.Stub.set_branch(canonical_root, "main")
+    Minga.Git.Stub.set_status(canonical_root, [])
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_root) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_root)
+    end)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        events_registry: events_registry,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    _ = :sys.get_state(tracker)
+    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+
+    # Open the file tree while on Project Home, then leave Home by opening an outside file.
+    Call.replace_state(ctx.editor, &MingaEditor.Commands.FileTree.toggle/1)
+    _ = :sys.get_state(tracker)
+
+    :ok = MingaEditor.open_file(ctx.editor, outside_file)
+    _ = :sys.get_state(tracker)
+
+    live_repo = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(live_repo)
+
+    Minga.Git.Stub.set_status(canonical_root, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    Minga.Git.Repo.refresh(live_repo)
+    :ok = Minga.Git.Repo.await_refresh(live_repo)
+
+    state = editor_state(ctx)
+    tree = MingaEditor.State.FileTree.tree(state.workspace.file_tree)
+    assert tree != nil
+    assert tree.git_status[Path.join(canonical_root, "lib/a.ex")] == :modified
+
+    # Closing the file tree releases the repo watch when no buffer holds it.
+    Call.replace_state(ctx.editor, &MingaEditor.Commands.FileTree.close/1)
+    _ = :sys.get_state(tracker)
+    assert Minga.Git.Repo.lookup(canonical_root) == nil
+  end
+
+  test "rejected staged tab switch keeps Home Git watch alive while Home split releases it",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "staged-and-split-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule S.MixProject, do: nil\n")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, "defmodule A, do: :ok\n")
+    outside_file = Path.join(tmp, "outside_split.txt")
+    File.write!(outside_file, "outside\n")
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    {:ok, canonical_outside} = Minga.Project.Root.canonical_path(outside_file)
+
+    events_registry = :"staged_split_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"staged_split_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_root, canonical_root)
+    Minga.Git.Stub.set_branch(canonical_root, "main")
+    Minga.Git.Stub.set_status(canonical_root, [])
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_root) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_root)
+    end)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        events_registry: events_registry,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    # Open an outside file so a buffer is available behind Home without holding canonical_root.
+    :ok = MingaEditor.open_file(ctx.editor, canonical_outside)
+    Call.replace_state(ctx.editor, &MingaEditor.TabWorkflow.leave_to_home/1)
+    _ = :sys.get_state(tracker)
+
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+
+    scope_id = "test-scope"
+    {:ok, snapshot} = MingaEditor.Control.Inspect.inspect(state, scope_id)
+    [tab1 | _] = snapshot["authoritative"]["tabs"]
+    [pane1 | _] = tab1["panes"]
+
+    # Force :stale_revision so Navigate.apply stages TabWorkflow.stage_switch and rejects it.
+    stale_goto = %MingaEditor.Control.Command{
+      kind: :goto_location,
+      tab_id: tab1["id"],
+      pane_id: pane1["id"],
+      target_token: String.to_integer(pane1["target_token"]),
+      buffer_id: String.to_integer(pane1["buffer"]["id"]),
+      buffer_revision: pane1["buffer"]["revision"] + 99,
+      buffer_sequence: pane1["buffer"]["sequence"] + 99,
+      line: 1,
+      column: 0
+    }
+
+    assert {:error, :stale_revision} =
+             MingaEditor.Control.Navigate.apply(state, scope_id, stale_goto)
+
+    _ = :sys.get_state(tracker)
+    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+
+    # Splitting Home materializes the pane and clears Launchpad, so it must release Home's watch.
+    Call.replace_state(ctx.editor, fn s ->
+      tab = Enum.find(s.shell_runtime.state.tab_bar.tabs, &(&1.id == tab1["id"]))
+
+      buffers =
+        MingaEditor.State.Buffers.add_background(s.workspace.buffers, tab.context.buffers.active)
+
+      s = %{s | workspace: MingaEditor.Session.State.set_buffers(s.workspace, buffers)}
+      MingaEditor.Commands.Movement.execute(s, :split_vertical)
+    end)
+
+    _ = :sys.get_state(tracker)
+    assert editor_state(ctx).workspace.launchpad == nil
+    assert Minga.Git.Repo.lookup(canonical_root) == nil
+  end
+
+  test "Outside Home acquires a Git watch and live branch/count for a visible recent project whose Git.Repo was stopped",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "outside-recent-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule O.MixProject, do: nil\n")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, "defmodule A, do: :ok\n")
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+
+    events_registry = :"outside_project_watch_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"outside_project_watch_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_root, canonical_root)
+    Minga.Git.Stub.set_branch(canonical_root, "develop")
+
+    Minga.Git.Stub.set_status(canonical_root, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_root) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_root)
+    end)
+
+    # Confirm no Git.Repo is running when Outside Home opens with canonical_root as a recent project.
+    assert Minga.Git.Repo.lookup(canonical_root) == nil
+
+    Minga.Events.subscribe(:git_status_changed, events_registry)
+
+    home =
+      Launchpad.new(
+        place: :outside,
+        project_root: nil,
+        projects: [canonical_root],
+        recents: [],
+        events_registry: events_registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_root,
+                      branch: "develop",
+                      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex"}]
+                    } = event},
+                   1_000
+
+    flush_state = :sys.get_state(tracker)
+    assert map_size(flush_state.home_watches) == 1
+    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+
+    updated = Launchpad.accept_git(home, event)
+    assert updated.project_git[canonical_root] == %{branch: "develop", changed: 1}
+
+    :ok = Launchpad.maybe_release_git_watches(updated, nil, events_registry)
+    _ = :sys.get_state(tracker)
+    assert Minga.Git.Repo.lookup(canonical_root) == nil
+  end
+
   defp initial_state(buffer, tmp) do
     {:ok, options} = Options.start_link(name: nil)
 

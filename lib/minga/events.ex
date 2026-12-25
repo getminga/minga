@@ -336,16 +336,18 @@ defmodule Minga.Events do
   end
 
   defmodule HomeGitWatchedEvent do
-    @moduledoc "Emitted when project Home starts, updates, or releases repository watches."
+    @moduledoc "Emitted when project Home or the file tree starts, updates, or releases repository watches."
     @enforce_keys [:owner, :ref, :mode, :repos]
-    defstruct [:owner, :ref, :mode, :repos]
+    defstruct [:owner, :ref, :mode, :repos, source: :home]
 
     @type mode :: :replace | :add | :release
+    @type source :: :home | :file_tree
     @type watch_repo :: {String.t(), String.t() | nil}
 
     @type t :: %__MODULE__{
             owner: pid(),
-            ref: reference(),
+            source: source(),
+            ref: reference() | :file_tree,
             mode: mode(),
             repos: [watch_repo()]
           }

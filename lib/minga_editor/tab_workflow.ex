@@ -28,7 +28,7 @@ defmodule MingaEditor.TabWorkflow do
 
   @opaque staged_switch ::
             {:unchanged, EditorState.t()}
-            | {:switched, EditorState.t(), pid() | nil}
+            | {:switched, EditorState.t(), pid() | nil, Launchpad.t() | nil}
 
   @doc "Switches tabs and performs the external work requested by the pure transition result."
   @spec switch(EditorState.t(), Tab.id()) :: EditorState.t()
@@ -44,9 +44,16 @@ defmodule MingaEditor.TabWorkflow do
 
       :accepted ->
         old_buffer = state.workspace.buffers.active
+        old_launchpad = state.workspace.launchpad
 
         {transitioned, {:switched, %Tab{}}} =
           EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
+
+        Launchpad.maybe_release_git_watches(
+          old_launchpad,
+          transitioned.workspace.launchpad,
+          transitioned.extension_surfaces.events_registry
+        )
 
         transitioned =
           transitioned
@@ -120,18 +127,19 @@ defmodule MingaEditor.TabWorkflow do
 
       :accepted ->
         old_buffer = state.workspace.buffers.active
+        old_launchpad = state.workspace.launchpad
 
         {transitioned, {:switched, %Tab{}}} =
           EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
 
-        {:switched, transitioned, old_buffer}
+        {:switched, transitioned, old_buffer, old_launchpad}
     end
   end
 
   @doc "Returns the effect-free state produced by a staged tab switch."
   @spec staged_state(staged_switch()) :: EditorState.t()
   def staged_state({:unchanged, state}), do: state
-  def staged_state({:switched, state, _old_buffer}), do: state
+  def staged_state({:switched, state, _old_buffer, _old_launchpad}), do: state
 
   @doc "Runs the presentation effects for an accepted staged switch."
   @spec commit_staged_switch(staged_switch(), EditorState.t()) :: EditorState.t()
@@ -139,9 +147,15 @@ defmodule MingaEditor.TabWorkflow do
     do: accepted_state
 
   def commit_staged_switch(
-        {:switched, _staged_state, old_buffer},
+        {:switched, _staged_state, old_buffer, old_launchpad},
         %EditorState{} = accepted_state
       ) do
+    Launchpad.maybe_release_git_watches(
+      old_launchpad,
+      accepted_state.workspace.launchpad,
+      accepted_state.extension_surfaces.events_registry
+    )
+
     accepted_state
     |> NavigationFinalizer.run(:tab_presentation, &finish_switch/1)
     |> NavigationFinalizer.run(

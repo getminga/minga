@@ -609,7 +609,9 @@ defmodule Minga.Git.TrackerTest do
              } = second_event
 
       flush_tracker(tracker)
-      assert is_pid(Repo.lookup(dir))
+      repo_pid = Repo.lookup(dir)
+      assert is_pid(repo_pid)
+      :ok = Repo.await_refresh(repo_pid)
 
       assert_receive {:minga_event, :git_status_changed,
                       %Events.GitStatusEvent{git_root: ^dir, branch: "main"}}
