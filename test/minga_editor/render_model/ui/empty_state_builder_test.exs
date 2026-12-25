@@ -439,12 +439,28 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
         }
       )
 
+    empty_win = Window.new_empty_state(1, 24, 80)
+
+    empty_windows = %Windows{
+      tree: {:leaf, 1},
+      map: %{1 => empty_win},
+      active: 1,
+      next_id: 2
+    }
+
     agent_ui = MingaEditor.Agent.UIState.replace_edit_timeline(state.workspace.agent_ui, timeline)
     workspace = %{state.workspace | launchpad: lp, agent_ui: agent_ui}
-    state = %{state | workspace: workspace}
+    hidden_state = %{state | workspace: workspace}
 
+    hidden_facts = MingaEditor.RenderPipeline.FrameIntent.home_facts(hidden_state)
+    assert MapSet.size(hidden_facts.pinned_paths) == 0
+    assert MapSet.size(hidden_facts.edited_paths) == 0
+    assert hidden_facts.recent_locations == %{}
+    assert hidden_facts.file_errors == %{}
+
+    state = %{hidden_state | workspace: %{workspace | windows: empty_windows}}
     input = Input.from_editor_state(state)
-    window = render_window(Window.new_empty_state(1, 24, 80))
+    window = render_window(empty_win)
 
     context = %Context{
       intent: input.intent,

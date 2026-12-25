@@ -187,6 +187,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       end
 
     installing_count = home_installing_count(state)
+    showing? = showing_home?(state)
 
     %{
       editing_model: editing_model,
@@ -198,13 +199,19 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       model_label: home_model_label(state),
       thinking_label: home_thinking_label(state),
       review_count: home_review_count(state),
-      pinned_paths: home_pinned_paths(state),
-      edited_paths: home_edited_paths(state),
-      recent_locations: home_recent_locations(state),
-      file_errors: home_file_errors(state),
-      open_files: home_open_files(state)
+      pinned_paths: if(showing?, do: home_pinned_paths(state), else: MapSet.new()),
+      edited_paths: if(showing?, do: home_edited_paths(state), else: MapSet.new()),
+      recent_locations: if(showing?, do: home_recent_locations(state), else: %{}),
+      file_errors: if(showing?, do: home_file_errors(state), else: %{}),
+      open_files: if(showing?, do: home_open_files(state), else: %{})
     }
   end
+
+  @spec showing_home?(EditorState.t()) :: boolean()
+  defp showing_home?(%EditorState{workspace: %{launchpad: %Launchpad{}}} = state),
+    do: MingaEditor.Input.EmptyState.showing_home?(state)
+
+  defp showing_home?(%EditorState{}), do: false
 
   @doc "Compares render inputs exactly, ignoring input echo, base selection and token refresh bookkeeping."
   @spec same_material?(t(), t()) :: boolean()

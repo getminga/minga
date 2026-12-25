@@ -327,6 +327,70 @@ defmodule MingaEditor.State.LaunchpadTest do
                "/work/minga" => %{branch: "main", changed: 3}
              }
     end
+
+    test "subproject-scoped GitStatusEvent updates only matching monorepo projects, not siblings or parent" do
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b"]
+        )
+
+      scoped_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono/apps/a",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(outside, scoped_event)
+
+      assert updated.project_git == %{
+               "/mono/apps/a" => %{branch: "main", changed: 1}
+             }
+    end
+  end
+
+  test "Launchpad.new finds cached Git.Repo status through a symlinked project path", %{
+    tmp_dir: dir
+  } do
+    real_proj = Path.join(dir, "real-repo")
+    symlink_proj = Path.join(dir, "link-repo")
+    File.mkdir_p!(Path.join(real_proj, "lib"))
+    File.write!(Path.join(real_proj, "mix.exs"), "")
+    File.ln_s!(real_proj, symlink_proj)
+
+    {:ok, canonical_proj} = Minga.Project.Root.canonical_path(real_proj)
+    Minga.Git.Stub.set_root(canonical_proj, canonical_proj)
+    Minga.Git.Stub.set_branch(canonical_proj, "feat/symlink")
+
+    Minga.Git.Stub.set_status(canonical_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_proj)
+    end)
+
+    outside = Launchpad.new(project_root: nil, place: :outside, projects: [symlink_proj])
+    assert outside.project_git == %{symlink_proj => %{branch: "feat/symlink", changed: 1}}
+
+    project_home =
+      Launchpad.new(project_root: symlink_proj, place: :project, recents: ["lib/a.ex"])
+
+    assert project_home.git == %{branch: "feat/symlink", changed: 1}
+    assert project_home.git_statuses == %{Path.join(canonical_proj, "lib/a.ex") => "M"}
   end
 
   test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{

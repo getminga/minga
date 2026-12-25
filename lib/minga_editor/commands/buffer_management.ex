@@ -1716,12 +1716,14 @@ defmodule MingaEditor.Commands.BufferManagement do
       :exit, _ -> :ok
     end
 
-    state = maybe_record_closed_cursor(state, source, cursor_line)
     state = HighlightSync.close_buffer(state, buf)
 
     state = MessageLog.log_file(state, "Closed", "Closed: #{buf_name}", source)
 
-    state = BufferRegistry.remove_retired_buffer(state, buf)
+    state =
+      state
+      |> BufferRegistry.remove_retired_buffer(buf)
+      |> maybe_record_closed_cursor(source, cursor_line)
 
     case state.workspace.buffers.list do
       [] ->

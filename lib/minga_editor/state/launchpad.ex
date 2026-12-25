@@ -571,13 +571,13 @@ defmodule MingaEditor.State.Launchpad do
   @spec accept_git(t(), Minga.Events.GitStatusEvent.t()) :: t()
   def accept_git(%__MODULE__{} = home, %Minga.Events.GitStatusEvent{} = event)
       when is_binary(event.branch) do
-    git_root_canonical = canonical(event.git_root)
+    scope_root = Map.get(event, :entry_base_path) || event.git_root
+    scope_canonical = canonical(scope_root)
 
     {git, git_statuses} =
       if is_binary(home.root) and
-           path_in_git_root?(home.root, home.canonical_root, event.git_root, git_root_canonical) do
-        base = Map.get(event, :entry_base_path) || event.git_root
-        {git_facts(event), git_statuses_from_entries(event.entries, base)}
+           path_in_git_root?(home.root, home.canonical_root, scope_root, scope_canonical) do
+        {git_facts(event), git_statuses_from_entries(event.entries, scope_root)}
       else
         {home.git, home.git_statuses}
       end
@@ -586,7 +586,7 @@ defmodule MingaEditor.State.Launchpad do
       Enum.reduce(home.projects, home.project_git, fn proj_root, acc ->
         proj_canonical = Map.get(home.canonical_projects, proj_root)
 
-        if path_in_git_root?(proj_root, proj_canonical, event.git_root, git_root_canonical) do
+        if path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
           Map.put(acc, proj_root, git_facts(event))
         else
           acc
@@ -726,7 +726,7 @@ defmodule MingaEditor.State.Launchpad do
   @spec git_of(place(), String.t() | nil, Minga.Events.registry()) ::
           {git() | nil, %{String.t() => String.t()}}
   defp git_of(:project, root, registry) do
-    case Minga.Git.Repo.cached_status_for_path(root) do
+    case cached_git_status(root) do
       {:ok, %{branch: branch} = facts} when is_binary(branch) ->
         base = Map.get(facts, :entry_base_path) || Map.get(facts, :git_root) || root
         {git_facts(facts), git_statuses_from_entries(facts.entries, base)}
@@ -748,7 +748,7 @@ defmodule MingaEditor.State.Launchpad do
 
   defp project_git_of(projects) do
     Enum.reduce(projects, %{}, fn root, acc ->
-      case Minga.Git.Repo.cached_status_for_path(root) do
+      case cached_git_status(root) do
         {:ok, %{branch: branch} = facts} when is_binary(branch) ->
           Map.put(acc, root, git_facts(facts))
 
@@ -756,6 +756,22 @@ defmodule MingaEditor.State.Launchpad do
           acc
       end
     end)
+  end
+
+  @spec cached_git_status(String.t()) ::
+          {:ok, Minga.Git.Repo.status_snapshot()} | :not_tracked
+  defp cached_git_status(root) do
+    case Minga.Git.Repo.cached_status_for_path(root) do
+      {:ok, _snapshot} = ok ->
+        ok
+
+      :not_tracked ->
+        canonical_root = canonical(root)
+
+        if canonical_root != Path.expand(root),
+          do: Minga.Git.Repo.cached_status_for_path(canonical_root),
+          else: :not_tracked
+    end
   end
 
   @spec path_in_git_root?(String.t(), String.t() | nil, String.t(), String.t()) :: boolean()

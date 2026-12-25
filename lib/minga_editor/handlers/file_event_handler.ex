@@ -12,6 +12,8 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   """
 
   alias Minga.Buffer
+  alias Minga.LSP.SyncServer
+  alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Extension.EventWorkflow
@@ -462,11 +464,45 @@ defmodule MingaEditor.Handlers.FileEventHandler do
 
       :unchanged ->
         if FileTreeFreshness.diagnostic_uri_under_tree?(state, uri) or
-             MingaEditor.Input.EmptyState.showing_home?(state) do
+             showing_home_with_recent_uri?(state, uri) do
           {state, [{:render, 16}]}
         else
           {state, []}
         end
+    end
+  end
+
+  @spec showing_home_with_recent_uri?(EditorState.t(), String.t()) :: boolean()
+  defp showing_home_with_recent_uri?(
+         %{
+           workspace: %{
+             launchpad: %MingaEditor.State.Launchpad{place: place, recents: recents} = home
+           }
+         } = state,
+         uri
+       )
+       when place != :outside and recents != [] do
+    if MingaEditor.Input.EmptyState.showing_home?(state) do
+      path = SyncServer.uri_to_path(uri)
+      roots = [home.root, home.canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+      recents
+      |> Enum.take(EmptyState.max_primary_rows())
+      |> Enum.any?(&recent_matches_path?(&1, path, roots))
+    else
+      false
+    end
+  end
+
+  defp showing_home_with_recent_uri?(_state, _uri), do: false
+
+  @spec recent_matches_path?(String.t(), String.t(), [String.t()]) :: boolean()
+  defp recent_matches_path?(recent, path, roots) do
+    expanded = Path.expand(path)
+
+    case Path.type(recent) do
+      :absolute -> Path.expand(recent) == expanded
+      _relative -> Enum.any?(roots, &(Path.expand(recent, &1) == expanded))
     end
   end
 

@@ -763,6 +763,16 @@ defmodule MingaEditor.State do
     %{state | buffer_lifecycle: BufferLifecycle.record_cursors(state.buffer_lifecycle, entries)}
   end
 
+  @doc "Records recent 0-based cursor lines for file paths not already tracked in `buffer_lifecycle`."
+  @spec record_recent_cursors_if_absent(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_recent_cursors_if_absent(%__MODULE__{} = state, entries) when is_list(entries) do
+    %{
+      state
+      | buffer_lifecycle:
+          BufferLifecycle.record_cursors_if_absent(state.buffer_lifecycle, entries)
+    }
+  end
+
   @doc "Records crash-announcement metadata before a buffer exits."
   @spec record_buffer_crash(t(), Minga.Events.BufferCrashedEvent.t()) :: t()
   def record_buffer_crash(%__MODULE__{} = state, %Minga.Events.BufferCrashedEvent{} = crash),
@@ -930,7 +940,7 @@ defmodule MingaEditor.State do
           is_binary(path),
           do: {path, line}
 
-    record_recent_cursors(state, entries)
+    record_recent_cursors_if_absent(state, entries)
   end
 
   @spec record_window_cursors_for_buffer(BufferLifecycle.t(), map(), pid()) :: BufferLifecycle.t()

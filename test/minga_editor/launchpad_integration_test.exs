@@ -151,6 +151,72 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
            ] = recent.items
   end
 
+  test "closing a buffer whose window.cursor lags Buffer.cursor preserves the live buffer line on Home",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..20, "\n", &"line_#{&1}")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, lines <> "\n")
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_a = Path.join(canonical_root, "lib/a.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_a)
+    :ok = Minga.Project.record_file(project, canonical_a)
+    _ = Minga.Project.recent_visits(project)
+
+    send_keys_sync(ctx, "12G")
+
+    # Confirm window.cursor still lags at {0, 0} while Buffer.cursor is at line 11.
+    pre_close = editor_state(ctx)
+    active_win = MingaEditor.Session.State.active_window_struct(pre_close.workspace)
+    assert active_win.cursor == {0, 0}
+
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :kill_buffer))
+
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "a.ex", line_hint: "Ln 12"}] = recent.items
+  end
+
   defp initial_state(buffer, tmp) do
     {:ok, options} = Options.start_link(name: nil)
 
