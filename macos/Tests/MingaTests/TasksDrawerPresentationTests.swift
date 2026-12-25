@@ -371,6 +371,7 @@ struct TasksDrawerPresentationTests {
             "Failed · \t\u{2028}رؤية   ", "Failed · \t\u{000C}رؤية   ", "Failed · \t\u{0085}رؤية   ", "Failed · \t\u{2029}رؤية   ",
             "Failed · \t\n\u{200F}run", "Failed · \t\u{2028}\u{200F}run", "Failed · \t\n123 رؤية", "Failed · \t\n\u{200E}رؤية",
             "Failed · \t\n\u{202E}retry\u{202C}", "Failed · \u{2028}\tرؤية",
+            "Failed · \nرؤية\t\t\u{2028}a", "Failed · \t\n\u{2028}رؤية", "Failed · \t\n \u{2028}رؤية",
             "foo  \nرؤية", "foo رؤية   ", "שלום  \nfoo", "שלום  \nשלום", "שלום  ",
             "\u{200F}run   ", "\u{200E}رؤية   ", "\u{061C}run   ", "123 \u{200F}run   ",
         ]
@@ -425,6 +426,24 @@ struct TasksDrawerPresentationTests {
         let lineTabColumns = TasksDrawerColumns(rows: [lineTabRow], width: 276)
         #expect(!lineTabColumns.inlineActions)
         #expect(!lineTabColumns.stacked)
+
+        let softBreakRTLRow = Wire.TasksDrawer.Row(
+            id: "soft-break-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \nرؤية\t\t\u{2028}a",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let softBreakRTLColumns = TasksDrawerColumns(rows: [softBreakRTLRow], width: 280)
+        #expect(softBreakRTLColumns.inlineActions)
+        #expect(!softBreakRTLColumns.stacked)
+
+        let emptyBeforeRTLRow = Wire.TasksDrawer.Row(
+            id: "empty-before-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{2028}رؤية",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let emptyBeforeRTLColumns = TasksDrawerColumns(rows: [emptyBeforeRTLRow], width: 280)
+        #expect(!emptyBeforeRTLColumns.inlineActions)
+        #expect(!emptyBeforeRTLColumns.stacked)
         #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
         #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
 

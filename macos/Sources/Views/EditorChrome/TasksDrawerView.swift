@@ -862,13 +862,13 @@ struct TasksDrawerColumns {
             guard entry.utf16Range.length > 0 else { return widest }
             let line = CTTypesetterCreateLine(typesetter, entry.utf16Range)
             var width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL paragraph, and on a line followed by a new RTL paragraph.
+            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL paragraph, and when the following line is non-empty in an RTL paragraph.
             let trimTrailing: Bool
             if item.offset == lastIndex {
                 trimTrailing = lines.count > 1 || rtlParagraphs[entry.paragraph]
             } else {
-                let nextPara = lines[item.offset + 1].paragraph
-                trimTrailing = nextPara != entry.paragraph && rtlParagraphs[nextPara]
+                let nextEntry = lines[item.offset + 1]
+                trimTrailing = nextEntry.utf16Range.length > 0 && rtlParagraphs[nextEntry.paragraph]
             }
             if trimTrailing {
                 width -= CTLineGetTrailingWhitespaceWidth(line)
