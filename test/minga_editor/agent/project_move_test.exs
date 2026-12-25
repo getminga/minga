@@ -1922,6 +1922,124 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
     end
 
+    test "routes cross-volume :ok_with_warning as a non-error warning across superseded, watched, and post-restart settlement",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-routed-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_notes = Path.join(scratch_dir, "notes.md")
+      File.write!(src_notes, "recoverable\n")
+
+      target = Path.join(dir, "exdev-routed-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_notes = Path.join(canon_target, "notes.md")
+
+      old_session = spawn_link(fn -> blocking_session_loop(self(), scratch, false) end)
+
+      new_session =
+        spawn_link(fn -> blocking_session_loop(self(), {:project, canon_target}, false) end)
+
+      on_exit(fn ->
+        send(old_session, :stop)
+        send(new_session, :stop)
+      end)
+
+      warnings = [{:source_retained_recoverable, src_notes, dst_notes}]
+      result = {:ok_with_warning, canon_target, false, true, warnings}
+
+      # 1. Superseded live move routes through publish_superseded_outcome with no failure card.
+      {ref_old, _epoch, conn_old} =
+        MingaEditor.State.AgentConnection.ensure_project_move_attempt(
+          make_state(dir).agent_connection,
+          session_id
+        )
+
+      newer_ref = make_ref()
+
+      superseded_state =
+        make_state(dir)
+        |> attach_session(session_id, old_session)
+        |> then(fn s ->
+          conn = %{
+            conn_old
+            | project_move_requests:
+                Map.put(conn_old.project_move_requests, session_id, {newer_ref, 0})
+          }
+
+          %{s | agent_connection: conn}
+        end)
+
+      superseded_attempt = %{
+        ref: ref_old,
+        session: old_session,
+        idle_gen: 0,
+        committed_canonical: canon_target,
+        commit_receipt: {:committed, 1},
+        superseded_commit?: true
+      }
+
+      superseded_done =
+        ProjectMove.receive_event(
+          superseded_state,
+          {:moved, superseded_attempt, session_id, canon_target, :prompt, result}
+        )
+
+      assert NotificationCenter.newest_error(superseded_done.feedback.notifications) == nil
+
+      assert superseded_done.shell_runtime.state.notice.message =~
+               Minga.Project.collapse_home(canon_target)
+
+      assert superseded_done.shell_runtime.state.notice.message =~
+               Minga.Project.collapse_home(src_notes)
+
+      refute superseded_done.shell_runtime.state.notice.message =~ ":source_retained_recoverable"
+      refute superseded_done.shell_runtime.state.notice.message =~ "Could not finish"
+
+      # 2. Watched / post-restart settlement marks scratch transferred and publishes non-error warning.
+      watch_ref = make_ref()
+      mon_ref = Process.monitor(self())
+      Process.demonitor(mon_ref, [:flush])
+
+      watched_state =
+        make_state(dir)
+        |> attach_session(session_id, new_session)
+        |> EditorState.put_scratch_transfer_watch(
+          watch_ref,
+          session_id,
+          mon_ref,
+          scratch,
+          canon_target
+        )
+
+      watched_attempt = %{
+        ref: watch_ref,
+        session: old_session,
+        idle_gen: 0,
+        committed_canonical: canon_target,
+        commit_receipt: {:committed, 1}
+      }
+
+      watched_done =
+        ProjectMove.receive_event(
+          watched_state,
+          {:settled, watched_attempt, session_id, {:committed, result}}
+        )
+
+      assert EditorState.scratch_transferred?(watched_done, session_id)
+      assert NotificationCenter.newest_error(watched_done.feedback.notifications) == nil
+
+      assert watched_done.shell_runtime.state.notice.message =~
+               Minga.Project.collapse_home(canon_target)
+
+      assert watched_done.shell_runtime.state.notice.message =~
+               Minga.Project.collapse_home(src_notes)
+
+      refute watched_done.shell_runtime.state.notice.message =~ ":source_retained_recoverable"
+      refute watched_done.shell_runtime.state.notice.message =~ "scratch transfer failed"
+    end
+
     test "keeps entire :exdev source tree intact in scratch when Session refuses or a later entry fails",
          %{tmp_dir: dir} do
       session_id = "session-exdev-refusal-#{System.unique_integer([:positive])}"

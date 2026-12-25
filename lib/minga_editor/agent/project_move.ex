@@ -2835,6 +2835,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     "#{format_error(reason)} Copied files remain at #{paths} for recovery."
   end
 
+  def format_error({:source_retained_recoverable, warnings}) when is_list(warnings),
+    do:
+      "Copied files across volumes and kept recoverable originals: #{format_cleanup_warnings(warnings)}."
+
   def format_error({:source_retained_recoverable, src, dst}),
     do:
       "Copied files to #{Project.collapse_home(dst)} and kept recoverable original #{Project.collapse_home(src)}."
@@ -3525,6 +3529,13 @@ defmodule MingaEditor.Agent.ProjectMove do
        ),
        do: EditorState.mark_scratch_transferred(state, session_id)
 
+  defp maybe_mark_scratch_transferred_from_result(
+         state,
+         session_id,
+         {:committed_with_error, _canonical, {:source_retained_recoverable, _warnings}}
+       ),
+       do: EditorState.mark_scratch_transferred(state, session_id)
+
   defp maybe_mark_scratch_transferred_from_result(state, _session_id, _result), do: state
 
   @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) ::
@@ -3764,6 +3775,21 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp publish_watched_scratch_outcome(
          state,
          session_id,
+         _target_path,
+         _source,
+         stale_folder?,
+         {:committed_with_error, canonical, {:source_retained_recoverable, _warnings} = reason}
+       ) do
+    message = watched_post_commit_message(state, session_id, canonical, stale_folder?, reason)
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp publish_watched_scratch_outcome(
+         state,
+         session_id,
          target_path,
          source,
          stale_folder?,
@@ -3801,6 +3827,17 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec stale_post_commit_error(String.t(), String.t() | nil, move_error()) :: String.t()
+  defp stale_post_commit_error(
+         canonical,
+         recorded,
+         {:source_retained_recoverable, warnings}
+       ) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+
+    "Earlier move to #{display} copied files across volumes and kept recoverable originals (chat remains in #{recorded_display}): #{format_cleanup_warnings(warnings)}."
+  end
+
   defp stale_post_commit_error(canonical, recorded, {:collision, path}) do
     display = Project.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
@@ -3838,6 +3875,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     do: tagged_post_commit_error(canonical, reason, "chat folder could not be confirmed")
 
   @spec tagged_post_commit_error(String.t(), move_error(), String.t()) :: String.t()
+  defp tagged_post_commit_error(canonical, {:source_retained_recoverable, warnings}, tag) do
+    display = Project.collapse_home(canonical)
+
+    "Copied files across volumes to #{display} and kept recoverable originals (#{tag}): #{format_cleanup_warnings(warnings)}."
+  end
+
   defp tagged_post_commit_error(canonical, {:collision, path}, tag) do
     display = Project.collapse_home(canonical)
 
@@ -3962,6 +4005,32 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
     |> register_project_only(canonical)
     |> settle_retained_on_move_success(session_id, {:project, canonical}, displaced_resync)
+    |> resolve_displaced_resync(session_id, displaced_resync)
+    |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp apply_superseded_in_flight_result(
+         state,
+         session_id,
+         live_session,
+         ref,
+         {:committed_with_error, canonical, {:source_retained_recoverable, _warnings} = reason}
+       ) do
+    message = format_post_commit_error(canonical, reason)
+    {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
+
+    state
+    |> EditorState.confirm_session_folder(session_id)
+    |> maybe_mark_scratch_transferred(session_id, true)
+    |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+    |> EditorState.prune_attempt_seq_if_unused(ref)
+    |> EditorState.note_conversation_folder_event(session_id)
+    |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
+      activate_if_active?: false
+    )
+    |> settle_deferred_checks_on_folder(session_id, {:project, canonical})
+    |> NoticeWorkflow.publish(message)
     |> resolve_displaced_resync(session_id, displaced_resync)
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
@@ -6322,6 +6391,18 @@ defmodule MingaEditor.Agent.ProjectMove do
          _target_path,
          _committed_target,
          stale_folder?,
+         {:committed_with_error, canonical, {:source_retained_recoverable, _warnings} = reason}
+       ) do
+    message = watched_post_commit_message(state, session_id, canonical, stale_folder?, reason)
+    NoticeWorkflow.publish(state, message)
+  end
+
+  defp publish_reconciled_with_watch_result(
+         state,
+         session_id,
+         _target_path,
+         _committed_target,
+         stale_folder?,
          {:committed_with_error, canonical, reason}
        ) do
     message = watched_post_commit_message(state, session_id, canonical, stale_folder?, reason)
@@ -7044,9 +7125,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec format_post_commit_error(String.t(), move_error()) :: String.t()
   defp format_post_commit_error(canonical, {:source_retained_recoverable, warnings}) do
-    details = Enum.map_join(warnings, ", ", &format_cleanup_warning/1)
-
-    "Moved chat to #{Project.collapse_home(canonical)}, copied files across volumes and kept recoverable originals: #{details}."
+    "Moved chat to #{Project.collapse_home(canonical)}, copied files across volumes and kept recoverable originals: #{format_cleanup_warnings(warnings)}."
   end
 
   defp format_post_commit_error(canonical, {:collision, path}) do
@@ -7266,6 +7345,22 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:committed, {:ok, canonical, _created?, _move_files?} = ok}
        ) do
     apply_committed_move(state, attempt, session_id, canonical, ok)
+  end
+
+  defp apply_live_settled_outcome(
+         state,
+         attempt,
+         session_id,
+         _local_session,
+         {:committed, {:ok_with_warning, canonical, _created?, _move_files?, warnings}}
+       ) do
+    apply_committed_move(
+      state,
+      attempt,
+      session_id,
+      canonical,
+      {:transfer_failed, {:source_retained_recoverable, warnings}}
+    )
   end
 
   defp apply_live_settled_outcome(
@@ -9522,6 +9617,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec format_cleanup_warnings([cleanup_warning()]) :: String.t()
+  defp format_cleanup_warnings(warnings),
+    do: Enum.map_join(warnings, ", ", &format_cleanup_warning/1)
+
   @spec format_cleanup_warning(cleanup_warning()) :: String.t()
   defp format_cleanup_warning({:source_retained_recoverable, src, _dst}),
     do: Project.collapse_home(src)
@@ -10581,6 +10680,20 @@ defmodule MingaEditor.Agent.ProjectMove do
           execute_result() | {:transfer_failed, move_error()}
         ) :: EditorState.t()
   defp publish_superseded_outcome(state, _canonical, {:ok, _canon, _created?, _mf?}), do: state
+
+  defp publish_superseded_outcome(
+         state,
+         canonical,
+         {:transfer_failed, {:source_retained_recoverable, warnings}}
+       ) do
+    display = Project.collapse_home(canonical)
+
+    state
+    |> NoticeWorkflow.publish(
+      "Copied scratch files to #{display} across volumes and kept recoverable originals: #{format_cleanup_warnings(warnings)}."
+    )
+    |> MingaEditor.schedule_render(16)
+  end
 
   defp publish_superseded_outcome(state, canonical, {:transfer_failed, reason}) do
     display = Project.collapse_home(canonical)
