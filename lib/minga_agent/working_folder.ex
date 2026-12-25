@@ -367,6 +367,10 @@ defmodule MingaAgent.WorkingFolder do
   @spec restored_entry(term(), String.t(), evidence()) :: t()
   defp restored_entry("too_broad", path, _evidence), do: {:unavailable, {:too_broad, path}}
   defp restored_entry("refused", path, _evidence), do: {:unavailable, {:refused, path}}
+
+  defp restored_entry("uncertain_move", path, _evidence),
+    do: {:unavailable, {:uncertain_move, path}}
+
   defp restored_entry("project", root, evidence), do: recorded_root(:project, root, evidence)
   defp restored_entry("folder", root, evidence), do: recorded_root(:folder, root, evidence)
   defp restored_entry("scratch", root, _evidence), do: restored_scratch(root)

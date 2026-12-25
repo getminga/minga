@@ -3731,5 +3731,153 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session_st) == scratch_st_folder
     end
+
+    test "retaining files on :retain_target rollback keeps transfer_pending checkpoint across successful compensating saves",
+         %{tmp_dir: dir} do
+      # Case 1: verify_persisted_folder_commit rejects late swap after candidate write,
+      # rollback_with_transfer hits :retain_target, and compensating save succeeds (:ok);
+      # reopen must still surface {:interrupted_folder_transfer, ...} rather than scratch.
+      session_id_a = "session-retain-keeps-tp-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      store_dir = Path.join(dir, "store-retain-keeps-tp-#{System.unique_integer([:positive])}")
+      aside_a = Path.join(dir, "retain-tp-aside-a")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      on_exit(fn -> File.rm_rf(aside_a) end)
+      File.write!(Path.join(scratch_a, "payload.txt"), "stuck at dest")
+
+      dest_a = Path.join(dir, "retain-tp-dest-a")
+      File.mkdir_p!(Path.join(dest_a, ".git"))
+      {:ok, binding_a} = MoveBinding.pin(dest_a)
+      canon_a = binding_a.canonical_path
+
+      arm_late_dest_swap? = :atomics.new(1, [])
+
+      injector_a = fn
+        :after_session_snapshot_rename ->
+          if :atomics.compare_exchange(arm_late_dest_swap?, 1, 1, 2) == :ok do
+            File.rename!(canon_a, aside_a)
+            File.mkdir_p!(Path.join(canon_a, ".git"))
+          end
+
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_a =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_a,
+          session_store_fault_injector: injector_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      Session.subscribe(session_a)
+      assert :ok = Session.send_prompt(session_a, "Initial saved turn")
+      assert_receive {:agent_event, ^session_a, {:status_changed, :idle}}
+
+      move_arm_swap = fn src, dst ->
+        res = File.rename(src, dst)
+        :atomics.put(arm_late_dest_swap?, 1, 1)
+        res
+      end
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_a}} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a,
+                 move_fn: move_arm_swap
+               )
+
+      assert Session.working_folder(session_a) == scratch_a_folder
+      stop_and_wait(session_a)
+
+      assert {:error,
+              {:interrupted_folder_transfer,
+               %{source_dir: ^scratch_a, target_dir: ^canon_a, entries: ["payload.txt"]}}} =
+               SessionStore.load_recoverable(session_id_a, store_dir)
+
+      # Case 2: compensate_unreadable_final_commit saves restored (:ok) BEFORE rollback_with_transfer,
+      # then rollback_with_transfer hits :retain_target; checkpoint with transfer_pending must survive.
+      session_id_b = "session-comp-retain-keeps-tp-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      aside_b = Path.join(dir, "retain-tp-aside-b")
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+      on_exit(fn -> File.rm_rf(aside_b) end)
+      File.write!(Path.join(scratch_b, "payload-b.txt"), "stuck at dest b")
+
+      dest_b = Path.join(dir, "retain-tp-dest-b")
+      File.mkdir_p!(Path.join(dest_b, ".git"))
+      {:ok, binding_b} = MoveBinding.pin(dest_b)
+      canon_b = binding_b.canonical_path
+
+      arm_final_uncertain_b? = :atomics.new(1, [])
+      block_sync_once_b? = :atomics.new(1, [])
+      rename_count_b = :atomics.new(1, [])
+
+      injector_b = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_uncertain_b?, 1) == 1 do
+            if :atomics.add_get(rename_count_b, 1, 1) == 2 do
+              :atomics.put(block_sync_once_b?, 1, 1)
+              {:error, :final_sync_fault}
+            else
+              :ok
+            end
+          else
+            :ok
+          end
+
+        :before_session_snapshot_recovery_sync ->
+          if :atomics.compare_exchange(block_sync_once_b?, 1, 1, 2) == :ok do
+            # Swap destination right before unreadable recovery triggers compensation so
+            # compensate_unreadable_final_commit saves restored (:ok) and then hits :retain_target.
+            File.rename!(canon_b, aside_b)
+            File.mkdir_p!(Path.join(canon_b, ".git"))
+            {:error, :recovery_sync_unavailable}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_b =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_b,
+          session_store_fault_injector: injector_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      Session.subscribe(session_b)
+      assert :ok = Session.send_prompt(session_b, "Initial saved turn b")
+      assert_receive {:agent_event, ^session_b, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_uncertain_b?, 1, 1)
+
+      assert {:error,
+              {:retain_target_failure, {:snapshot_commit_uncertain, :final_sync_fault}, ^canon_b}} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b
+               )
+
+      stop_and_wait(session_b)
+
+      assert {:error,
+              {:interrupted_folder_transfer,
+               %{source_dir: ^scratch_b, target_dir: ^canon_b, entries: ["payload-b.txt"]}}} =
+               SessionStore.load_recoverable(session_id_b, store_dir)
+    end
   end
 end

@@ -18868,7 +18868,8 @@ defmodule MingaAgent.Session do
           ctx.restarted,
           ctx.previous,
           ctx.previous_running?,
-          rollback_reason
+          rollback_reason,
+          stage_result
         )
     end
   end
@@ -18923,7 +18924,8 @@ defmodule MingaAgent.Session do
           ctx.restarted,
           ctx.previous,
           ctx.previous_running?,
-          rollback_reason
+          rollback_reason,
+          stage_result
         )
     end
   end
@@ -18999,7 +19001,8 @@ defmodule MingaAgent.Session do
           ctx.restarted,
           ctx.previous,
           ctx.previous_running?,
-          rollback_reason
+          rollback_reason,
+          stage_result
         )
 
       _unreadable_or_other ->
@@ -19025,12 +19028,15 @@ defmodule MingaAgent.Session do
     restored =
       rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
 
-    case persist_session_transition(restored, supersede_save_opts(stage_result)) do
+    save_opts = [{:keep_folder_rollback, true} | supersede_save_opts(stage_result)]
+
+    case persist_session_transition(restored, save_opts) do
       {:ok, saved} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
 
         if rollback_reason == uncertain_reason do
           clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_persisted_folder_rollback(ctx.candidate)
         end
 
         reply_folder_change_failure(saved, rollback_reason)
@@ -19050,12 +19056,28 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec rollback_persisted_folder_change(state(), state(), boolean(), term()) ::
-          {:reply, {:error, term()}, state()}
-  defp rollback_persisted_folder_change(restarted, previous, previous_running?, reason) do
+  @spec rollback_persisted_folder_change(
+          state(),
+          state(),
+          boolean(),
+          term(),
+          {:staged | :already_staged, String.t()} | :disabled
+        ) :: {:reply, {:error, term()}, state()}
+  defp rollback_persisted_folder_change(
+         restarted,
+         previous,
+         previous_running?,
+         reason,
+         stage_result
+       ) do
     restored = rollback_working_folder_change(restarted, previous, previous_running?)
 
-    case persist_session_transition(restored) do
+    save_opts =
+      if retained_target_error?(reason),
+        do: [{:keep_folder_rollback, true} | supersede_save_opts(stage_result)],
+        else: supersede_save_opts(stage_result)
+
+    case persist_session_transition(restored, save_opts) do
       {:ok, saved} ->
         reply_folder_change_failure(saved, reason)
 
