@@ -89,7 +89,10 @@ struct OnboardingAiStepView: View {
                 gatewayNameDraft = newValue
             }
         }
-        .onChange(of: ai.gateway.baseURL) { _, newValue in
+        .onChange(of: ai.gateway.baseURL) { oldValue, newValue in
+            if oldValue != newValue {
+                Self.clearTokenOnURLChange(previousURL: oldValue, newURL: newValue, tokenDraft: &gatewayTokenDraft)
+            }
             if !isGatewayBaseURLEditing && gatewayBaseURLDraft != newValue {
                 gatewayBaseURLDraft = newValue
             }
@@ -838,7 +841,6 @@ struct OnboardingAiStepView: View {
                     sendAction?(.gatewayUpdate(.setName(newValue)))
                 },
                 onSubmit: {
-                    sendAction?(.gatewayUpdate(.setName(gatewayNameDraft)))
                     isGatewayNameEditing = false
                     sendAction?(.aiInputFocus(false))
                 },
@@ -848,7 +850,6 @@ struct OnboardingAiStepView: View {
                     sendAction?(.aiInputFocus(false))
                 },
                 onTab: { backward in
-                    sendAction?(.gatewayUpdate(.setName(gatewayNameDraft)))
                     isGatewayNameEditing = false
                     sendAction?(.aiInputFocus(false))
                     keyboard.advanceFocus(backward: backward)
@@ -892,10 +893,10 @@ struct OnboardingAiStepView: View {
                     sendAction?(.aiInputFocus(editing))
                 },
                 onTextChange: { newValue in
+                    Self.clearTokenOnURLChange(previousURL: ai.gateway.baseURL, newURL: newValue, tokenDraft: &gatewayTokenDraft)
                     sendAction?(.gatewayUpdate(.setBaseURL(newValue)))
                 },
                 onSubmit: {
-                    sendAction?(.gatewayUpdate(.setBaseURL(gatewayBaseURLDraft)))
                     isGatewayBaseURLEditing = false
                     sendAction?(.aiInputFocus(false))
                 },
@@ -905,7 +906,6 @@ struct OnboardingAiStepView: View {
                     sendAction?(.aiInputFocus(false))
                 },
                 onTab: { backward in
-                    sendAction?(.gatewayUpdate(.setBaseURL(gatewayBaseURLDraft)))
                     isGatewayBaseURLEditing = false
                     sendAction?(.aiInputFocus(false))
                     keyboard.advanceFocus(backward: backward)
@@ -1108,6 +1108,12 @@ struct OnboardingAiStepView: View {
                 color: theme.roleColor(.focus)
             )
             .anatomyPart("onboarding.gatewayVerify", text: label, font: .small)
+        }
+    }
+
+    static func clearTokenOnURLChange(previousURL: String, newURL: String, tokenDraft: inout String) {
+        if previousURL.trimmingCharacters(in: .whitespacesAndNewlines) != newURL.trimmingCharacters(in: .whitespacesAndNewlines) {
+            tokenDraft = ""
         }
     }
 

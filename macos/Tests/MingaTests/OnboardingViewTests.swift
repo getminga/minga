@@ -882,6 +882,62 @@ struct OnboardingViewTests {
         #expect(draft == "secret-tok-1")
     }
 
+    @Test("Editing gateway URL clears unsent bearer token draft and blocks sending old token")
+    func gatewayURLChangeClearsLocalBearerToken() {
+        var tokenDraft = "secret-for-old-endpoint"
+        // Same URL (with whitespace) preserves the draft token.
+        OnboardingAiStepView.clearTokenOnURLChange(
+            previousURL: "https://old.example/v1",
+            newURL: " https://old.example/v1 ",
+            tokenDraft: &tokenDraft
+        )
+        #expect(tokenDraft == "secret-for-old-endpoint")
+
+        // Changing to a new URL wipes the unsent token draft so Verify cannot send it there.
+        OnboardingAiStepView.clearTokenOnURLChange(
+            previousURL: "https://old.example/v1",
+            newURL: "https://new.example/v1",
+            tokenDraft: &tokenDraft
+        )
+        #expect(tokenDraft.isEmpty)
+        #expect(OnboardingAiStepView.verifyGatewayActions(
+            localToken: tokenDraft,
+            hasStagedToken: false,
+            canVerify: true,
+            verifyStatus: 0
+        ).isEmpty)
+    }
+
+    @Test("Return and Tab on gateway name and URL fields emit zero gatewayUpdate actions")
+    func gatewayNameAndURLSubmitTabDoNotInvalidateVerification() {
+        for initial in ["work", "https://llm.example/v1"] {
+            var actions: [OnboardingView.Action] = []
+            var draft = initial
+            let field = OnboardingNSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+            field.isEditable = true
+            field.stringValue = initial
+            let coordinator = OnboardingTextField.Coordinator(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                onFocusChange: { actions.append(.aiInputFocus($0)) },
+                onTextChange: { _ in actions.append(.gatewayUpdate(.setName("unexpected"))) },
+                onSubmit: { actions.append(.aiInputFocus(false)) },
+                onCancel: { actions.append(.aiInputFocus(false)) },
+                onTab: { _ in actions.append(.aiInputFocus(false)) }
+            )
+            coordinator.seedLastSentText(initial)
+            field.delegate = coordinator
+            coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+            let editor = (field.currentEditor() as? NSTextView) ?? NSTextView()
+            _ = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+            coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+            _ = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:)))
+            #expect(!actions.contains(where: {
+                if case .gatewayUpdate = $0 { return true }
+                return false
+            }))
+        }
+    }
+
     @Test("Finish handles restart-pending and failed save states on the 3-step macOS shell")
     func threeStepFinishStates() {
         let restartPending = OnboardingState()
