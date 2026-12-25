@@ -40,6 +40,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :session_busy
           | :read_only
           | :no_session
+          | :session_unavailable
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -313,6 +314,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
+    preparing_input = preparing_move_input(state, session_id)
 
     {{pending_move, retained_confirm}, state} =
       EditorState.clear_pending_project_move(state, session_id)
@@ -320,10 +322,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     publish_stopped_notice(
       state,
       open_confirm || retained_confirm,
-      pending_move,
+      pending_move || preparing_input,
       restart_entry,
       watches
     )
+  end
+
+  @spec preparing_move_input(EditorState.t(), String.t()) :: String.t() | nil
+  defp preparing_move_input(state, session_id) do
+    case Map.get(state.agent_connection.preparing_project_moves, session_id) do
+      {_ref, _pid, input, _origin} -> input
+      nil -> nil
+    end
   end
 
   @spec publish_stopped_notice(
@@ -465,13 +475,20 @@ defmodule MingaEditor.Agent.ProjectMove do
         state,
         {:prepared, session_id, worker_session, input, origin, ref, attempt_epoch, result}
       ) do
-    state = EditorState.clear_preparing_project_move(state, session_id, ref, worker_session)
+    live_matches? = resolve_local_session(state, session_id) == worker_session
+    current? = EditorState.current_project_move?(state, session_id, ref)
 
-    if resolve_local_session(state, session_id) == worker_session and
-         EditorState.current_project_move?(state, session_id, ref) do
-      apply_prepared_event(state, session_id, input, origin, ref, attempt_epoch, result)
-    else
+    if live_matches? and current? and
+         result in [{:error, :session_unavailable}, {:error, :no_session}] do
       state
+    else
+      state = EditorState.clear_preparing_project_move(state, session_id, ref, worker_session)
+
+      if live_matches? and current? do
+        apply_prepared_event(state, session_id, input, origin, ref, attempt_epoch, result)
+      else
+        state
+      end
     end
   end
 
@@ -805,6 +822,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
+  def format_error(:session_unavailable), do: "Open a local agent chat to move it to a project."
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
   def format_error({:collision, path}),
@@ -986,13 +1004,17 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
-         {:committed_with_error, canonical, _reason}
+         {:committed_with_error, canonical, reason}
        ) do
+    message = format_post_commit_error(canonical, reason)
+
     state
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
       activate_if_active?: false
     )
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
   end
@@ -1001,11 +1023,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
-         {:error_with_folder, committed, _reason}
+         {:error_with_folder, committed, reason}
        ) do
+    message = format_superseded_folder_error(committed, reason)
+
     state
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, committed, activate_if_active?: false)
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
   end
@@ -1015,6 +1041,13 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec format_superseded_folder_error(WorkingFolder.t(), move_error()) :: String.t()
+  defp format_superseded_folder_error({kind, canonical}, reason)
+       when kind in [:project, :folder] and is_binary(canonical),
+       do: format_post_commit_error(canonical, reason)
+
+  defp format_superseded_folder_error(_committed, reason), do: format_error(reason)
 
   @spec handle_worker_down(
           EditorState.t(),
@@ -2143,7 +2176,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       true -> {:ok, folder}
     end
   catch
-    :exit, _reason -> {:error, :no_session}
+    :exit, _reason -> {:error, :session_unavailable}
   end
 
   @spec maybe_check_existing_collisions(String.t(), WorkingFolder.move_target()) ::

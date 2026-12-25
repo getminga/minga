@@ -370,9 +370,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         _msg
       ) do
     case handle_agent_session_restarted(state, event) do
-      {:ok, state} ->
+      {:ok, state, old_pid, new_pid} ->
         state
-        |> MingaEditor.Agent.TaskWorkflow.restarted(event.old_pid, event.new_pid)
+        |> MingaEditor.Agent.TaskWorkflow.restarted(old_pid, new_pid)
         |> MingaEditor.schedule_render(16)
 
       {:stale, state} ->
@@ -639,11 +639,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @spec handle_agent_session_restarted(
           EditorState.t(),
           SessionManager.SessionRestartedEvent.t()
-        ) :: {:ok, EditorState.t()} | {:stale, EditorState.t()}
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp handle_agent_session_restarted(state, %SessionManager.SessionRestartedEvent{} = event) do
     case Conversations.fetch(state, event.session_id) do
-      {:ok, %Conversation{session: old, remote_session: nil}} when old == event.old_pid ->
-        restart_conversation(state, event)
+      {:ok, %Conversation{session: old, remote_session: nil}} when is_pid(old) ->
+        restart_conversation(state, old, event)
 
       {:ok, _replaced_or_remote} ->
         log_stale_agent_session_restart(event, :unowned_old_pid)
@@ -655,7 +655,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec restart_extension_session(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
+          {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp restart_extension_session(state, event) do
     case MingaEditor.Commands.BufferManagement.prepare_agent_session_restart(state, event.old_pid) do
       {:owned, normalized} -> subscribe_extension_restart(normalized, event)
@@ -664,11 +664,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec subscribe_extension_restart(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
+          {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp subscribe_extension_restart(state, %{new_pid: new_pid} = event) do
     with {:ok, ^new_pid} <-
            safe_session_lookup(state.agent_connection.session_manager, event.session_id),
-         :ok <- subscribe_to_restarted_session(state, event) do
+         :ok <- subscribe_to_restarted_session(state, new_pid, event) do
       {:ok,
        MingaEditor.Commands.BufferManagement.handle_agent_session_restarted(
          state,
@@ -676,33 +676,58 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          event.old_pid,
          new_pid,
          event.reason
-       )}
+       ), event.old_pid, new_pid}
     else
       _unavailable -> {:stale, state}
     end
   end
 
-  @spec restart_conversation(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
-  defp restart_conversation(state, %{session_id: id, old_pid: old, new_pid: new} = event) do
-    with {:ok, ^new} <- safe_session_lookup(state.agent_connection.session_manager, id),
-         :ok <- subscribe_to_restarted_session(state, event) do
-      state =
-        state
-        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, new))
-        |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, new)
-        |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
-        |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, new)
+  @spec restart_conversation(
+          EditorState.t(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
+  defp restart_conversation(state, old, %{session_id: id} = event) do
+    case safe_session_lookup(state.agent_connection.session_manager, id) do
+      {:ok, live_pid}
+      when is_pid(live_pid) and live_pid != old and
+             (old == event.old_pid or live_pid == event.new_pid) ->
+        apply_conversation_restart(state, old, live_pid, event)
 
-      if state.last_conversation == id,
-        do: {:ok, MingaEditor.Agent.Arrival.start(state, id, new)},
-        else: {:ok, state}
-    else
-      :stale ->
+      {:ok, _current_pid} ->
+        log_stale_agent_session_restart(event, :unowned_old_pid)
         {:stale, state}
 
       outcome ->
         log_stale_agent_session_restart(event, outcome)
+        {:stale, state}
+    end
+  end
+
+  @spec apply_conversation_restart(
+          EditorState.t(),
+          pid(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
+  defp apply_conversation_restart(state, old, live_pid, %{session_id: id} = event) do
+    case subscribe_to_restarted_session(state, live_pid, event) do
+      :ok ->
+        state =
+          state
+          |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, live_pid))
+          |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
+          |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+          |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, live_pid)
+
+        state =
+          if state.last_conversation == id,
+            do: MingaEditor.Agent.Arrival.start(state, id, live_pid),
+            else: state
+
+        {:ok, state, old, live_pid}
+
+      :stale ->
         {:stale, state}
     end
   end
@@ -714,10 +739,17 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     :exit, reason -> {:error, {:exit, reason}}
   end
 
-  @spec subscribe_to_restarted_session(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          :ok | :stale
-  defp subscribe_to_restarted_session(state, %SessionManager.SessionRestartedEvent{} = event) do
-    case subscribe_to_session(state, event.new_pid) do
+  @spec subscribe_to_restarted_session(
+          EditorState.t(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: :ok | :stale
+  defp subscribe_to_restarted_session(
+         state,
+         target_pid,
+         %SessionManager.SessionRestartedEvent{} = event
+       ) do
+    case subscribe_to_session(state, target_pid) do
       :ok ->
         :ok
 
