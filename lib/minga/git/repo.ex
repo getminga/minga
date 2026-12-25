@@ -938,12 +938,47 @@ defmodule Minga.Git.Repo do
     file_entries =
       Enum.map(files, &%StatusEntry{path: &1, status: :untracked, staged: false})
 
-    unexpanded_dirs =
-      Enum.filter(dir_entries, fn %{path: dir_path} ->
-        not Enum.any?(files, &String.starts_with?(&1, dir_path))
+    unexpanded =
+      unmatched_dir_entries(dir_entries, files)
+
+    non_dir_entries ++ unexpanded ++ file_entries
+  end
+
+  @spec unmatched_dir_entries([StatusEntry.t()], [String.t()]) :: [StatusEntry.t()]
+  defp unmatched_dir_entries(dir_entries, files) do
+    initial_keys = MapSet.new(dir_entries, &String.trim_trailing(&1.path, "/"))
+
+    remaining =
+      Enum.reduce_while(files, initial_keys, fn file, acc ->
+        next = drop_matching_ancestors(file, acc)
+        if MapSet.size(next) == 0, do: {:halt, next}, else: {:cont, next}
       end)
 
-    non_dir_entries ++ unexpanded_dirs ++ file_entries
+    if MapSet.size(remaining) == 0 do
+      []
+    else
+      Enum.filter(dir_entries, &MapSet.member?(remaining, String.trim_trailing(&1.path, "/")))
+    end
+  end
+
+  @spec drop_matching_ancestors(String.t(), MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp drop_matching_ancestors(file, remaining) do
+    candidate =
+      if String.ends_with?(file, "/"),
+        do: String.trim_trailing(file, "/"),
+        else: Path.dirname(file)
+
+    drop_ancestors_from_set(candidate, remaining)
+  end
+
+  @spec drop_ancestors_from_set(String.t(), MapSet.t(String.t())) :: MapSet.t(String.t())
+  defp drop_ancestors_from_set(".", remaining), do: remaining
+  defp drop_ancestors_from_set("/", remaining), do: remaining
+
+  defp drop_ancestors_from_set(dir, remaining) do
+    updated = MapSet.delete(remaining, dir)
+    parent = Path.dirname(dir)
+    if parent == dir, do: updated, else: drop_ancestors_from_set(parent, updated)
   end
 
   @spec status_error_result(String.t(), Profile.t()) :: status_result()

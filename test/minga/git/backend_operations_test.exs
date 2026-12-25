@@ -367,6 +367,73 @@ defmodule Minga.Git.BackendOperationsTest do
     end
 
     @tag :tmp_dir
+    test "expands 5,000 collapsed untracked directories with bounded argv and keeps exact directory matching",
+         %{tmp_dir: dir} do
+      init_git_repo(dir)
+      File.write!(Path.join(dir, "tracked.ex"), "ok\n")
+      {_, 0} = git_cmd(dir, ["add", "tracked.ex"])
+      {_, 0} = git_cmd(dir, ["commit", "-m", "init"])
+
+      for i <- 0..4_999 do
+        sub = Path.join(dir, "dir_#{i}")
+        :ok = File.mkdir_p(sub)
+        :ok = File.write(Path.join(sub, "f.ex"), "ok\n")
+      end
+
+      unrequested_dir = Path.join(dir, "dir_10000")
+      :ok = File.mkdir_p(unrequested_dir)
+      :ok = File.write(Path.join(unrequested_dir, "extra.ex"), "extra\n")
+
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+
+      # Exact prefix matching: requesting dir_1/ must not match dir_10/, dir_100/, or dir_10000/.
+      assert {:ok, ["dir_1/f.ex"]} =
+               Minga.Git.System.untracked_files(canonical_dir, ["dir_1/"], [])
+
+      # Requesting 5,000 directories must not fail with Argument list too long.
+      requested_dirs = Enum.map(0..4_999, &"dir_#{&1}/")
+
+      assert {:ok, expanded_files} =
+               Minga.Git.System.untracked_files(canonical_dir, requested_dirs, [])
+
+      assert Enum.count(expanded_files) == 5_000
+      refute "dir_10000/extra.ex" in expanded_files
+
+      # Full Repo refresh completes with entries_complete?: true across all 5,001 directories.
+      Minga.Git.Stub.use_system(canonical_dir)
+
+      events_registry = :"many_dirs_repo_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: events_registry})
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_dir, nil, events_registry)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(canonical_dir) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(canonical_dir)
+      end)
+
+      snapshot = Minga.Git.Repo.status_snapshot(repo_pid)
+      assert snapshot.entries_complete?
+      assert snapshot.degraded? == false
+      assert Enum.count(snapshot.entries) == 5_001
+
+      home =
+        MingaEditor.State.Launchpad.new(
+          project_root: canonical_dir,
+          place: :project,
+          recents: ["dir_1/f.ex"],
+          projects: [],
+          events_registry: events_registry
+        )
+
+      assert %{branch: "main", changed: 5_001} = home.git
+      assert home.git_statuses[Path.join(canonical_dir, "dir_1/f.ex")] == "?"
+    end
+
+    @tag :tmp_dir
     test "preserves last complete entries and flags degraded when untracked directory expansion times out",
          %{tmp_dir: dir} do
       Minga.Git.Stub.set_root(dir, dir)
