@@ -708,7 +708,7 @@ defmodule Minga.Buffer do
 
   @doc "Insert a multi-character string at the cursor."
   @spec insert_text(t(), String.t(), Minga.Buffer.EditSource.t()) ::
-          :ok | {:error, :read_only}
+          :ok | {:error, :read_only | :stopped}
   defdelegate insert_text(server, text, source \\ Minga.Buffer.EditSource.user()),
     to: BufferProcess
 
@@ -803,7 +803,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.EditSource.t()
-        ) :: :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
+        ) :: :ok | {:error, :read_only | :stopped | Minga.Buffer.Operation.edit_error()}
   defdelegate apply_edit(
                 server,
                 start_line,
@@ -822,7 +822,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.EditSource.t()
-        ) :: :ok | {:error, :read_only}
+        ) :: :ok | {:error, :read_only | :stopped}
   defdelegate replace_lines(
                 server,
                 start_line,
@@ -840,7 +840,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.EditSource.t()
-        ) :: {:ok, TextSnapshot.identity()} | {:error, :stale | :read_only}
+        ) :: {:ok, TextSnapshot.identity()} | {:error, :stale | :read_only | :stopped}
   defdelegate replace_lines_if_snapshot(
                 server,
                 identity,
@@ -889,7 +889,7 @@ defmodule Minga.Buffer do
 
   @doc "Apply a batch of edits atomically (for LSP workspace edits)."
   @spec apply_edits(t(), [text_edit()], Minga.Buffer.EditSource.t()) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.batch_error()}
+          :ok | {:error, :read_only | :stopped | Minga.Buffer.Operation.batch_error()}
   defdelegate apply_edits(server, edits, source \\ Minga.Buffer.EditSource.lsp(:unknown)),
     to: BufferProcess
 
@@ -900,7 +900,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           Minga.Buffer.Operation.line_shift(),
           Minga.Buffer.EditSource.t()
-        ) :: :ok | {:error, :read_only}
+        ) :: :ok | {:error, :read_only | :stopped}
   defdelegate shift_lines(
                 server,
                 start_line,
@@ -1129,7 +1129,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.State.edit_source()
-        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale}
+        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale | :stopped}
   defdelegate replace_content_if_version(server, expected_version, new_content, source \\ :user),
     to: BufferProcess
 
@@ -1139,7 +1139,7 @@ defmodule Minga.Buffer do
           TextSnapshot.identity(),
           String.t(),
           Minga.Buffer.State.edit_source()
-        ) :: {:ok, TextSnapshot.identity()} | {:error, :read_only | :stale}
+        ) :: {:ok, TextSnapshot.identity()} | {:error, :read_only | :stale | :stopped}
   defdelegate replace_content_if_snapshot(server, identity, new_content, source),
     to: BufferProcess
 
@@ -1151,7 +1151,7 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.EditSource.t()
-        ) :: {:ok, non_neg_integer()} | {:error, :invalid_range | :read_only | :stale}
+        ) :: {:ok, non_neg_integer()} | {:error, :invalid_range | :read_only | :stale | :stopped}
   defdelegate replace_byte_range_if_version(
                 server,
                 expected_version,
@@ -1170,7 +1170,9 @@ defmodule Minga.Buffer do
           non_neg_integer(),
           String.t(),
           Minga.Buffer.EditSource.t()
-        ) :: {:ok, TextSnapshot.identity()} | {:error, :invalid_range | :read_only | :stale}
+        ) ::
+          {:ok, TextSnapshot.identity()}
+          | {:error, :invalid_range | :read_only | :stale | :stopped}
   defdelegate replace_byte_range_if_snapshot(
                 server,
                 identity,
@@ -1217,7 +1219,7 @@ defmodule Minga.Buffer do
           Minga.Buffer.State.edit_source(),
           boundary()
         ) ::
-          {:ok, String.t()} | {:error, String.t()}
+          {:ok, String.t()} | {:error, String.t() | :stopped}
   defdelegate find_and_replace(server, old_text, new_text, source, boundary \\ nil),
     to: BufferProcess
 

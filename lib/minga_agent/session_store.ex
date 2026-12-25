@@ -158,7 +158,7 @@ defmodule MingaAgent.SessionStore do
     path = session_record_path(id, config_dir)
 
     result =
-      with :ok <- validate_artifact_opts(opts, [:confirm_queue_commit]) do
+      with :ok <- validate_artifact_opts(opts, [:confirm_queue_commit, :before_rename]) do
         with_record_workflow(path, fn -> commit_conversation(path, id, data, opts) end)
       end
 
@@ -1182,7 +1182,7 @@ defmodule MingaAgent.SessionStore do
 
     with :ok <- ensure_private_dir(Path.dirname(path)),
          {:ok, store} <- pin_candidate(id, generation, references, opts) do
-      case atomic_write_private_result(path, json, fault_injector(opts), synchronous) do
+      case atomic_write_private_result(path, json, fault_injector(opts), synchronous, opts) do
         {:ok, :durable} ->
           finish_committed_snapshot(id, store, generation, references)
 
@@ -1494,9 +1494,11 @@ defmodule MingaAgent.SessionStore do
   @spec validate_artifact_opts(term(), [atom()]) :: :ok | {:error, :invalid_artifact_options}
   defp validate_artifact_opts(opts, extra_keys \\ []) do
     allowed = [:artifact_runtime, :fault_injector | extra_keys]
+    before_rename = Keyword.get(opts, :before_rename)
 
     if Keyword.keyword?(opts) and Keyword.keys(opts) -- allowed == [] and
-         is_boolean(Keyword.get(opts, :confirm_queue_commit, false)) do
+         is_boolean(Keyword.get(opts, :confirm_queue_commit, false)) and
+         (is_nil(before_rename) or is_function(before_rename, 0)) do
       :ok
     else
       {:error, :invalid_artifact_options}
@@ -2311,9 +2313,14 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec atomic_write_private_result(String.t(), String.t(), FaultInjector.t(), :full | :off) ::
-          {:ok, :durable} | {:error, term(), :before_rename | :after_rename}
-  defp atomic_write_private_result(path, contents, fault_injector, synchronous) do
+  @spec atomic_write_private_result(
+          String.t(),
+          String.t(),
+          FaultInjector.t(),
+          :full | :off,
+          keyword()
+        ) :: {:ok, :durable} | {:error, term(), :before_rename | :after_rename}
+  defp atomic_write_private_result(path, contents, fault_injector, synchronous, opts \\ []) do
     tmp_path = path <> ".tmp"
     directory = Path.dirname(path)
 
@@ -2321,6 +2328,7 @@ defmodule MingaAgent.SessionStore do
       with :ok <- ensure_private_dir(directory),
            :ok <- write_private_file(tmp_path, contents, synchronous),
            :ok <- FaultInjector.run(fault_injector, :before_session_snapshot_rename),
+           :ok <- run_before_rename(Keyword.get(opts, :before_rename)),
            :ok <- File.rename(tmp_path, path) do
         :renamed
       end
@@ -2338,6 +2346,21 @@ defmodule MingaAgent.SessionStore do
         File.rm(tmp_path)
         {:error, reason, :before_rename}
     end
+  end
+
+  @spec run_before_rename((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
+  defp run_before_rename(nil), do: :ok
+
+  defp run_before_rename(fun) when is_function(fun, 0) do
+    case fun.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      other -> {:error, {:before_commit_failed, other}}
+    end
+  rescue
+    exception -> {:error, {:before_commit_failed, Exception.message(exception)}}
+  catch
+    kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
   end
 
   @spec sync_directory(String.t(), :full | :off) :: :ok | {:error, term()}

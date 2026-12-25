@@ -1586,7 +1586,11 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
   describe "set_thinking_level/2" do
     test "updates the agent UI thinking level" do
       state = base_state()
+      session = MingaEditor.State.Conversations.session(state)
       new_state = AgentCommands.set_thinking_level(state, "high")
+
+      assert_receive {:agent_event, ^session, {:thinking_level_result, _}} = event
+      assert {:noreply, new_state} = MingaEditor.handle_info(event, new_state)
 
       assert new_state.workspace.agent_ui.panel.thinking_level == "high"
       assert new_state.shell_runtime.state.notice.message == "Thinking: high"
@@ -1596,6 +1600,9 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       {:ok, session} = StubServer.start_link(thinking_reply: :queued)
       state = base_state(session: session)
       new_state = AgentCommands.set_thinking_level(state, "high")
+
+      assert_receive {:agent_event, ^session, {:thinking_level_result, _}} = event
+      assert {:noreply, new_state} = MingaEditor.handle_info(event, new_state)
 
       assert new_state.workspace.agent_ui.panel.thinking_level ==
                state.workspace.agent_ui.panel.thinking_level
@@ -1652,7 +1659,12 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
             agent_thinking_medium: "medium",
             agent_thinking_high: "high"
           ] do
-        new_state = command!(command_name).execute.(base_state())
+        state = base_state()
+        session = MingaEditor.State.Conversations.session(state)
+        new_state = command!(command_name).execute.(state)
+
+        assert_receive {:agent_event, ^session, {:thinking_level_result, _}} = event
+        assert {:noreply, new_state} = MingaEditor.handle_info(event, new_state)
 
         assert new_state.workspace.agent_ui.panel.thinking_level == expected_level
         assert new_state.shell_runtime.state.notice.message == "Thinking: #{expected_level}"

@@ -273,6 +273,18 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     match?({%TaskReview{task: ^task_id, pending: [_ | _]}, _, _, _, _}, mounted_review(workspace))
   end
 
+  @doc "Returns the pending file paths in the mounted task review for `task_id`."
+  @spec pending_paths_for_task(SessionState.t(), String.t()) :: [String.t()]
+  def pending_paths_for_task(workspace, task_id) when is_binary(task_id) do
+    case mounted_review(workspace) do
+      {%TaskReview{task: ^task_id, pending: pending}, _, _, _, _} ->
+        for entry <- pending, path = elem(entry, 1), is_binary(path), do: path
+
+      _other ->
+        []
+    end
+  end
+
   @doc "Counts unique files with unreviewed entries in the mounted task review."
   @spec pending_file_count(SessionState.t()) :: non_neg_integer()
   def pending_file_count(workspace) do
