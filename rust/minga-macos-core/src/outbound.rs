@@ -516,9 +516,9 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 selected: s.flags[0],
             }
         }
-        op::GUI_ACTION_ONBOARDING_OAUTH_START => GuiAction::OnboardingOAuthStart,
-        op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL => GuiAction::OnboardingOAuthCancel,
-        op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT => GuiAction::OnboardingOAuthSignOut,
+        op::GUI_ACTION_ONBOARDING_OAUTH_START => GuiAction::OnboardingOauthStart,
+        op::GUI_ACTION_ONBOARDING_OAUTH_CANCEL => GuiAction::OnboardingOauthCancel,
+        op::GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT => GuiAction::OnboardingOauthSignOut,
         // onboarding_api_key_save: bytes[0] provider id, bytes[1] api key.
         op::GUI_ACTION_ONBOARDING_API_KEY_SAVE => GuiAction::OnboardingApiKeySave {
             provider_id: s.bytes(0),
@@ -535,9 +535,11 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         // onboarding_gateway_update: kind (0 name, 1 base_url, 2 token, 3 toggle_model, 4 upsert_manual_model, 5 remove_manual_model).
         op::GUI_ACTION_ONBOARDING_GATEWAY_UPDATE => {
             let update = match s.kind {
-                0 => OnboardingGatewayUpdate::SetName(s.bytes(0)),
-                1 => OnboardingGatewayUpdate::SetBaseUrl(s.bytes(0)),
-                2 => OnboardingGatewayUpdate::SetToken(s.bytes(0)),
+                0 => OnboardingGatewayUpdate::SetName { name: s.bytes(0) },
+                1 => OnboardingGatewayUpdate::SetBaseUrl {
+                    base_url: s.bytes(0),
+                },
+                2 => OnboardingGatewayUpdate::SetToken { token: s.bytes(0) },
                 3 => OnboardingGatewayUpdate::ToggleModel {
                     model_id: s.bytes(0),
                     selected: s.flags[0],
@@ -548,7 +550,9 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                     context_window: s.u32s[0],
                     max_output: s.u32s[1],
                 },
-                5 => OnboardingGatewayUpdate::RemoveManualModel(s.bytes(0)),
+                5 => OnboardingGatewayUpdate::RemoveManualModel {
+                    model_id: s.bytes(0),
+                },
                 _ => return None,
             };
             GuiAction::OnboardingGatewayUpdate(update)
