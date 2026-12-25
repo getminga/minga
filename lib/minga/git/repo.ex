@@ -849,9 +849,10 @@ defmodule Minga.Git.Repo do
            timeout_ms: profile.timeout_ms
          ) do
       {:ok, entries} ->
+        expanded = expand_untracked_dirs(entries, git_root, profile)
         # A clean run clears any prior degraded flag.
         %{
-          entries: {:ok, maybe_relativize_paths(entries, git_root, project_root)},
+          entries: {:ok, maybe_relativize_paths(expanded, git_root, project_root)},
           degraded?: false,
           degraded_reason: nil
         }
@@ -865,6 +866,47 @@ defmodule Minga.Git.Repo do
   # were trimmed while untracked files were in scope. We keep the previously
   # cached entries (handled in apply_refresh_result) and flag the cache degraded
   # so the UI shows it, rather than silently dropping untracked visibility.
+  @spec expand_untracked_dirs([StatusEntry.t()], String.t(), Profile.t()) :: [StatusEntry.t()]
+  defp expand_untracked_dirs(entries, _git_root, %Profile{sparse?: true}), do: entries
+
+  defp expand_untracked_dirs(entries, git_root, %Profile{} = profile) do
+    case Enum.split_with(entries, &untracked_dir_entry?/1) do
+      {[], _rest} ->
+        entries
+
+      {dir_entries, non_dir_entries} ->
+        dir_paths = Enum.map(dir_entries, & &1.path)
+
+        case Git.untracked_files(git_root, dir_paths, timeout_ms: profile.timeout_ms) do
+          {:ok, files} ->
+            merge_expanded_untracked_dirs(non_dir_entries, dir_entries, files)
+
+          :error ->
+            entries
+        end
+    end
+  end
+
+  @spec untracked_dir_entry?(StatusEntry.t()) :: boolean()
+  defp untracked_dir_entry?(%StatusEntry{status: :untracked, path: path}),
+    do: String.ends_with?(path, "/")
+
+  defp untracked_dir_entry?(%StatusEntry{}), do: false
+
+  @spec merge_expanded_untracked_dirs([StatusEntry.t()], [StatusEntry.t()], [String.t()]) ::
+          [StatusEntry.t()]
+  defp merge_expanded_untracked_dirs(non_dir_entries, dir_entries, files) do
+    file_entries =
+      Enum.map(files, &%StatusEntry{path: &1, status: :untracked, staged: false})
+
+    unexpanded_dirs =
+      Enum.filter(dir_entries, fn %{path: dir_path} ->
+        not Enum.any?(files, &String.starts_with?(&1, dir_path))
+      end)
+
+    non_dir_entries ++ unexpanded_dirs ++ file_entries
+  end
+
   @spec status_error_result(String.t(), Profile.t()) :: status_result()
   defp status_error_result(reason, profile) do
     if status_timed_out?(reason) and Profile.degrades_visibly?(profile) do

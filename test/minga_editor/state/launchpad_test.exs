@@ -474,6 +474,72 @@ defmodule MingaEditor.State.LaunchpadTest do
            }
   end
 
+  test "Folder Home widens a warm enclosing Git.Repo scoped to docs/one/deep so recents in docs/one and docs/two receive badges",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "warm-folder-repo")
+    docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_deep = Path.join(docs_one, "deep")
+    docs_two = Path.join(docs, "two")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs_deep)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+    canonical_deep = Path.join([canonical_docs, "one", "deep"])
+
+    registry = :"warm_folder_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_repo, canonical_deep, registry)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    assert_receive {:minga_event, :git_status_changed, %Minga.Events.GitStatusEvent{}}
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs
+                    } = widened_event}
+
+    updated = Launchpad.accept_git(folder_home, widened_event)
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+  end
+
   describe "accept_git/2" do
     test "takes the branch and change count of the repository the root is in" do
       event = %Minga.Events.GitStatusEvent{
@@ -520,6 +586,28 @@ defmodule MingaEditor.State.LaunchpadTest do
 
       assert updated_outside.project_git == %{
                "/work/minga" => %{branch: "main", changed: 2}
+             }
+    end
+
+    test "matches collapsed untracked directory status entries against recent files inside that directory" do
+      project_home = home(recents: ["new_dir/a.ex", "new_dir/sub/b.ex", "new_dir_other/c.ex"])
+
+      dir_event = %Minga.Events.GitStatusEvent{
+        git_root: "/work/minga",
+        entry_base_path: "/work/minga",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(project_home, dir_event)
+
+      assert updated.git_statuses == %{
+               "/work/minga/new_dir/a.ex" => "?",
+               "/work/minga/new_dir/sub/b.ex" => "?"
              }
     end
 

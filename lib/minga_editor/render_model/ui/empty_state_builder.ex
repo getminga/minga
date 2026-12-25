@@ -400,7 +400,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         name = truncate_utf8(Path.basename(path), @max_label_bytes)
         age = visit_age(Map.get(visits, path))
         extra = Map.get(file_meta, path, %{})
-        candidates = Launchpad.expanded_candidate_paths(path, home.root, home.canonical_root)
+        candidates = Launchpad.recent_candidate_paths(home, path)
         live_git_status = first_match(candidates, home.git_statuses, "")
         live_line_hint = format_line_hint(first_match(candidates, recent_locations, nil))
         live_pinned? = Enum.any?(candidates, &MapSet.member?(pinned_paths, &1))

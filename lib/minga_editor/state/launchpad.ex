@@ -61,6 +61,7 @@ defmodule MingaEditor.State.Launchpad do
           git_statuses: %{String.t() => String.t()},
           git_status_roots: %{String.t() => String.t()},
           recents: [String.t()],
+          canonical_recents: %{String.t() => String.t()},
           recent_visits: %{String.t() => non_neg_integer() | nil},
           projects: [String.t()],
           canonical_projects: %{String.t() => String.t()},
@@ -85,6 +86,7 @@ defmodule MingaEditor.State.Launchpad do
             git_statuses: %{},
             git_status_roots: %{},
             recents: [],
+            canonical_recents: %{},
             recent_visits: %{},
             projects: [],
             canonical_projects: %{},
@@ -160,6 +162,7 @@ defmodule MingaEditor.State.Launchpad do
     canonical_root = if(root, do: canonical(root))
     canonical_projects = Map.new(projects, &{&1, canonical(&1)})
     bounded_recents = Enum.take(recents, @max_rows)
+    canonical_recents = resolve_canonical_recents(bounded_recents, root, canonical_root)
 
     {git, git_statuses, git_status_roots, root_git_root} =
       resolve_initial_git(
@@ -184,6 +187,7 @@ defmodule MingaEditor.State.Launchpad do
       git_statuses: git_statuses,
       git_status_roots: git_status_roots,
       recents: bounded_recents,
+      canonical_recents: canonical_recents,
       recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
       projects: projects,
@@ -963,7 +967,16 @@ defmodule MingaEditor.State.Launchpad do
   defp seed_one_recent_git([primary | _] = candidates, root, canonical_root, registry, acc) do
     case find_resident_candidate_status(candidates) do
       {:ok, cand, %{git_root: file_git_root} = snapshot} ->
-        apply_recent_snapshot(candidates, cand, snapshot, file_git_root, registry, acc)
+        apply_recent_snapshot(
+          candidates,
+          cand,
+          snapshot,
+          file_git_root,
+          root,
+          canonical_root,
+          registry,
+          acc
+        )
 
       {:pending, cand} ->
         stop_root = tracked_git_root(cand, canonical(cand)) || root
@@ -1006,17 +1019,19 @@ defmodule MingaEditor.State.Launchpad do
     case nearest_dot_git_dir(Path.expand(dir), Path.expand(stop_root)) ||
            nearest_dot_git_dir(canonical(dir), stop_canonical) do
       nil ->
-        root_canonical = canonical_root || canonical(root)
-
-        if path_in_git_root?(dir, canonical(dir), root, root_canonical) do
-          request_git_status_once(root, fallback_key, registry, acc)
-        else
-          request_git_status_once(dir, dir, registry, acc)
-        end
+        target = scoped_request_dir(dir, root, canonical_root)
+        key = if target == root, do: fallback_key, else: target
+        request_git_status_once(target, key, registry, acc)
 
       found ->
         request_git_status_once(found, found, registry, acc)
     end
+  end
+
+  @spec scoped_request_dir(String.t(), String.t(), String.t() | nil) :: String.t()
+  defp scoped_request_dir(dir, root, canonical_root) do
+    root_canonical = canonical_root || canonical(root)
+    if path_in_git_root?(dir, canonical(dir), root, root_canonical), do: root, else: dir
   end
 
   @spec find_resident_candidate_status([String.t()]) ::
@@ -1042,15 +1057,35 @@ defmodule MingaEditor.State.Launchpad do
           String.t(),
           map(),
           String.t(),
+          String.t(),
+          String.t() | nil,
           Minga.Events.registry(),
           map()
         ) :: map()
-  defp apply_recent_snapshot(candidates, primary, snapshot, file_git_root, registry, acc) do
+  defp apply_recent_snapshot(
+         candidates,
+         primary,
+         snapshot,
+         file_git_root,
+         root,
+         canonical_root,
+         registry,
+         acc
+       ) do
     primary_canonical = canonical(primary)
     git_canonical = canonical(file_git_root)
 
     if owns_git_target?(primary, primary_canonical, nil, file_git_root, git_canonical) do
-      merge_recent_snapshot_statuses(candidates, primary, snapshot, file_git_root, registry, acc)
+      merge_recent_snapshot_statuses(
+        candidates,
+        primary,
+        snapshot,
+        file_git_root,
+        root,
+        canonical_root,
+        registry,
+        acc
+      )
     else
       maybe_request_nested_git(
         Path.dirname(primary),
@@ -1067,6 +1102,8 @@ defmodule MingaEditor.State.Launchpad do
           String.t(),
           map(),
           String.t(),
+          String.t(),
+          String.t() | nil,
           Minga.Events.registry(),
           map()
         ) :: map()
@@ -1075,6 +1112,8 @@ defmodule MingaEditor.State.Launchpad do
          primary,
          snapshot,
          file_git_root,
+         root,
+         canonical_root,
          registry,
          acc
        ) do
@@ -1086,7 +1125,8 @@ defmodule MingaEditor.State.Launchpad do
            &path_in_git_root?(&1, canonical(&1), scope_root, scope_canonical)
          ) do
       [] ->
-        request_git_status_once(Path.dirname(primary), file_git_root, registry, acc)
+        target = scoped_request_dir(Path.dirname(primary), root, canonical_root)
+        request_git_status_once(target, file_git_root, registry, acc)
 
       in_scope ->
         {entry_statuses, acc} =
@@ -1261,6 +1301,22 @@ defmodule MingaEditor.State.Launchpad do
     end)
   end
 
+  @doc "Returns candidate paths for a Home recent file row without filesystem calls, including any resolved canonical target."
+  @spec recent_candidate_paths(t(), String.t()) :: [String.t()]
+  def recent_candidate_paths(%__MODULE__{} = home, path) when is_binary(path) do
+    base = expanded_candidate_paths(path, home.root, home.canonical_root)
+
+    case Map.get(home.canonical_recents, path) do
+      canonical_path when is_binary(canonical_path) ->
+        if canonical_path in base,
+          do: base,
+          else: Enum.reverse([canonical_path | Enum.reverse(base)])
+
+      nil ->
+        base
+    end
+  end
+
   @doc "Returns expanded and root-swapped candidate paths for a recent path without filesystem calls."
   @spec expanded_candidate_paths(String.t(), String.t() | nil, String.t() | nil) :: [String.t()]
   def expanded_candidate_paths(path, root, canonical_root) when is_binary(path) do
@@ -1286,6 +1342,33 @@ defmodule MingaEditor.State.Launchpad do
       end
 
     candidates |> Enum.filter(&is_binary/1) |> Enum.uniq()
+  end
+
+  @spec resolve_canonical_recents([String.t()], String.t() | nil, String.t() | nil) ::
+          %{String.t() => String.t()}
+  defp resolve_canonical_recents([], _root, _canonical_root), do: %{}
+
+  defp resolve_canonical_recents(recents, root, canonical_root) do
+    Enum.reduce(recents, %{}, fn recent, acc ->
+      case resolve_canonical_recent(recent, root, canonical_root) do
+        nil -> acc
+        resolved -> Map.put(acc, recent, resolved)
+      end
+    end)
+  end
+
+  @spec resolve_canonical_recent(String.t(), String.t() | nil, String.t() | nil) ::
+          String.t() | nil
+  defp resolve_canonical_recent(recent, root, canonical_root) do
+    target =
+      case Path.type(recent) do
+        :absolute -> Path.expand(recent)
+        _relative when is_binary(root) -> Path.expand(recent, root)
+        _relative when is_binary(canonical_root) -> Path.expand(recent, canonical_root)
+        _relative -> nil
+      end
+
+    if is_binary(target), do: canonical(target)
   end
 
   @spec recent_candidates(String.t(), String.t(), String.t() | nil) :: [String.t()]
@@ -1585,8 +1668,47 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec reduce_git_entry(term(), %{String.t() => atom()}, String.t(), MapSet.t(String.t()) | nil) ::
           %{String.t() => atom()}
+  defp reduce_git_entry(%{path: path, status: :untracked}, acc, base, %MapSet{} = targets)
+       when is_binary(path) do
+    if String.ends_with?(path, "/") do
+      reduce_untracked_dir_entry(path, acc, base, targets)
+    else
+      reduce_exact_git_entry(path, :untracked, acc, base, targets)
+    end
+  end
+
   defp reduce_git_entry(%{path: path, status: status}, acc, base, targets)
        when is_binary(path) do
+    reduce_exact_git_entry(path, status, acc, base, targets)
+  end
+
+  defp reduce_git_entry(_other, acc, _base, _targets), do: acc
+
+  @spec reduce_untracked_dir_entry(
+          String.t(),
+          %{String.t() => atom()},
+          String.t(),
+          MapSet.t(String.t())
+        ) :: %{String.t() => atom()}
+  defp reduce_untracked_dir_entry(path, acc, base, targets) do
+    abs_dir = Path.expand(path, base)
+    dir_prefix = if abs_dir == "/", do: "/", else: abs_dir <> "/"
+
+    Enum.reduce(targets, acc, fn target, inner ->
+      if String.starts_with?(target, dir_prefix),
+        do: merge_git_status(inner, target, :untracked),
+        else: inner
+    end)
+  end
+
+  @spec reduce_exact_git_entry(
+          String.t(),
+          atom(),
+          %{String.t() => atom()},
+          String.t(),
+          MapSet.t(String.t()) | nil
+        ) :: %{String.t() => atom()}
+  defp reduce_exact_git_entry(path, status, acc, base, targets) do
     abs_path = Path.expand(path, base)
 
     if targets == nil or MapSet.member?(targets, abs_path) do
@@ -1595,8 +1717,6 @@ defmodule MingaEditor.State.Launchpad do
       acc
     end
   end
-
-  defp reduce_git_entry(_other, acc, _base, _targets), do: acc
 
   @spec merge_git_status(%{String.t() => atom()}, String.t(), atom()) :: %{String.t() => atom()}
   defp merge_git_status(acc, abs_path, status) do

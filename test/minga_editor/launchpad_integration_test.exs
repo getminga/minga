@@ -358,6 +358,104 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert [%{filename: "real.ex", error_count: 1}] = recent.items
   end
 
+  test "opening a symlink from Find File keeps canonical cursor and diagnostic indicators on its symlinked recent row",
+       %{tmp_dir: tmp} do
+    alias Minga.Project.Root
+    alias MingaEditor.UI.Picker.FileSource
+    alias MingaEditor.UI.Picker.Item
+    alias MingaEditor.UI.Picker.ProjectFileCandidate
+
+    root_dir = Path.join(tmp, "find-file-symlink")
+    File.mkdir_p!(Path.join(root_dir, "lib"))
+    File.write!(Path.join(root_dir, "mix.exs"), "defmodule FindSym.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..20, "\n", &"line_#{&1}")
+    real_file = Path.join(root_dir, "lib/real.ex")
+    alias_file = Path.join(root_dir, "alias.ex")
+    File.write!(real_file, lines <> "\n")
+    File.ln_s!(real_file, alias_file)
+
+    {:ok, canonical_root} = Root.canonical_path(root_dir)
+    canonical_real = Path.join(canonical_root, "lib/real.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+
+    :ok =
+      Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "alias.ex", "lib/real.ex"]})
+
+    source = {__MODULE__, self()}
+    on_exit(fn -> Diagnostics.clear_source(source) end)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    {:ok, root} = Root.directory(canonical_root)
+    snapshot = Minga.Project.snapshot(project)
+    {:ok, candidate} = ProjectFileCandidate.new(root, "alias.ex", snapshot.activation_id)
+    item = %Item{id: candidate, label: "alias.ex"}
+
+    Call.replace_state(ctx.editor, &FileSource.on_select(item, &1))
+    assert ["alias.ex"] = Minga.Project.recent_files(project)
+
+    send_keys_sync(ctx, "12G")
+
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :kill_buffer))
+
+    # Also test when cursor/diagnostic are keyed solely under the canonical target path.
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | buffer_lifecycle: %{
+            s.buffer_lifecycle
+            | recent_cursors: %{canonical_real => 11},
+              recent_cursor_order: [canonical_real]
+          }
+      }
+    end)
+
+    Diagnostics.publish(source, SyncServer.path_to_uri(canonical_real), [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5},
+        severity: :error,
+        message: "canonical error"
+      }
+    ])
+
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "alias.ex", line_hint: "Ln 12", error_count: 1}] = recent.items
+  end
+
   test "opening Home does not wait on a stalled background buffer and still updates the active buffer line",
        %{tmp_dir: tmp} do
     root = Path.join(tmp, "stalled-bg")

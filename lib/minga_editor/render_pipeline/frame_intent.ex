@@ -570,18 +570,13 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   @spec home_file_errors(EditorState.t()) :: %{String.t() => non_neg_integer()}
   defp home_file_errors(%EditorState{
          workspace: %{
-           launchpad: %Launchpad{place: place, recents: recents, root: root} = home
+           launchpad: %Launchpad{place: place, recents: recents} = home
          },
          buffer_lifecycle: %{file_identities: identities}
        })
        when place != :outside and recents != [] do
     if is_pid(Process.whereis(Diagnostics)) do
-      collect_recent_errors(
-        recents,
-        root,
-        home.canonical_root,
-        FileIdentities.alias_map(identities)
-      )
+      collect_recent_errors(home, FileIdentities.alias_map(identities))
     else
       %{}
     end
@@ -590,16 +585,13 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp home_file_errors(%EditorState{}), do: %{}
 
   @spec collect_recent_errors(
-          [String.t()],
-          String.t() | nil,
-          String.t() | nil,
+          Launchpad.t(),
           %{optional(String.t()) => [String.t()]}
         ) :: %{String.t() => non_neg_integer()}
-  defp collect_recent_errors(recents, root, canonical_root, aliases) do
-    roots = [root, canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
-
+  defp collect_recent_errors(%Launchpad{recents: recents} = home, aliases) do
     for path <- Enum.take(recents, EmptyState.max_primary_rows()),
-        abs_path <- expand_under_roots(path, roots),
+        abs_path <- Launchpad.recent_candidate_paths(home, path),
+        Path.type(abs_path) == :absolute,
         errors = diagnostic_error_count_with_aliases(abs_path, aliases),
         errors > 0,
         into: %{} do

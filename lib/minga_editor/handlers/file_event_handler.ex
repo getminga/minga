@@ -508,8 +508,8 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   defp recent_matches_path?(recent, path, home, aliases) do
     expanded = Path.expand(path)
 
-    recent
-    |> Launchpad.expanded_candidate_paths(home.root, home.canonical_root)
+    home
+    |> Launchpad.recent_candidate_paths(recent)
     |> Enum.filter(&(Path.type(&1) == :absolute))
     |> Enum.any?(fn cand ->
       cand == expanded or expanded in Map.get(aliases, cand, [])

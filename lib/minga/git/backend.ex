@@ -14,7 +14,6 @@ defmodule Minga.Git.Backend do
 
   @callback root_for(path :: String.t()) :: {:ok, String.t()} | :not_git
   @callback worktrees(git_root :: String.t()) :: [String.t()]
-  @optional_callbacks worktrees: 1
 
   @callback show_head(git_root :: String.t(), relative_path :: String.t()) ::
               {:ok, String.t()} | :error
@@ -35,6 +34,13 @@ defmodule Minga.Git.Backend do
   @callback status(git_root :: String.t(), opts :: keyword()) ::
               {:ok, [Minga.Git.status_entry()]} | {:error, String.t()}
 
+  @callback untracked_files(git_root :: String.t(), dirs :: [String.t()], opts :: keyword()) ::
+              {:ok, [String.t()]} | :error
+  @optional_callbacks worktrees: 1,
+                      review_baseline: 1,
+                      head_commit_with_time: 1,
+                      untracked_files: 3
+
   @callback diff(git_root :: String.t(), opts :: Minga.Git.diff_opts()) ::
               {:ok, String.t()} | {:error, String.t()}
 
@@ -53,7 +59,6 @@ defmodule Minga.Git.Backend do
 
   @callback review_baseline(path :: String.t()) ::
               {:ok, Minga.Git.ReviewIdentity.t()} | :error
-  @optional_callbacks review_baseline: 1, head_commit_with_time: 1
 
   @callback stage_patch(git_root :: String.t(), patch :: String.t()) ::
               :ok | {:error, String.t()}

@@ -289,6 +289,57 @@ defmodule Minga.Git.BackendOperationsTest do
     end
   end
 
+  describe "untracked_files/3 and Repo expansion" do
+    @tag :tmp_dir
+    test "lists non-ignored untracked files inside collapsed untracked directories and Repo reports per-file counts",
+         %{tmp_dir: dir} do
+      init_git_repo(dir)
+      File.write!(Path.join(dir, ".gitignore"), "*.tmp\n")
+      File.write!(Path.join(dir, "tracked.ex"), "ok\n")
+      git_cmd(dir, ["add", ".gitignore", "tracked.ex"])
+      git_cmd(dir, ["commit", "-m", "init"])
+
+      new_dir = Path.join(dir, "new_dir")
+      File.mkdir_p!(new_dir)
+      File.write!(Path.join(new_dir, "a.ex"), "a\n")
+      File.write!(Path.join(new_dir, "b.ex"), "b\n")
+      File.write!(Path.join(new_dir, "ignored.tmp"), "ignore\n")
+
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+
+      assert {:ok, [%Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}]} =
+               Minga.Git.System.status(canonical_dir, untracked_mode: :normal)
+
+      assert {:ok, ["new_dir/a.ex", "new_dir/b.ex"]} =
+               Minga.Git.System.untracked_files(canonical_dir, ["new_dir/"], [])
+
+      previous_backend = Application.get_env(:minga, :git_module)
+      Application.put_env(:minga, :git_module, Minga.Git.System)
+
+      try do
+        events_registry = :"system_repo_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: events_registry})
+        {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_dir, nil, events_registry)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        on_exit(fn ->
+          if pid = Minga.Git.Repo.lookup(canonical_dir) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+        end)
+
+        assert [
+                 %Minga.Git.StatusEntry{path: "new_dir/a.ex", status: :untracked, staged: false},
+                 %Minga.Git.StatusEntry{path: "new_dir/b.ex", status: :untracked, staged: false}
+               ] = Minga.Git.Repo.status(repo_pid)
+      after
+        if previous_backend,
+          do: Application.put_env(:minga, :git_module, previous_backend),
+          else: Application.delete_env(:minga, :git_module)
+      end
+    end
+  end
+
   # ── Helpers ──────────────────────────────────────────────────────────────
 
   defp init_git_repo(dir) do

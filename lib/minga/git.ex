@@ -223,6 +223,23 @@ defmodule Minga.Git do
   def status(git_root, opts \\ []), do: impl().status(git_root, opts)
 
   @doc """
+  Lists untracked, non-ignored relative file paths inside `dirs` for `git_root`.
+  """
+  @spec untracked_files(String.t(), [String.t()], keyword()) :: {:ok, [String.t()]} | :error
+  def untracked_files(git_root, dirs, opts \\ [])
+
+  def untracked_files(_git_root, [], _opts), do: {:ok, []}
+
+  def untracked_files(git_root, dirs, opts)
+      when is_binary(git_root) and is_list(dirs) and is_list(opts) do
+    backend = impl()
+
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :untracked_files, 3),
+      do: backend.untracked_files(git_root, dirs, opts),
+      else: :error
+  end
+
+  @doc """
   Returns the diff for a specific file or all changes.
 
   Options: `:path` (file path), `:staged` (boolean, default false), `:commit` (commit hash).

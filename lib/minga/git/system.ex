@@ -309,6 +309,33 @@ defmodule Minga.Git.System do
   end
 
   @impl true
+  @spec untracked_files(String.t(), [String.t()], keyword()) :: {:ok, [String.t()]} | :error
+  def untracked_files(_git_root, [], _opts), do: {:ok, []}
+
+  def untracked_files(git_root, dirs, opts) when is_binary(git_root) and is_list(dirs) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @status_timeout_ms)
+
+    case git_cmd(
+           [
+             "--no-optional-locks",
+             "ls-files",
+             "--others",
+             "--exclude-standard",
+             "-z",
+             "--" | dirs
+           ],
+           cd: git_root,
+           stderr_to_stdout: true,
+           timeout_ms: timeout_ms
+         ) do
+      {output, 0} -> {:ok, :binary.split(output, <<0>>, [:global, :trim_all])}
+      _error -> :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  @impl true
   @spec diff(String.t(), Minga.Git.diff_opts()) :: {:ok, String.t()} | {:error, String.t()}
   def diff(git_root, opts \\ []) when is_binary(git_root) do
     with :ok <- Minga.Git.DiffOptions.validate(opts) do
