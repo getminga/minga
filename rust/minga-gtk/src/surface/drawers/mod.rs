@@ -1132,21 +1132,40 @@ impl StructuredListDrawer {
                     } else {
                         let btn_weak = btn.downgrade();
                         let frame_w = frame.downgrade();
+                        let widgets_idle = Rc::downgrade(&bind_widgets);
+                        let surface = bind_actions.surface;
                         let pending_idle = Rc::clone(&bind_pending_focus);
                         glib::idle_add_local_once(move || {
-                            let (Some(btn), Some(frame)) = (btn_weak.upgrade(), frame_w.upgrade())
+                            let (Some(btn), Some(frame), Some(widgets_rc)) = (
+                                btn_weak.upgrade(),
+                                frame_w.upgrade(),
+                                widgets_idle.upgrade(),
+                            ) else {
+                                return;
+                            };
+                            let Some((offer, pending_target)) = pending_idle.borrow().clone()
                             else {
                                 return;
                             };
-                            let matches_offer = pending_idle
-                                .borrow()
-                                .as_ref()
-                                .is_some_and(|(offer, _)| *offer == matched_offer);
-                            if !matches_offer {
+                            if offer != matched_offer {
                                 return;
                             }
                             if !can_grab_pending_focus(&frame) {
                                 *pending_idle.borrow_mut() = None;
+                                return;
+                            }
+                            let still_matches = widgets_rc
+                                .borrow()
+                                .get(&key)
+                                .and_then(|(rw, _)| {
+                                    rw.matching_focus_button(
+                                        surface,
+                                        &pending_target,
+                                        matched_offer,
+                                    )
+                                })
+                                .is_some_and(|matched| matched == btn);
+                            if !still_matches {
                                 return;
                             }
                             if btn.is_visible() && btn.is_sensitive() {
