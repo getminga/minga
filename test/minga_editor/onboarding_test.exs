@@ -1242,6 +1242,45 @@ defmodule MingaEditor.OnboardingTest do
       assert after_theme.shell_runtime.state.modal == {:onboarding, initial}
       assert after_fonts.shell_runtime.state.modal == {:onboarding, initial}
     end
+
+    test "surface_action_payload set_font_family correlates font_selection_seq through state and render model" do
+      ctx = start_home_editor()
+      st = open_setup(state(ctx), available_fonts: ["Menlo", "JetBrains Mono", "Fira Code"])
+
+      st =
+        GuiActionHandler.dispatch(
+          st,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 42, "Fira Code"}
+        )
+
+      onb = current_onboarding(st)
+      assert onb.font_selection_seq == 42
+      assert onb.font_family == "Fira Code"
+      refute onb.custom_font_selected?
+      assert OnboardingBuilder.build_model(onb, nil, :gtk4).font_selection_seq == 42
+
+      st_custom =
+        GuiActionHandler.dispatch(
+          st,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 43, ""}
+        )
+
+      onb_custom = current_onboarding(st_custom)
+      assert onb_custom.font_selection_seq == 43
+      assert onb_custom.custom_font_selected?
+
+      # aux_id == 0 preserves the current font_selection_seq for unsequenced callers.
+      st_unsequenced =
+        GuiActionHandler.dispatch(
+          st_custom,
+          {:surface_action_payload, 194, 1, "set_font_family", 0, 0, "JetBrains Mono"}
+        )
+
+      onb_unsequenced = current_onboarding(st_unsequenced)
+      assert onb_unsequenced.font_selection_seq == 43
+      assert onb_unsequenced.font_family == "JetBrains Mono"
+      refute onb_unsequenced.custom_font_selected?
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

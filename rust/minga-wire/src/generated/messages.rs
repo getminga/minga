@@ -1776,6 +1776,7 @@ pub struct GuiOnboarding {
     pub nav: OnboardingNav,
     pub ai: OnboardingAiSection,
     pub finish: OnboardingFinishResult,
+    pub font_selection_seq: u32,
 }
 
 /// The `gui_task_review` command.

@@ -103,7 +103,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
         ),
       nav: build_nav(onboarding, step_index),
       ai: build_ai(onboarding),
-      finish: onboarding.finish
+      finish: onboarding.finish,
+      font_selection_seq: onboarding.font_selection_seq
     }
   end
 

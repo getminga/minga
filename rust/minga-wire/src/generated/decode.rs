@@ -7717,6 +7717,10 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_font_selection_seq = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiOnboarding {
         visible: f_visible,
         step_index: f_step_index,
@@ -7728,6 +7732,7 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         nav: f_nav,
         ai: f_ai,
         finish: f_finish,
+        font_selection_seq: f_font_selection_seq,
     })
 }
 

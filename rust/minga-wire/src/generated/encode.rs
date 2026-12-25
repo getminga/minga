@@ -4507,6 +4507,7 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u32(out, value.font_selection_seq);
     Ok(())
 }
 

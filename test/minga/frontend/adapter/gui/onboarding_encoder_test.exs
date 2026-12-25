@@ -179,13 +179,21 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert OnboardingEncoder.encode_command(model) == expected
   end
 
-  test "encode/2 deduplicates unchanged onboarding models via Caches" do
+  test "encode/2 deduplicates unchanged onboarding models via Caches and distinguishes font_selection_seq" do
     caches = Caches.new()
     model = Onboarding.hidden()
 
     assert {bytes, caches} = OnboardingEncoder.encode(model, caches)
     assert is_binary(bytes)
     assert {nil, ^caches} = OnboardingEncoder.encode(model, caches)
+
+    visible_seq1 = %Onboarding{visible?: true, step_index: 1, font_selection_seq: 1}
+    visible_seq2 = %Onboarding{visible?: true, step_index: 1, font_selection_seq: 2}
+    assert {bytes1, caches} = OnboardingEncoder.encode(visible_seq1, caches)
+    assert is_binary(bytes1)
+    assert {bytes2, _caches} = OnboardingEncoder.encode(visible_seq2, caches)
+    assert is_binary(bytes2)
+    assert bytes1 != bytes2
   end
 
   test "to_wire/1 supplies inactive ai and finish defaults with zero raw secret keys" do
