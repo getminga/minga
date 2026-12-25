@@ -34,18 +34,25 @@ public struct OnboardingView: View {
     public static let nerdFontFamily: String = "Symbols Nerd Font Mono"
 
     public let state: OnboardingState
+    public let statusBarState: StatusBarState?
     public let sendAction: ViewActionHandler<Action>?
 
     @Environment(\.themeColors) private var theme
     @Environment(\.editorFocusPolicy) private var focusPolicy
     @State private var didReportFonts = false
+    @State private var showOverflowWarnings = false
     @State private var hoveredChoiceID: UInt8?
     @State private var hoveredThemeID: String?
     @State private var keyboard = OnboardingKeyboardController()
     @State private var accessibilityAnchorBox = OnboardingAccessibilityAnchorBox()
 
-    public init(state: OnboardingState, sendAction: ViewActionHandler<Action>?) {
+    public init(
+        state: OnboardingState,
+        statusBarState: StatusBarState? = nil,
+        sendAction: ViewActionHandler<Action>?
+    ) {
         self.state = state
+        self.statusBarState = statusBarState
         self.sendAction = sendAction
     }
 
@@ -94,12 +101,20 @@ public struct OnboardingView: View {
                     let isNarrow = paneWidth < OnboardingMetrics.collapseWidth
                     let availableInner = max(0, paneWidth - OnboardingMetrics.shellPaddingH * 2)
                     let contentWidth = min(availableInner, OnboardingMetrics.maxWidth)
+                    let overflowWarnings = statusBarState.map {
+                        StatusBarView.onboardingOverflowSegments(for: $0, width: paneWidth)
+                    } ?? []
+                    let _ = keyboard.syncOverflowWarnings(hasWarnings: !overflowWarnings.isEmpty) {
+                        showOverflowWarnings.toggle()
+                    }
 
                     VStack(spacing: 0) {
                         OnboardingHeaderZone(
                             state: state,
                             header: header,
                             nav: nav,
+                            overflowWarnings: overflowWarnings,
+                            showOverflowWarnings: $showOverflowWarnings,
                             contentWidth: contentWidth,
                             isNarrow: isNarrow,
                             keyboard: keyboard,
@@ -178,6 +193,14 @@ public struct OnboardingView: View {
                         }
                         .allowsHitTesting(false)
                     }
+                    .onChange(of: overflowWarnings.isEmpty) { _, isEmpty in
+                        if isEmpty {
+                            showOverflowWarnings = false
+                            if keyboard.focusedControl == .statusWarnings {
+                                keyboard.focusedControl = nil
+                            }
+                        }
+                    }
                     .anatomyPart("onboarding.shell")
                 }
                 .onDisappear {
@@ -212,6 +235,7 @@ public struct OnboardingView: View {
             reportAvailableFontsIfNeeded()
         } else {
             didReportFonts = false
+            showOverflowWarnings = false
             keyboard.focusedControl = nil
             keyboard.unregister(from: focusPolicy)
         }
@@ -250,6 +274,7 @@ final class OnboardingKeyboardController {
         case next
         case step(String)
         case skip
+        case statusWarnings
 
         var isBodyControl: Bool {
             switch self {
@@ -257,7 +282,7 @@ final class OnboardingKeyboardController {
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
                  .customFontField, .copyConfigPreview:
                 return true
-            case .back, .next, .step, .skip:
+            case .back, .next, .step, .skip, .statusWarnings:
                 return false
             }
         }
@@ -270,6 +295,8 @@ final class OnboardingKeyboardController {
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
     @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?
+    @ObservationIgnored private var hasOverflowWarnings: Bool = false
+    @ObservationIgnored private var toggleStatusWarnings: (() -> Void)?
     @ObservationIgnored var openFontMenu: (() -> Void)?
     @ObservationIgnored private var pendingMoves = PendingMoves()
 
@@ -301,6 +328,11 @@ final class OnboardingKeyboardController {
     func sync(state: OnboardingState, sendAction: ViewActionHandler<OnboardingView.Action>?) {
         self.state = state
         self.sendAction = sendAction
+    }
+
+    func syncOverflowWarnings(hasWarnings: Bool, toggle: @escaping () -> Void) {
+        hasOverflowWarnings = hasWarnings
+        toggleStatusWarnings = toggle
     }
 
     func reconcilePendingMoves(appearance: OnboardingAppearanceSection?) {
@@ -373,6 +405,9 @@ final class OnboardingKeyboardController {
         }
         if !nav.skipLabel.isEmpty {
             controls.append(.skip)
+        }
+        if hasOverflowWarnings {
+            controls.append(.statusWarnings)
         }
         return controls
     }
@@ -489,6 +524,9 @@ final class OnboardingKeyboardController {
             return true
         case .skip:
             sendAction?(nav.skipLabel == "Cancel" ? .cancel : .skip)
+            return true
+        case .statusWarnings:
+            toggleStatusWarnings?()
             return true
         }
     }
@@ -633,6 +671,8 @@ private struct OnboardingHeaderZone: View {
     let state: OnboardingState
     let header: OnboardingHeader
     let nav: OnboardingNav
+    let overflowWarnings: [Wire.StatusBarSegment]
+    @Binding var showOverflowWarnings: Bool
     let contentWidth: CGFloat
     let isNarrow: Bool
     let keyboard: OnboardingKeyboardController
@@ -645,6 +685,9 @@ private struct OnboardingHeaderZone: View {
             titleRow
             if !header.saveError.isEmpty {
                 saveErrorBanner
+            }
+            if !overflowWarnings.isEmpty {
+                overflowWarningsBanner
             }
             if !state.steps.isEmpty {
                 OnboardingStepperView(
@@ -760,6 +803,71 @@ private struct OnboardingHeaderZone: View {
                 .stroke(theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
         )
         .anatomyPart("onboarding.saveError", text: header.saveError, font: .body)
+    }
+
+    private var overflowWarningsBanner: some View {
+        let count = overflowWarnings.count
+        let summary = count == 1
+            ? "1 status item hidden by window width"
+            : "\(count) status items hidden by window width"
+        let actionText = showOverflowWarnings ? "Hide" : "Show ›"
+
+        return VStack(alignment: .leading, spacing: Spacing.sm) {
+            Button {
+                showOverflowWarnings.toggle()
+            } label: {
+                HStack(spacing: Spacing.md) {
+                    StateMark(state: .failed, color: theme.roleColor(.failure))
+                        .frame(width: Typography.Step.body.rawValue, height: Typography.Step.body.rawValue)
+                    Text(summary)
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(actionText)
+                        .font(Typography.font(.small, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor(isEnabled: true)
+            .accessibilityIdentifier("onboarding.statusWarningsToggle")
+            .accessibilityLabel("\(summary). \(showOverflowWarnings ? "Hide details" : "Show details")")
+            .onboardingFocusRing(active: keyboard.focusedControl == .statusWarnings, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+            .anatomyPart("onboarding.statusWarningsToggle", text: actionText, font: .small)
+
+            if showOverflowWarnings {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    ForEach(Array(overflowWarnings.enumerated()), id: \.offset) { _, segment in
+                        let detail = segment.label.isEmpty || segment.label == segment.text
+                            ? segment.text
+                            : "\(segment.text): \(segment.label)"
+                        Text(detail)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .anatomyPart("onboarding.statusWarning", text: segment.text, font: .small)
+                    }
+                }
+                .padding(.top, Spacing.xs)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("onboarding.statusWarningsList")
+            }
+        }
+        .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+        .padding(.vertical, OnboardingMetrics.stepPaddingV)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            theme.roleColor(.failure).opacity(OnboardingMetrics.errorFillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.lg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
+        )
     }
 
     private func serifItalicFont(size: CGFloat) -> Font {

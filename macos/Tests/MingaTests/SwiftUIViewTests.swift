@@ -1103,6 +1103,33 @@ struct StatusBarViewViewTests {
         #expect(narrowVisible.kinds == ["mode", "needs_you"])
     }
 
+    @Test("Onboarding overflow reserves the step count, drops covered More, and reports hidden warnings")
+    @MainActor func onboardingModelineOverflowReservesStepCount() throws {
+        let left: [Wire.StatusBarSegment] = [
+            segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
+            segment(1, "1 needs you", kind: "needs_you", compact: "1", state: .needsYou, label: "1 agent needs you"),
+            segment(2, "Welcome", kind: "filename", label: "Welcome"),
+            segment(3, "config: defaults", kind: "problem", command: "open_config", label: "Config did not load", icon: "problem"),
+            segment(4, "elixir-ls failed", kind: "problem", command: "lsp_info", compact: "LSP failed", label: "elixir-ls failed", icon: "problem"),
+            segment(5, "Parser failed", kind: "problem", command: "parser_restart", label: "Parser failed", icon: "problem"),
+            segment(6, "dev-gpu: upgrade required", kind: "problem", command: "agent_start_session_picker", state: .failed, label: "dev-gpu: upgrade required", icon: "problem")
+        ]
+        let right: [Wire.StatusBarSegment] = [
+            segment(7, "1 of 2", kind: "position", label: "Step 1 of 2")
+        ]
+        let state = statusBarState(leftSegments: left, rightSegments: right)
+        let view = StatusBarView(state: state, onboardingVisible: true, sendAction: nil)
+        let fit = view.rowFit(width: 400)
+
+        #expect(fit.moreTarget == nil)
+        #expect(fit.segments.right.map(\.segment.text) == ["1 of 2"])
+        #expect(fit.segments.left.map(\.segment.kind).prefix(2) == ["mode", "needs_you"])
+        #expect(!fit.overflowSegments.isEmpty)
+        #expect(fit.overflowSegments.contains { $0.text == "dev-gpu: upgrade required" })
+        #expect(!fit.overflowSegments.contains { $0.text == "1 of 2" })
+        #expect(StatusBarView.onboardingOverflowSegments(for: state, width: 400) == fit.overflowSegments)
+    }
+
     @Test("More opens Inspect modeline even with an overlong identity and pending keys")
     @MainActor func modelineOverflowAction() throws {
         let spy = SpyEncoder()

@@ -2448,6 +2448,98 @@ struct FocusReplayWindowTests {
         }
     }
 
+    @Test("Narrow onboarding window reserves step count, hides covered More, and exposes overflow warnings inside Setup")
+    func onboardingNarrowWindowExposesOverflowWarnings() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_narrow_overflow_warnings")
+        defer { application.close() }
+
+        let context = try FocusReplayWindowContext(
+            chrome: WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+        )
+        defer { context.close() }
+        let gui = context.gui
+        let editor = context.editor
+        let host = context.host
+        let window = context.window
+        window.setContentSize(NSSize(width: 420, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 420, height: 700))
+        try await context.waitUntilAttached()
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        func seg(_ id: Int, _ text: String, kind: String, compact: String? = nil, state: SpineState? = nil, label: String = "", icon: String = "") -> Wire.StatusBarSegment {
+            Wire.StatusBarSegment(
+                id: id, kind: kind, text: text,
+                fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 0,
+                command: "", drop: 0, compact: compact,
+                state: state, key: "", label: label, icon: icon, detail: ""
+            )
+        }
+
+        gui.statusBarState.modelineLeftSegments = [
+            seg(0, "NORMAL", kind: "mode", label: "Normal mode"),
+            seg(1, "1 needs you", kind: "needs_you", compact: "1", state: .needsYou, label: "1 agent needs you"),
+            seg(2, "Welcome", kind: "filename", label: "Welcome"),
+            seg(3, "config: defaults", kind: "problem", label: "Config did not load", icon: "problem"),
+            seg(4, "elixir-ls failed", kind: "problem", compact: "LSP failed", label: "elixir-ls failed", icon: "problem"),
+            seg(5, "Parser failed", kind: "problem", label: "Parser failed", icon: "problem"),
+            seg(6, "dev-gpu: upgrade required", kind: "problem", state: .failed, label: "dev-gpu: upgrade required", icon: "problem")
+        ]
+        gui.statusBarState.modelineRightSegments = [
+            seg(7, "1 of 2", kind: "position", label: "Step 1 of 2")
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        func hasPart(_ name: String, text: String? = nil) -> Bool {
+            recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
+        }
+
+        try await waitUntil("step count kept, More hidden, and Setup warning toggle mounted (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            hasPart("modeline.segment", text: "position: 1 of 2")
+                && hasPart("onboarding.statusWarningsToggle", text: "Show ›")
+                && !hasPart("modeline.control", text: "More ›")
+        }
+
+        let expectedOverflow = StatusBarView.onboardingOverflowSegments(for: gui.statusBarState, width: 420)
+        #expect(!expectedOverflow.isEmpty)
+        #expect(!expectedOverflow.contains { $0.text == "1 of 2" })
+
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+            isARepeat: false, keyCode: 48
+        ))
+        // Step 1 controls: 2 editing model cards, Next, 2 steps, Skip, then statusWarnings.
+        for _ in 0..<7 {
+            #expect(editor.focusPolicy.handleModalKeyDown(tabEvent))
+        }
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: 49
+        ))
+        #expect(editor.focusPolicy.handleModalKeyDown(spaceEvent))
+
+        try await waitUntil("overflow warnings expanded inside Setup (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            hasPart("onboarding.statusWarningsToggle", text: "Hide")
+                && expectedOverflow.allSatisfy { hasPart("onboarding.statusWarning", text: $0.text) }
+        }
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }

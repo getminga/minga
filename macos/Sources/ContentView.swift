@@ -681,7 +681,8 @@ public struct ContentView<EditorSurface: View>: View {
                     shellInput: shellInput,
                     editorInput: editorInput,
                     editorOverlayInput: editorOverlayInput,
-                    focusedFile: titleInfo.focusedFile
+                    focusedFile: titleInfo.focusedFile,
+                    onboardingVisible: windowOverlayInput.onboardingState.visible
                 )
             }
             WindowOverlayHost(input: windowOverlayInput, metrics: metrics) { input in
@@ -709,7 +710,8 @@ public struct ContentView<EditorSurface: View>: View {
         shellInput: ShellHostInput,
         editorInput: EditorHostInput,
         editorOverlayInput: EditorOverlayHostInput,
-        focusedFile: GUIFileIdentity?
+        focusedFile: GUIFileIdentity?,
+        onboardingVisible: Bool
     ) -> some View {
         ShellFramePresentationHost(metrics: metrics) {
             VStack(spacing: 0) {
@@ -736,7 +738,7 @@ public struct ContentView<EditorSurface: View>: View {
                     }
                 }
                 StatusBarHost(input: shellInput) { input in
-                    statusBar(input)
+                    statusBar(input, onboardingVisible: onboardingVisible)
                 }
             }
         }
@@ -1363,10 +1365,11 @@ public struct ContentView<EditorSurface: View>: View {
 
     // MARK: - Status Bar (full window width)
 
-    private func statusBar(_ input: ShellHostInput) -> some View {
+    private func statusBar(_ input: ShellHostInput, onboardingVisible: Bool) -> some View {
         StatusBarView(
             state: input.statusBarState,
             feedbackState: input.feedbackState,
+            onboardingVisible: onboardingVisible,
             sendAction: translatedAction(FrontendActionComposition.outbound)
         )
     }
@@ -1444,6 +1447,7 @@ public struct ContentView<EditorSurface: View>: View {
 
         OnboardingView(
             state: input.onboardingState,
+            statusBarState: gui.statusBarState,
             sendAction: translatedAction(FrontendActionComposition.outbound)
         )
         .padding(.top, chrome.titleBarHeight)
