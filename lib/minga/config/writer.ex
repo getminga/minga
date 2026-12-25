@@ -621,11 +621,26 @@ defmodule Minga.Config.Writer do
   end
 
   @spec check_target_place(target_info(), target_info()) :: :ok | {:error, :mismatch}
-  defp check_target_place(current, expected) do
-    if current.target_path == expected.target_path and current.symlink? == expected.symlink?,
-      do: :ok,
-      else: {:error, :mismatch}
+  defp check_target_place(
+         %{exists?: true, stat: %File.Stat{mode: current_mode}} = current,
+         expected
+       ) do
+    if current.target_path == expected.target_path and
+         current.symlink? == expected.symlink? and
+         band(current_mode, 0o7777) == expected_target_mode(expected) do
+      :ok
+    else
+      {:error, :mismatch}
+    end
   end
+
+  defp check_target_place(_current, _expected), do: {:error, :mismatch}
+
+  @spec expected_target_mode(target_info()) :: non_neg_integer()
+  defp expected_target_mode(%{exists?: true, stat: %File.Stat{mode: mode}}),
+    do: band(mode, 0o7777)
+
+  defp expected_target_mode(%{exists?: false}), do: 0o600
 
   @spec decide_existing_overlay(
           WriteTarget.stamp(),
@@ -776,6 +791,7 @@ defmodule Minga.Config.Writer do
       {:error, :write_outcome_unconfirmed} = error ->
         reconcile_unconfirmed_clear_in_writer(
           error,
+          target_info,
           remaining,
           pending_options,
           state
@@ -793,14 +809,26 @@ defmodule Minga.Config.Writer do
 
   @spec reconcile_unconfirmed_clear_in_writer(
           {:error, :write_outcome_unconfirmed},
+          target_info(),
           %{option_name() => term()},
           %{Options.server() => %{option_name() => term()}},
           state()
         ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
-  defp reconcile_unconfirmed_clear_in_writer(error, remaining, pending_options, state) do
+  defp reconcile_unconfirmed_clear_in_writer(
+         error,
+         target_info,
+         remaining,
+         pending_options,
+         state
+       ) do
     expected_bytes = render_values(remaining)
 
-    case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
+    case verified_committed_revision(
+           state.path,
+           expected_bytes,
+           state.loaded_revision,
+           target_info
+         ) do
       {:ok, new_revision} ->
         next_state =
           state
@@ -829,7 +857,12 @@ defmodule Minga.Config.Writer do
   defp reconcile_cleared_state(state, names, preflight) do
     expected_bytes = preflight.expected_bytes
 
-    case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
+    case verified_committed_revision(
+           state.path,
+           expected_bytes,
+           state.loaded_revision,
+           preflight.target_info
+         ) do
       {:ok, new_revision} ->
         disk_values = parse_existing_values(expected_bytes)
         remaining_dirty = Map.drop(state.dirty_values, names)
@@ -880,12 +913,13 @@ defmodule Minga.Config.Writer do
 
   defp matches_preflight_revision?(_loaded_revision, _preflight), do: false
 
-  @spec verified_committed_revision(String.t(), binary(), loaded_revision()) ::
+  @spec verified_committed_revision(String.t(), binary(), loaded_revision(), target_info()) ::
           {:ok, loaded_revision()} | :unverified
-  defp verified_committed_revision(path, expected_bytes, previous_revision) do
+  defp verified_committed_revision(path, expected_bytes, previous_revision, expected_target) do
     expected_hash = :crypto.hash(:sha256, expected_bytes)
 
     with {:ok, %{exists?: true} = current} <- inspect_target(path),
+         :ok <- check_target_place(current, expected_target),
          {:ok, current_stamp, ^expected_hash} <- capture_target_revision(current) do
       stamp_advanced? =
         case previous_revision do

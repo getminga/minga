@@ -250,7 +250,71 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
+  def verify_restored_config(
+        config_path,
+        :missing,
+        receipt,
+        outcome_kind
+      )
+      when is_binary(config_path) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    case Writer.inspect_target(config_path) do
+      {:ok, %{exists?: false, symlink?: false}} ->
+        :restored
+
+      {:ok, %{exists?: true, symlink?: false} = current} ->
+        classify_present_when_expected_missing(current, receipt, outcome_kind)
+
+      _mismatch_or_error ->
+        :ambiguous
+    end
+  end
+
+  def verify_restored_config(
+        config_path,
+        {:missing_target, expected_target},
+        receipt,
+        outcome_kind
+      )
+      when is_binary(config_path) and is_binary(expected_target) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    case Writer.inspect_target(config_path) do
+      {:ok, %{exists?: false, symlink?: true, target_path: ^expected_target}} ->
+        :restored
+
+      {:ok, %{exists?: true, symlink?: true, target_path: ^expected_target} = current} ->
+        classify_present_when_expected_missing(current, receipt, outcome_kind)
+
+      _mismatch_or_error ->
+        :ambiguous
+    end
+  end
+
   def verify_restored_config(_config_path, _snapshot, _receipt, _outcome_kind), do: :ambiguous
+
+  @spec classify_present_when_expected_missing(
+          Writer.target_info(),
+          write_receipt() | nil,
+          :committed | Writer.unconfirmed_outcome()
+        ) :: :not_restored | :ambiguous
+  defp classify_present_when_expected_missing(current, receipt, outcome_kind)
+       when outcome_kind in [:noproc, :helper_terminated] do
+    expected_target = current.target_path
+    expected_symlink? = current.symlink?
+
+    with %{target_path: ^expected_target, symlink?: ^expected_symlink?} <- receipt,
+         current_stamp = WriteTarget.regular_stamp(current.stat),
+         {:ok, current_bytes} <- File.read(expected_target),
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(expected_target) do
+      if matches_receipt_revision?(current_stamp, current_bytes, receipt),
+        do: :not_restored,
+        else: :ambiguous
+    else
+      _changed_or_error -> :ambiguous
+    end
+  end
+
+  defp classify_present_when_expected_missing(_current, _receipt, _outcome_kind), do: :ambiguous
 
   @spec classify_restored_file(
           String.t(),
@@ -553,29 +617,50 @@ defmodule Minga.Config.OnboardingWriter do
        do: :ambiguous
 
   defp classify_config_target(
-         %{exists?: true, target_path: target_path, stat: %File.Stat{} = stat} = current,
+         %{exists?: true, target_path: target_path, stat: %File.Stat{mode: current_mode} = stat} =
+           current,
          snapshot,
          intended,
          intended_bytes,
          outcome_kind
        ) do
-    current_stamp = WriteTarget.regular_stamp(stat)
+    if config_mode_matches?(current_mode, snapshot) do
+      current_stamp = WriteTarget.regular_stamp(stat)
 
-    with {:ok, current_bytes} <- File.read(target_path),
-         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
-      decide_existing_config_target(
-        current,
-        current_stamp,
-        current_bytes,
-        snapshot,
-        intended,
-        intended_bytes,
-        outcome_kind
-      )
+      with {:ok, current_bytes} <- File.read(target_path),
+           {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
+        decide_existing_config_target(
+          current,
+          current_stamp,
+          current_bytes,
+          snapshot,
+          intended,
+          intended_bytes,
+          outcome_kind
+        )
+      else
+        _changed_or_error -> :ambiguous
+      end
     else
-      _changed_or_error -> :ambiguous
+      :ambiguous
     end
   end
+
+  @spec config_mode_matches?(non_neg_integer(), snapshot()) :: boolean()
+  defp config_mode_matches?(current_mode, snapshot) do
+    case expected_config_mode(snapshot) do
+      nil -> true
+      expected_mode -> band(current_mode, 0o7777) == expected_mode
+    end
+  end
+
+  @spec expected_config_mode(snapshot()) :: non_neg_integer() | nil
+  defp expected_config_mode({:existing, %{stat: %File.Stat{mode: mode}}}),
+    do: band(mode, 0o7777)
+
+  defp expected_config_mode(:missing), do: 0o600
+  defp expected_config_mode({:missing_target, _target_path}), do: 0o600
+  defp expected_config_mode(_legacy), do: nil
 
   @spec missing_snapshot_matches?(Writer.target_info(), snapshot()) :: boolean()
   defp missing_snapshot_matches?(%{symlink?: false}, :missing), do: true
@@ -887,23 +972,45 @@ defmodule Minga.Config.OnboardingWriter do
     rollback_msg = error_detail(rollback_reason)
 
     recovery =
-      case snapshot do
-        :missing ->
-          "Recovery: remove #{config_display} or edit it manually; #{gui_display} was not updated."
-
-        {:missing_target, target_path} ->
-          "Recovery: remove #{bounded_display_path(target_path)} (linked from #{config_display}) or edit it manually; #{gui_display} was not updated."
-
-        {:existing, %{symlink?: true, target_path: target_path}} ->
-          "Recovery: review or revert the # BEGIN minga onboarding block in #{bounded_display_path(target_path)} (linked from #{config_display}); #{gui_display} still holds your previous settings."
-
-        {:existing, _info} ->
-          "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
-      end
+      rollback_recovery_message(snapshot, rollback_reason, config_display, gui_display)
 
     cap_wire_error(
       "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
     )
+  end
+
+  @spec rollback_recovery_message(snapshot(), term(), String.t(), String.t()) :: String.t()
+  defp rollback_recovery_message(snapshot, rollback_reason, config_display, gui_display)
+       when rollback_reason in [:rollback_conflict, :write_target_changed] do
+    case snapshot do
+      :missing ->
+        "Recovery: #{config_display} contains newer changes that were preserved; review and keep or merge those changes manually. #{gui_display} was not updated."
+
+      {:missing_target, target_path} ->
+        "Recovery: #{bounded_display_path(target_path)} (linked from #{config_display}) contains newer changes that were preserved; review and keep or merge those changes manually. #{gui_display} was not updated."
+
+      {:existing, %{symlink?: true, target_path: target_path}} ->
+        "Recovery: #{bounded_display_path(target_path)} (linked from #{config_display}) contains newer changes that were preserved; review and keep those changes (only adjust the # BEGIN minga onboarding block if needed). #{gui_display} still holds your previous settings."
+
+      {:existing, _info} ->
+        "Recovery: #{config_display} contains newer changes that were preserved; review and keep those changes (only adjust the # BEGIN minga onboarding block if needed). #{gui_display} still holds your previous settings."
+    end
+  end
+
+  defp rollback_recovery_message(snapshot, _rollback_reason, config_display, gui_display) do
+    case snapshot do
+      :missing ->
+        "Recovery: remove #{config_display} or edit it manually; #{gui_display} was not updated."
+
+      {:missing_target, target_path} ->
+        "Recovery: remove #{bounded_display_path(target_path)} (linked from #{config_display}) or edit it manually; #{gui_display} was not updated."
+
+      {:existing, %{symlink?: true, target_path: target_path}} ->
+        "Recovery: review or revert the # BEGIN minga onboarding block in #{bounded_display_path(target_path)} (linked from #{config_display}); #{gui_display} still holds your previous settings."
+
+      {:existing, _info} ->
+        "Recovery: review or revert the # BEGIN minga onboarding block in #{config_display}; #{gui_display} still holds your previous settings."
+    end
   end
 
   @doc "Returns an actionable message when clearing GUI settings fails and config rollback status could not be confirmed, bounded for the wire protocol."
@@ -923,6 +1030,9 @@ defmodule Minga.Config.OnboardingWriter do
     target_note =
       case snapshot do
         {:existing, %{symlink?: true, target_path: target_path}} ->
+          "#{bounded_display_path(target_path)} (linked from #{config_display})"
+
+        {:missing_target, target_path} ->
           "#{bounded_display_path(target_path)} (linked from #{config_display})"
 
         _other ->

@@ -504,6 +504,64 @@ defmodule Minga.Config.OnboardingWriterTest do
                OnboardingWriter.verify_written_config(path, snap2, intended2, :helper_terminated)
 
       assert File.read!(path) == concurrent
+
+      # Mode mismatch (0o600 -> 0o644) on intended bytes returns :ambiguous.
+      mode_path = Path.join(root, "mode_config.exs")
+      File.write!(mode_path, original)
+      File.chmod!(mode_path, 0o600)
+      assert {:ok, mode_info} = Minga.Config.Writer.inspect_target(mode_path)
+      assert {:ok, mode_snap} = OnboardingWriter.snapshot(mode_path)
+
+      assert {:error, {:write_outcome_unconfirmed, mode_intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: mode_path,
+                 mode: :managed,
+                 expected_snapshot: mode_snap,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert :ok =
+               Minga.Config.Writer.write_target_preserving(
+                 mode_info,
+                 mode_intended.bytes
+               )
+
+      File.chmod!(mode_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(
+                 mode_path,
+                 mode_snap,
+                 mode_intended,
+                 :committed
+               )
+
+      # New file created from :missing snapshot must have 0o600 mode, not 0o644.
+      missing_path = Path.join(root, "new_config.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_path)
+
+      assert {:error, {:write_outcome_unconfirmed, missing_intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: missing_path,
+                 mode: :managed,
+                 expected_snapshot: :missing,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      File.write!(missing_path, missing_intended.bytes)
+      File.chmod!(missing_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(
+                 missing_path,
+                 :missing,
+                 missing_intended,
+                 :committed
+               )
     end
 
     test "verify_restored_config/4 verifies target, symlink, bytes, and mode after unconfirmed rollback" do
@@ -578,6 +636,86 @@ defmodule Minga.Config.OnboardingWriterTest do
                  receipt_identical,
                  :worker_lost
                )
+
+      # :missing snapshot: verified absence -> :restored; forward receipt present -> :not_restored; modified -> :ambiguous.
+      absent_path = Path.join(root, "absent_config.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(absent_path)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(absent_path, :missing, nil, :noproc)
+
+      assert {:ok, absent_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: absent_path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :helper_terminated
+               )
+
+      File.write!(absent_path, "use Minga.Config\nset :tab_width, 4\n")
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :helper_terminated
+               )
+
+      File.rm!(absent_path)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :noproc
+               )
+
+      # {:missing_target, target} dangling symlink: verified absent target -> :restored; receipt present -> :not_restored.
+      dangling_target = Path.join(root, "dangling_target.exs")
+      dangling_link = Path.join(root, "dangling_config.exs")
+      File.ln_s!(dangling_target, dangling_link)
+
+      assert {:ok, {:missing_target, resolved_dangling_target} = dangling_snap} =
+               OnboardingWriter.snapshot(dangling_link)
+
+      assert Path.basename(resolved_dangling_target) == "dangling_target.exs"
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(dangling_link, dangling_snap, nil, :noproc)
+
+      assert {:ok, dangling_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: dangling_link,
+                 mode: :managed,
+                 expected_snapshot: dangling_snap
+               )
+
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(
+                 dangling_link,
+                 dangling_snap,
+                 dangling_receipt,
+                 :helper_terminated
+               )
+
+      File.rm!(resolved_dangling_target)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 dangling_link,
+                 dangling_snap,
+                 dangling_receipt,
+                 :noproc
+               )
     end
   end
 
@@ -595,6 +733,32 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert msg_missing =~ "no space left on device"
       assert msg_missing =~ "permission denied"
       assert msg_missing =~ "Recovery: remove /tmp/config.exs"
+
+      msg_conflict_missing =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :rollback_conflict,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_conflict_missing =~ "newer changes that were preserved"
+      assert msg_conflict_missing =~ "Recovery: /tmp/config.exs contains newer changes"
+      refute msg_conflict_missing =~ "remove"
+
+      msg_conflict_dangling =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:missing_target, "/tmp/dotfiles/config.exs"},
+          :rollback_conflict,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_conflict_dangling =~ "/tmp/dotfiles/config.exs (linked from /tmp/config.exs)"
+      assert msg_conflict_dangling =~ "newer changes that were preserved"
+      refute msg_conflict_dangling =~ "remove"
 
       msg_symlink =
         OnboardingWriter.format_rollback_error(

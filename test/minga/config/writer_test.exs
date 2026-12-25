@@ -525,6 +525,59 @@ defmodule Minga.Config.WriterTest do
       File.write!(gui_path, expected_bytes)
       assert :committed == Writer.verify_cleared_overlay(gui_path, preflight, :worker_lost)
       assert :committed == Writer.verify_cleared_overlay(gui_path, preflight, :helper_terminated)
+
+      # Retargeted symlink or mode mismatch fails place verification in verify_cleared_overlay/3
+      # and in reconcile_cleared_options/3 even when bytes match and stamp advances.
+      sym_target_a = Path.join(root, "sym_target_a.exs")
+      sym_target_b = Path.join(root, "sym_target_b.exs")
+      sym_link = Path.join(root, "sym_gui_settings.exs")
+      File.write!(sym_target_a, original)
+      File.chmod!(sym_target_a, 0o600)
+      File.ln_s!(sym_target_a, sym_link)
+
+      sym_writer =
+        start_supervised!({Writer, name: nil, path: sym_link, debounce_ms: 10_000}, id: :sym_ver)
+
+      assert {:ok, sym_preflight} = Writer.preflight_clear(sym_writer, [:theme], sym_link)
+
+      # Matching bytes at a repointed target must not verify as committed.
+      File.write!(sym_target_b, sym_preflight.expected_bytes)
+      File.chmod!(sym_target_b, 0o600)
+      File.rm!(sym_link)
+      File.ln_s!(sym_target_b, sym_link)
+
+      assert :ambiguous == Writer.verify_cleared_overlay(sym_link, sym_preflight, :worker_lost)
+
+      assert :ambiguous ==
+               Writer.verify_cleared_overlay(sym_link, sym_preflight, :helper_terminated)
+
+      assert :ok = Writer.reconcile_cleared_options(sym_writer, [:theme], sym_preflight)
+
+      # Mode mismatch (0o600 -> 0o644) at the original target also fails verification.
+      File.rm!(sym_link)
+      File.ln_s!(sym_target_a, sym_link)
+
+      assert :ok =
+               Writer.write_target_preserving(
+                 sym_preflight.target_info,
+                 sym_preflight.expected_bytes
+               )
+
+      File.chmod!(sym_target_a, 0o644)
+
+      assert :ambiguous ==
+               Writer.verify_cleared_overlay(sym_link, sym_preflight, :helper_terminated)
+
+      assert :ok = Writer.reconcile_cleared_options(sym_writer, [:theme], sym_preflight)
+
+      # Restore original target bytes + mode; since reconcile rejected both mismatches,
+      # live Writer state still holds :theme when flushing a subsequent unrelated edit.
+      File.write!(sym_target_a, original)
+      File.chmod!(sym_target_a, 0o600)
+      assert :ok = Writer.persist(sym_writer, :tab_width, 4)
+      assert :ok = Writer.flush(sym_writer)
+      assert File.read!(sym_target_a) =~ "set :theme, :catppuccin_latte"
+      assert File.read!(sym_target_a) =~ "set :tab_width, 4"
     end
 
     test "preflight_clear/3 binds stamp and content hash so in-place edits after preflight are refused" do
