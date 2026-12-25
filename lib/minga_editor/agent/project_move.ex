@@ -751,6 +751,9 @@ defmodule MingaEditor.Agent.ProjectMove do
            }
            | nil}
   defp execute_move_io_with_receipt(session, source, target, move_files?, opts) do
+    commit_token = Keyword.get(opts, :commit_token) || make_ref()
+    opts = Keyword.put(opts, :commit_token, commit_token)
+
     with {:ok, fence} <- fetch_move_fence(session, source),
          :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
@@ -760,7 +763,13 @@ defmodule MingaEditor.Agent.ProjectMove do
        %{commit_receipt: commit_receipt, committed_canonical: canonical}}
     else
       {:uncertain_settlement, reason, settlement} ->
-        pending = Map.merge(settlement, %{source: source, move_files?: move_files?})
+        pending =
+          Map.merge(settlement, %{
+            source: source,
+            move_files?: move_files?,
+            commit_token: commit_token
+          })
+
         {{:error, reason}, %{pending_settlement: pending}}
 
       {:error, _reason} = error ->
@@ -1060,7 +1069,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     state = put_active_attempt(state, session_id, session, attempt.ref)
 
     execute_opts =
-      [session_id: session_id, review_context: review_context]
+      [session_id: session_id, review_context: review_context, commit_token: attempt.ref]
       |> then(fn base ->
         if session_call_opts == [],
           do: base,
@@ -1110,9 +1119,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           {move_attempt(), {:committed, execute_result()} | :not_committed}
   defp settle_with_session(%{session: session, pending_settlement: pending} = attempt) do
     base_attempt = Map.delete(attempt, :pending_settlement)
+    probe_opts = [session_call_opts: [probe_timeout: :infinity]]
 
-    case safe_working_folder_snapshot(session, session_call_opts: [probe_timeout: :infinity]) do
-      {:ok, {observed, seq}} when is_integer(seq) and seq > 0 ->
+    case safe_working_folder_snapshot(session, probe_opts, pending.commit_token) do
+      {:ok, {observed, _seq, {:committed, commit_seq}}}
+      when is_integer(commit_seq) and commit_seq > 0 ->
         if WorkingFolder.same_place?(observed, pending.new_folder) do
           result =
             finalize_after_commit(
@@ -1124,7 +1135,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
           settled_attempt =
             Map.merge(base_attempt, %{
-              commit_receipt: {:committed, seq},
+              commit_receipt: {:committed, commit_seq},
               committed_canonical: pending.canonical
             })
 
@@ -1133,14 +1144,18 @@ defmodule MingaEditor.Agent.ProjectMove do
           {base_attempt, :not_committed}
         end
 
-      _unavailable_or_uncommitted ->
+      _not_committed_or_unavailable ->
         {base_attempt, :not_committed}
     end
   end
 
   defp settle_with_session(%{session: session} = attempt) do
     _snapshot =
-      safe_working_folder_snapshot(session, session_call_opts: [probe_timeout: :infinity])
+      safe_working_folder_snapshot(
+        session,
+        [session_call_opts: [probe_timeout: :infinity]],
+        attempt.ref
+      )
 
     {attempt, :not_committed}
   end
@@ -2107,13 +2122,16 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, String.t(), boolean(), Session.move_commit_receipt()}
           | {:error, move_error()}
   defp reconcile_distinct_commit(session, new_folder, canonical, created?, reason, opts) do
-    case safe_working_folder_snapshot(session, opts) do
-      {:ok, {observed, seq}} when is_integer(seq) and seq > 0 ->
+    commit_token = Keyword.fetch!(opts, :commit_token)
+
+    case safe_working_folder_snapshot(session, opts, commit_token) do
+      {:ok, {observed, _seq, {:committed, commit_seq}}}
+      when is_integer(commit_seq) and commit_seq > 0 ->
         if WorkingFolder.same_place?(observed, new_folder),
-          do: {:ok, canonical, created?, {:committed, seq}},
+          do: {:ok, canonical, created?, {:committed, commit_seq}},
           else: {:error, uncertain_commit_error(reason)}
 
-      _unavailable_or_uncommitted ->
+      _not_committed_or_unavailable ->
         {:error, uncertain_commit_error(reason)}
     end
   end
@@ -2671,6 +2689,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> Keyword.get(:session_call_opts, [])
       |> Keyword.put_new(:before_commit, make_before_commit_fn(source, opts))
       |> Keyword.put(:commit_receipt?, true)
+      |> Keyword.put(:commit_token, Keyword.get(opts, :commit_token))
 
     case Session.change_working_folder(session, new_folder, fence, call_opts) do
       {:ok, receipt} -> {:ok, receipt}
@@ -2683,15 +2702,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     :exit, reason -> {:uncertain_commit, reason}
   end
 
-  @spec safe_working_folder_snapshot(pid(), keyword()) ::
-          {:ok, {WorkingFolder.t() | nil, non_neg_integer()}} | :unavailable
-  defp safe_working_folder_snapshot(session, opts) do
+  @spec safe_working_folder_snapshot(pid(), keyword(), term()) ::
+          {:ok,
+           {WorkingFolder.t() | nil, non_neg_integer(),
+            Session.move_commit_receipt() | :not_committed}}
+          | :unavailable
+  defp safe_working_folder_snapshot(session, opts, commit_token) do
     probe_timeout =
       opts
       |> Keyword.get(:session_call_opts, [])
       |> Keyword.get(:probe_timeout, 5_000)
 
-    {:ok, Session.working_folder_snapshot(session, probe_timeout)}
+    {:ok, Session.working_folder_snapshot(session, probe_timeout, commit_token)}
   catch
     :exit, _reason -> :unavailable
   end

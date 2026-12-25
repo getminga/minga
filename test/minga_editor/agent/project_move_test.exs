@@ -3380,6 +3380,126 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                "Moved chat to #{Project.collapse_home(canon_b)}."
     end
 
+    test "does not transfer scratch files using a concurrent same-destination move's commit receipt",
+         %{tmp_dir: dir} do
+      session_id = "session-same-dest-token-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "keep_in_scratch.ex")
+      File.write!(scratch_file, "still in scratch\n")
+
+      target_dir = Path.join(dir, "same-dest-token-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      # Part A: immediate probe (reconcile_distinct_commit) refuses when destination matches
+      # another move's commit (commit_token not recorded in Session).
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      other_token_shim =
+        spawn_link(fn ->
+          interleaved_timeout_shim_loop(%{
+            folder: scratch,
+            fence_token: :shim_token,
+            interleaved_folder: {:project, canon_target},
+            interleaved_seq: 1
+          })
+        end)
+
+      on_exit(fn -> Process.exit(other_token_shim, :kill) end)
+
+      assert {:error, :move_timed_out} =
+               ProjectMove.execute_move_io(
+                 other_token_shim,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 20, probe_timeout: 500]
+               )
+
+      assert File.read!(scratch_file) == "still in scratch\n"
+      refute File.exists?(Path.join(canon_target, "keep_in_scratch.ex"))
+
+      # Part B: settle probe against a real Session refuses Move 1 (move_files?: true) after
+      # Move 1 rolls back and Move 2 (move_files?: false) commits the same destination.
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:same_dest_move_1_blocked, self()})
+
+          receive do
+            :proceed_same_dest_move_1 -> :ok
+          end
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:same_dest_token_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_1 =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [timeout: 40, probe_timeout: 40]
+        )
+
+      assert_receive {:same_dest_move_1_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_1}
+
+      # Release Move 1 so its expired deadline rolls back cleanly, then commit Move 2 with
+      # move_files?: false to the same destination before Move 1's settle probe runs.
+      send(gate_pid, :proceed_same_dest_move_1)
+
+      after_move_2 =
+        prompted
+        |> ProjectMove.confirm_scratch_move(pending, false)
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert Session.move_commit_seq(session) == 1
+      assert after_move_2.workspace.file_tree.project_root == canon_target
+
+      _during_probe = ProjectMove.receive_event(moving_1, timed_out_1)
+
+      assert_receive {:project_move_event, {:settled, _, ^session_id, :not_committed} = settled_1}
+
+      final_state = ProjectMove.receive_event(after_move_2, settled_1)
+      refute ProjectMove.moving_session?(final_state, session)
+      assert File.read!(scratch_file) == "still in scratch\n"
+      refute File.exists?(Path.join(canon_target, "keep_in_scratch.ex"))
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"
@@ -5764,16 +5884,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, Session.working_folder(session))
         timeout_shim_loop(session, test_pid)
 
-      {:"$gen_call", from, :working_folder_snapshot} ->
+      {:"$gen_call", from, {:working_folder_snapshot, _commit_token}} ->
         GenServer.reply(
           from,
-          {Session.working_folder(session), Session.move_commit_seq(session)}
+          {Session.working_folder(session), Session.move_commit_seq(session), :not_committed}
         )
 
         timeout_shim_loop(session, test_pid)
 
       {:"$gen_call", _from,
-       {:change_working_folder, new_folder, fence, deadline_ms, _before, :receipt}} ->
+       {:change_working_folder, new_folder, fence, deadline_ms, _before, _receipt_spec}} ->
         send(test_pid, {:deferred_move, new_folder, fence, deadline_ms})
         timeout_shim_loop(session, test_pid)
     end
@@ -5785,18 +5905,24 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, {:ok, {state.folder, state.fence_token}})
         interleaved_timeout_shim_loop(state)
 
-      {:"$gen_call", from, :working_folder_snapshot} ->
-        GenServer.reply(from, {state.interleaved_folder, state.interleaved_seq})
+      {:"$gen_call", from, {:working_folder_snapshot, _commit_token}} ->
+        GenServer.reply(
+          from,
+          {state.interleaved_folder, state.interleaved_seq, :not_committed}
+        )
+
         interleaved_timeout_shim_loop(state)
 
       {:"$gen_call", _from,
-       {:change_working_folder, _new_folder, _fence, _deadline, before, :receipt}} ->
+       {:change_working_folder, _new_folder, _fence, _deadline, before, _receipt_spec}} ->
         :ok = before.()
         interleaved_timeout_shim_loop(state)
     end
   end
 
   defp delayed_shim_loop(%{folder: folder, fence_token: token} = state) do
+    receipts = Map.get(state, :receipts, %{})
+
     receive do
       {:"$gen_call", from, :move_eligibility_fence} ->
         GenServer.reply(from, {:ok, {folder, token}})
@@ -5806,15 +5932,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, folder)
         delayed_shim_loop(state)
 
-      {:"$gen_call", from, :working_folder_snapshot} ->
-        GenServer.reply(from, {folder, 1})
+      {:"$gen_call", from, {:working_folder_snapshot, commit_token}} ->
+        GenServer.reply(from, {folder, 1, Map.get(receipts, commit_token, :not_committed)})
         delayed_shim_loop(state)
 
       {:"$gen_call", _from,
-       {:change_working_folder, new_folder, _fence, _deadline, before, :receipt}} ->
+       {:change_working_folder, new_folder, _fence, _deadline, before, {:receipt, commit_token}}} ->
         :ok = before.()
         # Simulate Session committing the move slightly after the caller's call timeout expires.
-        delayed_shim_loop(%{state | folder: new_folder})
+        state
+        |> Map.put(:folder, new_folder)
+        |> Map.put(:receipts, Map.put(receipts, commit_token, {:committed, 1}))
+        |> delayed_shim_loop()
     end
   end
 
@@ -5825,7 +5954,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         unavailable_move_shim(folder)
 
       {:"$gen_call", _from,
-       {:change_working_folder, _folder, _fence, _deadline, _before, :receipt}} ->
+       {:change_working_folder, _folder, _fence, _deadline, _before, _receipt_spec}} ->
         Process.exit(self(), :shutdown)
     end
   end
