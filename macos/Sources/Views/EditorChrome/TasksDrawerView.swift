@@ -825,16 +825,29 @@ struct TasksDrawerColumns {
         guard !text.isEmpty else { return 0 }
         // Split on newlines except U+000B (vertical tab), which NSString.size keeps on the same line.
         let slices = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline && $0 != "\u{000B}" })
-        let lastMultilineIndex = slices.count > 1 ? slices.count - 1 : -1
-        return slices.enumerated().reduce(0) { widest, item in
-            guard !item.element.isEmpty,
-                  let attributed = CFAttributedStringCreate(nil, String(item.element) as CFString, attributes)
-            else { return widest }
+        let built: [(line: CTLine, isRTL: Bool)?] = slices.map { slice in
+            guard !slice.isEmpty,
+                  let attributed = CFAttributedStringCreate(nil, String(slice) as CFString, attributes)
+            else { return nil }
             let line = CTLineCreateWithAttributedString(attributed)
-            var width = CTLineGetTypographicBounds(line, nil, nil, nil)
-            // NSString.size excludes trailing whitespace on the last line of a multiline string while retaining it on single lines and lines before a break.
-            if item.offset == lastMultilineIndex {
-                width -= CTLineGetTrailingWhitespaceWidth(line)
+            let isRTL = (CTLineGetGlyphRuns(line) as? [CTRun])?.first.map {
+                CTRunGetStatus($0).contains(.rightToLeft)
+            } ?? false
+            return (line, isRTL)
+        }
+        let lastIndex = built.count - 1
+        return built.enumerated().reduce(0) { widest, item in
+            guard let entry = item.element else { return widest }
+            var width = CTLineGetTypographicBounds(entry.line, nil, nil, nil)
+            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL line, and on a line followed by an RTL line.
+            let trimTrailing: Bool
+            if item.offset == lastIndex {
+                trimTrailing = built.count > 1 || entry.isRTL
+            } else {
+                trimTrailing = built[item.offset + 1]?.isRTL ?? false
+            }
+            if trimTrailing {
+                width -= CTLineGetTrailingWhitespaceWidth(entry.line)
             }
             return max(widest, ceil(max(0, width)))
         }
