@@ -2007,6 +2007,47 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
              SessionClient.drive(fresh_driver, {:recall_volatile, conv, old_ref})
   end
 
+  test "second recall on the same live driver before first ack does not duplicate prompts", %{
+    server: server
+  } do
+    assert {:ok, %{session_id: id, pid: session, token: token}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    driver = attach_editor(id, session, token)
+    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    assert :ok = SessionClient.drive(driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} = SessionClient.drive(driver, {:volatile_follow_up, "prompt A"})
+
+    first_ref = make_ref()
+
+    assert {:ok, ^first_ref, ["prompt A"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, first_ref})
+
+    # Hold back ack for first_ref, queue prompt B, and issue a second recall with a fresh ref on the same driver.
+    assert {:queued, :follow_up} = SessionClient.drive(driver, {:volatile_follow_up, "prompt B"})
+
+    second_ref = make_ref()
+
+    assert {:ok, ^second_ref, ["prompt B"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, second_ref})
+
+    # Acking first_ref clears only first_ref and leaves second_ref recoverable until acked.
+    assert :ok = SessionClient.drive(driver, {:ack_volatile_recall, conv, first_ref})
+
+    assert {:ok, ^first_ref, []} =
+             SessionClient.drive(driver, {:recall_volatile, conv, first_ref})
+
+    assert {:ok, ^second_ref, ["prompt B"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, second_ref})
+
+    assert :ok = SessionClient.drive(driver, {:ack_volatile_recall, conv, second_ref})
+    assert Call.state(session).pending_volatile_recalls == %{}
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 
