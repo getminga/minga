@@ -53,7 +53,8 @@ defmodule MingaEditor.State.AgentConnection do
           tasks: Tasks.t(),
           pending_project_moves: %{optional(String.t()) => String.t()},
           pending_project_move_confirms: %{optional(String.t()) => map()},
-          project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}}
+          project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
+          in_flight_project_moves: %{optional(String.t()) => {reference(), pid()}}
         }
 
   defstruct agent_ingest: nil,
@@ -76,7 +77,8 @@ defmodule MingaEditor.State.AgentConnection do
             tasks: %Tasks{},
             pending_project_moves: %{},
             pending_project_move_confirms: %{},
-            project_move_requests: %{}
+            project_move_requests: %{},
+            in_flight_project_moves: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -276,43 +278,101 @@ defmodule MingaEditor.State.AgentConnection do
     match?({^ref, _retries}, Map.get(requests, session_id))
   end
 
-  @doc "Returns `{ref, connection}` for the current move request of `session_id`, allocating one if missing."
-  @spec ensure_project_move_ref(t(), String.t()) :: {reference(), t()}
-  def ensure_project_move_ref(
+  @doc "Returns `{ref, settle_epoch, connection}` for the active move request of `session_id`, allocating one if missing."
+  @spec ensure_project_move_attempt(t(), String.t()) :: {reference(), non_neg_integer(), t()}
+  def ensure_project_move_attempt(
         %__MODULE__{project_move_requests: requests} = connection,
         session_id
       )
       when is_binary(session_id) do
     case Map.get(requests, session_id) do
-      {ref, _retries} when is_reference(ref) ->
-        {ref, connection}
+      {ref, epoch} when is_reference(ref) ->
+        {ref, epoch, connection}
 
       nil ->
         ref = make_ref()
-        {ref, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 0})}}
+        {ref, 0, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 0})}}
     end
   end
 
-  @doc "Consumes the single immediate busy-retry allowance when a session settles before the worker's busy reply arrives."
-  @spec consume_project_move_busy_retry(t(), String.t(), reference() | nil) ::
-          {:retry | :exhausted, t()}
-  def consume_project_move_busy_retry(
+  @doc "Advances the settle epoch on an active move request when `session_id` settles."
+  @spec note_project_move_settled(t(), String.t()) :: t()
+  def note_project_move_settled(
         %__MODULE__{project_move_requests: requests} = connection,
-        session_id,
-        ref
+        session_id
       )
-      when is_binary(session_id) and is_reference(ref) do
+      when is_binary(session_id) do
     case Map.get(requests, session_id) do
-      {^ref, 0} ->
-        {:retry, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 1})}}
+      {ref, epoch} when is_reference(ref) ->
+        %{connection | project_move_requests: Map.put(requests, session_id, {ref, epoch + 1})}
 
-      _other ->
-        {:exhausted, connection}
+      nil ->
+        connection
     end
   end
 
-  def consume_project_move_busy_retry(%__MODULE__{} = connection, _session_id, _ref),
-    do: {:exhausted, connection}
+  @doc "Returns `{true, current_epoch}` if a settle event occurred after `attempt_epoch` for the active `ref`."
+  @spec project_move_settled_since?(t(), String.t(), reference() | nil, non_neg_integer()) ::
+          {true, non_neg_integer()} | false
+  def project_move_settled_since?(
+        %__MODULE__{project_move_requests: requests},
+        session_id,
+        ref,
+        attempt_epoch
+      )
+      when is_binary(session_id) and is_reference(ref) and is_integer(attempt_epoch) do
+    case Map.get(requests, session_id) do
+      {^ref, current_epoch} when current_epoch > attempt_epoch -> {true, current_epoch}
+      _other -> false
+    end
+  end
+
+  def project_move_settled_since?(%__MODULE__{}, _session_id, _ref, _attempt_epoch), do: false
+
+  @doc "Records the single in-flight move execution for `session_id`."
+  @spec start_in_flight_project_move(t(), String.t(), reference(), pid()) :: t()
+  def start_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
+    %{
+      connection
+      | in_flight_project_moves:
+          Map.put(connection.in_flight_project_moves, session_id, {ref, session_pid})
+    }
+  end
+
+  @doc "Returns true when `session_id` has a move execution worker currently running."
+  @spec in_flight_project_move?(t(), String.t()) :: boolean()
+  def in_flight_project_move?(%__MODULE__{in_flight_project_moves: in_flight}, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(in_flight, session_id)
+
+  @doc "Returns true when `{ref, session_pid}` matches the active in-flight execution for `session_id`."
+  @spec in_flight_project_move_matches?(t(), String.t(), reference() | nil, pid() | nil) ::
+          boolean()
+  def in_flight_project_move_matches?(
+        %__MODULE__{in_flight_project_moves: in_flight},
+        session_id,
+        ref,
+        session_pid
+      )
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
+    Map.get(in_flight, session_id) == {ref, session_pid}
+  end
+
+  def in_flight_project_move_matches?(_connection, _session_id, _ref, _session_pid), do: false
+
+  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes."
+  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid) do
+    if in_flight_project_move_matches?(connection, session_id, ref, session_pid) do
+      %{
+        connection
+        | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id)
+      }
+    else
+      connection
+    end
+  end
 
   @doc "Finishes a move request if `ref` still owns `session_id`."
   @spec finish_project_move(t(), String.t(), reference() | nil) :: t()
@@ -364,27 +424,48 @@ defmodule MingaEditor.State.AgentConnection do
     {pending, %{connection | pending_project_move_confirms: remaining}}
   end
 
-  @doc "Clears any pending project move, retained scratch confirmation, and active move request for `session_id`."
+  @doc "Clears any pending project move, retained scratch confirmation, in-flight execution, and active move request for `session_id`."
   @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     {move, remaining_moves} = Map.pop(connection.pending_project_moves, session_id)
     {confirm, remaining_confirms} = Map.pop(connection.pending_project_move_confirms, session_id)
     remaining_requests = Map.delete(connection.project_move_requests, session_id)
+    remaining_in_flight = Map.delete(connection.in_flight_project_moves, session_id)
 
     {{move, confirm},
      %{
        connection
        | pending_project_moves: remaining_moves,
          pending_project_move_confirms: remaining_confirms,
-         project_move_requests: remaining_requests
+         project_move_requests: remaining_requests,
+         in_flight_project_moves: remaining_in_flight
      }}
   end
 
-  @doc "Refreshes the session pid on a retained scratch confirmation after a session restart."
+  @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
   @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) :: t()
   def reconcile_project_move_session(%__MODULE__{} = connection, session_id, old_pid, new_pid)
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
+    connection =
+      case Map.get(connection.in_flight_project_moves, session_id) do
+        {ref, ^old_pid} ->
+          remaining_requests =
+            case Map.get(connection.project_move_requests, session_id) do
+              {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
+              _other -> connection.project_move_requests
+            end
+
+          %{
+            connection
+            | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id),
+              project_move_requests: remaining_requests
+          }
+
+        _other ->
+          connection
+      end
+
     case Map.fetch(connection.pending_project_move_confirms, session_id) do
       {:ok, %{session: ^old_pid} = pending} ->
         put_pending_project_move_confirm(connection, session_id, %{pending | session: new_pid})

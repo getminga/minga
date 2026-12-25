@@ -944,11 +944,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_b) == scratch_b
       assert ProjectMove.pending_tool_moves(after_a) == %{id_b => target_b}
 
-      # Stale-busy race on a tool request re-queues for that exact session_id.
+      # Stale-busy race on a tool request re-queues for that exact session_id when not settled since attempt.
+      {ref_b, epoch_b} = Map.fetch!(after_a.agent_connection.project_move_requests, id_b)
+
       requeued =
         ProjectMove.receive_event(
           after_a,
-          {:prepared, id_b, session_b, target_b, :tool, {:error, :session_busy}}
+          {:prepared, id_b, session_b, target_b, :tool, ref_b, epoch_b, {:error, :session_busy}}
         )
 
       assert ProjectMove.pending_tool_moves(requeued) == %{id_b => target_b}
@@ -1615,20 +1617,25 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         superseded
         |> dispatch_editor_event(
           {:project_move_event,
-           {:prepared, id_a, session_a, target_1, :tool, ref_1,
+           {:prepared, id_a, session_a, target_1, :tool, ref_1, 0,
             {:ready, scratch_a, {:create, target_1}}}}
         )
         |> dispatch_editor_event(
           {:project_move_event,
-           {:prepared, id_a, session_a, target_1, :tool, ref_1,
+           {:prepared, id_a, session_a, target_1, :tool, ref_1, 0,
             {:prompt_scratch_confirm, stale_pending}}}
         )
         |> dispatch_editor_event(
           {:project_move_event,
-           {:prepared, id_a, session_a, target_1, :tool, ref_1, {:error, :session_busy}}}
+           {:prepared, id_a, session_a, target_1, :tool, ref_1, 0, {:error, :session_busy}}}
         )
         |> dispatch_editor_event(
-          {:project_move_event, {:moved, id_a, target_1, :tool, ref_1, {:error, :session_busy}}}
+          {:project_move_event,
+           {:moved, id_a, target_1, :tool, ref_1, session_a, 0, {:error, :session_busy}}}
+        )
+        |> dispatch_editor_event(
+          {:project_move_event,
+           {:moved, id_a, target_1, :tool, ref_1, session_a, 0, {:ok, target_1, true, false}}}
         )
         |> ProjectMove.confirm_scratch_move(stale_pending, true)
 
@@ -1770,7 +1777,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert moved_on_file_tab.workspace.file_tree.project_root == canon_b
     end
 
-    test "retries a tool move once when the session settles before a worker busy reply reaches the Editor",
+    test "retries a tool move across multiple settle epochs when busy replies arrive late, and requeues when no settle occurred",
          %{tmp_dir: dir} do
       %{
         state: state,
@@ -1790,21 +1797,44 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {ref, 0} = Map.fetch!(queued.agent_connection.project_move_requests, id_a)
 
-      # Session settles while the pending move was popped into a worker that returns :session_busy.
-      {_popped, settled_without_queue} = EditorState.pop_pending_project_move(queued, id_a)
+      # Turn 1 settles while the pending move was popped into a worker that returns :session_busy.
+      {_popped, settled_turn_1} = EditorState.pop_pending_project_move(queued, id_a)
 
-      settled_without_queue =
+      settled_turn_1 =
         dispatch_editor_event(
-          settled_without_queue,
+          settled_turn_1,
           {:agent_event, session_a, {:display_status_changed, :idle}}
         )
 
       refute_received {:project_move_event, _}
+      assert {^ref, 1} = Map.fetch!(settled_turn_1.agent_connection.project_move_requests, id_a)
 
+      # Busy reply from attempt epoch 0 triggers retry #1 at attempt epoch 1.
+      first_retry_dispatched =
+        dispatch_editor_event(
+          settled_turn_1,
+          {:project_move_event,
+           {:moved, id_a, target_a, :tool, ref, session_a, 0, {:error, :session_busy}}}
+        )
+
+      assert_receive {:project_move_event,
+                      {:prepared, ^id_a, ^session_a, ^target_a, :tool, ^ref, 1, {:ready, _, _}}}
+
+      # Turn 2 also settles (epoch 1 -> 2) before retry #1's worker busy reply arrives.
+      settled_turn_2 =
+        dispatch_editor_event(
+          first_retry_dispatched,
+          {:agent_event, session_a, {:status_changed, :idle}}
+        )
+
+      assert {^ref, 2} = Map.fetch!(settled_turn_2.agent_connection.project_move_requests, id_a)
+
+      # Second busy reply (from attempt epoch 1 < current epoch 2) retries again and succeeds.
       retried_and_moved =
-        settled_without_queue
+        settled_turn_2
         |> dispatch_editor_event(
-          {:project_move_event, {:moved, id_a, target_a, :tool, ref, {:error, :session_busy}}}
+          {:project_move_event,
+           {:moved, id_a, target_a, :tool, ref, session_a, 1, {:error, :session_busy}}}
         )
         |> await_editor_move_event()
         |> await_editor_move_event()
@@ -1813,8 +1843,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_a) == {:project, canon_a}
       assert ProjectMove.pending_tool_moves(retried_and_moved) == %{}
 
-      # A second consecutive :session_busy for an exhausted ref requeues instead of spinning.
-      target_exhausted = Path.join(dir, "busy-race-exhausted")
+      # A busy reply whose attempt_epoch equals the current settle epoch requeues without spinning.
+      target_unsettled = Path.join(dir, "busy-race-unsettled")
 
       %{
         state: state2,
@@ -1825,28 +1855,212 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       seeded =
         state2
         |> dispatch_editor_event(
-          {:agent_event, session_a2, {:move_to_project_requested, id_a2, target_exhausted, true}}
+          {:agent_event, session_a2, {:move_to_project_requested, id_a2, target_unsettled, true}}
         )
 
       {ref2, 0} = Map.fetch!(seeded.agent_connection.project_move_requests, id_a2)
-      {:retry, once_retried} = EditorState.consume_project_move_busy_retry(seeded, id_a2, ref2)
-      {_popped2, once_retried} = EditorState.pop_pending_project_move(once_retried, id_a2)
+      {_popped2, popped_state} = EditorState.pop_pending_project_move(seeded, id_a2)
 
       settled_once =
         dispatch_editor_event(
-          once_retried,
+          popped_state,
           {:agent_event, session_a2, {:display_status_changed, :idle}}
         )
 
-      exhausted =
+      assert {^ref2, 1} = Map.fetch!(settled_once.agent_connection.project_move_requests, id_a2)
+
+      requeued =
         dispatch_editor_event(
           settled_once,
           {:project_move_event,
-           {:moved, id_a2, target_exhausted, :tool, ref2, {:error, :session_busy}}}
+           {:moved, id_a2, target_unsettled, :tool, ref2, session_a2, 1, {:error, :session_busy}}}
         )
 
       refute_received {:project_move_event, _}
-      assert ProjectMove.pending_tool_moves(exhausted) == %{id_a2 => target_exhausted}
+      assert ProjectMove.pending_tool_moves(requeued) == %{id_a2 => target_unsettled}
+    end
+
+    test "serializes in-flight execution per session, drains superseding target, and rejects wrong-incarnation moved results",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir)
+
+      # Place targets outside ExUnit's tmp/ dir so Project.add records them in Project.known_projects.
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-serial-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      repo_b = Path.join(outside_base, "repo-b")
+      File.mkdir_p!(Path.join(repo_b, ".git"))
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(repo_b)
+      {:ok, root_b} = Minga.Project.Root.directory(canon_b)
+      Project.add(state.interaction.project_server, canon_b)
+      {:ok, _snap} = Project.activate(state.interaction.project_server, root_b)
+
+      target_1 = Path.join(outside_base, "serial-target-1")
+      target_2 = Path.join(outside_base, "serial-target-2")
+
+      # Start target_1 execution and capture its in-flight {:moved, ...} event before delivery.
+      after_prepare_1 =
+        state
+        |> MingaEditor.FileTree.Freshness.update_project_root(canon_b)
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_1, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      {ref_1, epoch_1} = Map.fetch!(after_prepare_1.agent_connection.project_move_requests, id_a)
+
+      assert after_prepare_1.agent_connection.in_flight_project_moves[id_a] ==
+               {ref_1, session_a}
+
+      assert_receive {:project_move_event,
+                      {:moved, ^id_a, ^target_1, :tool, ^ref_1, ^session_a, ^epoch_1,
+                       {:ok, canon_1, true, false}} = moved_event_1}
+
+      # Prompt moves are refused while execution is in flight without displacing ref_1.
+      prompt_refused = ProjectMove.open(after_prepare_1)
+      assert prompt_refused.shell_runtime.state.notice.message =~ "already in progress"
+      submitted_refused = ProjectMove.submit_target(prompt_refused, target_2)
+      assert submitted_refused.shell_runtime.state.notice.message =~ "already in progress"
+
+      assert submitted_refused.agent_connection.in_flight_project_moves[id_a] ==
+               {ref_1, session_a}
+
+      assert submitted_refused.agent_connection.project_move_requests[id_a] == {ref_1, epoch_1}
+
+      # Switch away to chat B, then send a superseding tool move to target_2 while target_1 is still in flight.
+      superseded_in_bg =
+        after_prepare_1
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_2, true}}
+        )
+
+      # target_2 is queued and does not start concurrently with in-flight target_1.
+      refute_received {:project_move_event, _}
+      assert ProjectMove.pending_tool_moves(superseded_in_bg) == %{id_a => target_2}
+
+      {ref_2, 0} = Map.fetch!(superseded_in_bg.agent_connection.project_move_requests, id_a)
+      assert ref_2 != ref_1
+
+      # Delivering target_1's completion registers canon_1 without hijacking active project, then drains target_2.
+      drained = dispatch_editor_event(superseded_in_bg, {:project_move_event, moved_event_1})
+
+      assert {:ok, conv_after_1} = Conversations.fetch(drained, id_a)
+      assert conv_after_1.project_root == canon_1
+      assert Project.root(drained.interaction.project_server) == canon_b
+      assert drained.workspace.file_tree.project_root == canon_b
+
+      assert_receive {:project_move_event,
+                      {:prepared, ^id_a, ^session_a, ^target_2, :tool, ^ref_2, 0, _}} =
+                       prep_2_msg
+
+      done =
+        drained
+        |> dispatch_editor_event(prep_2_msg)
+        |> await_editor_move_event()
+
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(target_2)
+      assert Session.working_folder(session_a) == {:project, canon_2}
+      assert {:ok, conv_after_2} = Conversations.fetch(done, id_a)
+      assert conv_after_2.project_root == canon_2
+      assert done.agent_connection.in_flight_project_moves == %{}
+      assert ProjectMove.pending_tool_moves(done) == %{}
+      assert Project.root(done.interaction.project_server) == canon_b
+      assert done.workspace.file_tree.project_root == canon_b
+
+      known_paths = Project.known_projects(done.interaction.project_server)
+      assert canon_1 in known_paths
+      assert canon_2 in known_paths
+
+      # A late duplicate {:moved, ...} from ref_1 is ignored completely.
+      after_late = dispatch_editor_event(done, {:project_move_event, moved_event_1})
+      assert {:ok, conv_after_late} = Conversations.fetch(after_late, id_a)
+      assert conv_after_late.project_root == canon_2
+      assert Project.root(after_late.interaction.project_server) == canon_b
+
+      # A late {:moved, ...} from a replaced session pid after restart is also ignored.
+      new_session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
+        )
+
+      restarted_state =
+        after_late
+        |> Conversations.update(
+          id_a,
+          &Conversation.refresh_session_pid(&1, session_a, new_session_a)
+        )
+        |> ProjectMove.session_restarted(id_a, session_a, new_session_a)
+        |> dispatch_editor_event(
+          {:project_move_event,
+           {:moved, id_a, target_1, :tool, ref_2, session_a, 0, {:ok, canon_1, false, false}}}
+        )
+
+      assert {:ok, conv_restarted} = Conversations.fetch(restarted_state, id_a)
+      assert conv_restarted.project_root == canon_2
+      assert Session.working_folder(new_session_a) == {:project, canon_2}
+
+      # Restarting while an execution is actively in flight retires the dead in-flight move and ignores its late result.
+      target_3 = Path.join(outside_base, "serial-target-3")
+
+      in_flight_before_restart =
+        restarted_state
+        |> ConversationWorkflow.open(id_a)
+        |> dispatch_editor_event(
+          {:agent_event, new_session_a, {:move_to_project_requested, id_a, target_3, true}}
+        )
+        |> await_editor_move_event()
+
+      {ref_3, epoch_3} =
+        Map.fetch!(in_flight_before_restart.agent_connection.project_move_requests, id_a)
+
+      assert in_flight_before_restart.agent_connection.in_flight_project_moves[id_a] ==
+               {ref_3, new_session_a}
+
+      assert_receive {:project_move_event,
+                      {:moved, ^id_a, ^target_3, :tool, ^ref_3, ^new_session_a, ^epoch_3,
+                       {:ok, _canon_3, true, false}} = late_old_incarnation_move}
+
+      third_session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
+        )
+
+      after_live_restart =
+        in_flight_before_restart
+        |> Conversations.update(
+          id_a,
+          &Conversation.refresh_session_pid(&1, new_session_a, third_session_a)
+        )
+        |> ProjectMove.session_restarted(id_a, new_session_a, third_session_a)
+
+      assert after_live_restart.agent_connection.in_flight_project_moves == %{}
+      assert Map.get(after_live_restart.agent_connection.project_move_requests, id_a) == nil
+
+      after_stale_incarnation =
+        dispatch_editor_event(
+          after_live_restart,
+          {:project_move_event, late_old_incarnation_move}
+        )
+
+      assert {:ok, conv_third} = Conversations.fetch(after_stale_incarnation, id_a)
+      assert conv_third.project_root == canon_2
+      assert Session.working_folder(third_session_a) == {:project, canon_2}
     end
   end
 

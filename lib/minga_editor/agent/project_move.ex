@@ -76,10 +76,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
-          {:prepared, String.t(), pid(), String.t(), origin(), reference(), prepare_result()}
-          | {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
-          | {:moved, String.t(), String.t(), origin(), reference(), execute_result()}
-          | {:moved, String.t(), String.t(), origin(), execute_result()}
+          {:prepared, String.t(), pid(), String.t(), origin(), reference(), non_neg_integer(),
+           prepare_result()}
+          | {:moved, String.t(), String.t(), origin(), reference(), pid(), non_neg_integer(),
+             execute_result()}
           | {:project_created, create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -100,6 +100,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {session_id, _session} ->
         cond do
+          EditorState.in_flight_project_move?(state, session_id) ->
+            NoticeWorkflow.publish(state, "A project move is already in progress for this chat.")
+
           conversation_busy?(state, session_id) ->
             NoticeWorkflow.publish(state, @busy_message)
 
@@ -121,6 +124,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {session_id, session} ->
         cond do
+          EditorState.in_flight_project_move?(state, session_id) ->
+            NoticeWorkflow.publish(state, "A project move is already in progress for this chat.")
+
           conversation_busy?(state, session_id) ->
             NoticeWorkflow.publish(state, @busy_message)
 
@@ -133,7 +139,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             state
             |> EditorState.begin_project_move(session_id, ref)
             |> dismiss_open_confirm()
-            |> start_prepare(session_id, session, input, :prompt, ref)
+            |> start_prepare(session_id, session, input, :prompt, ref, 0)
         end
     end
   end
@@ -194,10 +200,11 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
-        if conversation_busy?(state, session_id) do
+        if conversation_busy?(state, session_id) or
+             EditorState.in_flight_project_move?(state, session_id) do
           put_pending_tool_move(state, session_id, canonical_path)
         else
-          start_prepare(state, session_id, session, canonical_path, :tool, ref)
+          start_prepare(state, session_id, session, canonical_path, :tool, ref, 0)
         end
 
       nil ->
@@ -205,13 +212,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @doc "Executes a pending tool-requested move for the exact `session_pid` that transitioned to `:idle`, `:stopped`, or `:error`."
+  @doc "Advances the move settle epoch and executes any pending tool-requested move for the exact `session_pid` that transitioned to `:idle`, `:stopped`, or `:error`."
   @spec run_pending_if_idle(EditorState.t(), pid() | nil, atom()) :: EditorState.t()
   def run_pending_if_idle(state, session_pid, status)
       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
     case Conversations.id_for_session(state, session_pid) do
       session_id when is_binary(session_id) ->
-        run_pending_for_session(state, session_id, session_pid)
+        state
+        |> EditorState.note_project_move_settled(session_id)
+        |> run_pending_for_session(session_id, session_pid)
 
       _unknown ->
         state
@@ -310,48 +319,47 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
-  def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
-    {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
-    receive_event(state, {:prepared, session_id, session, input, origin, ref, result})
-  end
-
-  def receive_event(state, {:prepared, session_id, _session, input, origin, ref, result}) do
+  def receive_event(
+        state,
+        {:prepared, session_id, _session, input, origin, ref, attempt_epoch, result}
+      ) do
     if EditorState.current_project_move?(state, session_id, ref) do
-      apply_prepared_event(state, session_id, input, origin, ref, result)
+      apply_prepared_event(state, session_id, input, origin, ref, attempt_epoch, result)
     else
       state
     end
   end
 
-  def receive_event(state, {:moved, session_id, target_path, origin, result}) do
-    {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
-    receive_event(state, {:moved, session_id, target_path, origin, ref, result})
-  end
+  def receive_event(
+        state,
+        {:moved, session_id, target_path, origin, ref, worker_session, attempt_epoch, result}
+      ) do
+    was_in_flight? =
+      EditorState.in_flight_project_move_matches?(state, session_id, ref, worker_session)
 
-  def receive_event(state, {:moved, session_id, target_path, origin, ref, result}) do
-    case result do
-      {:ok, canonical, created?, move_files?} ->
+    state = EditorState.clear_in_flight_project_move(state, session_id, ref, worker_session)
+    live_session = resolve_local_session(state, session_id)
+
+    cond do
+      live_session != worker_session ->
         state
-        |> EditorState.finish_project_move(session_id, ref)
-        |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
-        |> register_and_maybe_activate_project(session_id, canonical)
-        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
-        |> MingaEditor.schedule_render(16)
 
-      {:error, :session_busy} ->
-        if EditorState.current_project_move?(state, session_id, ref),
-          do: handle_busy_move(state, session_id, target_path, origin, ref),
-          else: state
+      EditorState.current_project_move?(state, session_id, ref) ->
+        apply_current_moved_result(
+          state,
+          session_id,
+          target_path,
+          origin,
+          ref,
+          attempt_epoch,
+          result
+        )
 
-      {:error, reason} ->
-        if EditorState.current_project_move?(state, session_id, ref) do
-          state
-          |> EditorState.finish_project_move(session_id, ref)
-          |> NoticeWorkflow.publish(format_error(reason))
-          |> MingaEditor.schedule_render(16)
-        else
-          state
-        end
+      was_in_flight? ->
+        apply_superseded_in_flight_result(state, session_id, live_session, result)
+
+      true ->
+        state
     end
   end
 
@@ -539,37 +547,117 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
+  @spec apply_current_moved_result(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          origin(),
+          reference(),
+          non_neg_integer(),
+          execute_result()
+        ) :: EditorState.t()
+  defp apply_current_moved_result(
+         state,
+         session_id,
+         target_path,
+         origin,
+         ref,
+         attempt_epoch,
+         result
+       ) do
+    case result do
+      {:ok, canonical, created?, move_files?} ->
+        state
+        |> EditorState.finish_project_move(session_id, ref)
+        |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+        |> register_and_maybe_activate_project(session_id, canonical)
+        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
+        |> MingaEditor.schedule_render(16)
+
+      {:error, :session_busy} ->
+        handle_busy_move(state, session_id, target_path, origin, ref, attempt_epoch)
+
+      {:error, reason} ->
+        state
+        |> EditorState.finish_project_move(session_id, ref)
+        |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec apply_superseded_in_flight_result(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          execute_result()
+        ) :: EditorState.t()
+  defp apply_superseded_in_flight_result(
+         state,
+         session_id,
+         live_session,
+         {:ok, canonical, _created?, _move_files?}
+       ) do
+    state
+    |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
+    |> register_project_only(canonical)
+    |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp apply_superseded_in_flight_result(state, session_id, live_session, {:error, _reason}) do
+    state
+    |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
   @spec apply_prepared_event(
           EditorState.t(),
           String.t(),
           String.t(),
           origin(),
           reference(),
+          non_neg_integer(),
           prepare_result()
         ) :: EditorState.t()
-  defp apply_prepared_event(state, session_id, input, origin, ref, result) do
+  defp apply_prepared_event(state, session_id, input, origin, ref, attempt_epoch, result) do
     case result do
       {:ready, source, target} ->
-        execute_prepared_move(state, session_id, source, target, origin, ref)
+        execute_prepared_move(state, session_id, source, target, origin, ref, attempt_epoch)
 
       {:prompt_scratch_confirm, pending} ->
         pending = Map.put_new(pending, :request_id, ref)
-
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(pending.target, 1), origin, ref)
-        else
-          state
-          |> present_or_retain_confirm(pending, notify_if_blocked?: true)
-          |> MingaEditor.schedule_render(16)
-        end
+        handle_prepared_scratch_confirm(state, session_id, pending, origin, ref, attempt_epoch)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, input, origin, ref)
+        handle_busy_move(state, session_id, input, origin, ref, attempt_epoch)
 
       {:error, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
         |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec handle_prepared_scratch_confirm(
+          EditorState.t(),
+          String.t(),
+          pending_target(),
+          origin(),
+          reference(),
+          non_neg_integer()
+        ) :: EditorState.t()
+  defp handle_prepared_scratch_confirm(state, session_id, pending, origin, ref, attempt_epoch) do
+    cond do
+      EditorState.in_flight_project_move?(state, session_id) ->
+        defer_while_in_flight(state, session_id, elem(pending.target, 1), origin, ref)
+
+      conversation_busy?(state, session_id) ->
+        handle_busy_move(state, session_id, elem(pending.target, 1), origin, ref, attempt_epoch)
+
+      true ->
+        state
+        |> present_or_retain_confirm(pending, notify_if_blocked?: true)
         |> MingaEditor.schedule_render(16)
     end
   end
@@ -580,12 +668,16 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           WorkingFolder.move_target(),
           origin(),
-          reference()
+          reference(),
+          non_neg_integer()
         ) :: EditorState.t()
-  defp execute_prepared_move(state, session_id, source, target, origin, ref) do
+  defp execute_prepared_move(state, session_id, source, target, origin, ref, attempt_epoch) do
     cond do
+      EditorState.in_flight_project_move?(state, session_id) ->
+        defer_while_in_flight(state, session_id, elem(target, 1), origin, ref)
+
       conversation_busy?(state, session_id) ->
-        handle_busy_move(state, session_id, elem(target, 1), origin, ref)
+        handle_busy_move(state, session_id, elem(target, 1), origin, ref, attempt_epoch)
 
       live_session = resolve_local_session(state, session_id) ->
         start_execute(state, session_id, live_session, source, target, false, origin, ref)
@@ -596,6 +688,22 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish(format_error(:no_session))
         |> MingaEditor.schedule_render(16)
     end
+  end
+
+  @spec defer_while_in_flight(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          origin(),
+          reference() | nil
+        ) :: EditorState.t()
+  defp defer_while_in_flight(state, session_id, target_path, :tool, _ref),
+    do: put_pending_tool_move(state, session_id, target_path)
+
+  defp defer_while_in_flight(state, session_id, _target_path, :prompt, ref) do
+    state
+    |> clear_request_state(session_id, ref)
+    |> NoticeWorkflow.publish("A project move is already in progress for this chat.")
   end
 
   @spec execute_confirmed_scratch_move(
@@ -626,24 +734,34 @@ defmodule MingaEditor.Agent.ProjectMove do
           reference() | nil
         ) :: EditorState.t()
   defp run_confirmed_scratch_move(state, pending, live_session, move_files?, request_id) do
+    {ref, attempt_epoch, state} = ensure_request_attempt(state, pending.session_id, request_id)
+
     cond do
+      EditorState.in_flight_project_move?(state, pending.session_id) ->
+        defer_while_in_flight(
+          state,
+          pending.session_id,
+          elem(pending.target, 1),
+          pending.origin,
+          ref
+        )
+
       conversation_busy?(state, pending.session_id) ->
         handle_busy_move(
           state,
           pending.session_id,
           elem(pending.target, 1),
           pending.origin,
-          request_id
+          ref,
+          attempt_epoch
         )
 
       unreviewed_edits?(state, pending.session_id) ->
         state
-        |> clear_request_state(pending.session_id, request_id)
+        |> clear_request_state(pending.session_id, ref)
         |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
 
       true ->
-        {ref, state} = ensure_request_ref(state, pending.session_id, request_id)
-
         start_execute(
           state,
           pending.session_id,
@@ -657,12 +775,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec ensure_request_ref(EditorState.t(), String.t(), reference() | nil) ::
-          {reference(), EditorState.t()}
-  defp ensure_request_ref(state, _session_id, ref) when is_reference(ref), do: {ref, state}
-
-  defp ensure_request_ref(state, session_id, nil),
-    do: EditorState.ensure_project_move_ref(state, session_id)
+  @spec ensure_request_attempt(EditorState.t(), String.t(), reference() | nil) ::
+          {reference(), non_neg_integer(), EditorState.t()}
+  defp ensure_request_attempt(state, session_id, _request_id),
+    do: EditorState.ensure_project_move_attempt(state, session_id)
 
   @spec clear_request_state(EditorState.t(), String.t(), reference() | nil) :: EditorState.t()
   defp clear_request_state(state, session_id, ref) when is_reference(ref),
@@ -691,9 +807,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           String.t(),
           origin(),
-          reference()
+          reference(),
+          non_neg_integer()
         ) :: EditorState.t()
-  defp start_prepare(state, session_id, session, input, origin, ref) do
+  defp start_prepare(state, session_id, session, input, origin, ref, attempt_epoch) do
     editor = self()
 
     work = fn ->
@@ -708,7 +825,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       send(
         editor,
-        {:project_move_event, {:prepared, session_id, session, input, origin, ref, result}}
+        {:project_move_event,
+         {:prepared, session_id, session, input, origin, ref, attempt_epoch, result}}
       )
     end
 
@@ -726,15 +844,29 @@ defmodule MingaEditor.Agent.ProjectMove do
           reference()
         ) :: EditorState.t()
   defp start_execute(state, session_id, session, source, target, move_files?, origin, ref) do
+    {^ref, attempt_epoch, state} = ensure_request_attempt(state, session_id, ref)
     editor = self()
     target_path = elem(target, 1)
 
     work = fn ->
       result = execute_move_io(session, source, target, move_files?)
-      send(editor, {:project_move_event, {:moved, session_id, target_path, origin, ref, result}})
+
+      send(
+        editor,
+        {:project_move_event,
+         {:moved, session_id, target_path, origin, ref, session, attempt_epoch, result}}
+      )
     end
 
-    start_task(state, work, "Could not start move to project.")
+    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+      {:ok, _worker} ->
+        EditorState.start_in_flight_project_move(state, session_id, ref, session)
+
+      {:error, _reason} ->
+        state
+        |> EditorState.finish_project_move(session_id, ref)
+        |> NoticeWorkflow.publish("Could not start move to project.")
+    end
   end
 
   @spec start_task(EditorState.t(), (-> term()), String.t()) :: EditorState.t()
@@ -840,6 +972,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     Session.change_working_folder(session, new_folder)
   catch
     :exit, reason -> {:error, reason}
+  end
+
+  @spec register_project_only(EditorState.t(), String.t()) :: EditorState.t()
+  defp register_project_only(state, canonical) do
+    server = state.interaction.project_server
+
+    try do
+      Project.add(server, canonical)
+      state
+    catch
+      :exit, _reason -> state
+    end
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
@@ -963,9 +1107,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t(),
           origin(),
-          reference() | nil
+          reference() | nil,
+          non_neg_integer()
         ) :: EditorState.t()
-  defp handle_busy_move(state, session_id, target_path, :tool, ref) do
+  defp handle_busy_move(state, session_id, target_path, :tool, ref, attempt_epoch) do
     cond do
       is_reference(ref) and not EditorState.current_project_move?(state, session_id, ref) ->
         state
@@ -981,11 +1126,11 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       true ->
-        retry_settled_busy_move(state, session_id, target_path, ref)
+        retry_settled_busy_move(state, session_id, target_path, ref, attempt_epoch)
     end
   end
 
-  defp handle_busy_move(state, session_id, _target_path, :prompt, ref) do
+  defp handle_busy_move(state, session_id, _target_path, :prompt, ref, _attempt_epoch) do
     state
     |> clear_request_state(session_id, ref)
     |> NoticeWorkflow.publish(@busy_message)
@@ -995,26 +1140,43 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           String.t(),
-          reference() | nil
+          reference() | nil,
+          non_neg_integer()
         ) :: EditorState.t()
-  defp retry_settled_busy_move(state, session_id, target_path, ref) do
-    with {:retry, next_state} <-
-           EditorState.consume_project_move_busy_retry(state, session_id, ref),
-         live_session when is_pid(live_session) <- resolve_local_session(next_state, session_id) do
-      start_prepare(next_state, session_id, live_session, target_path, :tool, ref)
-    else
-      {:exhausted, next_state} ->
-        put_pending_tool_move(next_state, session_id, target_path)
+  defp retry_settled_busy_move(state, session_id, target_path, ref, attempt_epoch) do
+    case EditorState.project_move_settled_since?(state, session_id, ref, attempt_epoch) do
+      {true, current_epoch} ->
+        case resolve_local_session(state, session_id) do
+          live_session when is_pid(live_session) ->
+            start_prepare(state, session_id, live_session, target_path, :tool, ref, current_epoch)
 
-      nil ->
-        state
-        |> clear_request_state(session_id, ref)
-        |> NoticeWorkflow.publish(format_error(:no_session))
+          nil ->
+            state
+            |> clear_request_state(session_id, ref)
+            |> NoticeWorkflow.publish(format_error(:no_session))
+        end
+
+      false ->
+        put_pending_tool_move(state, session_id, target_path)
     end
   end
 
   @spec run_pending_for_session(EditorState.t(), String.t(), pid()) :: EditorState.t()
   defp run_pending_for_session(state, session_id, session_pid) do
+    cond do
+      EditorState.in_flight_project_move?(state, session_id) ->
+        state
+
+      conversation_busy?(state, session_id) ->
+        state
+
+      true ->
+        drain_pending_tool_move(state, session_id, session_pid)
+    end
+  end
+
+  @spec drain_pending_tool_move(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp drain_pending_tool_move(state, session_id, session_pid) do
     case pop_pending_tool_move(state, session_id) do
       {nil, state} ->
         state
@@ -1025,14 +1187,26 @@ defmodule MingaEditor.Agent.ProjectMove do
             state
 
           unreviewed_edits?(state, session_id) ->
+            {{_move, _confirm}, state} = EditorState.clear_pending_project_move(state, session_id)
+
             NoticeWorkflow.publish(
               state,
               unreviewed_message(conversation_project_label(state, session_id))
             )
 
           true ->
-            {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
-            start_prepare(state, session_id, session_pid, canonical_path, :tool, ref)
+            {ref, attempt_epoch, state} =
+              EditorState.ensure_project_move_attempt(state, session_id)
+
+            start_prepare(
+              state,
+              session_id,
+              session_pid,
+              canonical_path,
+              :tool,
+              ref,
+              attempt_epoch
+            )
         end
     end
   end
@@ -1048,13 +1222,15 @@ defmodule MingaEditor.Agent.ProjectMove do
         cond do
           conversation_busy?(state, session_id) ->
             {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
+            {_ref, attempt_epoch, state} = ensure_request_attempt(state, session_id, request_id)
 
             handle_busy_move(
               state,
               session_id,
               elem(pending.target, 1),
               pending.origin,
-              request_id
+              request_id,
+              attempt_epoch
             )
 
           unreviewed_edits?(state, session_id) ->

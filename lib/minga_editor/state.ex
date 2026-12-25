@@ -392,23 +392,77 @@ defmodule MingaEditor.State do
   def current_project_move?(%__MODULE__{} = state, session_id, ref),
     do: AgentConnection.current_project_move?(state.agent_connection, session_id, ref)
 
-  @doc "Returns `{ref, state}` for the active move request of `session_id`, allocating one if missing."
-  @spec ensure_project_move_ref(t(), String.t()) :: {reference(), t()}
-  def ensure_project_move_ref(%__MODULE__{} = state, session_id) do
-    {ref, connection} =
-      AgentConnection.ensure_project_move_ref(state.agent_connection, session_id)
+  @doc "Returns `{ref, settle_epoch, state}` for the active move request of `session_id`, allocating one if missing."
+  @spec ensure_project_move_attempt(t(), String.t()) :: {reference(), non_neg_integer(), t()}
+  def ensure_project_move_attempt(%__MODULE__{} = state, session_id) do
+    {ref, epoch, connection} =
+      AgentConnection.ensure_project_move_attempt(state.agent_connection, session_id)
 
-    {ref, %{state | agent_connection: connection}}
+    {ref, epoch, %{state | agent_connection: connection}}
   end
 
-  @doc "Consumes the single busy-retry allowance for `session_id` and `ref`."
-  @spec consume_project_move_busy_retry(t(), String.t(), reference() | nil) ::
-          {:retry | :exhausted, t()}
-  def consume_project_move_busy_retry(%__MODULE__{} = state, session_id, ref) do
-    {decision, connection} =
-      AgentConnection.consume_project_move_busy_retry(state.agent_connection, session_id, ref)
+  @doc "Advances the settle epoch on an active move request when `session_id` settles."
+  @spec note_project_move_settled(t(), String.t()) :: t()
+  def note_project_move_settled(%__MODULE__{} = state, session_id) do
+    connection = AgentConnection.note_project_move_settled(state.agent_connection, session_id)
+    %{state | agent_connection: connection}
+  end
 
-    {decision, %{state | agent_connection: connection}}
+  @doc "Returns `{true, current_epoch}` if a settle event occurred after `attempt_epoch` for the active `ref`."
+  @spec project_move_settled_since?(t(), String.t(), reference() | nil, non_neg_integer()) ::
+          {true, non_neg_integer()} | false
+  def project_move_settled_since?(%__MODULE__{} = state, session_id, ref, attempt_epoch),
+    do:
+      AgentConnection.project_move_settled_since?(
+        state.agent_connection,
+        session_id,
+        ref,
+        attempt_epoch
+      )
+
+  @doc "Records the single in-flight move execution for `session_id`."
+  @spec start_in_flight_project_move(t(), String.t(), reference(), pid()) :: t()
+  def start_in_flight_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+    connection =
+      AgentConnection.start_in_flight_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `session_id` has a move execution worker currently running."
+  @spec in_flight_project_move?(t(), String.t()) :: boolean()
+  def in_flight_project_move?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.in_flight_project_move?(state.agent_connection, session_id)
+
+  @doc "Returns true when `{ref, session_pid}` matches the active in-flight execution for `session_id`."
+  @spec in_flight_project_move_matches?(t(), String.t(), reference() | nil, pid() | nil) ::
+          boolean()
+  def in_flight_project_move_matches?(%__MODULE__{} = state, session_id, ref, session_pid),
+    do:
+      AgentConnection.in_flight_project_move_matches?(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes."
+  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  def clear_in_flight_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+    connection =
+      AgentConnection.clear_in_flight_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+    %{state | agent_connection: connection}
   end
 
   @doc "Finishes a move request if `ref` still owns `session_id`."
