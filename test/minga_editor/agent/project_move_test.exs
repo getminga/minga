@@ -4179,5 +4179,290 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         assert Session.working_folder(session_c) == scratch_c_folder
       end
     end
+
+    test "post-final-save destination swap and stale uncertain commit reject completion and stay recoverable",
+         %{tmp_dir: dir} do
+      # Case 1: destination swaps AFTER persist_session_transition(noticed) before completion.
+      session_id_a = "session-post-final-swap-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      store_dir = Path.join(dir, "store-post-final-swap-#{System.unique_integer([:positive])}")
+      aside_a = Path.join(dir, "post-final-aside")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      on_exit(fn -> File.rm_rf(aside_a) end)
+      File.write!(Path.join(scratch_a, "payload.txt"), "keep safe")
+
+      dest_a = Path.join(dir, "post-final-dest")
+      File.mkdir_p!(Path.join(dest_a, ".git"))
+      {:ok, binding_a} = MoveBinding.pin(dest_a)
+      canon_a = binding_a.canonical_path
+
+      arm_final_swap? = :atomics.new(1, [])
+      rename_count_a = :atomics.new(1, [])
+
+      injector_a = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_swap?, 1) == 1 do
+            if :atomics.add_get(rename_count_a, 1, 1) == 2 do
+              File.rename!(canon_a, aside_a)
+              File.mkdir_p!(Path.join(canon_a, ".git"))
+            end
+          end
+
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_a =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_a,
+          session_store_fault_injector: injector_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      Session.subscribe(session_a)
+      assert :ok = Session.send_prompt(session_a, "Initial saved turn")
+      assert_receive {:agent_event, ^session_a, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_swap?, 1, 1)
+
+      assert {:error, {:retain_target_failure, :move_target_changed, ^canon_a}} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a
+               )
+
+      refute_receive {:agent_event, ^session_a, {:working_folder_changed, _, _}}, 0
+      assert File.read!(Path.join(aside_a, "payload.txt")) == "keep safe"
+
+      assert Session.working_folder(session_a) ==
+               {:unavailable, {:interrupted_move, scratch_a, canon_a}}
+
+      stop_and_wait(session_a)
+      assert {:ok, reopened_a} = SessionStore.load_recoverable(session_id_a, store_dir)
+
+      assert reopened_a.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_a,
+               "target" => canon_a
+             }
+
+      # Case 2: uncertain final commit rejects empty newly created destination swapped before recovery check.
+      session_id_b = "session-uncertain-swapped-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      aside_b = Path.join(dir, "uncertain-swapped-aside")
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+      on_exit(fn -> File.rm_rf(aside_b) end)
+
+      target_b = Path.join(dir, "uncertain-swapped-new")
+      {:ok, binding_b} = MoveBinding.pin(target_b)
+      canon_b = binding_b.canonical_path
+
+      arm_final_uncertain_b? = :atomics.new(1, [])
+      rename_count_b = :atomics.new(1, [])
+
+      injector_b = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_uncertain_b?, 1) == 1 do
+            if :atomics.add_get(rename_count_b, 1, 1) == 2 do
+              File.rename!(canon_b, aside_b)
+              File.mkdir_p!(Path.join(canon_b, ".git"))
+              {:error, :final_sync_fault}
+            else
+              :ok
+            end
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_b =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_b,
+          session_store_fault_injector: injector_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      Session.subscribe(session_b)
+      assert :ok = Session.send_prompt(session_b, "Initial turn b")
+      assert_receive {:agent_event, ^session_b, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_uncertain_b?, 1, 1)
+
+      assert {:error, {:snapshot_commit_uncertain, :final_sync_fault}} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b
+               )
+
+      refute_receive {:agent_event, ^session_b, {:working_folder_changed, _, _}}, 0
+      assert Session.working_folder(session_b) == scratch_b_folder
+      stop_and_wait(session_b)
+      assert {:ok, reopened_b} = SessionStore.load_recoverable(session_id_b, store_dir)
+      assert reopened_b.stored_working_folder == WorkingFolder.stored(scratch_b_folder)
+    end
+
+    test "concurrent recreation of src filename during rollback retains target and preserves both versions",
+         %{tmp_dir: dir} do
+      session_id = "session-recreate-src-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "a.txt"), "original moved content")
+      File.write!(Path.join(scratch_dir, "b.txt"), "failing entry")
+
+      dest = Path.join(dir, "recreate-src-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon_dest = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      move_and_recreate_src = fn src, dst ->
+        case Path.basename(src) do
+          "a.txt" ->
+            :ok = File.rename(src, dst)
+            # Concurrent save recreates a.txt in scratch while original sits at dst.
+            File.write!(src, "concurrent recreated content")
+
+          "b.txt" ->
+            {:error, :eacces}
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, :eacces}, ^canon_dest}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: move_and_recreate_src
+               )
+
+      assert File.read!(Path.join(scratch_dir, "a.txt")) == "concurrent recreated content"
+      assert File.read!(Path.join(canon_dest, "a.txt")) == "original moved content"
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon_dest}}
+    end
+
+    test "cross-volume rollback syncs restored files before deleting dst and verifies origin session identity",
+         %{tmp_dir: dir} do
+      # Case 1: :exdev fallback in restore_renamed_entry syncs src before deleting dst,
+      # and forward multi-segment creation without scratch files syncs parent chain.
+      session_id_sync = "session-exdev-rb-sync-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_sync} = scratch_sync_folder = WorkingFolder.scratch(session_id_sync)
+      on_exit(fn -> File.rm_rf(scratch_sync) end)
+      File.write!(Path.join(scratch_sync, "a.txt"), "keep durable")
+      File.write!(Path.join(scratch_sync, "b.txt"), "trigger fail")
+
+      dest_sync = Path.join(dir, "exdev-rb-sync-dest")
+      File.mkdir_p!(Path.join(dest_sync, ".git"))
+      {:ok, binding_sync} = MoveBinding.pin(dest_sync)
+      canon_sync = binding_sync.canonical_path
+
+      session_sync =
+        start_session(
+          session_id: session_id_sync,
+          provider_opts: [working_folder: scratch_sync_folder, project_root: scratch_sync]
+        )
+
+      move_a_fail_b = fn src, dst ->
+        case Path.basename(src) do
+          "a.txt" -> File.rename(src, dst)
+          "b.txt" -> {:error, :eio}
+        end
+      end
+
+      test_pid = self()
+
+      tracking_rm_dst = fn path ->
+        send(
+          test_pid,
+          {:deleting_dst_after_restore, File.read!(Path.join(scratch_sync, "a.txt"))}
+        )
+
+        File.rm_rf(path)
+      end
+
+      assert {:error, {:file_move_failed, _, :eio}} =
+               ProjectMove.execute_move_io(
+                 session_sync,
+                 scratch_sync_folder,
+                 binding_sync.target,
+                 true,
+                 move_binding: binding_sync,
+                 session_id: session_id_sync,
+                 move_fn: move_a_fail_b,
+                 restore_fn: fn _dst, _src -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: tracking_rm_dst
+               )
+
+      assert_receive {:deleting_dst_after_restore, "keep durable"}
+      assert File.read!(Path.join(scratch_sync, "a.txt")) == "keep durable"
+      refute File.exists?(Path.join(canon_sync, "a.txt"))
+
+      # Case 2: Session GenServer adopting a new conversation mid-move rejects stale move before mutation.
+      session_id_adopt = "session-adopt-guard-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_adopt} = scratch_adopt_folder = WorkingFolder.scratch(session_id_adopt)
+      on_exit(fn -> File.rm_rf(scratch_adopt) end)
+
+      target_adopt = Path.join(dir, "adopt-guard-dest")
+      File.mkdir_p!(Path.join(target_adopt, ".git"))
+      {:ok, binding_adopt} = MoveBinding.pin(target_adopt)
+      canon_adopt = binding_adopt.canonical_path
+
+      session_adopt =
+        start_session(
+          session_id: session_id_adopt,
+          provider_opts: [working_folder: scratch_adopt_folder, project_root: scratch_adopt]
+        )
+
+      # Replace the conversation inside the same Session GenServer before move execution runs.
+      assert :ok = Session.new_session(session_adopt)
+      replacement_id = Session.session_id(session_adopt)
+      refute replacement_id == session_id_adopt
+
+      assert {:error, :session_changed} =
+               ProjectMove.execute_move_io(
+                 session_adopt,
+                 scratch_adopt_folder,
+                 binding_adopt.target,
+                 false,
+                 move_binding: binding_adopt,
+                 session_id: session_id_adopt
+               )
+
+      # Even direct Session.change_working_folder with expected_session_id/expected_source refuses cleanly.
+      assert {:error, :session_changed} =
+               Session.change_working_folder(
+                 session_adopt,
+                 {:project, canon_adopt},
+                 expected_session_id: session_id_adopt,
+                 expected_source: scratch_adopt_folder
+               )
+
+      assert Session.session_id(session_adopt) == replacement_id
+      assert Session.working_folder(session_adopt) == scratch_adopt_folder
+    end
   end
 end

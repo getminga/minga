@@ -1644,6 +1644,48 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert line =~ Minga.Project.collapse_home(scratch_dir)
       assert line =~ Minga.Project.collapse_home(target_dir)
       assert {:user, "saved before interrupted transfer"} in Session.messages(session)
+
+      # Sidecar-only interrupted transfer (no primary snapshot yet) also opens read-only.
+      sidecar_id = "sidecar-only-editor-restore"
+      sidecar_scratch = Path.join(dir, "sidecar-scratch")
+      sidecar_target = Path.join(dir, "sidecar-target")
+      File.mkdir_p!(sidecar_scratch)
+      File.mkdir_p!(Path.join(sidecar_target, ".git"))
+
+      assert {:ok, {:staged, _token}} =
+               SessionStore.stage_folder_rollback(sidecar_id, store_dir,
+                 transfer_manifest: %{
+                   source_dir: sidecar_scratch,
+                   target_dir: sidecar_target,
+                   entries: ["orphan.txt"]
+                 }
+               )
+
+      assert {:ok,
+              {%Conversation{id: ^sidecar_id, session: sidecar_session}, {:local, _title}} =
+                sidecar_attachment} =
+               ConversationRestore.acquire(restore_context, {sidecar_id, nil})
+
+      sidecar_request =
+        Request.new(
+          %ConversationRestore{context: restore_context, key: {sidecar_id, nil}, origin: origin},
+          :open_conversation,
+          Policy.latest_wins()
+        )
+
+      {opened_sidecar, _} =
+        ConversationRestore.apply(home, Outcome.completed(sidecar_request, sidecar_attachment))
+
+      assert Conversations.focused_id(opened_sidecar) == sidecar_id
+
+      assert Session.working_folder(sidecar_session) ==
+               {:unavailable, {:interrupted_move, sidecar_scratch, sidecar_target}}
+
+      assert {:error, {:conversation_read_only, sidecar_line}} =
+               Session.send_prompt(sidecar_session, "Blocked")
+
+      assert sidecar_line =~ Minga.Project.collapse_home(sidecar_scratch)
+      assert sidecar_line =~ Minga.Project.collapse_home(sidecar_target)
     end
 
     test "a picker preview from a conversation stays in the conversation", %{tmp_dir: dir} do

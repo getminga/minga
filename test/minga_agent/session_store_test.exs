@@ -3388,6 +3388,152 @@ defmodule MingaAgent.SessionStoreTest do
                %{source_dir: ^scratch_dir, target_dir: ^target_dir, entries: ["note.txt"]}}} =
                SessionStore.save(data, dir)
     end
+
+    test "sidecar-only and draft-only interrupted transfers stay discoverable and open read-only",
+         %{tmp_dir: dir} do
+      scratch_sidecar = Path.join(dir, "scratch-sidecar-only")
+      target_sidecar = Path.join(dir, "target-sidecar-only")
+      File.mkdir_p!(scratch_sidecar)
+      File.mkdir_p!(target_sidecar)
+
+      # Case 1: sidecar-only (interruption before first primary snapshot).
+      sidecar_id = "sidecar-only-interrupted"
+
+      assert {:ok, {:staged, _token}} =
+               SessionStore.stage_folder_rollback(sidecar_id, dir,
+                 transfer_manifest: %{
+                   source_dir: scratch_sidecar,
+                   target_dir: target_sidecar,
+                   entries: ["first.txt"]
+                 }
+               )
+
+      refute File.exists?(Path.join(SessionStore.sessions_dir(dir), "#{sidecar_id}.json"))
+
+      assert Enum.any?(SessionStore.list(dir), &(&1.id == sidecar_id))
+
+      assert Enum.any?(
+               SessionStore.list_recoverable(dir),
+               &match?({:conversation, %{id: ^sidecar_id}}, &1)
+             )
+
+      assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_sidecar, dir)
+      assert {:ok, loaded_sidecar} = SessionStore.load_recoverable(sidecar_id, dir)
+
+      assert loaded_sidecar.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_sidecar,
+               "target" => target_sidecar
+             }
+
+      # Case 2: draft-only envelope (conversation: nil) keeps presentation and read-only recovery folder.
+      draft_id = "draft-only-interrupted"
+      scratch_draft = Path.join(dir, "scratch-draft-only")
+      target_draft = Path.join(dir, "target-draft-only")
+      File.mkdir_p!(scratch_draft)
+      File.mkdir_p!(target_draft)
+
+      assert {:ok, 1} =
+               SessionStore.save_presentation(
+                 draft_id,
+                 0,
+                 %DraftSnapshot{
+                   text: "unsent draft",
+                   cursor: {0, 12},
+                   paste_blocks: [],
+                   attachments: []
+                 },
+                 dir
+               )
+
+      assert {:ok, {:staged, _token}} =
+               SessionStore.stage_folder_rollback(draft_id, dir,
+                 transfer_manifest: %{
+                   source_dir: scratch_draft,
+                   target_dir: target_draft,
+                   entries: ["draft.txt"]
+                 }
+               )
+
+      assert Enum.any?(SessionStore.list(dir), &(&1.id == draft_id))
+
+      assert Enum.any?(
+               SessionStore.list_recoverable(dir),
+               &match?({:conversation, %{id: ^draft_id}}, &1)
+             )
+
+      assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_draft, dir)
+      assert {:ok, loaded_draft} = SessionStore.load_recoverable(draft_id, dir)
+
+      assert loaded_draft.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_draft,
+               "target" => target_draft
+             }
+    end
+
+    test "checkpoint settlement requires both matching move token and physical destination identity",
+         %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch-evidence")
+      target_dir = Path.join(dir, "target-evidence")
+      aside_dir = Path.join(dir, "aside-evidence")
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+      {:ok, target_stat} = File.lstat(canon_target)
+      target_id = Minga.Core.FileIdentity.from_stat(target_stat)
+
+      id = "evidence-check"
+
+      initial =
+        sample_data(id)
+        |> Map.put(:working_folder, {:scratch, scratch_dir})
+
+      stale_moved = Map.put(initial, :working_folder, {:project, canon_target})
+      assert :ok = SessionStore.save(stale_moved, dir)
+
+      assert {:ok, {:staged, token}} =
+               SessionStore.stage_folder_rollback(id, dir,
+                 transfer_manifest: %{
+                   source_dir: scratch_dir,
+                   target_dir: canon_target,
+                   entries: ["payload.txt"],
+                   target_identity: target_id
+                 }
+               )
+
+      # Existing primary with target path WITHOUT matching move token leaves conversation in interrupted recovery.
+      assert {:ok, recovered_stale} = SessionStore.load_recoverable(id, dir)
+
+      assert recovered_stale.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => canon_target
+             }
+
+      # Saving WITH matching token settles only while physical destination identity matches.
+      assert :ok =
+               SessionStore.save(stale_moved, dir,
+                 keep_folder_rollback: true,
+                 supersede_folder_rollback: token
+               )
+
+      assert {:ok, settled} = SessionStore.load_recoverable(id, dir)
+      assert settled.stored_working_folder == %{"kind" => "project", "root" => canon_target}
+      assert settled.settled_move_token == token
+
+      # Swapping physical destination directory reverts unresolved checkpoint back to recovery.
+      File.rename!(canon_target, aside_dir)
+      File.mkdir_p!(Path.join(canon_target, ".git"))
+
+      assert {:ok, swapped_recovery} = SessionStore.load_recoverable(id, dir)
+
+      assert swapped_recovery.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => canon_target
+             }
+    end
   end
 
   @spec start_faulted_store(
