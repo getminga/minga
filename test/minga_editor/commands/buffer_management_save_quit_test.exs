@@ -1891,6 +1891,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   test "native Quit waits for paused Finish clear and proceeds only after both files settle", %{
     tmp_dir: root
   } do
+    File.chmod!(root, 0o755)
     config_path = Path.join(root, "config.exs")
     gui_path = Path.join(root, "gui_settings.exs")
     File.write!(config_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
@@ -1953,6 +1954,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
   test "native Quit cancels and keeps onboarding save_error visible when paused Finish clear fails",
        %{tmp_dir: root} do
+    File.chmod!(root, 0o755)
     config_path = Path.join(root, "config.exs")
     gui_path = Path.join(root, "gui_settings.exs")
     original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
