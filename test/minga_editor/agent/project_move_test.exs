@@ -704,6 +704,98 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert error_2 =~ "Could not coordinate project"
     end
+
+    test "refuses New project creation and existing-directory adoption when MoveCoordinator is absent or adoption times out",
+         %{tmp_dir: dir} do
+      # 1. Absent coordinator before acquisition refuses {:create, path} without creating the dir.
+      missing_path = Path.join(dir, "absent-coord-create")
+
+      failed_create =
+        make_state(dir)
+        |> enter_submitting(missing_path)
+        |> ProjectMove.start_create_project(missing_path,
+          move_coordinator: :missing_move_coordinator_before_acquire
+        )
+        |> await_event()
+
+      refute File.exists?(missing_path)
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^missing_path,
+                error: create_error
+              }} = failed_create.shell_runtime.state.modal
+
+      assert create_error =~ "Could not coordinate project"
+
+      # 2. Existing directory refuses adoption when coordinator is absent or adoption lock times out.
+      existing_path = Path.join(dir, "existing-coord-fail")
+      File.mkdir_p!(Path.join(existing_path, ".git"))
+      {:ok, canon_existing} = Minga.Project.Root.canonical_path(existing_path)
+
+      failed_existing_absent =
+        make_state(dir)
+        |> enter_submitting(existing_path)
+        |> ProjectMove.start_create_project(existing_path,
+          move_coordinator: :missing_move_coordinator_before_adopt
+        )
+        |> await_event()
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^existing_path,
+                error: absent_error
+              }} = failed_existing_absent.shell_runtime.state.modal
+
+      assert absent_error =~ "Could not coordinate project"
+
+      # Lock timeout while another caller holds canonical destination lock.
+      {:ok, coord} = Minga.Project.MoveCoordinator.start_link(name: nil)
+      test_pid = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.Project.MoveCoordinator.with_lock(
+            canon_existing,
+            fn ->
+              send(test_pid, {:existing_lock_held, self()})
+
+              receive do
+                :release_existing_lock -> :ok
+              end
+            end,
+            coord
+          )
+        end)
+
+      assert_receive {:existing_lock_held, holder_pid}
+
+      failed_existing_timeout =
+        make_state(dir)
+        |> enter_submitting(existing_path)
+        |> ProjectMove.start_create_project(existing_path,
+          move_coordinator: coord,
+          lock_timeout: 50
+        )
+        |> await_event()
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^existing_path,
+                error: timeout_error
+              }} = failed_existing_timeout.shell_runtime.state.modal
+
+      assert timeout_error =~ "Could not coordinate project"
+
+      send(holder_pid, :release_existing_lock)
+      assert :ok = Task.await(holder)
+    end
   end
 
   describe "Session.change_working_folder/2 and scratch cleanup" do

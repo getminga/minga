@@ -92,11 +92,45 @@ defmodule Minga.Project.MoveCoordinator do
     end
   end
 
-  @doc "Marks `canonical` as adopted while already holding its lock."
-  @spec record_adopted(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
+  @doc "Records `canonical` as adopted while already holding its lock, returning `:ok` only when confirmed."
+  @spec record_adopted(String.t(), claim() | reference() | nil, GenServer.server() | nil) ::
+          :ok | {:error, :coordinator_unavailable}
   def record_adopted(canonical, claim \\ nil, server \\ __MODULE__)
-      when is_binary(canonical) do
+  def record_adopted(_canonical, _claim, nil), do: {:error, :coordinator_unavailable}
+
+  def record_adopted(canonical, claim, server) when is_binary(canonical) do
     do_record_adopted(canonical, claim, server)
+  end
+
+  @doc "Marks `canonical` as adopted under its per-destination lock, returning `:ok` only when confirmed."
+  @spec confirm_adopted(
+          String.t(),
+          claim() | reference() | nil,
+          GenServer.server(),
+          timeout()
+        ) :: :ok | {:error, :coordinator_unavailable}
+  def confirm_adopted(canonical, claim \\ nil, server \\ __MODULE__, timeout \\ 30_000)
+      when is_binary(canonical) do
+    case resolve_server(server) do
+      coord_pid when is_pid(coord_pid) ->
+        with_lock(
+          canonical,
+          fn
+            locked_pid when is_pid(locked_pid) ->
+              do_record_adopted(canonical, claim, locked_pid, timeout)
+
+            nil ->
+              {:error, :coordinator_unavailable}
+          end,
+          coord_pid,
+          timeout
+        )
+
+      nil ->
+        {:error, :coordinator_unavailable}
+    end
+  catch
+    :exit, _reason -> {:error, :coordinator_unavailable}
   end
 
   @doc "Claims an existing destination path under its per-destination lock."
@@ -511,24 +545,39 @@ defmodule Minga.Project.MoveCoordinator do
     :exit, _reason -> nil
   end
 
-  @spec do_record_adopted(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
-  defp do_record_adopted(canonical, {coord_pid, claim_ref}, _server)
+  @spec do_record_adopted(
+          String.t(),
+          claim() | reference() | nil,
+          GenServer.server(),
+          timeout()
+        ) :: :ok | {:error, :coordinator_unavailable}
+  defp do_record_adopted(canonical, claim, server, timeout \\ 30_000)
+
+  defp do_record_adopted(canonical, {coord_pid, claim_ref}, _server, timeout)
        when is_pid(coord_pid) and is_reference(claim_ref) do
-    GenServer.call(coord_pid, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+    GenServer.call(
+      coord_pid,
+      {:mark_adopted, canonical, dir_identity(canonical), claim_ref},
+      timeout
+    )
   catch
-    :exit, _reason -> :ok
+    :exit, _reason -> {:error, :coordinator_unavailable}
   end
 
-  defp do_record_adopted(canonical, claim_ref, server) do
+  defp do_record_adopted(canonical, claim_ref, server, timeout) do
     case resolve_server(server) do
       coord_pid when is_pid(coord_pid) ->
-        GenServer.call(coord_pid, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+        GenServer.call(
+          coord_pid,
+          {:mark_adopted, canonical, dir_identity(canonical), claim_ref},
+          timeout
+        )
 
       nil ->
-        :ok
+        {:error, :coordinator_unavailable}
     end
   catch
-    :exit, _reason -> :ok
+    :exit, _reason -> {:error, :coordinator_unavailable}
   end
 
   @spec mark_adopted_on(pid(), String.t(), reference() | nil) :: :ok

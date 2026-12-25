@@ -585,8 +585,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   def ensure_project_dir(target, opts \\ [])
 
   def ensure_project_dir({:existing, canonical}, opts) do
-    MoveCoordinator.mark_adopted(resolve_canonical_dir(canonical), nil, move_coordinator(opts))
-    {:ok, canonical, false}
+    coord = move_coordinator(opts)
+    timeout = Keyword.get(opts, :lock_timeout, 30_000)
+
+    case MoveCoordinator.confirm_adopted(resolve_canonical_dir(canonical), nil, coord, timeout) do
+      :ok -> {:ok, canonical, false}
+      {:error, :coordinator_unavailable} -> {:error, {:coordinator_unavailable, canonical}}
+    end
   end
 
   def ensure_project_dir({:create, path}, opts) do
@@ -596,7 +601,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     try do
       MoveCoordinator.with_lock(
         canonical_target_key(path),
-        fn -> create_locked_project_dir(path, coord) end,
+        fn coord_pid -> create_locked_project_dir(path, coord_pid) end,
         coord,
         timeout
       )
@@ -606,14 +611,19 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec create_locked_project_dir(String.t(), GenServer.server()) :: create_result()
-  defp create_locked_project_dir(path, coord) do
+  @spec create_locked_project_dir(String.t(), pid() | nil) :: create_result()
+  defp create_locked_project_dir(path, nil), do: {:error, {:coordinator_unavailable, path}}
+
+  defp create_locked_project_dir(path, coord_pid) when is_pid(coord_pid) do
     with {:ok, created_dirs} <- create_missing_dirs(path) do
-      case git_init(path) do
-        :ok ->
-          canonical = resolve_canonical_dir(path)
-          MoveCoordinator.record_adopted(canonical, nil, coord)
-          {:ok, canonical, created_dirs != []}
+      canonical = resolve_canonical_dir(path)
+
+      with :ok <- git_init(path),
+           :ok <- MoveCoordinator.record_adopted(canonical, nil, coord_pid) do
+        {:ok, canonical, created_dirs != []}
+      else
+        {:error, :coordinator_unavailable} ->
+          {:error, {:coordinator_unavailable, path}}
 
         {:error, _reason} = error ->
           cleanup_created_dirs(created_dirs)

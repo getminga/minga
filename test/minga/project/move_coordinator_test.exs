@@ -230,4 +230,19 @@ defmodule Minga.Project.MoveCoordinatorTest do
 
     assert File.dir?(target_2)
   end
+
+  test "confirm_adopted and record_adopted return :coordinator_unavailable when coordinator is unavailable or exits",
+       %{tmp_dir: dir} do
+    target = Path.join(dir, "confirm-adopted-target")
+    File.mkdir_p!(target)
+
+    assert {:error, :coordinator_unavailable} =
+             MoveCoordinator.confirm_adopted(target, nil, :missing_move_coordinator_server, 50)
+
+    assert {:error, :coordinator_unavailable} =
+             MoveCoordinator.record_adopted(target, nil, :missing_move_coordinator_server)
+
+    {:ok, coord} = MoveCoordinator.start_link(name: nil)
+    assert :ok = MoveCoordinator.confirm_adopted(target, nil, coord, 1_000)
+  end
 end
