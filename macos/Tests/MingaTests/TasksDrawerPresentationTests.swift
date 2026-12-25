@@ -362,10 +362,12 @@ struct TasksDrawerPresentationTests {
         }
 
         #expect(TasksDrawerColumns.measure("", attributes: TasksDrawerColumns.bodyAttributes) == 0)
-        for sample in ["Working", "1m", "Retry", "foo  ", "e\u{0301}", "line1\nline1", "line1\r\nlonger line2", "line1\rlonger line2", "first\u{000B}longer second"] {
+        for sample in ["Working", "1m", "Retry", "foo  ", "e\u{0301}", "line1\nline1", "line1\r\nlonger line2", "line1\rlonger line2", "first\u{000B}longer second", "foo\nbar  ", "foo  \nbar", "foo  \n", "foo\nbar  \n", "foo\nbar\t", "foo\n   ", "foo\r\nbar  ", "foo\u{000B}bar  "] {
             #expect(TasksDrawerColumns.measure(sample, attributes: TasksDrawerColumns.bodyAttributes) == reference(sample, font: bodyFont))
         }
         #expect(TasksDrawerColumns.measure("first\u{000B}longer second", attributes: TasksDrawerColumns.bodyAttributes) > TasksDrawerColumns.measure("longer second", attributes: TasksDrawerColumns.bodyAttributes))
+        #expect(TasksDrawerColumns.measure("foo\nbar  ", attributes: TasksDrawerColumns.bodyAttributes) == TasksDrawerColumns.measure("foo", attributes: TasksDrawerColumns.bodyAttributes))
+        #expect(TasksDrawerColumns.measure("foo  \nbar", attributes: TasksDrawerColumns.bodyAttributes) == TasksDrawerColumns.measure("foo  ", attributes: TasksDrawerColumns.bodyAttributes))
         #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
         #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
 
