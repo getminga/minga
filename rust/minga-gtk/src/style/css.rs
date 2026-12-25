@@ -2800,13 +2800,15 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
 /// Shared structured list bottom drawer (Diagnostics, Quickfix, Output, and Install Output, `gui_structured_list`, 0xBB).
 fn structured_list_drawer() -> String {
     use metrics::list_drawer as drawer;
-    let (pixel, hairline, sm, lg, xl) = (
+    let (pixel, hairline, xs, sm, lg, xl) = (
         spacing::PIXEL,
         spacing::HAIRLINE,
+        spacing::XS,
         spacing::SM,
         spacing::LG,
         spacing::XL,
     );
+    let radius_md = radius::MD;
     let (small, body, emphasis, title) = (
         TypeStep::Small.px(),
         TypeStep::Body.px(),
@@ -2982,6 +2984,39 @@ button.minga-structured-list-row-action {{
     color: @minga_text_muted;
 }}
 button.minga-structured-list-row-action:hover {{ background-color: alpha(@minga_text, 0.1); }}
+.minga-structured-list-inline-key {{ font-family: monospace; font-size: {small}px; font-weight: 600; color: @minga_text_muted; }}
+.minga-structured-list-codebox {{
+    background-color: shade(@minga_surface_bar, 0.94);
+    border-radius: {radius_md}px;
+    padding: {sm}px {md}px;
+    font-family: monospace;
+    color: @minga_text;
+}}
+.minga-structured-list-query {{
+    margin: {sm}px {lg}px {xs}px {lg}px;
+    padding: 0 {md}px;
+    min-height: 28px;
+    border-radius: {radius_md}px;
+    background-color: shade(@minga_surface_bar, 0.94);
+    border: {pixel}px solid alpha(@minga_border, 0.35);
+}}
+.minga-structured-list-query-entry {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    font-size: {body}px;
+    color: @minga_text;
+}}
+button.minga-structured-list-banner {{
+    margin: {sm}px {md}px 0 {md}px;
+    padding: {sm}px {md}px;
+    border-radius: {radius_md}px;
+    background-color: alpha(@minga_needs_you, 0.09);
+    border: {pixel}px solid alpha(@minga_needs_you, 0.32);
+    font-size: {small}px;
+    color: @minga_text;
+}}
+.minga-structured-list-banner-action {{ color: @minga_needs_you; font-weight: 600; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-success {{ color: @minga_done; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-warning {{ color: @minga_warning; }}
 .minga-structured-list-sparkline.minga-structured-list-tone-error {{ color: @minga_failure; }}
