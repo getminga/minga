@@ -428,7 +428,8 @@ defmodule MingaEditor.State do
           pid(),
           reference(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
+          String.t(),
+          :executing | {:crash_reconciling, term()}
         ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = state,
@@ -437,7 +438,8 @@ defmodule MingaEditor.State do
         session_pid,
         monitor_ref,
         source,
-        target_path
+        target_path,
+        phase \\ :executing
       ) do
     connection =
       AgentConnection.start_in_flight_project_move(
@@ -447,7 +449,8 @@ defmodule MingaEditor.State do
         session_pid,
         monitor_ref,
         source,
-        target_path
+        target_path,
+        phase
       )
 
     %{state | agent_connection: connection}
@@ -492,7 +495,9 @@ defmodule MingaEditor.State do
 
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
-          {:ok, {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t()}, t()}
+          {:ok,
+           {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t(),
+            :executing | {:crash_reconciling, term()}}, t()}
           | :error
   def pop_in_flight_project_move_by_monitor(%__MODULE__{} = state, monitor_ref) do
     case AgentConnection.pop_in_flight_project_move_by_monitor(
@@ -559,6 +564,30 @@ defmodule MingaEditor.State do
 
     {cleared, %{state | agent_connection: connection}}
   end
+
+  @doc "Advances the monotonic status event generation for `session_id`."
+  @spec note_conversation_status_event(t(), String.t()) :: t()
+  def note_conversation_status_event(%__MODULE__{} = state, session_id) do
+    connection =
+      AgentConnection.note_conversation_status_event(state.agent_connection, session_id)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Advances the monotonic folder event generation for `session_id`."
+  @spec note_conversation_folder_event(t(), String.t()) :: t()
+  def note_conversation_folder_event(%__MODULE__{} = state, session_id) do
+    connection =
+      AgentConnection.note_conversation_folder_event(state.agent_connection, session_id)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns `{status_gen, folder_gen}` for `session_id`."
+  @spec conversation_event_generations(t(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  def conversation_event_generations(%__MODULE__{} = state, session_id),
+    do: AgentConnection.conversation_event_generations(state.agent_connection, session_id)
 
   @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
   @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::

@@ -494,6 +494,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   def background_conversation_event(state, id, session_pid, {:display_status_changed, status}) do
     state
+    |> note_matching_conversation_status(id, session_pid)
     |> Conversations.update(id, fn
       %Conversation{session: ^session_pid} = entry -> Conversation.set_status(entry, status)
       other -> other
@@ -503,6 +504,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   def background_conversation_event(state, id, session_pid, {:status_changed, status}) do
     state
+    |> note_matching_conversation_status(id, session_pid)
     |> Conversations.update(id, fn
       %Conversation{session: ^session_pid, ui: ui} = entry ->
         activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
@@ -620,6 +622,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
     ui = UIState.restore_chat(ui, lifecycle)
     state = Conversations.ended(state, id, status)
+    state = EditorState.note_conversation_status_event(state, id)
     state = MingaEditor.Agent.ProjectMove.session_stopped(state, id)
 
     if state.last_conversation == id do
@@ -767,6 +770,17 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   defp subscribe_through_ingest(_ingest, pid, _opts) do
     # minga:allow-blocking — Editor, only when Ingest is down during a session restart
     AgentSession.subscribe(pid, self(), questions?: true)
+  end
+
+  @spec note_matching_conversation_status(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp note_matching_conversation_status(state, id, session_pid) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        EditorState.note_conversation_status_event(state, id)
+
+      _other ->
+        state
+    end
   end
 
   @spec log_stale_agent_session_restart(SessionManager.SessionRestartedEvent.t(), term()) :: :ok

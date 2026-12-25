@@ -57,7 +57,11 @@ defmodule MingaEditor.State.AgentConnection do
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
           in_flight_project_moves: %{
             optional(String.t()) =>
-              {reference(), pid(), reference(), WorkingFolder.t(), String.t()}
+              {reference(), pid(), reference(), WorkingFolder.t(), String.t(),
+               :executing | {:crash_reconciling, term()}}
+          },
+          conversation_event_generations: %{
+            optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           }
         }
 
@@ -82,7 +86,8 @@ defmodule MingaEditor.State.AgentConnection do
             pending_project_moves: %{},
             pending_project_move_confirms: %{},
             project_move_requests: %{},
-            in_flight_project_moves: %{}
+            in_flight_project_moves: %{},
+            conversation_event_generations: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -341,7 +346,8 @@ defmodule MingaEditor.State.AgentConnection do
           pid(),
           reference(),
           WorkingFolder.t(),
-          String.t()
+          String.t(),
+          :executing | {:crash_reconciling, term()}
         ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = connection,
@@ -350,7 +356,8 @@ defmodule MingaEditor.State.AgentConnection do
         session_pid,
         monitor_ref,
         source,
-        target_path
+        target_path,
+        phase \\ :executing
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
              is_reference(monitor_ref) and is_binary(target_path) do
@@ -360,7 +367,7 @@ defmodule MingaEditor.State.AgentConnection do
           Map.put(
             connection.in_flight_project_moves,
             session_id,
-            {ref, session_pid, monitor_ref, source, target_path}
+            {ref, session_pid, monitor_ref, source, target_path, phase}
           )
     }
   end
@@ -379,7 +386,7 @@ defmodule MingaEditor.State.AgentConnection do
       )
       when is_binary(session_id) do
     case Map.get(in_flight, session_id) do
-      {_ref, _session_pid, monitor_ref, _source, _target_path} -> monitor_ref
+      {_ref, _session_pid, monitor_ref, _source, _target_path, _phase} -> monitor_ref
       nil -> nil
     end
   end
@@ -394,7 +401,7 @@ defmodule MingaEditor.State.AgentConnection do
         session_pid
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
-    match?({^ref, ^session_pid, _mon, _src, _target}, Map.get(in_flight, session_id))
+    match?({^ref, ^session_pid, _mon, _src, _target, _phase}, Map.get(in_flight, session_id))
   end
 
   def in_flight_project_move_matches?(_connection, _session_id, _ref, _session_pid), do: false
@@ -405,7 +412,7 @@ defmodule MingaEditor.State.AgentConnection do
   def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
     case Map.get(connection.in_flight_project_moves, session_id) do
-      {^ref, ^session_pid, monitor_ref, _source, _target_path} ->
+      {^ref, ^session_pid, monitor_ref, _source, _target_path, _phase} ->
         {monitor_ref,
          %{
            connection
@@ -422,23 +429,69 @@ defmodule MingaEditor.State.AgentConnection do
 
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
-          {:ok, {String.t(), reference(), pid(), WorkingFolder.t(), String.t()}, t()} | :error
+          {:ok,
+           {String.t(), reference(), pid(), WorkingFolder.t(), String.t(),
+            :executing | {:crash_reconciling, term()}}, t()}
+          | :error
   def pop_in_flight_project_move_by_monitor(
         %__MODULE__{in_flight_project_moves: in_flight} = connection,
         monitor_ref
       )
       when is_reference(monitor_ref) do
-    case Enum.find(in_flight, fn {_id, {_ref, _session, mon, _src, _target}} ->
+    case Enum.find(in_flight, fn {_id, {_ref, _session, mon, _src, _target, _phase}} ->
            mon == monitor_ref
          end) do
-      {session_id, {ref, session_pid, ^monitor_ref, source, target_path}} ->
+      {session_id, {ref, session_pid, ^monitor_ref, source, target_path, phase}} ->
         next = %{connection | in_flight_project_moves: Map.delete(in_flight, session_id)}
-        {:ok, {session_id, ref, session_pid, source, target_path}, next}
+        {:ok, {session_id, ref, session_pid, source, target_path, phase}, next}
 
       nil ->
         :error
     end
   end
+
+  @doc "Advances the monotonic status event generation for `session_id`."
+  @spec note_conversation_status_event(t(), String.t()) :: t()
+  def note_conversation_status_event(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {status_gen, folder_gen} =
+      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+
+    %{
+      connection
+      | conversation_event_generations:
+          Map.put(
+            connection.conversation_event_generations,
+            session_id,
+            {status_gen + 1, folder_gen}
+          )
+    }
+  end
+
+  @doc "Advances the monotonic folder event generation for `session_id`."
+  @spec note_conversation_folder_event(t(), String.t()) :: t()
+  def note_conversation_folder_event(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {status_gen, folder_gen} =
+      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+
+    %{
+      connection
+      | conversation_event_generations:
+          Map.put(
+            connection.conversation_event_generations,
+            session_id,
+            {status_gen, folder_gen + 1}
+          )
+    }
+  end
+
+  @doc "Returns the current `{status_gen, folder_gen}` counters for `session_id`."
+  @spec conversation_event_generations(t(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  def conversation_event_generations(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.get(connection.conversation_event_generations, session_id, {0, 0})
 
   @doc "Finishes a move request if `ref` still owns `session_id`."
   @spec finish_project_move(t(), String.t(), reference() | nil) :: t()
@@ -516,7 +569,7 @@ defmodule MingaEditor.State.AgentConnection do
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
     {retired_in_flight, connection} =
       case Map.get(connection.in_flight_project_moves, session_id) do
-        {ref, ^old_pid, monitor_ref, source, target_path} ->
+        {ref, ^old_pid, monitor_ref, source, target_path, _phase} ->
           remaining_requests =
             case Map.get(connection.project_move_requests, session_id) do
               {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)

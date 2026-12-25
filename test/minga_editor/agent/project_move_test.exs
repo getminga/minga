@@ -1923,7 +1923,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {ref_1, epoch_1} = Map.fetch!(after_prepare_1.agent_connection.project_move_requests, id_a)
 
-      assert {^ref_1, ^session_a, mon_1, ^scratch_a, ^target_1} =
+      assert {^ref_1, ^session_a, mon_1, ^scratch_a, ^target_1, :executing} =
                after_prepare_1.agent_connection.in_flight_project_moves[id_a]
 
       assert is_reference(mon_1)
@@ -1939,7 +1939,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert submitted_refused.shell_runtime.state.notice.message =~ "already in progress"
 
       assert submitted_refused.agent_connection.in_flight_project_moves[id_a] ==
-               {ref_1, session_a, mon_1, scratch_a, target_1}
+               {ref_1, session_a, mon_1, scratch_a, target_1, :executing}
 
       assert submitted_refused.agent_connection.project_move_requests[id_a] == {ref_1, epoch_1}
 
@@ -2031,7 +2031,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {ref_3, epoch_3} =
         Map.fetch!(in_flight_before_restart.agent_connection.project_move_requests, id_a)
 
-      assert {^ref_3, ^new_session_a, mon_3, {:project, ^canon_2}, ^target_3} =
+      assert {^ref_3, ^new_session_a, mon_3, {:project, ^canon_2}, ^target_3, :executing} =
                in_flight_before_restart.agent_connection.in_flight_project_moves[id_a]
 
       assert is_reference(mon_3)
@@ -2139,7 +2139,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {ref_kill, _epoch_kill} =
         Map.fetch!(in_flight_kill.agent_connection.project_move_requests, id_k)
 
-      assert {^ref_kill, ^blocking_session, mon_kill, ^scratch_a, ^target_kill} =
+      assert {^ref_kill, ^blocking_session, mon_kill, ^scratch_a, ^target_kill, :executing} =
                in_flight_kill.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_1, _}
@@ -2166,7 +2166,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {_ref_kill_2, ^blocking_session, mon_2, _src, ^target_kill} =
+      {_ref_kill_2, ^blocking_session, mon_2, _src, ^target_kill, :executing} =
         in_flight_2.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_2, _}
@@ -2195,6 +2195,125 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert done.agent_connection.in_flight_project_moves == %{}
       assert ProjectMove.pending_tool_moves(done) == %{}
       assert Session.working_folder(blocking_session) == {:project, canon_next}
+    end
+
+    test "keeps in_flight_project_moves occupied during crash reconcile and recovers if reconcile task itself is killed",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        id_b: id_b,
+        scratch_a: scratch_a
+      } = setup_two_scratch_conversations(dir)
+
+      parent = self()
+
+      blocking_session =
+        spawn_link(fn -> blocking_session_loop(parent, scratch_a, :block_reconcile) end)
+
+      on_exit(fn -> send(blocking_session, :stop) end)
+
+      id_r = "session-reconcile-lock-#{System.unique_integer([:positive])}"
+      target_1 = Path.join(dir, "reconcile-target-1")
+      target_2 = Path.join(dir, "reconcile-target-2")
+
+      in_flight =
+        base_state
+        |> attach_session(id_r, blocking_session)
+        |> ConversationWorkflow.open(id_r)
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_r, target_1, true}}
+        )
+        |> await_editor_move_event()
+
+      {ref_1, ^blocking_session, mon_1, ^scratch_a, ^target_1, :executing} =
+        in_flight.agent_connection.in_flight_project_moves[id_r]
+
+      assert_receive {:change_working_folder_blocked, worker_1, _}
+      Process.exit(worker_1, :kill)
+      assert_receive {:DOWN, ^mon_1, :process, ^worker_1, :killed} = down_worker
+
+      {:noreply, crash_reconciling} = MingaEditor.handle_info(down_worker, in_flight)
+
+      assert {^ref_1, ^blocking_session, rec_mon, ^scratch_a, ^target_1,
+              {:crash_reconciling, :killed}} =
+               crash_reconciling.agent_connection.in_flight_project_moves[id_r]
+
+      assert_receive {:working_folder_blocked, reconcile_pid}
+
+      # While crash-reconcile is running, prompt moves refuse and superseding tool moves stay queued.
+      assert ProjectMove.open(crash_reconciling).shell_runtime.state.notice.message =~
+               "already in progress"
+
+      queued_during_reconcile =
+        crash_reconciling
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_r, target_2, true}}
+        )
+
+      refute_received {:project_move_event, _}
+      assert ProjectMove.pending_tool_moves(queued_during_reconcile) == %{id_r => target_2}
+
+      # Killing the crash-reconcile task itself clears in_flight_project_moves and drains target_2.
+      Process.exit(reconcile_pid, :kill)
+      assert_receive {:DOWN, ^rec_mon, :process, ^reconcile_pid, :killed} = down_reconcile
+
+      {:noreply, drained_after_reconcile_kill} =
+        MingaEditor.handle_info(down_reconcile, queued_during_reconcile)
+
+      done =
+        drained_after_reconcile_kill
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(target_2)
+      assert done.agent_connection.in_flight_project_moves == %{}
+      assert ProjectMove.pending_tool_moves(done) == %{}
+      assert Session.working_folder(blocking_session) == {:project, canon_2}
+
+      # When crash-reconcile completes normally after blocking, queued replacements drain in sequence.
+      target_3 = Path.join(dir, "reconcile-target-3")
+      target_4 = Path.join(dir, "reconcile-target-4")
+      send(blocking_session, :rearm_reconcile_block)
+
+      in_flight_normal =
+        done
+        |> ConversationWorkflow.open(id_r)
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_r, target_3, true}}
+        )
+        |> await_editor_move_event()
+
+      {_ref_3, ^blocking_session, mon_3, _src_3, ^target_3, :executing} =
+        in_flight_normal.agent_connection.in_flight_project_moves[id_r]
+
+      assert_receive {:change_working_folder_blocked, worker_3, _}
+      Process.exit(worker_3, :kill)
+      assert_receive {:DOWN, ^mon_3, :process, ^worker_3, :killed} = down_worker_3
+
+      {:noreply, reconciling_normal} = MingaEditor.handle_info(down_worker_3, in_flight_normal)
+      assert_receive {:working_folder_blocked, _reconcile_pid_normal}
+
+      queued_normal =
+        reconciling_normal
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_r, target_4, true}}
+        )
+
+      refute_received {:project_move_event, _}
+      send(blocking_session, :unblock_reconcile)
+
+      done_normal =
+        queued_normal
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      {:ok, canon_4} = Minga.Project.Root.canonical_path(target_4)
+      assert done_normal.agent_connection.in_flight_project_moves == %{}
+      assert ProjectMove.pending_tool_moves(done_normal) == %{}
+      assert Session.working_folder(blocking_session) == {:project, canon_4}
     end
 
     test "reconciles conversation and project when a worker crashes or fails scratch transfer after Session commits",
@@ -2252,7 +2371,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         )
         |> await_editor_move_event()
 
-      {_ref, ^post_commit_kill_session, mon, _src, ^target_committed} =
+      {_ref, ^post_commit_kill_session, mon, _src, ^target_committed, :executing} =
         in_flight.agent_connection.in_flight_project_moves[id_k]
 
       assert_receive {:change_working_folder_blocked, worker_pid, {:project, canon_committed}}
@@ -2452,28 +2571,201 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert reconciled_c.workspace.file_tree.project_root == canon_b
       assert reconciled_c.shell_runtime.state.notice.message =~ "Moved chat to"
     end
+
+    test "restart reconciliation skips stale status/folder updates when newer events arrived, preserves :approval_waiting, and never mislabels unrelated folders",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: old_session_a,
+        scratch_a: scratch_a
+      } = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-stale-reconcile-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      repo_newer = Path.join(outside_base, "repo-newer")
+      repo_unrelated = Path.join(outside_base, "repo-unrelated")
+      File.mkdir_p!(Path.join(repo_newer, ".git"))
+      File.mkdir_p!(Path.join(repo_unrelated, ".git"))
+      {:ok, canon_newer} = Minga.Project.Root.canonical_path(repo_newer)
+      {:ok, canon_unrelated} = Minga.Project.Root.canonical_path(repo_unrelated)
+
+      # 1. Newer status and folder events arriving on new_pid before {:session_restarted_reconciled, ...} are preserved.
+      target_queued = Path.join(outside_base, "stale-queued")
+
+      bg_queued =
+        base_state
+        |> dispatch_editor_event(
+          {:agent_event, old_session_a, {:move_to_project_requested, id_a, target_queued, true}}
+        )
+        |> ConversationWorkflow.open(id_b)
+
+      new_session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: elem(scratch_a, 1)]
+        )
+
+      restarted_before_reconcile =
+        bg_queued
+        |> Conversations.update(
+          id_a,
+          &Conversation.refresh_session_pid(&1, old_session_a, new_session_a)
+        )
+        |> ProjectMove.session_restarted(id_a, old_session_a, new_session_a)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_a, ^new_session_a, _, _, _, _, _}} =
+                       stale_reconcile_msg
+
+      # Newer turn status (:thinking) and working folder change arrive on new_session_a first.
+      with_newer_events =
+        restarted_before_reconcile
+        |> dispatch_editor_event({:agent_event, new_session_a, {:status_changed, :thinking}})
+        |> dispatch_editor_event(
+          {:agent_event, new_session_a, {:working_folder_changed, id_a, {:project, canon_newer}}}
+        )
+        |> dispatch_editor_event(stale_reconcile_msg)
+
+      refute_received {:project_move_event, _}
+
+      assert {:ok, %{status: :thinking, project_root: ^canon_newer}} =
+               Conversations.fetch(with_newer_events, id_a)
+
+      # 2. :approval_waiting display_status on new_pid is preserved and keeps queued moves deferred.
+      parent = self()
+      id_aw = "session-approval-waiting-#{System.unique_integer([:positive])}"
+      {:scratch, dir_aw} = scratch_aw = WorkingFolder.scratch(id_aw)
+      on_exit(fn -> File.rm_rf(dir_aw) end)
+
+      old_aw = spawn_link(fn -> blocking_session_loop(parent, scratch_aw, false) end)
+      on_exit(fn -> send(old_aw, :stop) end)
+
+      new_aw =
+        spawn_link(fn ->
+          blocking_session_loop(parent, scratch_aw, :approval_waiting)
+        end)
+
+      on_exit(fn -> send(new_aw, :stop) end)
+
+      target_aw = Path.join(outside_base, "approval-waiting-target")
+
+      aw_queued =
+        with_newer_events
+        |> attach_session(id_aw, old_aw)
+        |> Conversations.update(id_aw, &Conversation.set_status(&1, :thinking))
+        |> dispatch_editor_event(
+          {:agent_event, old_aw, {:move_to_project_requested, id_aw, target_aw, true}}
+        )
+        |> Conversations.update(id_aw, &Conversation.refresh_session_pid(&1, old_aw, new_aw))
+        |> ProjectMove.session_restarted(id_aw, old_aw, new_aw)
+        |> await_editor_move_event()
+
+      refute_received {:project_move_event, _}
+      assert {:ok, %{status: :approval_waiting}} = Conversations.fetch(aw_queued, id_aw)
+      assert ProjectMove.pending_tool_moves(aw_queued)[id_aw] == target_aw
+
+      # 3. Unrelated committed folder reconciles Conversation.project_root without falsely claiming target_path moved.
+      id_u = "session-unrelated-folder-#{System.unique_integer([:positive])}"
+      {:scratch, dir_u} = scratch_u = WorkingFolder.scratch(id_u)
+      on_exit(fn -> File.rm_rf(dir_u) end)
+
+      old_u = spawn_link(fn -> blocking_session_loop(parent, scratch_u, true) end)
+      on_exit(fn -> send(old_u, :stop) end)
+
+      new_u =
+        start_session(
+          session_id: id_u,
+          provider_opts: [
+            working_folder: {:project, canon_unrelated},
+            project_root: canon_unrelated
+          ]
+        )
+
+      target_intended = Path.join(outside_base, "intended-target")
+
+      in_flight_u =
+        aw_queued
+        |> attach_session(id_u, old_u)
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, old_u, {:move_to_project_requested, id_u, target_intended, true}}
+        )
+        |> await_editor_move_event()
+
+      assert_receive {:change_working_folder_blocked, _worker_u, _}
+
+      after_unrelated_restart =
+        in_flight_u
+        |> Conversations.update(id_u, &Conversation.refresh_session_pid(&1, old_u, new_u))
+        |> ProjectMove.session_restarted(id_u, old_u, new_u)
+        |> await_editor_move_event()
+
+      assert {:ok, %{project_root: ^canon_unrelated}} =
+               Conversations.fetch(after_unrelated_restart, id_u)
+
+      assert canon_unrelated in Project.known_projects(
+               after_unrelated_restart.interaction.project_server
+             )
+
+      assert after_unrelated_restart.shell_runtime.state.notice.message =~
+               "interrupted when the chat session restarted"
+
+      refute after_unrelated_restart.shell_runtime.state.notice.message =~ "Moved chat to"
+    end
   end
 
   @spec blocking_session_loop(pid(), MingaAgent.WorkingFolder.t(), boolean() | atom()) :: :ok
   defp blocking_session_loop(owner, folder, mode) do
     receive do
+      {:"$gen_call", from, :working_folder} when mode == :block_reconcile_read ->
+        {caller_pid, _tag} = from
+        mon = Process.monitor(caller_pid)
+        send(owner, {:working_folder_blocked, caller_pid})
+
+        receive do
+          :unblock_reconcile ->
+            Process.demonitor(mon, [:flush])
+            GenServer.reply(from, folder)
+            blocking_session_loop(owner, folder, false)
+
+          {:DOWN, ^mon, :process, ^caller_pid, _reason} ->
+            blocking_session_loop(owner, folder, false)
+        end
+
       {:"$gen_call", from, :working_folder} ->
         GenServer.reply(from, folder)
         blocking_session_loop(owner, folder, mode)
 
       {:"$gen_call", from, :status} ->
-        GenServer.reply(from, :idle)
+        status = if mode == :approval_waiting, do: :thinking, else: :idle
+        GenServer.reply(from, status)
+        blocking_session_loop(owner, folder, mode)
+
+      {:"$gen_call", from, :editor_snapshot} ->
+        display = if mode == :approval_waiting, do: :approval_waiting, else: :idle
+        GenServer.reply(from, %{display_status: display})
         blocking_session_loop(owner, folder, mode)
 
       {:"$gen_call", {caller_pid, _tag}, {:change_working_folder, new_folder}}
-      when mode in [true, :commit_before_block] ->
+      when mode in [true, :commit_before_block, :block_reconcile] ->
         mon = Process.monitor(caller_pid)
         next_folder = if mode == :commit_before_block, do: new_folder, else: folder
+        next_mode = if mode == :block_reconcile, do: :block_reconcile_read, else: false
         send(owner, {:change_working_folder_blocked, caller_pid, new_folder})
 
         receive do
           {:DOWN, ^mon, :process, ^caller_pid, _reason} ->
-            blocking_session_loop(owner, next_folder, false)
+            blocking_session_loop(owner, next_folder, next_mode)
         end
 
       {:"$gen_call", from, {:change_working_folder, {:project, dir} = new_folder}}
@@ -2488,6 +2780,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       :rearm_block ->
         blocking_session_loop(owner, folder, true)
+
+      :rearm_reconcile_block ->
+        blocking_session_loop(owner, folder, :block_reconcile)
 
       :stop ->
         :ok
