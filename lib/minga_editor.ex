@@ -2568,7 +2568,10 @@ defmodule MingaEditor do
         {:noreply, state |> observe_input_focus() |> Renderer.render_or_async()}
 
       :unknown ->
-        language_client_down(state, ref, pid)
+        case MingaEditor.Agent.ProjectMove.worker_down(state, ref, pid, reason) do
+          {:handled, updated} -> {:noreply, updated}
+          :unrelated -> language_client_down(state, ref, pid)
+        end
     end
   end
 

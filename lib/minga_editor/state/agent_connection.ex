@@ -54,7 +54,7 @@ defmodule MingaEditor.State.AgentConnection do
           pending_project_moves: %{optional(String.t()) => String.t()},
           pending_project_move_confirms: %{optional(String.t()) => map()},
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
-          in_flight_project_moves: %{optional(String.t()) => {reference(), pid()}}
+          in_flight_project_moves: %{optional(String.t()) => {reference(), pid(), reference()}}
         }
 
   defstruct agent_ingest: nil,
@@ -329,14 +329,25 @@ defmodule MingaEditor.State.AgentConnection do
 
   def project_move_settled_since?(%__MODULE__{}, _session_id, _ref, _attempt_epoch), do: false
 
-  @doc "Records the single in-flight move execution for `session_id`."
-  @spec start_in_flight_project_move(t(), String.t(), reference(), pid()) :: t()
-  def start_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
-      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
+  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
+  @spec start_in_flight_project_move(t(), String.t(), reference(), pid(), reference()) :: t()
+  def start_in_flight_project_move(
+        %__MODULE__{} = connection,
+        session_id,
+        ref,
+        session_pid,
+        monitor_ref
+      )
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
+             is_reference(monitor_ref) do
     %{
       connection
       | in_flight_project_moves:
-          Map.put(connection.in_flight_project_moves, session_id, {ref, session_pid})
+          Map.put(
+            connection.in_flight_project_moves,
+            session_id,
+            {ref, session_pid, monitor_ref}
+          )
     }
   end
 
@@ -345,6 +356,19 @@ defmodule MingaEditor.State.AgentConnection do
   def in_flight_project_move?(%__MODULE__{in_flight_project_moves: in_flight}, session_id)
       when is_binary(session_id),
       do: Map.has_key?(in_flight, session_id)
+
+  @doc "Returns the active worker monitor ref for `session_id`, if any."
+  @spec in_flight_project_move_monitor(t(), String.t()) :: reference() | nil
+  def in_flight_project_move_monitor(
+        %__MODULE__{in_flight_project_moves: in_flight},
+        session_id
+      )
+      when is_binary(session_id) do
+    case Map.get(in_flight, session_id) do
+      {_ref, _session_pid, monitor_ref} -> monitor_ref
+      nil -> nil
+    end
+  end
 
   @doc "Returns true when `{ref, session_pid}` matches the active in-flight execution for `session_id`."
   @spec in_flight_project_move_matches?(t(), String.t(), reference() | nil, pid() | nil) ::
@@ -356,21 +380,47 @@ defmodule MingaEditor.State.AgentConnection do
         session_pid
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
-    Map.get(in_flight, session_id) == {ref, session_pid}
+    match?({^ref, ^session_pid, _monitor_ref}, Map.get(in_flight, session_id))
   end
 
   def in_flight_project_move_matches?(_connection, _session_id, _ref, _session_pid), do: false
 
-  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes."
-  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
-  def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid) do
-    if in_flight_project_move_matches?(connection, session_id, ref, session_pid) do
-      %{
-        connection
-        | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id)
-      }
-    else
-      connection
+  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes, returning its monitor ref."
+  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) ::
+          {reference() | nil, t()}
+  def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
+      when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
+    case Map.get(connection.in_flight_project_moves, session_id) do
+      {^ref, ^session_pid, monitor_ref} ->
+        {monitor_ref,
+         %{
+           connection
+           | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id)
+         }}
+
+      _other ->
+        {nil, connection}
+    end
+  end
+
+  def clear_in_flight_project_move(%__MODULE__{} = connection, _session_id, _ref, _session_pid),
+    do: {nil, connection}
+
+  @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
+  @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
+          {:ok, {String.t(), reference(), pid()}, t()} | :error
+  def pop_in_flight_project_move_by_monitor(
+        %__MODULE__{in_flight_project_moves: in_flight} = connection,
+        monitor_ref
+      )
+      when is_reference(monitor_ref) do
+    case Enum.find(in_flight, fn {_id, {_ref, _session, mon}} -> mon == monitor_ref end) do
+      {session_id, {ref, session_pid, ^monitor_ref}} ->
+        next = %{connection | in_flight_project_moves: Map.delete(in_flight, session_id)}
+        {:ok, {session_id, ref, session_pid}, next}
+
+      nil ->
+        :error
     end
   end
 
@@ -449,7 +499,7 @@ defmodule MingaEditor.State.AgentConnection do
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
     connection =
       case Map.get(connection.in_flight_project_moves, session_id) do
-        {ref, ^old_pid} ->
+        {ref, ^old_pid, _monitor_ref} ->
           remaining_requests =
             case Map.get(connection.project_move_requests, session_id) do
               {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)

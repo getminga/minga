@@ -420,15 +420,22 @@ defmodule MingaEditor.State do
         attempt_epoch
       )
 
-  @doc "Records the single in-flight move execution for `session_id`."
-  @spec start_in_flight_project_move(t(), String.t(), reference(), pid()) :: t()
-  def start_in_flight_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
+  @spec start_in_flight_project_move(t(), String.t(), reference(), pid(), reference()) :: t()
+  def start_in_flight_project_move(
+        %__MODULE__{} = state,
+        session_id,
+        ref,
+        session_pid,
+        monitor_ref
+      ) do
     connection =
       AgentConnection.start_in_flight_project_move(
         state.agent_connection,
         session_id,
         ref,
-        session_pid
+        session_pid,
+        monitor_ref
       )
 
     %{state | agent_connection: connection}
@@ -438,6 +445,11 @@ defmodule MingaEditor.State do
   @spec in_flight_project_move?(t(), String.t()) :: boolean()
   def in_flight_project_move?(%__MODULE__{} = state, session_id),
     do: AgentConnection.in_flight_project_move?(state.agent_connection, session_id)
+
+  @doc "Returns the active worker monitor ref for `session_id`, if any."
+  @spec in_flight_project_move_monitor(t(), String.t()) :: reference() | nil
+  def in_flight_project_move_monitor(%__MODULE__{} = state, session_id),
+    do: AgentConnection.in_flight_project_move_monitor(state.agent_connection, session_id)
 
   @doc "Returns true when `{ref, session_pid}` matches the active in-flight execution for `session_id`."
   @spec in_flight_project_move_matches?(t(), String.t(), reference() | nil, pid() | nil) ::
@@ -451,10 +463,11 @@ defmodule MingaEditor.State do
         session_pid
       )
 
-  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes."
-  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes, returning its monitor ref."
+  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) ::
+          {reference() | nil, t()}
   def clear_in_flight_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
-    connection =
+    {monitor_ref, connection} =
       AgentConnection.clear_in_flight_project_move(
         state.agent_connection,
         session_id,
@@ -462,7 +475,20 @@ defmodule MingaEditor.State do
         session_pid
       )
 
-    %{state | agent_connection: connection}
+    {monitor_ref, %{state | agent_connection: connection}}
+  end
+
+  @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
+  @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
+          {:ok, {String.t(), reference(), pid()}, t()} | :error
+  def pop_in_flight_project_move_by_monitor(%__MODULE__{} = state, monitor_ref) do
+    case AgentConnection.pop_in_flight_project_move_by_monitor(
+           state.agent_connection,
+           monitor_ref
+         ) do
+      {:ok, entry, connection} -> {:ok, entry, %{state | agent_connection: connection}}
+      :error -> :error
+    end
   end
 
   @doc "Finishes a move request if `ref` still owns `session_id`."

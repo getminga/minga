@@ -1922,8 +1922,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {ref_1, epoch_1} = Map.fetch!(after_prepare_1.agent_connection.project_move_requests, id_a)
 
-      assert after_prepare_1.agent_connection.in_flight_project_moves[id_a] ==
-               {ref_1, session_a}
+      assert {^ref_1, ^session_a, mon_1} =
+               after_prepare_1.agent_connection.in_flight_project_moves[id_a]
+
+      assert is_reference(mon_1)
 
       assert_receive {:project_move_event,
                       {:moved, ^id_a, ^target_1, :tool, ^ref_1, ^session_a, ^epoch_1,
@@ -1936,7 +1938,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert submitted_refused.shell_runtime.state.notice.message =~ "already in progress"
 
       assert submitted_refused.agent_connection.in_flight_project_moves[id_a] ==
-               {ref_1, session_a}
+               {ref_1, session_a, mon_1}
 
       assert submitted_refused.agent_connection.project_move_requests[id_a] == {ref_1, epoch_1}
 
@@ -2028,8 +2030,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {ref_3, epoch_3} =
         Map.fetch!(in_flight_before_restart.agent_connection.project_move_requests, id_a)
 
-      assert in_flight_before_restart.agent_connection.in_flight_project_moves[id_a] ==
-               {ref_3, new_session_a}
+      assert {^ref_3, ^new_session_a, mon_3} =
+               in_flight_before_restart.agent_connection.in_flight_project_moves[id_a]
+
+      assert is_reference(mon_3)
 
       assert_receive {:project_move_event,
                       {:moved, ^id_a, ^target_3, :tool, ^ref_3, ^new_session_a, ^epoch_3,
@@ -2061,6 +2065,157 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, conv_third} = Conversations.fetch(after_stale_incarnation, id_a)
       assert conv_third.project_root == canon_2
       assert Session.working_folder(third_session_a) == {:project, canon_2}
+    end
+
+    test "clears in_flight_project_moves on worker exception and external :kill, and drains queued replacements",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: session_a,
+        session_b: session_b,
+        scratch_a: scratch_a
+      } = setup_two_scratch_conversations(dir)
+
+      idle_state =
+        dispatch_editor_event(
+          state,
+          {:agent_event, session_a, {:display_status_changed, :idle}}
+        )
+
+      # 1. Worker exception inside execute_move_io emits an error event and clears in_flight_project_moves.
+      bad_pending = %{
+        session: session_a,
+        session_id: id_a,
+        source: scratch_a,
+        target: {:create, :invalid_path},
+        scratch_entries: ["proto.ex"],
+        origin: :prompt
+      }
+
+      after_crash =
+        ProjectMove.confirm_scratch_move(idle_state, bad_pending, true)
+        |> await_editor_move_event()
+
+      assert after_crash.agent_connection.in_flight_project_moves == %{}
+      assert Map.get(after_crash.agent_connection.project_move_requests, id_a) == nil
+      assert after_crash.shell_runtime.state.notice.message =~ "move worker failed"
+      refute_received {:DOWN, _, :process, _, _}
+
+      assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+               ProjectMove.open(after_crash).shell_runtime.state.modal
+
+      # 2. External :kill of a blocked execution worker clears in_flight_project_moves via :DOWN.
+      parent = self()
+
+      blocking_session =
+        spawn_link(fn -> blocking_session_loop(parent, scratch_a, true) end)
+
+      on_exit(fn -> send(blocking_session, :stop) end)
+
+      id_k = "session-kill-#{System.unique_integer([:positive])}"
+      target_kill = Path.join(dir, "killed-worker-target")
+      target_next = Path.join(dir, "drained-after-kill-target")
+
+      kill_state =
+        attach_session(make_state(dir), id_k, blocking_session)
+        |> attach_session(id_b, session_b)
+        |> ConversationWorkflow.open(id_k)
+
+      in_flight_kill =
+        kill_state
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_k, target_kill, true}}
+        )
+        |> await_editor_move_event()
+
+      {ref_kill, _epoch_kill} =
+        Map.fetch!(in_flight_kill.agent_connection.project_move_requests, id_k)
+
+      assert {^ref_kill, ^blocking_session, mon_kill} =
+               in_flight_kill.agent_connection.in_flight_project_moves[id_k]
+
+      assert_receive {:change_working_folder_blocked, worker_1, _}
+      Process.exit(worker_1, :kill)
+      assert_receive {:DOWN, ^mon_kill, :process, ^worker_1, :killed} = down_msg_1
+
+      {:noreply, after_kill_no_queue} = MingaEditor.handle_info(down_msg_1, in_flight_kill)
+
+      assert after_kill_no_queue.agent_connection.in_flight_project_moves == %{}
+      assert Map.get(after_kill_no_queue.agent_connection.project_move_requests, id_k) == nil
+      assert after_kill_no_queue.shell_runtime.state.notice.message =~ "move worker failed"
+
+      assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} =
+               ProjectMove.open(after_kill_no_queue).shell_runtime.state.modal
+
+      # 3. External :kill while a superseding tool move is queued clears in-flight and drains the replacement.
+      send(blocking_session, :rearm_block)
+
+      in_flight_2 =
+        after_kill_no_queue
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_k, target_kill, true}}
+        )
+        |> await_editor_move_event()
+
+      {_ref_kill_2, ^blocking_session, mon_2} =
+        in_flight_2.agent_connection.in_flight_project_moves[id_k]
+
+      assert_receive {:change_working_folder_blocked, worker_2, _}
+
+      superseded_2 =
+        in_flight_2
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, blocking_session, {:move_to_project_requested, id_k, target_next, true}}
+        )
+
+      assert ProjectMove.pending_tool_moves(superseded_2) == %{id_k => target_next}
+
+      Process.exit(worker_2, :kill)
+      assert_receive {:DOWN, ^mon_2, :process, ^worker_2, :killed} = down_msg_2
+
+      {:noreply, drained_after_kill} = MingaEditor.handle_info(down_msg_2, superseded_2)
+
+      done =
+        drained_after_kill
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      {:ok, canon_next} = Minga.Project.Root.canonical_path(target_next)
+      assert done.agent_connection.in_flight_project_moves == %{}
+      assert ProjectMove.pending_tool_moves(done) == %{}
+      assert Session.working_folder(blocking_session) == {:project, canon_next}
+    end
+  end
+
+  @spec blocking_session_loop(pid(), MingaAgent.WorkingFolder.t(), boolean()) :: :ok
+  defp blocking_session_loop(owner, folder, block_next?) do
+    receive do
+      {:"$gen_call", from, :working_folder} ->
+        GenServer.reply(from, folder)
+        blocking_session_loop(owner, folder, block_next?)
+
+      {:"$gen_call", {caller_pid, _tag}, {:change_working_folder, new_folder}}
+      when block_next? ->
+        mon = Process.monitor(caller_pid)
+        send(owner, {:change_working_folder_blocked, caller_pid, new_folder})
+
+        receive do
+          {:DOWN, ^mon, :process, ^caller_pid, _reason} ->
+            blocking_session_loop(owner, folder, false)
+        end
+
+      {:"$gen_call", from, {:change_working_folder, new_folder}} ->
+        GenServer.reply(from, :ok)
+        blocking_session_loop(owner, new_folder, false)
+
+      :rearm_block ->
+        blocking_session_loop(owner, folder, true)
+
+      :stop ->
+        :ok
     end
   end
 

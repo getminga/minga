@@ -286,6 +286,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Clears any pending move, retained confirmation, or open confirmation modal when `session_id`'s session stops."
   @spec session_stopped(EditorState.t(), String.t()) :: EditorState.t()
   def session_stopped(state, session_id) when is_binary(session_id) do
+    demonitor_in_flight_worker(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
 
     {{pending_move, retained_confirm}, state} =
@@ -312,9 +313,39 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec session_restarted(EditorState.t(), String.t(), pid(), pid()) :: EditorState.t()
   def session_restarted(state, session_id, old_pid, new_pid)
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
+    demonitor_in_flight_worker(state, session_id)
+
     state
     |> EditorState.reconcile_project_move_session(session_id, old_pid, new_pid)
     |> reconcile_open_confirm_session(session_id, old_pid, new_pid)
+  end
+
+  @doc "Handles unexpected termination of a monitored move-execution worker task."
+  @spec worker_down(EditorState.t(), reference(), pid(), term()) ::
+          {:handled, EditorState.t()} | :unrelated
+  def worker_down(state, monitor_ref, _pid, reason) when is_reference(monitor_ref) do
+    case EditorState.pop_in_flight_project_move_by_monitor(state, monitor_ref) do
+      {:ok, {session_id, ref, worker_session}, state} ->
+        live_session = resolve_local_session(state, session_id)
+        error_result = {:error, {:worker_crashed, reason}}
+
+        next_state =
+          cond do
+            live_session != worker_session ->
+              state
+
+            EditorState.current_project_move?(state, session_id, ref) ->
+              apply_current_moved_result(state, session_id, "", :tool, ref, 0, error_result)
+
+            true ->
+              apply_superseded_in_flight_result(state, session_id, live_session, error_result)
+          end
+
+        {:handled, next_state}
+
+      :error ->
+        :unrelated
+    end
   end
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
@@ -337,7 +368,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     was_in_flight? =
       EditorState.in_flight_project_move_matches?(state, session_id, ref, worker_session)
 
-    state = EditorState.clear_in_flight_project_move(state, session_id, ref, worker_session)
+    {monitor_ref, state} =
+      EditorState.clear_in_flight_project_move(state, session_id, ref, worker_session)
+
+    maybe_demonitor_worker(monitor_ref)
     live_session = resolve_local_session(state, session_id)
 
     cond do
@@ -542,6 +576,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
+
+  def format_error({:worker_crashed, reason}),
+    do: "Could not move chat to project: move worker failed (#{inspect(reason)})."
 
   def format_error(other), do: MoveTool.format_error(other)
 
@@ -815,7 +852,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     work = fn ->
       result =
-        case prepare_move(session_id, session, input, origin) do
+        case run_prepare_safely(session_id, session, input, origin) do
           {:prompt_scratch_confirm, pending} ->
             {:prompt_scratch_confirm, Map.put(pending, :request_id, ref)}
 
@@ -849,7 +886,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     target_path = elem(target, 1)
 
     work = fn ->
-      result = execute_move_io(session, source, target, move_files?)
+      result = run_execute_safely(session, source, target, move_files?)
 
       send(
         editor,
@@ -859,15 +896,62 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
 
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
-      {:ok, _worker} ->
-        EditorState.start_in_flight_project_move(state, session_id, ref, session)
+      {:ok, worker_pid} ->
+        monitor_ref = Process.monitor(worker_pid)
+
+        EditorState.start_in_flight_project_move(
+          state,
+          session_id,
+          ref,
+          session,
+          monitor_ref
+        )
 
       {:error, _reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
         |> NoticeWorkflow.publish("Could not start move to project.")
+        |> MingaEditor.schedule_render(16)
     end
   end
+
+  @spec run_prepare_safely(String.t(), pid(), String.t(), origin()) :: prepare_result()
+  defp run_prepare_safely(session_id, session, input, origin) do
+    prepare_move(session_id, session, input, origin)
+  rescue
+    exception ->
+      {:error, {:worker_crashed, exception}}
+  catch
+    kind, reason ->
+      {:error, {:worker_crashed, {kind, reason}}}
+  end
+
+  @spec run_execute_safely(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
+          execute_result()
+  defp run_execute_safely(session, source, target, move_files?) do
+    execute_move_io(session, source, target, move_files?)
+  rescue
+    exception ->
+      {:error, {:worker_crashed, exception}}
+  catch
+    kind, reason ->
+      {:error, {:worker_crashed, {kind, reason}}}
+  end
+
+  @spec demonitor_in_flight_worker(EditorState.t(), String.t()) :: :ok
+  defp demonitor_in_flight_worker(state, session_id) do
+    state
+    |> EditorState.in_flight_project_move_monitor(session_id)
+    |> maybe_demonitor_worker()
+  end
+
+  @spec maybe_demonitor_worker(reference() | nil) :: :ok
+  defp maybe_demonitor_worker(ref) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    :ok
+  end
+
+  defp maybe_demonitor_worker(nil), do: :ok
 
   @spec start_task(EditorState.t(), (-> term()), String.t()) :: EditorState.t()
   defp start_task(state, work, failure_message) do
