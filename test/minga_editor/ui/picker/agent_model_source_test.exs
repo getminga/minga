@@ -1693,6 +1693,51 @@ defmodule MingaEditor.UI.Picker.AgentModelSourceTest do
              :none
   end
 
+  test "home mode coalesces :loading route and discovery refreshes and ignores unrelated session updates" do
+    tasks = start_supervised!(Task.Supervisor)
+    scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+    :ok = EffectScheduler.attach(scheduler, self())
+
+    base =
+      MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+      |> then(&%{&1 | effect_scheduler: scheduler})
+      |> EditorState.enter_empty_state()
+
+    loading_state = AgentModelSource.open_home(base)
+
+    assert {:picker, %{picker_ui: %{load_status: :loading}}} =
+             loading_state.shell_runtime.state.modal
+
+    # While :loading, route_status_changed and shared_discovery_changed mark pending refresh without restarting fetch.
+    marked = AgentModelSource.route_status_changed(loading_state)
+
+    assert {:picker, %{picker_ui: %{load_status: :loading, context: %{rows: :route_changed}}}} =
+             marked.shell_runtime.state.modal
+
+    shared_marked = AgentModelSource.shared_discovery_changed(loading_state)
+
+    assert {:picker, %{picker_ui: %{load_status: :loading, context: %{rows: :route_changed}}}} =
+             shared_marked.shell_runtime.state.modal
+
+    # When that in-flight fetch delivers its pre-update result, relist_after_fetch schedules a fresh fetch.
+    assert {:ok, relisted} = land_fetch(shared_marked, scheduler)
+
+    assert {:picker, %{picker_ui: %{load_status: :loading, context: %{rows: :current}}}} =
+             relisted.shell_runtime.state.modal
+
+    assert {:ok, settled} = land_fetch(relisted, scheduler)
+
+    assert {:picker, %{picker_ui: %{load_status: :ready, context: %{rows: :current}}}} =
+             settled.shell_runtime.state.modal
+
+    # Settle to :loaded, then confirm an unrelated background session pid is ignored.
+    settled_state =
+      PickerUI.update_picker(loading_state, &%{&1 | load_status: :loaded})
+
+    unrelated_session = spawn(fn -> :ok end)
+    assert AgentModelSource.discovery_changed(settled_state, unrelated_session) == settled_state
+  end
+
   defp editor_state(
          %ConnectionSnapshot{target: %{session: session, session_id: id}} = connection,
          model_name,

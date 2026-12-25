@@ -26,11 +26,20 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
           EditorState.t()
   def status_changed(%EditorState{} = state, session_pid, status) do
     state
+    |> maybe_clear_working_error(session_pid, status)
     |> transition_status(status)
     |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
     |> MingaEditor.schedule_render(16)
     |> log_status(status)
   end
+
+  @spec maybe_clear_working_error(EditorState.t(), pid() | nil, AgentState.display_status()) ::
+          EditorState.t()
+  defp maybe_clear_working_error(state, session_pid, status)
+       when status in [:thinking, :tool_executing],
+       do: MingaEditor.Commands.AgentSession.clear_restored_home_draft_error(state, session_pid)
+
+  defp maybe_clear_working_error(state, _session_pid, _status), do: state
 
   @doc "Updates presentation caches without changing execution status."
   @spec display_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::

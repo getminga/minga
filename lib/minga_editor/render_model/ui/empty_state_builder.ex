@@ -307,8 +307,11 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         is_binary(overrides[:installing_label]) ->
           overrides[:installing_label]
 
-        status == :installing ->
+        status == :installing and facts.installing_count > 0 ->
           format_installing_label(facts.installing_count)
+
+        status == :installing ->
+          "Checking models…"
 
         true ->
           ""

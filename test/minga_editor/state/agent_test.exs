@@ -67,6 +67,10 @@ defmodule MingaEditor.State.AgentTest do
       agent = new_agent() |> AgentState.set_error("something broke")
       assert agent.runtime.status == :error
       assert agent.error == "something broke"
+
+      cleared = AgentState.clear_error(agent)
+      assert cleared.runtime.status == :error
+      assert cleared.error == nil
     end
   end
 

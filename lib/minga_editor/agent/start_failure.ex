@@ -44,6 +44,21 @@ defmodule MingaEditor.Agent.StartFailure do
   def session_error({:noproc, _detail}, %StartRequest{} = request), do: service_down(request)
   def session_error(:noproc, %StartRequest{} = request), do: service_down(request)
 
+  def session_error({:provider_unavailable, provider_id, :disabled}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is disabled.", request)
+
+  def session_error({:provider_unavailable, provider_id, :not_found}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is no longer available.", request)
+
+  def session_error(
+        {:provider_unavailable, provider_id, {:registry_unavailable, _detail}},
+        %StartRequest{} = request
+      ),
+      do: retry("Agent provider #{provider_id} could not be looked up.", request)
+
+  def session_error({:provider_unavailable, provider_id, _reason}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is unavailable.", request)
+
   def session_error(_reason, %StartRequest{} = request),
     do: retry("The Agent session could not be created.", request)
 
@@ -88,6 +103,17 @@ defmodule MingaEditor.Agent.StartFailure do
       message: "No Agent provider is set up yet.",
       remedy: :set_up_provider
     }
+
+  @doc "Retires any automatic Home prompt follow-up once failure hands the draft back to the composer."
+  @spec retire_home_prompt(t()) :: t()
+  def retire_home_prompt(
+        %__MODULE__{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, _draft}} = request}} =
+          failure
+      ) do
+    %{failure | remedy: {:retry, StartRequest.new(request.hooks?, request.recover?, nil)}}
+  end
+
+  def retire_home_prompt(%__MODULE__{} = failure), do: failure
 
   @doc "Keeps the displayed remedy, without the private input needed to execute it."
   @spec render_snapshot(t()) :: t()
