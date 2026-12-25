@@ -8,6 +8,18 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   alias MingaEditor.State.Launchpad
 
   setup do
+    prev_provider = Options.get(:agent_provider)
+    prev_model = Options.get(:agent_model)
+    prev_thinking = Options.get(:agent_thinking_level)
+    prev_favorites = Options.get(:agent_model_favorites)
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_provider, prev_provider)
+      {:ok, _} = Options.set(:agent_model, prev_model)
+      {:ok, _} = Options.set(:agent_thinking_level, prev_thinking)
+      {:ok, _} = Options.set(:agent_model_favorites, prev_favorites)
+    end)
+
     root = Path.join(Minga.Test.TempDir.create!(), "project")
     File.mkdir_p!(Path.join(root, "lib"))
     File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject do\nend\n")
