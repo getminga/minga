@@ -1326,18 +1326,12 @@ defmodule MingaAgent.ModelDiscovery do
 
   @spec publish_context(state(), term()) :: state()
   defp publish_context(state, :shared) do
-    previous_status = :ets.lookup(@table, :shared_status)
-    sync_shared_status(state, :shared)
-    new_status = :ets.lookup(@table, :shared_status)
+    settled_transition? = sync_shared_status(state, :shared)
     context = Map.fetch!(state.contexts, :shared)
     configured_changed? = write_shared_configured(context)
 
     broadcasted? =
       write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
-
-    settled_transition? =
-      previous_status != new_status and
-        new_status in [[{:shared_status, :ready}], [{:shared_status, :error}]]
 
     if (configured_changed? or settled_transition?) and not broadcasted? do
       broadcast_shared_change(context)
@@ -1492,15 +1486,22 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   @spec tap_sync_shared_status(state(), term()) :: state()
-  defp tap_sync_shared_status(state, key) do
-    sync_shared_status(state, key)
+  defp tap_sync_shared_status(state, :shared) do
+    if sync_shared_status(state, :shared) do
+      broadcast_shared_change(Map.fetch!(state.contexts, :shared))
+    end
+
     state
   end
 
-  @spec sync_shared_status(state(), term()) :: :ok
+  defp tap_sync_shared_status(state, _key), do: state
+
+  @spec sync_shared_status(state(), term()) :: boolean()
   defp sync_shared_status(state, :shared) do
     case Map.fetch(state.contexts, :shared) do
       {:ok, context} ->
+        previous_status = :ets.lookup(@table, :shared_status)
+
         status =
           cond do
             not context.ready? or context.dirty? or
@@ -1517,15 +1518,14 @@ defmodule MingaAgent.ModelDiscovery do
           end
 
         :ets.insert(@table, {:shared_status, status})
+        previous_status != [{:shared_status, status}] and status in [:ready, :error]
 
       :error ->
-        :ok
+        false
     end
-
-    :ok
   end
 
-  defp sync_shared_status(_state, _key), do: :ok
+  defp sync_shared_status(_state, _key), do: false
 
   @spec running?(state(), term(), term()) :: boolean()
   defp running?(state, key, operation) do

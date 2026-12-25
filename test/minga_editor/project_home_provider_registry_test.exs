@@ -994,6 +994,85 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.conversations == %{}
   end
 
+  test "cold Send resumes after failed :credentials when in-flight :apple job finishes", ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    {:ok, _} = Options.set(:agent_model, nil)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    cred_ref = make_ref()
+    apple_ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      cred_version = {context.generation, 1, context.version}
+      apple_version = {context.generation, 4, context.apple_version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | snapshot: nil,
+          candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          apple: nil
+      }
+
+      jobs =
+        state.jobs
+        |> Map.put(cred_ref, {:shared, :credentials, cred_version})
+        |> Map.put(apple_ref, {:shared, :apple, apple_version})
+
+      %{state | contexts: Map.put(state.contexts, :shared, updated_context), jobs: jobs}
+    end)
+
+    # :credentials fails before :apple finishes: snapshot remains nil and :shared_status stays :loading.
+    send(discovery_pid, {cred_ref, {:error, :enoent}})
+    _ = Call.state(discovery_pid)
+    assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Creds failed then apple"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    waiting = editor_state(editor)
+    assert waiting.workspace.launchpad.pending_submit?
+    assert home_empty_state(waiting).provider_status == :installing
+    assert waiting.shell_runtime.state.modal == :none
+
+    # Completing :apple while snapshot is nil leaves rebuild as a no-op; tap_sync_shared_status broadcasts settlement.
+    send(discovery_pid, {apple_ref, {:ok, 4096}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    assert [{:shared_status, :ready}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    refute Launchpad.discovery_loading?(settled)
+    assert settled.workspace.launchpad.composer_text == "Creds failed then apple"
+    refute settled.workspace.launchpad.pending_submit?
+    assert settled.conversations == %{}
+  end
+
   defp hold_shared_cold_discovery(opts) do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
