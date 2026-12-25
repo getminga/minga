@@ -15025,6 +15025,80 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(scratch_dir)
     end
 
+    test "keeps chat and updated files in Scratch when a Scratch file is saved during provider startup and transfers the update on retry",
+         %{tmp_dir: dir} do
+      session_id = "session-scratch-save-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "notes.ex")
+      File.write!(scratch_file, "defmodule ScratchNotes do\n  def version, do: 1\nend\n")
+
+      target_dir = Path.join(dir, "scratch-save-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      starts = :atomics.new(1, [])
+      updated_contents = "defmodule ScratchNotes do\n  def version, do: 2\nend\n"
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          File.write!(scratch_file, updated_contents)
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:scratch_save_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      after_state =
+        prompted
+        |> ProjectMove.confirm_scratch_move(pending, true)
+        |> await_event()
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(scratch_file) == updated_contents
+      refute File.exists?(Path.join(canon_target, "notes.ex"))
+      refute Enum.any?(File.ls!(canon_target), &String.starts_with?(&1, ".minga-stage-"))
+      assert after_state.shell_runtime.state.notice.message =~ "changed"
+      refute ProjectMove.moving_session?(after_state, session)
+
+      retried_prompt = after_state |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: retry_pending}}}} =
+               retried_prompt.shell_runtime.state.modal
+
+      retried_state =
+        retried_prompt
+        |> ProjectMove.confirm_scratch_move(retry_pending, true)
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert retried_state.workspace.file_tree.project_root == canon_target
+      assert File.read!(Path.join(canon_target, "notes.ex")) == updated_contents
+      refute File.exists?(scratch_dir)
+    end
+
     test "applies authoritative commit and runs accepted scratch transfer when Session settles after a move timeout",
          %{tmp_dir: dir} do
       session_id = "session-settle-scratch-#{System.unique_integer([:positive])}"

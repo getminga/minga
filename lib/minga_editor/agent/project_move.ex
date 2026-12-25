@@ -2816,6 +2816,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:git_init_failed, path, output}),
     do: "Created #{Project.collapse_home(path)}, but git init failed: #{String.trim(output)}"
 
+  def format_error({:file_move_failed, path, :source_changed}),
+    do:
+      "Scratch files changed in #{Project.collapse_home(path)} during the move; retry to transfer the updated files."
+
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
 
@@ -8548,6 +8552,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp before_commit_check(source, opts) do
     dest_check = Keyword.get(opts, :destination_check)
     move_files? = Keyword.get(opts, :move_files?, false)
+    prestage = Keyword.get(opts, :prestage)
 
     with :ok <- ensure_destination_intact(dest_check),
          :ok <- verify_scratch_before_commit(source, dest_check, move_files?),
@@ -8557,10 +8562,22 @@ defmodule MingaEditor.Agent.ProjectMove do
              Keyword.get(refreshed_opts, :session_id),
              source,
              Keyword.get(refreshed_opts, :review_context)
-           ) do
-      ensure_destination_intact(dest_check)
+           ),
+         :ok <- ensure_destination_intact(dest_check),
+         :ok <- verify_scratch_before_commit(source, dest_check, move_files?) do
+      verify_prestage_before_commit(source, prestage)
     end
   end
+
+  @spec verify_prestage_before_commit(WorkingFolder.t(), prestage() | nil) ::
+          :ok | {:error, move_error()}
+  defp verify_prestage_before_commit({:scratch, scratch_dir}, %{items: items}) do
+    with :ok <- verify_all_staged_sources(items) do
+      verify_no_unlisted_source_entries(scratch_dir, items)
+    end
+  end
+
+  defp verify_prestage_before_commit(_source, _prestage), do: :ok
 
   @spec fetch_destination_identity(String.t()) ::
           {:ok, FileIdentity.t()} | {:error, :invalid_folder}
@@ -10491,7 +10508,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            canonical,
            created?,
            rollback_info,
-           opts
+           Keyword.put(opts, :prestage, prestage)
          ) do
       {:ok, ^canonical, ^created?, receipt, dest_check, observed, :not_published} ->
         if superseded_observation?(observed, new_folder) do
