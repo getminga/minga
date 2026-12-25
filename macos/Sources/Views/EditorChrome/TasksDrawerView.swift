@@ -823,34 +823,63 @@ struct TasksDrawerColumns {
     static func measure(_ text: String, attributes: CFDictionary) -> CGFloat {
         // Measure single-line width directly with CoreText instead of NSStringDrawing/UIFoundation.
         guard !text.isEmpty else { return 0 }
-        // Split on newlines except U+000B (vertical tab), which NSString.size keeps on the same line.
-        let slices = text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline && $0 != "\u{000B}" })
-        let built: [(line: CTLine, isRTL: Bool)?] = slices.map { slice in
-            guard !slice.isEmpty,
-                  let attributed = CFAttributedStringCreate(nil, String(slice) as CFString, attributes)
-            else { return nil }
-            let line = CTLineCreateWithAttributedString(attributed)
-            let isRTL = (CTLineGetGlyphRuns(line) as? [CTRun])?.first.map {
-                CTRunGetStatus($0).contains(.rightToLeft)
-            } ?? false
-            return (line, isRTL)
+        // Preserve break kind: LF/CR/CRLF/PS start a new paragraph; FF/NEL/LS break the line inside the same paragraph; VT stays on the line.
+        var lines: [(text: Substring, paragraph: Int)] = []
+        var paragraphBounds: [(start: String.Index, end: String.Index)] = []
+        var lineStart = text.startIndex
+        var paraStart = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch.isNewline && ch != "\u{000B}" {
+                let next = text.index(after: index)
+                let isParagraphBreak = (ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "\u{2029}")
+                lines.append((text[lineStart..<index], paragraphBounds.count))
+                if isParagraphBreak {
+                    paragraphBounds.append((paraStart, index))
+                    paraStart = next
+                }
+                lineStart = next
+                index = next
+            } else {
+                index = text.index(after: index)
+            }
         }
-        let lastIndex = built.count - 1
-        return built.enumerated().reduce(0) { widest, item in
-            guard let entry = item.element else { return widest }
-            var width = CTLineGetTypographicBounds(entry.line, nil, nil, nil)
-            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL line, and on a line followed by an RTL line.
+        lines.append((text[lineStart..<text.endIndex], paragraphBounds.count))
+        paragraphBounds.append((paraStart, text.endIndex))
+
+        let rtlParagraphs = paragraphBounds.map { paragraphIsRTL(text[$0.start..<$0.end], attributes: attributes) }
+        let lastIndex = lines.count - 1
+        return lines.enumerated().reduce(0) { widest, item in
+            let entry = item.element
+            guard !entry.text.isEmpty,
+                  let attributed = CFAttributedStringCreate(nil, String(entry.text) as CFString, attributes)
+            else { return widest }
+            let line = CTLineCreateWithAttributedString(attributed)
+            var width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL paragraph, and on a line followed by a new RTL paragraph.
             let trimTrailing: Bool
             if item.offset == lastIndex {
-                trimTrailing = built.count > 1 || entry.isRTL
+                trimTrailing = lines.count > 1 || rtlParagraphs[entry.paragraph]
             } else {
-                trimTrailing = built[item.offset + 1]?.isRTL ?? false
+                let nextPara = lines[item.offset + 1].paragraph
+                trimTrailing = nextPara != entry.paragraph && rtlParagraphs[nextPara]
             }
             if trimTrailing {
-                width -= CTLineGetTrailingWhitespaceWidth(entry.line)
+                width -= CTLineGetTrailingWhitespaceWidth(line)
             }
             return max(widest, ceil(max(0, width)))
         }
+    }
+
+    private static func paragraphIsRTL(_ paragraph: Substring, attributes: CFDictionary) -> Bool {
+        // Under UBA L1, a trailing space takes the paragraph's resolved base embedding level even when the first strong character is an invisible mark like U+200F.
+        guard !paragraph.isEmpty,
+              let attributed = CFAttributedStringCreate(nil, (String(paragraph) + " ") as CFString, attributes)
+        else { return false }
+        let line = CTLineCreateWithAttributedString(attributed)
+        guard let first = (CTLineGetGlyphRuns(line) as? [CTRun])?.first else { return false }
+        return CTRunGetStatus(first).contains(.rightToLeft)
     }
 }
 

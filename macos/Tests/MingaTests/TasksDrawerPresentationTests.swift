@@ -368,7 +368,10 @@ struct TasksDrawerPresentationTests {
             "first\u{000B}longer second",
             "foo\nbar  ", "foo  \nbar", "foo  \n", "foo\nbar  \n", "foo\nbar\t", "foo\n   ", "foo\r\nbar  ", "foo\u{000B}bar  ",
             "Failed · \t\nرؤية رؤية   ", "Failed · \t\nرؤية", "Failed · \t\nfoo",
+            "Failed · \t\u{2028}رؤية   ", "Failed · \t\u{000C}رؤية   ", "Failed · \t\u{0085}رؤية   ", "Failed · \t\u{2029}رؤية   ",
+            "Failed · \t\n\u{200F}run", "Failed · \t\u{2028}\u{200F}run", "Failed · \t\n123 رؤية", "Failed · \t\n\u{200E}رؤية",
             "foo  \nرؤية", "foo رؤية   ", "שלום  \nfoo", "שלום  \nשלום", "שלום  ",
+            "\u{200F}run   ", "\u{200E}رؤية   ", "\u{061C}run   ", "123 \u{200F}run   ",
         ]
         for sample in samples {
             #expect(TasksDrawerColumns.measure(sample, attributes: TasksDrawerColumns.bodyAttributes) == reference(sample, font: bodyFont))
@@ -385,6 +388,24 @@ struct TasksDrawerPresentationTests {
         let rtlColumns = TasksDrawerColumns(rows: [rtlFailedRow], width: 280)
         #expect(rtlColumns.inlineActions)
         #expect(!rtlColumns.stacked)
+
+        let lineSeparatorRow = Wire.TasksDrawer.Row(
+            id: "ls-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\u{2028}رؤية   ",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let lineSeparatorColumns = TasksDrawerColumns(rows: [lineSeparatorRow], width: 280)
+        #expect(!lineSeparatorColumns.inlineActions)
+        #expect(!lineSeparatorColumns.stacked)
+
+        let rlmRow = Wire.TasksDrawer.Row(
+            id: "rlm-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{200F}run",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let rlmColumns = TasksDrawerColumns(rows: [rlmRow], width: 280)
+        #expect(rlmColumns.inlineActions)
+        #expect(!rlmColumns.stacked)
         #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
         #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
 
