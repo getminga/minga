@@ -505,6 +505,11 @@ defmodule MingaEditor.State.Launchpad do
   def discovery_loading?(state), do: discovery_loading?(state, state.workspace.launchpad)
 
   @spec discovery_loading?(map(), t() | nil) :: boolean()
+  def discovery_loading?(_state, %__MODULE__{
+        overrides: %{provider_status: :installing} = overrides
+      }),
+      do: not is_binary(overrides[:installing_label])
+
   def discovery_loading?(_state, %__MODULE__{overrides: %{provider_status: _status}}), do: false
 
   def discovery_loading?(
