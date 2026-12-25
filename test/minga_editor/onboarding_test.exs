@@ -178,7 +178,7 @@ defmodule MingaEditor.OnboardingTest do
       st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
       assert current_onboarding(st).font_size == 15
       config_path = current_onboarding(st).config_path
-      _st = OnboardingCommands.finish(st, writer_server: writer)
+      _st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil)
       assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
@@ -272,7 +272,7 @@ defmodule MingaEditor.OnboardingTest do
                Enum.map_join(line.tokens, & &1.text) =~ ~s(set :font_family, "DejaVu Sans Mono")
              end)
 
-      st = OnboardingCommands.finish(st, writer_server: writer)
+      st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil)
       assert current_onboarding(st) == nil
 
       assert File.read!(config_path) =~
@@ -347,7 +347,9 @@ defmodule MingaEditor.OnboardingTest do
                &{&1.name, &1.selected?}
              ) == [{"monospace", false}]
 
-      st_empty = OnboardingCommands.finish(st_empty, writer_server: empty_writer)
+      st_empty =
+        OnboardingCommands.finish(st_empty, writer_server: empty_writer, loader_server: nil)
+
       assert current_onboarding(st_empty) == nil
 
       assert File.read!(empty_config_path) =~
@@ -444,7 +446,7 @@ defmodule MingaEditor.OnboardingTest do
       assert Onboarding.effective_font_family(onb) == "monospace"
       assert Onboarding.persisted_font_family(onb) == "My Missing Mono"
 
-      st = OnboardingCommands.finish(st, writer_server: writer)
+      st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil)
       assert current_onboarding(st) == nil
 
       assert File.read!(config_path) =~
@@ -496,7 +498,7 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.set_available_fonts(["Büro Mono", "Fira Code"])
         |> OnboardingCommands.set_font_family("")
         |> OnboardingCommands.set_custom_font_change("büro mono")
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert current_onboarding(st) == nil
       assert Options.get(opts, :font_family) == "büro mono"
@@ -593,7 +595,7 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.set_editing_model(:cua)
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.set_font_size(15)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert current_onboarding(st) == nil
       assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
@@ -626,7 +628,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error != ""
@@ -655,7 +657,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error != ""
@@ -690,7 +692,7 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.set_editing_model(:cua)
         |> OnboardingCommands.set_theme(:astrodark)
         |> OnboardingCommands.set_font_size(16)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert current_onboarding(st) == nil
       after_first = File.read!(config_path)
@@ -708,7 +710,7 @@ defmodule MingaEditor.OnboardingTest do
         )
         |> OnboardingCommands.set_editing_model(:vim)
         |> OnboardingCommands.set_theme(:catppuccin_latte)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert current_onboarding(st) == nil
       after_second = File.read!(config_path)
@@ -738,7 +740,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error =~ "not valid UTF-8"
@@ -775,7 +777,7 @@ defmodule MingaEditor.OnboardingTest do
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       assert %Onboarding{} = onb = current_onboarding(st)
       assert onb.save_error =~ "syntax error"
