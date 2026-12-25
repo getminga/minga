@@ -1,9 +1,12 @@
 defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Buffer
   alias MingaEditor.FocusOwner
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Handlers.GuiActionHandler.Admission
   alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
@@ -85,5 +88,52 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert Admission.admits?(with_menu, {:execute_command, "quit_all"})
     assert Admission.admits?(with_menu, {:tasks_drawer_action, {:click, 1, "y"}, {1, true}})
     refute Admission.admits?(with_menu, {:execute_command, "extension_list"})
+  end
+
+  @tag :tmp_dir
+  test "GuiActionHandler.dispatch admits Finder open_file while blocking modeline extension_list behind a picker",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "from_finder.txt")
+    File.write!(path, "opened from finder")
+
+    ctx = start_editor("original")
+    state = editor_state(ctx)
+
+    picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
+    ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
+    picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
+
+    assert Admission.admits?(picker_open, {:open_file, path})
+
+    blocked = GuiActionHandler.dispatch(picker_open, {:execute_command, "extension_list"})
+    assert blocked == picker_open
+    assert ExtensionsDrawerWorkflow.shown(blocked) == nil
+
+    opened = GuiActionHandler.dispatch(picker_open, {:open_file, path})
+    assert Buffer.file_path(opened.workspace.buffers.active) == path
+    assert Buffer.content(opened.workspace.buffers.active) == "opened from finder"
+  end
+
+  test "open_file remains blocked under new_project and conflict modals" do
+    ctx = start_editor("original")
+    state = editor_state(ctx)
+
+    conflict =
+      ModalWorkflow.transition(
+        state,
+        {:conflict, MingaEditor.State.ModalOverlay.Conflict.new(ctx.buffer, "conflict")}
+      )
+
+    assert FocusOwner.exclusive_modal(conflict) == :conflict
+    refute Admission.admits?(conflict, {:open_file, "/tmp/demo.ex"})
+
+    new_project =
+      ModalWorkflow.transition(
+        state,
+        {:new_project, %MingaEditor.State.ModalOverlay.NewProject{}}
+      )
+
+    assert FocusOwner.exclusive_modal(new_project) == :new_project
+    refute Admission.admits?(new_project, {:open_file, "/tmp/demo.ex"})
   end
 end

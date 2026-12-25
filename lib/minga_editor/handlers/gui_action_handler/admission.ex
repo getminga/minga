@@ -13,6 +13,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
           :service
           | :global
           | :keyboard_input
+          | :document_open
           | :quit_command
           | :picker_background
           | :tasks_drawer
@@ -85,6 +86,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
 
   def action_scope(%Target{surface: :command_completion}), do: {:modal, :minibuffer_choice}
 
+  def action_scope({:open_file, _path}), do: :document_open
+
   def action_scope({:execute_command, cmd}) when cmd in ["quit_all", "quit", "force_quit"],
     do: :quit_command
 
@@ -131,6 +134,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
        when modal in [:quit_prompt, :prompt, :mode_prompt],
        do: true
 
+  defp admits_modal?(modal, :document_open) when modal not in [:new_project, :conflict], do: true
   defp admits_modal?(modal, :quit_command) when modal not in [:new_project, :conflict], do: true
   defp admits_modal?(:picker, :picker_background), do: true
   defp admits_modal?(:act_menu, :tasks_drawer), do: true

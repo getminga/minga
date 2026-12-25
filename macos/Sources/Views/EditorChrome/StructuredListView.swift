@@ -200,6 +200,15 @@ public struct StructuredListView: View {
             return control.label
         }()
         let symbol = controlSymbol(control)
+        let hasCompactIdentifier = symbol != nil || !control.key.isEmpty
+        let showLabel = !compact || !hasCompactIdentifier
+        let labelText: String = {
+            guard compact, !hasCompactIdentifier, let paren = displayLabel.range(of: " (") else {
+                return displayLabel
+            }
+            let prefix = displayLabel[..<paren.lowerBound]
+            return prefix.isEmpty ? displayLabel : String(prefix)
+        }()
         let isActive = control.flags.contains(.active)
         let isFilter = control.kind == .filter
         let a11yLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
@@ -214,8 +223,8 @@ public struct StructuredListView: View {
                         .foregroundStyle(isActive ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
                         .accessibilityHidden(true)
                 }
-                if !compact {
-                    Text(displayLabel)
+                if showLabel {
+                    Text(labelText)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .foregroundStyle(isFilter ? (isActive ? theme.roleColor(.focus) : theme.roleColor(.textMuted)) : theme.roleColor(.text))

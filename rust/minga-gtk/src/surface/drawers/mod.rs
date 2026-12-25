@@ -625,6 +625,8 @@ struct ControlPill {
     button: gtk::Button,
     content: gtk::Box,
     words: gtk::Label,
+    full_label: String,
+    compact_label: Option<String>,
 }
 
 struct HeaderFit {
@@ -641,7 +643,17 @@ impl HeaderFit {
         self.header.remove_css_class("minga-structured-list-tight");
         self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
         for pill in self.pills.borrow().iter() {
-            pill.words.set_visible(!compact);
+            if compact {
+                if let Some(short) = &pill.compact_label {
+                    pill.words.set_label(short);
+                    pill.words.set_visible(true);
+                } else {
+                    pill.words.set_visible(false);
+                }
+            } else {
+                pill.words.set_label(&pill.full_label);
+                pill.words.set_visible(true);
+            }
             pill.content.set_spacing(spacing::MD as i32);
         }
         let tight = compact && self.header.measure(gtk::Orientation::Horizontal, -1).1 > width;
@@ -658,6 +670,7 @@ impl HeaderFit {
         self.header.remove_css_class("minga-structured-list-tight");
         self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
         for pill in self.pills.borrow().iter() {
+            pill.words.set_label(&pill.full_label);
             pill.words.set_visible(true);
             pill.content.set_spacing(spacing::MD as i32);
         }
@@ -1660,6 +1673,7 @@ fn build_control_pill(
         label_text.clone().into_owned()
     };
 
+    let has_icon = control_icon(&control.action_id).is_some();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
     if let Some(icon_str) = control_icon(&control.action_id) {
         let icon_text =
@@ -1727,10 +1741,24 @@ fn build_control_pill(
         },
         move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
     );
+    let compact_label = if has_icon || !key_text.is_empty() {
+        None
+    } else {
+        Some(short_compact_label(&display))
+    };
     ControlPill {
         button,
         content,
         words,
+        full_label: display,
+        compact_label,
+    }
+}
+
+fn short_compact_label(display: &str) -> String {
+    match display.split_once(" (") {
+        Some((prefix, _)) if !prefix.is_empty() => prefix.to_owned(),
+        _ => display.to_owned(),
     }
 }
 
