@@ -221,6 +221,7 @@ defmodule MingaAgent.WorkingFolder do
     with :ok <- check_raw_target(trimmed),
          expanded <- expand_target(trimmed),
          {:ok, canonical} <- resolve_target_canonical(expanded),
+         :ok <- check_printable_target(canonical),
          :ok <- check_not_broad(canonical) do
       classify_move_target(canonical)
     end
@@ -787,6 +788,11 @@ defmodule MingaAgent.WorkingFolder do
       else: {:ok, Enum.reduce(rest, base, &Path.join(&2, &1))}
   end
 
+  @spec check_printable_target(String.t()) :: :ok | {:error, :invalid_path}
+  defp check_printable_target(path) do
+    if printable_path?(path), do: :ok, else: {:error, :invalid_path}
+  end
+
   @spec check_not_broad(String.t()) :: :ok | {:error, {:too_broad, String.t()}}
   defp check_not_broad(canonical) do
     if Trust.broad?(canonical),
@@ -812,12 +818,19 @@ defmodule MingaAgent.WorkingFolder do
   @spec canonical_directory(String.t()) :: {:ok, String.t()} | :error
   defp canonical_directory(path) do
     with :absolute <- Path.type(path),
+         :ok <- check_printable_dir_path(path),
          {:ok, canonical} <- Root.canonical_path(path),
+         :ok <- check_printable_dir_path(canonical),
          {:ok, %File.Stat{type: :directory}} <- File.stat(canonical) do
       {:ok, canonical}
     else
       _relative_missing_or_not_a_directory -> :error
     end
+  end
+
+  @spec check_printable_dir_path(String.t()) :: :ok | :error
+  defp check_printable_dir_path(path) do
+    if printable_path?(path), do: :ok, else: :error
   end
 
   # A too-broad candidate explains more than a missing one, so it wins over `:none`.

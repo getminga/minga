@@ -5075,5 +5075,100 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(scratch_dir)
       assert Session.working_folder(session) == scratch
     end
+
+    test "cross-volume copy and rollback restore preserve directory and file permission modes",
+         %{tmp_dir: dir} do
+      # Case 1: cross-volume (:exdev) move preserves non-default directory and file modes.
+      session_id_fwd = "session-exdev-modes-fwd-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_fwd} = scratch_fwd_folder = WorkingFolder.scratch(session_id_fwd)
+      on_exit(fn -> File.rm_rf(scratch_fwd) end)
+
+      sub_fwd = Path.join(scratch_fwd, "sub")
+      leaf_fwd = Path.join(sub_fwd, "leaf")
+      File.mkdir_p!(leaf_fwd)
+      script_fwd = Path.join(leaf_fwd, "run.sh")
+      File.write!(script_fwd, "#!/bin/sh\necho ok\n")
+      File.chmod!(script_fwd, 0o740)
+      File.chmod!(leaf_fwd, 0o700)
+      File.chmod!(sub_fwd, 0o750)
+
+      dest_fwd = Path.join(dir, "exdev-modes-fwd-dest")
+      File.mkdir_p!(Path.join(dest_fwd, ".git"))
+      {:ok, binding_fwd} = MoveBinding.pin(dest_fwd)
+      canon_fwd = binding_fwd.canonical_path
+
+      session_fwd =
+        start_session(
+          session_id: session_id_fwd,
+          provider_opts: [working_folder: scratch_fwd_folder, project_root: scratch_fwd]
+        )
+
+      assert {:ok, ^canon_fwd, false, true} =
+               ProjectMove.execute_move_io(
+                 session_fwd,
+                 scratch_fwd_folder,
+                 binding_fwd.target,
+                 true,
+                 move_binding: binding_fwd,
+                 session_id: session_id_fwd,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2
+               )
+
+      assert Bitwise.band(File.lstat!(Path.join(canon_fwd, "sub")).mode, 0o777) == 0o750
+      assert Bitwise.band(File.lstat!(Path.join(canon_fwd, "sub/leaf")).mode, 0o777) == 0o700
+
+      assert Bitwise.band(File.lstat!(Path.join(canon_fwd, "sub/leaf/run.sh")).mode, 0o777) ==
+               0o740
+
+      # Case 2: cross-volume (:exdev) rollback restore preserves directory and file modes.
+      session_id_rb = "session-exdev-modes-rb-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_rb} = scratch_rb_folder = WorkingFolder.scratch(session_id_rb)
+      on_exit(fn -> File.rm_rf(scratch_rb) end)
+
+      sub_rb = Path.join(scratch_rb, "a-sub")
+      leaf_rb = Path.join(sub_rb, "leaf")
+      File.mkdir_p!(leaf_rb)
+      file_rb = Path.join(leaf_rb, "secret.txt")
+      File.write!(file_rb, "preserve mode")
+      File.chmod!(file_rb, 0o640)
+      File.chmod!(leaf_rb, 0o700)
+      File.chmod!(sub_rb, 0o750)
+      File.write!(Path.join(scratch_rb, "z-fail.txt"), "fail")
+
+      dest_rb = Path.join(dir, "exdev-modes-rb-dest")
+      File.mkdir_p!(Path.join(dest_rb, ".git"))
+      {:ok, binding_rb} = MoveBinding.pin(dest_rb)
+
+      session_rb =
+        start_session(
+          session_id: session_id_rb,
+          provider_opts: [working_folder: scratch_rb_folder, project_root: scratch_rb]
+        )
+
+      move_a_fail_z = fn src, dst ->
+        case Path.basename(src) do
+          "a-sub" -> File.rename(src, dst)
+          "z-fail.txt" -> {:error, :eacces}
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :eacces}} =
+               ProjectMove.execute_move_io(
+                 session_rb,
+                 scratch_rb_folder,
+                 binding_rb.target,
+                 true,
+                 move_binding: binding_rb,
+                 session_id: session_id_rb,
+                 move_fn: move_a_fail_z,
+                 restore_fn: fn _dst, _src -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2
+               )
+
+      assert Bitwise.band(File.lstat!(sub_rb).mode, 0o777) == 0o750
+      assert Bitwise.band(File.lstat!(leaf_rb).mode, 0o777) == 0o700
+      assert Bitwise.band(File.lstat!(file_rb).mode, 0o777) == 0o640
+    end
   end
 end

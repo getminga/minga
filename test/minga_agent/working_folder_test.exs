@@ -869,6 +869,18 @@ defmodule MingaAgent.WorkingFolderTest do
                WorkingFolder.validate_move_target(Path.join(file_link, "child"))
 
       assert {:error, {:not_a_directory, _}} = WorkingFolder.validate_move_target(file_link)
+
+      # A symlink resolving to a path with non-printable control characters is refused before
+      # offering approval or adopting the folder.
+      ctrl_target = Path.join(real_parent, "ctrl\x07dir")
+      File.mkdir_p!(ctrl_target)
+      on_exit(fn -> File.rm_rf(ctrl_target) end)
+      ctrl_link = Path.join(alias_dir, "ctrl-alias")
+      File.ln_s!(ctrl_target, ctrl_link)
+
+      assert {:error, :invalid_path} = WorkingFolder.validate_move_target(ctrl_link)
+      assert {:unavailable, :none} = WorkingFolder.at(ctrl_link)
+      assert {:unavailable, :none} = WorkingFolder.folder(ctrl_link)
     end
 
     test "stored and restored round-trip {:unavailable, {:uncertain_move, path}} as read-only", %{
