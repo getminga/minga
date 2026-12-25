@@ -11,6 +11,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias Minga.Config.Writer
   alias Minga.Project
   alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.OnboardingSave
@@ -22,6 +23,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Appearance
   alias MingaEditor.State.Interaction
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Onboarding
   alias MingaEditor.UI.Theme
 
@@ -673,6 +675,7 @@ defmodule MingaEditor.Commands.Onboarding do
     state =
       state
       |> EditorState.set_editing_model(editing_model)
+      |> apply_committed_home_focus(editing_model)
       |> put_font_size_override(nil)
 
     state =
@@ -683,6 +686,15 @@ defmodule MingaEditor.Commands.Onboarding do
 
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec apply_committed_home_focus(state(), :vim | :cua) :: state()
+  defp apply_committed_home_focus(state, editing_model) do
+    if Launchpad.default_composer_focused?(editing_model) do
+      LaunchpadCommands.focus_composer(state)
+    else
+      state
+    end
   end
 
   @spec option_changed_since?(Options.server(), OnboardingWriter.managed_key(), integer() | nil) ::
