@@ -1839,6 +1839,14 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     private weak var focusPolicy: (any EditorFocusControlling)?
     private var sendAction: ViewActionHandler<StructuredListView.Action>?
     private var focusedEntry: (surface: Wire.StructuredListSurface, instanceID: UInt64, offer: UInt64, target: StructuredListKeyboardTarget)?
+    private weak var registeredFilterField: NSTextField?
+    private var filterFieldEndEditingObserver: NSObjectProtocol?
+
+    isolated deinit {
+        if let observer = filterFieldEndEditingObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     override package var acceptsFirstResponder: Bool { true }
 
@@ -1854,9 +1862,11 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         sendAction: ViewActionHandler<StructuredListView.Action>?
     ) {
         if self.focusPolicy !== focusPolicy || self.kind != kind {
+            releaseRegisteredFilterField()
             self.focusPolicy?.unregisterNativePanel(self, kind: self.kind)
         }
         if self.state !== state {
+            releaseRegisteredFilterField()
             self.state?.focusedKeyboardTarget = nil
         }
         self.state = state
@@ -1865,11 +1875,20 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         self.sendAction = sendAction
         focusPolicy?.registerNativePanel(self, kind: kind)
 
+        if let field = registeredFilterField {
+            let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+            let filterActive = queryControl.map { $0.flags.contains(.active) || !$0.value.isEmpty } ?? false
+            if !filterActive || field.window == nil || field.isHiddenOrHasHiddenAncestor {
+                releaseRegisteredFilterField()
+            }
+        }
+
         let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
         _ = reconcileFocus(targets: targets, offer: state.list.offer)
     }
 
     func unregisterFromPolicy() {
+        releaseRegisteredFilterField()
         focusPolicy?.unregisterNativePanel(self, kind: kind)
     }
 
@@ -1934,6 +1953,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         if window != nil {
             focusPolicy?.registerNativePanel(self, kind: kind)
         } else {
+            releaseRegisteredFilterField()
             focusPolicy?.unregisterNativePanel(self, kind: kind)
         }
     }
@@ -1948,6 +1968,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             return
         }
         if event.keyCode == 53, mods.isEmpty {
+            releaseRegisteredFilterField()
             focusPolicy?.returnFocusFromNativePanel()
             return
         }
@@ -1992,11 +2013,35 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         }
     }
 
+    private func releaseRegisteredFilterField() {
+        if let observer = filterFieldEndEditingObserver {
+            NotificationCenter.default.removeObserver(observer)
+            filterFieldEndEditingObserver = nil
+        }
+        if let field = registeredFilterField {
+            registeredFilterField = nil
+            focusPolicy?.unregisterLocalTextField(field)
+        }
+    }
+
     private func focusHostedTextField() {
         var root: NSView? = self
         while let parent = root?.superview {
             root = parent
             if let field = Self.findEditableTextField(in: parent) {
+                if registeredFilterField !== field {
+                    releaseRegisteredFilterField()
+                    registeredFilterField = field
+                    filterFieldEndEditingObserver = NotificationCenter.default.addObserver(
+                        forName: NSControl.textDidEndEditingNotification,
+                        object: field,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.releaseRegisteredFilterField()
+                        }
+                    }
+                }
                 focusPolicy?.registerLocalTextField(field, wantsFocus: true)
                 return
             }
