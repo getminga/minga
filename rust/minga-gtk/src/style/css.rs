@@ -3303,7 +3303,9 @@ entry.minga-picker-query text selection {{
   min-height: 1px;
 }}
 .minga-picker-switcher .minga-picker-list row.minga-picker-section {{
+  min-height: 28px;
   padding: {sm}px {xl}px {xs}px {xl}px;
+  letter-spacing: normal;
 }}
 .minga-picker-list row.minga-picker-subgroup {{
   min-height: {row_h}px;

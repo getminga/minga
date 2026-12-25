@@ -80,4 +80,18 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
     updated = ExtensionInstallWorkflow.changed(state, event)
     assert ExtensionsDrawerWorkflow.shown(updated).offer > drawer.offer
   end
+
+  test "ignores stale close clicks from another offer on the shared surface_id" do
+    ctx = start_editor("hello")
+    send_keys_sync(ctx, "<SPC>hel")
+
+    state = editor_state(ctx)
+    offer = ExtensionsDrawerWorkflow.shown(state).offer
+
+    stale = ExtensionsDrawerWorkflow.click(state, offer + 1_000, "close", 0)
+    assert ExtensionsDrawerWorkflow.focused?(stale)
+
+    closed = ExtensionsDrawerWorkflow.click(stale, offer, "close", 0)
+    refute ExtensionsDrawerWorkflow.focused?(closed)
+  end
 end

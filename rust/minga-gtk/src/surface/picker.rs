@@ -35,8 +35,10 @@ pub const POPUP_MAX_WIDTH_PX: i32 = 740;
 pub const ITEM_HEIGHT_PX: i32 = 25;
 /// `PickerOverlay.swift:42`: stacked popup row height when a row has both status chip and description.
 pub const STACKED_ITEM_HEIGHT_PX: i32 = 48;
-/// `PickerOverlay.swift:44`: section and subgroup header row height.
+/// `PickerOverlay.swift:44`: popup section and subgroup header row height.
 pub const SECTION_HEADER_HEIGHT_PX: i32 = 24;
+/// `PickerOverlay.swift`: drawer section and subgroup header row height.
+pub const DRAWER_SECTION_HEADER_HEIGHT_PX: i32 = 28;
 /// `PickerOverlay.swift:46`: drawer row pitch (`ListDrawerMetrics.rowHeight`).
 pub const DRAWER_ITEM_HEIGHT_PX: i32 = metrics::list_drawer::ROW_HEIGHT_PX as i32;
 /// `PickerQueryReconciler.swift:5`: maximum UTF-8 query bytes allowed on the wire.
@@ -322,10 +324,19 @@ pub fn subgroup_header_at(items: &[PickerItem], index: usize) -> Option<String> 
     Some(subgroup.into_owned())
 }
 
-/// Height of section/subgroup headers drawn above `items[index]` (`PickerOverlay.swift:561-564`).
+/// Height of section/subgroup headers drawn above `items[index]` in a popup (`PickerOverlay.swift:561-564`).
 pub fn header_height_at(items: &[PickerItem], index: usize) -> i32 {
     let sec = i32::from(section_header_at(items, index).is_some()) * SECTION_HEADER_HEIGHT_PX;
     let sub = i32::from(subgroup_header_at(items, index).is_some()) * SECTION_HEADER_HEIGHT_PX;
+    sec + sub
+}
+
+/// Height of section/subgroup headers drawn above `items[index]` in a drawer.
+pub fn drawer_header_height_at(items: &[PickerItem], index: usize) -> i32 {
+    let sec =
+        i32::from(section_header_at(items, index).is_some()) * DRAWER_SECTION_HEADER_HEIGHT_PX;
+    let sub =
+        i32::from(subgroup_header_at(items, index).is_some()) * DRAWER_SECTION_HEADER_HEIGHT_PX;
     sec + sub
 }
 
@@ -402,7 +413,7 @@ pub fn visible_drawer_rows(items: &[PickerItem], viewport_y: f64, viewport_heigh
         if index > 0 {
             top += row_gap;
         }
-        top += f64::from(header_height_at(items, index));
+        top += f64::from(drawer_header_height_at(items, index));
         let bottom = top + row_h;
         if top >= viewport_y - 0.5 && bottom <= max_y + 0.5 {
             count += 1;
@@ -2950,7 +2961,7 @@ mod tests {
     #[test]
     fn visible_popup_and_drawer_row_counts_respect_headers_and_height() {
         let items: Vec<PickerItem> = (0..10).map(|i| item(&format!("f{i}.ex"))).collect();
-        // 5 * 28 = 140
+        // 5 * 25 = 125 <= 140.5 < 6 * 25 = 150
         assert_eq!(visible_popup_row_count(&items, 140.0, 5), 5);
         // 32 px rows + 2 px gaps: 3 rows = 32 + 2 + 32 + 2 + 32 = 100 px
         assert_eq!(visible_drawer_rows(&items, 0.0, 100.0), 3);

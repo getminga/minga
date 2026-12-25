@@ -144,10 +144,6 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   @doc "Applies a frontend `surface_action` addressed to the Extensions drawer."
   @spec click(EditorState.t(), non_neg_integer(), String.t(), non_neg_integer()) ::
           EditorState.t()
-  def click(%EditorState{} = state, _offer, "close", 0) do
-    if shown(state), do: close(state), else: state
-  end
-
   def click(%EditorState{} = state, offer, action_id, row_id) do
     case shown(state) do
       %ExtensionsDrawer{offer: ^offer} -> dispatch_click(state, action_id, row_id)
@@ -156,6 +152,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   end
 
   @spec dispatch_click(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  defp dispatch_click(state, "close", 0), do: close(state)
   defp dispatch_click(state, "filter_all", 0), do: set_filter(state, :all)
   defp dispatch_click(state, "filter_installing", 0), do: set_filter(state, :installing)
   defp dispatch_click(state, "filter_failed", 0), do: set_filter(state, :failed)

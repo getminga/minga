@@ -170,8 +170,8 @@ defmodule MingaEditor.FocusOwner do
   defp active_exclusive_modal(:onboarding, {:onboarding, _payload}, _state),
     do: {:onboarding, {:editor_view, :prompt, 0}}
 
-  # An explicit ActMenu opened via C-. sits below conflict, new_project, onboarding,
-  # and pending_quit, and above picker, prompt, completions, search, and inline fields.
+  # An explicit ActMenu opened via C-. sits below conflict, new_project, and
+  # onboarding, and above picker, pending_quit, prompt, completions, search, and inline fields.
   defp active_exclusive_modal(
          _tag,
          _modal,
