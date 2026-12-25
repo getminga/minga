@@ -1429,9 +1429,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(proto) == "defmodule Proto do end"
     end
 
-    test "keeps both staged and source files on snapshot_commit_uncertain after record rename", %{
+    test "reconciles snapshot_commit_uncertain against persisted record on disk", %{
       tmp_dir: dir
     } do
+      # Case 1: destination record is readable on disk, so the move completes cleanly.
       store_dir = Path.join(dir, "uncertain-store")
       File.mkdir_p!(store_dir)
       session_id = "session-uncertain-#{System.unique_integer([:positive])}"
@@ -1454,14 +1455,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.mkdir_p!(Path.join(target_dir, ".git"))
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
 
-      assert {:error, {:snapshot_commit_uncertain, :after_rename}} =
+      assert {:ok, ^canon_target, false, true} =
                ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
 
-      # Both staged destination files and original scratch files survive when post-rename sync is uncertain.
+      assert Session.working_folder(session) == {:project, canon_target}
       assert File.read!(Path.join(canon_target, "proto.ex")) == "defmodule Proto do end"
-      assert File.read!(proto) == "defmodule Proto do end"
+      refute File.exists?(proto)
 
-      # A restart loads the new folder from the renamed record and finds its staged files intact.
       restarted =
         start_session(
           persist?: true,
@@ -1471,6 +1471,104 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert :ok = Session.load_session(restarted, session_id)
       assert Session.working_folder(restarted) == {:project, canon_target}
+
+      # Case 2: source record is still on disk, so the move rolls back cleanly.
+      prev_store_dir = Path.join(dir, "uncertain-prev-store")
+      File.mkdir_p!(prev_store_dir)
+      prev_id = "session-uncertain-prev-#{System.unique_integer([:positive])}"
+      {:scratch, prev_scratch_dir} = prev_scratch = WorkingFolder.scratch(prev_id)
+      on_exit(fn -> File.rm_rf(prev_scratch_dir) end)
+      prev_proto = Path.join(prev_scratch_dir, "proto.ex")
+      File.write!(prev_proto, "keep-in-scratch")
+
+      prev_record_path =
+        Path.join(MingaAgent.SessionStore.sessions_dir(prev_store_dir), "#{prev_id}.json")
+
+      {:ok, orig_bytes_ref} = start_supervised({Agent, fn -> nil end})
+
+      restore_original_on_after_rename = fn ->
+        case Agent.get(orig_bytes_ref, & &1) do
+          nil ->
+            :ok
+
+          bytes ->
+            File.write!(prev_record_path, bytes)
+            {:error, :after_rename}
+        end
+      end
+
+      prev_session =
+        start_session(
+          session_id: prev_id,
+          persist?: true,
+          session_store_dir: prev_store_dir,
+          session_store_fault_injector: %{
+            after_session_snapshot_rename: restore_original_on_after_rename
+          },
+          provider_opts: [working_folder: prev_scratch, project_root: prev_scratch_dir]
+        )
+
+      assert :ok =
+               Session.change_working_folder(prev_session, prev_scratch, 30_000)
+
+      Agent.update(orig_bytes_ref, fn _ -> File.read!(prev_record_path) end)
+
+      prev_target = Path.join(dir, "uncertain-prev-target")
+      File.mkdir_p!(Path.join(prev_target, ".git"))
+      {:ok, canon_prev_target} = Minga.Project.Root.canonical_path(prev_target)
+
+      assert {:error, :after_rename} =
+               ProjectMove.execute_move_io(
+                 prev_session,
+                 prev_scratch,
+                 {:existing, canon_prev_target},
+                 true
+               )
+
+      assert Session.working_folder(prev_session) == prev_scratch
+      assert File.read!(prev_proto) == "keep-in-scratch"
+      refute File.exists?(Path.join(canon_prev_target, "proto.ex"))
+
+      # Case 3: unreadable record stays uncertain and preserves both copies.
+      bad_store_dir = Path.join(dir, "uncertain-bad-store")
+      File.mkdir_p!(bad_store_dir)
+      bad_id = "session-uncertain-bad-#{System.unique_integer([:positive])}"
+      {:scratch, bad_scratch_dir} = bad_scratch = WorkingFolder.scratch(bad_id)
+      on_exit(fn -> File.rm_rf(bad_scratch_dir) end)
+      bad_proto = Path.join(bad_scratch_dir, "proto.ex")
+      File.write!(bad_proto, "keep-both")
+
+      bad_record_path =
+        Path.join(MingaAgent.SessionStore.sessions_dir(bad_store_dir), "#{bad_id}.json")
+
+      corrupt_after_rename = fn ->
+        File.write!(bad_record_path, "not-valid-json")
+        {:error, :after_rename}
+      end
+
+      bad_session =
+        start_session(
+          session_id: bad_id,
+          persist?: true,
+          session_store_dir: bad_store_dir,
+          session_store_fault_injector: %{after_session_snapshot_rename: corrupt_after_rename},
+          provider_opts: [working_folder: bad_scratch, project_root: bad_scratch_dir]
+        )
+
+      bad_target = Path.join(dir, "uncertain-bad-target")
+      File.mkdir_p!(Path.join(bad_target, ".git"))
+      {:ok, canon_bad_target} = Minga.Project.Root.canonical_path(bad_target)
+
+      assert {:error, {:snapshot_commit_uncertain, :after_rename}} =
+               ProjectMove.execute_move_io(
+                 bad_session,
+                 bad_scratch,
+                 {:existing, canon_bad_target},
+                 true
+               )
+
+      assert File.read!(Path.join(canon_bad_target, "proto.ex")) == "keep-both"
+      assert File.read!(bad_proto) == "keep-both"
     end
 
     test "preserves destination and source files replaced or modified after staging", %{
@@ -2350,7 +2448,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Bitwise.band(script_stat.mode, 0o777) == 0o755
       refute File.exists?(scratch_dir)
 
-      # 3. Copy-fallback preserves dst on validation error instead of unlinking by inode alone.
+      # 3. Source change during :enotsup fallback never leaves a colliding destination file behind.
       id_preserve = "session-enotsup-preserve-#{System.unique_integer([:positive])}"
       {:scratch, scratch_preserve} = folder_preserve = WorkingFolder.scratch(id_preserve)
       on_exit(fn -> File.rm_rf(scratch_preserve) end)
@@ -2383,7 +2481,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session_preserve) == folder_preserve
       assert File.read!(src_mutated) == "v2-same-inode-edit"
+      refute File.exists?(Path.join(canon_preserve, "edited.txt"))
+
+      assert {:ok, ^canon_preserve, false, true} =
+               ProjectMove.execute_move_io(
+                 session_preserve,
+                 folder_preserve,
+                 {:existing, canon_preserve},
+                 true,
+                 link_fn: enotsup_link
+               )
+
       assert File.read!(Path.join(canon_preserve, "edited.txt")) == "v2-same-inode-edit"
+      refute File.exists?(scratch_preserve)
     end
 
     test "newly created target reports collision when a dangling symlink or file appears at target path before rename",
@@ -2559,16 +2669,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     test "reversible retirement handles partial delete failures, restore conflicts, and 0o555 directory modes",
          %{tmp_dir: dir} do
-      # Case 1: partial failure inside delete_retired_entries reports actual preserved retired_path.
+      # Case 1: missing destination copy before deletion restores the full source set and rolls back session.
       id_del = "session-retire-del-#{System.unique_integer([:positive])}"
       {:scratch, scratch_del} = folder_del = WorkingFolder.scratch(id_del)
       on_exit(fn -> File.rm_rf(scratch_del) end)
-      File.write!(Path.join(scratch_del, "a_ok.txt"), "ok-content")
-      File.write!(Path.join(scratch_del, "b_keep.txt"), "keep-content")
+      src_a_del = Path.join(scratch_del, "a_ok.txt")
+      src_b_del = Path.join(scratch_del, "b_keep.txt")
+      File.write!(src_a_del, "ok-content")
+      File.write!(src_b_del, "keep-content")
 
       target_del = Path.join(dir, "retire-del-target")
       File.mkdir_p!(Path.join(target_del, ".git"))
       {:ok, canon_del} = Minga.Project.Root.canonical_path(target_del)
+      dst_b_del = Path.join(canon_del, "b_keep.txt")
 
       session_del =
         start_session(
@@ -2581,14 +2694,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       delete_dst_before_retire_rm = fn
         :before_delete_retired, retire_dir ->
           send(test_pid, {:retire_dir_del, retire_dir})
-          File.rm!(Path.join(canon_del, "b_keep.txt"))
+          File.rm!(dst_b_del)
           :ok
 
         _stage, _retire_dir ->
           :ok
       end
 
-      assert {:error, {:incomplete_transfer, ^canon_del, [preserved_retired]}} =
+      assert {:error, {:file_move_failed, ^src_b_del, {:destination_changed, ^dst_b_del}}} =
                ProjectMove.execute_move_io(
                  session_del,
                  folder_del,
@@ -2598,10 +2711,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       assert_receive {:retire_dir_del, retire_dir_del}
-      on_exit(fn -> File.rm_rf(retire_dir_del) end)
-      assert preserved_retired == Path.join(retire_dir_del, "b_keep.txt")
-      assert File.read!(preserved_retired) == "keep-content"
-      refute File.exists?(Path.join(retire_dir_del, "a_ok.txt"))
+      refute File.exists?(retire_dir_del)
+      assert Session.working_folder(session_del) == folder_del
+      assert File.read!(src_a_del) == "ok-content"
+      assert File.read!(src_b_del) == "keep-content"
+      refute File.exists?(Path.join(canon_del, "a_ok.txt"))
 
       # Case 2: successful restore restores 0o555 directory mode and leaves no retirement dir behind.
       id_ok = "session-retire-restore-ok-#{System.unique_integer([:positive])}"

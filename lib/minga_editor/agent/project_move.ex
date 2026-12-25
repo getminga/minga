@@ -1610,7 +1610,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with {:ok, src_sha} <- sha256_file(src),
          {:ok, dst_fp} <-
-           publish_copied_file(src, src, dst, src_id, src_sha, size, mode, &File.ln/2) do
+           publish_copied_file(src, dst, src_id, src_sha, size, mode, &File.ln/2) do
       src_fp = {:regular, src_id, size, src_sha}
       {:ok, [{:entry, src, dst, src_fp, dst_fp} | published]}
     else
@@ -2187,7 +2187,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
                {:ok, sha, size} <- copy_restrictive_and_chmod(src, tmp_file, tmp_fd, tmp_id, mode),
                :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
-            publish_copied_file(src, tmp_file, dst, tmp_id, sha, size, mode, stage_ctx.link_fn)
+            publish_copied_file(tmp_file, dst, tmp_id, sha, size, mode, stage_ctx.link_fn)
           end
         after
           remove_if_identity_matches(tmp_file, opened_identity)
@@ -2201,20 +2201,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec publish_copied_file(
           String.t(),
           String.t(),
-          String.t(),
           FileIdentity.t(),
           binary(),
           non_neg_integer(),
           non_neg_integer(),
           link_fn()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp publish_copied_file(src, tmp_file, dst, tmp_id, sha, size, mode, link_fn) do
-    case link_fn.(tmp_file, dst) do
+  defp publish_copied_file(private_file, dst, private_id, sha, size, mode, link_fn) do
+    case link_fn.(private_file, dst) do
       :ok ->
-        build_copied_fingerprint(dst, tmp_id, sha, size)
+        build_copied_fingerprint(dst, private_id, sha, size)
 
       {:error, reason} when reason in [:enotsup, :eperm, :emlink] ->
-        copy_file_exclusive_in_place(src, dst, size, sha, mode)
+        copy_file_exclusive_in_place(private_file, dst, size, sha, mode)
 
       {:error, reason} ->
         {:error, reason}
@@ -2228,14 +2227,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           binary(),
           non_neg_integer()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp copy_file_exclusive_in_place(src, dst, expected_size, expected_sha, mode) do
+  defp copy_file_exclusive_in_place(private_file, dst, expected_size, expected_sha, mode) do
     case :file.open(dst, [:write, :raw, :binary, :exclusive]) do
       {:ok, dst_fd} ->
         opened_identity = fd_identity(dst_fd)
 
-        # Preserve dst on error: inode identity alone cannot rule out a concurrent same-inode edit.
+        # Copies from the validated private staging file, never live src. Preserve dst on error.
         with {:ok, opened_id} <- require_opened_identity(dst, dst_fd, opened_identity),
-             {:ok, sha, size} <- copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode),
+             {:ok, sha, size} <-
+               copy_restrictive_and_chmod(private_file, dst, dst_fd, opened_id, mode),
              :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
           build_copied_fingerprint(dst, opened_id, sha, size)
         end
@@ -2953,6 +2953,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           scratch_dir,
           retire_dir,
           retire_dir_id,
+          retired,
           target_dir,
           hook_fn
         )
@@ -2967,6 +2968,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           scratch_dir,
           retire_dir,
           retire_dir_id,
+          retired,
           target_dir,
           hook_fn
         )
@@ -3158,10 +3160,19 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t(),
           FileIdentity.t(),
+          [{String.t(), String.t(), entry_fingerprint()}],
           String.t(),
           function() | nil
         ) :: :ok | {:error, move_error()}
-  defp delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id, target_dir, hook_fn) do
+  defp delete_retired_entries(
+         staged,
+         scratch_dir,
+         retire_dir,
+         retire_dir_id,
+         retired,
+         target_dir,
+         hook_fn
+       ) do
     if is_function(hook_fn, 2), do: hook_fn.(:before_delete_retired, retire_dir)
 
     retired_items =
@@ -3173,11 +3184,39 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:dir, rebase_path(src, scratch_dir, retire_dir), dst, src_fp, dst_fp, mode}
       end)
 
+    case verify_retired_items_before_delete(retired_items, retire_dir, scratch_dir) do
+      :ok ->
+        unlink_and_finish_retire_dir(retired_items, retire_dir, retire_dir_id, target_dir)
+
+      {:error, failure} ->
+        restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
+    end
+  end
+
+  @spec verify_retired_items_before_delete([staged_item()], String.t(), String.t()) ::
+          :ok | {:error, term()}
+  defp verify_retired_items_before_delete(retired_items, retire_dir, scratch_dir) do
+    case verify_subtree_for_retirement(retired_items) do
+      :ok ->
+        :ok
+
+      {:error, {:destination_changed, retired_src, dst}} ->
+        {:error, {:destination_changed, rebase_path(retired_src, retire_dir, scratch_dir), dst}}
+
+      {:error, {:cleanup_failed_before_unlink, retired_src, reason}} ->
+        {:error,
+         {:cleanup_failed_before_unlink, rebase_path(retired_src, retire_dir, scratch_dir),
+          reason}}
+    end
+  end
+
+  @spec unlink_and_finish_retire_dir([staged_item()], String.t(), FileIdentity.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp unlink_and_finish_retire_dir(retired_items, retire_dir, retire_dir_id, target_dir) do
     chmodded_dirs = unlock_matching_source_dirs(retired_items)
     retained = unlink_retired_items(retired_items, chmodded_dirs)
-    remaining = remaining_retire_paths(retire_dir, retained)
 
-    case remaining do
+    case remaining_retire_paths(retire_dir, retained) do
       [] ->
         rmdir_if_identity_matches(retire_dir, retire_dir_id)
         :ok

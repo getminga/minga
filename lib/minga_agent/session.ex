@@ -18518,7 +18518,64 @@ defmodule MingaAgent.Session do
         {:reply, :ok, final}
 
       {:error, {:snapshot_commit_uncertain, reason}} ->
-        # The snapshot rename on disk already completed; keep memory aligned with disk and record uncertain commit.
+        reconcile_uncertain_working_folder_commit(
+          previous,
+          restarted,
+          candidate,
+          previous_running?,
+          new_folder,
+          ref,
+          reason
+        )
+
+      {:error, reason} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
+    end
+  end
+
+  @spec reconcile_uncertain_working_folder_commit(
+          state(),
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          reference() | nil,
+          term()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp reconcile_uncertain_working_folder_commit(
+         previous,
+         restarted,
+         candidate,
+         previous_running?,
+         new_folder,
+         ref,
+         reason
+       ) do
+    previous_folder =
+      previous.working_folder || Keyword.get(previous.provider.opts, :working_folder)
+
+    expected_new = MingaAgent.WorkingFolder.stored(new_folder)
+
+    expected_prev =
+      if previous_folder, do: MingaAgent.WorkingFolder.stored(previous_folder), else: nil
+
+    case persisted_working_folder_outcome(candidate, expected_new, expected_prev) do
+      :new ->
+        # The destination record is readable on disk; complete the move and keep persistence dirty to retry sync.
+        final =
+          %{candidate | last_working_folder_commit: {ref, :committed}}
+          |> mark_uncertain_persistence(reason)
+          |> notify_messages_changed()
+          |> broadcast({:working_folder_changed, candidate.session_id, new_folder})
+
+        {:reply, :ok, final}
+
+      :previous ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
+
+      :uncertain ->
         final =
           %{candidate | last_working_folder_commit: {ref, :uncertain}}
           |> mark_uncertain_persistence(reason)
@@ -18526,12 +18583,35 @@ defmodule MingaAgent.Session do
           |> broadcast({:working_folder_changed, candidate.session_id, new_folder})
 
         {:reply, {:error, {:snapshot_commit_uncertain, reason}}, final}
-
-      {:error, reason} ->
-        restored = rollback_working_folder_change(restarted, previous, previous_running?)
-        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
     end
   end
+
+  @spec persisted_working_folder_outcome(state(), term(), term()) ::
+          :new | :previous | :uncertain
+  defp persisted_working_folder_outcome(candidate, expected_new, expected_prev) do
+    case SessionStore.load_recoverable(
+           candidate.session_id,
+           candidate.session_store_dir,
+           artifact_store_opts(candidate)
+         ) do
+      {:ok, %{stored_working_folder: stored}} ->
+        classify_persisted_folder(stored, expected_new, expected_prev)
+
+      _unreadable ->
+        :uncertain
+    end
+  end
+
+  @spec classify_persisted_folder(term(), term(), term()) :: :new | :previous | :uncertain
+  defp classify_persisted_folder(stored, expected_new, _expected_prev)
+       when stored == expected_new,
+       do: :new
+
+  defp classify_persisted_folder(stored, _expected_new, expected_prev)
+       when is_map(expected_prev) and stored == expected_prev,
+       do: :previous
+
+  defp classify_persisted_folder(_stored, _expected_new, _expected_prev), do: :uncertain
 
   @spec rollback_working_folder_change(state(), state(), boolean()) :: state()
   defp rollback_working_folder_change(failed, previous, restart_previous?) do
