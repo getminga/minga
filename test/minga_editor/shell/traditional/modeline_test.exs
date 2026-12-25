@@ -149,6 +149,55 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       end)
     end
 
+    test "onboarding keeps persistent parser, LSP, and remote-host failures while hiding healthy or restarting states" do
+      with_options(fn options ->
+        Options.set(options, :modeline_left_segments, [:mode])
+        Options.set(options, :modeline_right_segments, [])
+
+        failing =
+          Map.merge(@full_data, %{
+            file_name: "Welcome",
+            dirty_marker: "",
+            source_caret?: false,
+            needs_you_count: 0,
+            lsp_status: :error,
+            failed_language_servers: ["elixir-ls"],
+            parser_status: :unavailable,
+            remote_upgrade_required: ["dev-gpu"],
+            onboarding_step_label: "1 of 2"
+          })
+
+        %{left: left, right: right} = Modeline.gui_segments(failing, @theme)
+
+        assert [
+                 %Segment{id: :mode, text: "NORMAL"},
+                 %Segment{id: :filename, text: "Welcome", icon: nil},
+                 %Segment{id: :problem, text: "elixir-ls failed", drop: 0},
+                 %Segment{id: :problem, text: "Parser failed", drop: 0},
+                 %Segment{id: :problem, text: "dev-gpu: upgrade required", drop: 0}
+               ] = left
+
+        assert [%Segment{id: :position, text: "1 of 2", drop: 0}] = right
+
+        quiet =
+          Map.merge(failing, %{
+            lsp_status: :ready,
+            failed_language_servers: [],
+            parser_status: :restarting,
+            remote_upgrade_required: []
+          })
+
+        %{left: quiet_left, right: quiet_right} = Modeline.gui_segments(quiet, @theme)
+
+        assert [
+                 %Segment{id: :mode, text: "NORMAL"},
+                 %Segment{id: :filename, text: "Welcome", icon: nil}
+               ] = quiet_left
+
+        assert [%Segment{id: :position, text: "1 of 2", drop: 0}] = quiet_right
+      end)
+    end
+
     test "segments carry words without padding; the frontends own the gaps" do
       assert segment_text(segments(@full_data)) ==
                "NORMAL retry.ex ● Minga's edit 1 of 2 main 1 needs you 1 working 1 2 Elixir Ln 240, Col 31"

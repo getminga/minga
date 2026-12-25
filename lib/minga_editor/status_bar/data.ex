@@ -288,13 +288,19 @@ defmodule MingaEditor.StatusBar.Data do
     step_label =
       "#{MingaEditor.State.Onboarding.active_step_index(onboarding) + 1} of #{length(onboarding.steps)}"
 
+    language = %StatusLanguage{
+      lsp_status: if(status.language.lsp_status == :error, do: :error, else: :none),
+      parser_status:
+        if(status.language.parser_status == :unavailable, do: :unavailable, else: :available)
+    }
+
     status =
       struct!(status,
         mode: :normal,
         file: %StatusFile{name: "Welcome", filetype: :text},
         dirty?: false,
         git: %StatusGit{},
-        language: %StatusLanguage{},
+        language: language,
         selection: %StatusSelection{},
         pending_keys: ""
       )

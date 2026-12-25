@@ -877,6 +877,42 @@ defmodule MingaEditor.OnboardingTest do
       assert MingaEditor.Title.format_gui(cancelled) == file_title
     end
 
+    test "opening :setup preserves persistent parser and remote-host failures in the modeline" do
+      ctx = start_home_editor()
+      base_state = state(ctx)
+
+      feedback =
+        MingaEditor.State.Feedback.report_remote_upgrade_required(
+          base_state.feedback,
+          "dev-gpu",
+          :api_mismatch
+        )
+
+      degraded = %{
+        base_state
+        | parser: %{base_state.parser | parser_status: :unavailable},
+          feedback: feedback
+      }
+
+      st = open_setup(degraded)
+      data = MingaEditor.StatusBar.Data.from_state(st)
+
+      segs =
+        MingaEditor.Shell.Traditional.Modeline.gui_segments(
+          MingaEditor.StatusBar.Data.to_modeline_data(data)
+        )
+
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "Parser failed"))
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "dev-gpu: upgrade required"))
+
+      assert Enum.any?(
+               segs.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.map(segs.right, &{&1.id, &1.text}) == [{:position, "1 of 2"}]
+    end
+
     test "Vim preview omits unbound commands instead of inventing default chords and reflects custom bindings" do
       ctx = start_editor("")
       st = open_setup(state(ctx))

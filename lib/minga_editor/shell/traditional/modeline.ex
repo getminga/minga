@@ -164,7 +164,10 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
       (mode_segment(ctx) ++
          needs_you_segment(ctx) ++
          conversation_title_segment(ctx) ++
-         config_segment(ctx))
+         config_segment(ctx) ++
+         onboarding_lsp_problem(ctx) ++
+         onboarding_parser_problem(ctx) ++
+         remote_hosts_segment(ctx))
       |> ensure_mcp_control(ctx)
 
     right = [
@@ -223,6 +226,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   def cursor_shape(:search_prompt), do: :beam
   def cursor_shape(:replace), do: :underline
   def cursor_shape(_mode), do: :block
+
+  @spec onboarding_lsp_problem(context()) :: [Segment.t()]
+  defp onboarding_lsp_problem(%{data: %{lsp_status: :error}} = ctx), do: lsp_segment(ctx)
+  defp onboarding_lsp_problem(_ctx), do: []
+
+  @spec onboarding_parser_problem(context()) :: [Segment.t()]
+  defp onboarding_parser_problem(%{data: %{parser_status: :unavailable}} = ctx),
+    do: parser_segment(ctx)
+
+  defp onboarding_parser_problem(_ctx), do: []
 
   @spec context(modeline_data(), Theme.t()) :: context()
   defp context(data, theme) do
