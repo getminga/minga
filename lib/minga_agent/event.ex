@@ -257,7 +257,15 @@ defmodule MingaAgent.Event do
   defmodule ToolApproval do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name, :reply_to]
-    defstruct [:tool_call_id, :name, :reply_to, :working_directory, :preview, args: %{}]
+    defstruct [
+      :tool_call_id,
+      :name,
+      :reply_to,
+      :working_directory,
+      :preview,
+      :move_binding,
+      args: %{}
+    ]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
@@ -265,7 +273,8 @@ defmodule MingaAgent.Event do
             args: map(),
             reply_to: pid(),
             working_directory: String.t() | nil,
-            preview: MingaAgent.ToolApproval.Preview.t() | nil
+            preview: MingaAgent.ToolApproval.Preview.t() | nil,
+            move_binding: term()
           }
   end
 

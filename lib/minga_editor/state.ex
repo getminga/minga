@@ -447,7 +447,7 @@ defmodule MingaEditor.State do
           String.t(),
           reference(),
           pid(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           :prompt | :tool
         ) :: t()
   def start_preparing_project_move(
@@ -596,16 +596,17 @@ defmodule MingaEditor.State do
   end
 
   @doc "Queues a tool-requested project move for `session_id`."
-  @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
-  def put_pending_project_move(%__MODULE__{} = state, session_id, canonical_path) do
+  @spec put_pending_project_move(t(), String.t(), AgentConnection.pending_move_input()) :: t()
+  def put_pending_project_move(%__MODULE__{} = state, session_id, target) do
     connection =
-      AgentConnection.put_pending_project_move(state.agent_connection, session_id, canonical_path)
+      AgentConnection.put_pending_project_move(state.agent_connection, session_id, target)
 
     %{state | agent_connection: connection}
   end
 
   @doc "Pops any queued tool-requested project move for `session_id`."
-  @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
+  @spec pop_pending_project_move(t(), String.t()) ::
+          {AgentConnection.pending_move_input() | nil, t()}
   def pop_pending_project_move(%__MODULE__{} = state, session_id) do
     {path, connection} =
       AgentConnection.pop_pending_project_move(state.agent_connection, session_id)
@@ -636,7 +637,8 @@ defmodule MingaEditor.State do
   end
 
   @doc "Clears any pending project move and retained scratch confirmation for `session_id`."
-  @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
+  @spec clear_pending_project_move(t(), String.t()) ::
+          {{AgentConnection.pending_move_input() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = state, session_id) do
     {cleared, connection} =
       AgentConnection.clear_pending_project_move(state.agent_connection, session_id)
@@ -671,7 +673,7 @@ defmodule MingaEditor.State do
   @doc "Pops any pending restart recovery entry for `session_id`."
   @spec pop_restart_pending_project_move(t(), String.t()) ::
           {{:retired_executing, reference(), MingaAgent.WorkingFolder.t(), String.t(), boolean()}
-           | {:interrupted_prepare, reference(), String.t()}
+           | {:interrupted_prepare, reference(), AgentConnection.pending_move_input()}
            | nil, t()}
   def pop_restart_pending_project_move(%__MODULE__{} = state, session_id) do
     {entry, connection} =

@@ -732,6 +732,37 @@ defmodule Minga.Git.BackendOperationsTest do
     end
   end
 
+  describe "init_repo/1" do
+    @tag :tmp_dir
+    test "clears ambient GIT_* location overrides and initializes only the target directory", %{
+      tmp_dir: dir
+    } do
+      ambient = Path.join(dir, "ambient-hook-repo")
+      target = Path.join(dir, "new-project")
+      File.mkdir_p!(ambient)
+      File.mkdir_p!(target)
+
+      ambient_env = [
+        {"GIT_DIR", Path.join(ambient, ".git")},
+        {"GIT_COMMON_DIR", Path.join(ambient, ".git")},
+        {"GIT_WORK_TREE", ambient},
+        {"GIT_INDEX_FILE", Path.join(ambient, "index")},
+        {"GIT_OBJECT_DIRECTORY", Path.join(ambient, "objects")},
+        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(ambient, "alt")}
+      ]
+
+      assert :ok = Minga.Git.System.init_repo(target, env: ambient_env)
+      assert File.dir?(Path.join(target, ".git"))
+      refute File.exists?(Path.join(ambient, ".git"))
+      refute File.exists?(Path.join(ambient, "index"))
+      refute File.exists?(Path.join(ambient, "objects"))
+
+      symlink = Path.join(dir, "link-to-dir")
+      File.ln_s!(Path.join(dir, "outside-target"), symlink)
+      assert {:error, _msg} = Minga.Git.System.init_repo(symlink)
+    end
+  end
+
   # ── Helpers ──────────────────────────────────────────────────────────────
 
   defp init_git_repo(dir) do

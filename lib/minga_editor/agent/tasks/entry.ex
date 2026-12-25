@@ -708,8 +708,17 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp request_words(%PendingApproval{approval: %PublicApproval{name: name, preview: preview}}),
     do: request_verb(approval_operation(preview, name))
 
-  @typedoc "What a pending approval asks to do: a file change by its kind, a command, or another tool by name."
-  @type operation :: :create | :write | :edit | :change | :run | {:use, String.t()}
+  @typedoc "What a pending approval asks to do: a file change by its kind, a command, a project move, or another tool by name."
+  @type operation ::
+          :create
+          | :write
+          | :edit
+          | :change
+          | :run
+          | :move_create
+          | :move_existing
+          | :move_refused
+          | {:use, String.t()}
 
   @doc "What the task's pending approval asks to do, or nil when it asks for no approval."
   @spec operation(t()) :: operation() | nil
@@ -727,6 +736,10 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp approval_operation(%{kind: :diff}, "write_file"), do: :write
   defp approval_operation(%{kind: :diff}, _name), do: :change
   defp approval_operation(%{kind: :command}, _name), do: :run
+  defp approval_operation(%{move_status: :create}, "move_to_project"), do: :move_create
+  defp approval_operation(%{move_status: :existing}, "move_to_project"), do: :move_existing
+  defp approval_operation(%{move_status: :refused}, "move_to_project"), do: :move_refused
+  defp approval_operation(_preview, "move_to_project"), do: :move_existing
   defp approval_operation(_preview, name), do: {:use, name}
 
   @spec request_verb(operation()) :: String.t()
@@ -735,6 +748,9 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp request_verb(:write), do: "wants to write a file"
   defp request_verb(:change), do: "wants to change a file"
   defp request_verb(:run), do: "wants to run a command"
+  defp request_verb(:move_create), do: "wants to create and move to a project"
+  defp request_verb(:move_existing), do: "wants to move to a project"
+  defp request_verb(:move_refused), do: "wants to move to an unavailable project"
   defp request_verb({:use, name}), do: "wants to use #{name}"
 
   @doc "What the task is asking about, or nil when it asks nothing: an approval's preview summary, such as the path `test/a_test.exs` a write targets, or a question's first prompt."

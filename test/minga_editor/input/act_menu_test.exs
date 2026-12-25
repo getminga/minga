@@ -948,6 +948,82 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert PromptUI.open?(closed)
   end
 
+  test "foreground move_to_project Act menu binds keys, preserves full destination title, and rejects clipped approvals" do
+    root = Minga.Test.TempDir.create!()
+
+    dest =
+      Path.join([
+        root,
+        "deeply-nested-workspace-path",
+        "organization-with-a-very-long-name",
+        "new-target-project"
+      ])
+
+    {:ok, canon_root} = Minga.Project.Root.canonical_path(root)
+
+    canon_dest =
+      Path.join([
+        canon_root,
+        "deeply-nested-workspace-path",
+        "organization-with-a-very-long-name",
+        "new-target-project"
+      ])
+
+    target = MingaAgent.ToolApproval.Target.new("fg-move-session", "req-fg-1", "move-fg-1")
+
+    approval =
+      MingaAgent.ToolApproval.new(
+        tool_call_id: "move-fg-1",
+        name: "move_to_project",
+        args: %{"path" => dest}
+      )
+      |> MingaAgent.ToolApproval.public(target)
+
+    parent = self()
+
+    responder =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, ^target, decision}} ->
+            GenServer.reply(from, :ok)
+            send(parent, {:approval_answered, decision})
+        end
+      end)
+
+    pending = MingaEditor.Agent.PendingApproval.new(responder, approval)
+
+    base =
+      TestHelpers.base_state(content: "before")
+      |> put_in([Access.key(:workspace), Access.key(:keymap_scope)], :agent)
+
+    agent =
+      base.shell_runtime.state
+      |> MingaEditor.Shell.Traditional.State.agent()
+      |> MingaEditor.State.Agent.set_pending_approval(pending)
+
+    shell = MingaEditor.Shell.Traditional.State.replace_agent(base.shell_runtime.state, agent)
+    state = %{base | shell_runtime: %{base.shell_runtime | state: shell}}
+
+    opened = ActMenuWorkflow.open(state)
+    menu = ActMenuWorkflow.current(opened)
+    model = ActMenu.model(menu)
+
+    assert model.bound_keys? == true
+    assert model.title =~ canon_dest
+    assert model.title =~ "Will create and initialize with git init"
+    assert Enum.map(model.lead ++ model.rows, & &1.label) == ["Allow once", "Deny"]
+
+    # Untagged keys and clipped/invisible presentations cannot approve.
+    assert {:handled, ^opened} = ActMenuInput.handle_key(opened, ?y, 0)
+    assert ActMenuInput.presented_key(opened, model.id, ?y, 0, false) == opened
+    refute_received {:approval_answered, _}
+
+    # Visible presentation answers Allow once cleanly.
+    answered = ActMenuInput.presented_key(opened, model.id, ?y, 0, true)
+    assert ActMenuWorkflow.current(answered) == nil
+    assert_receive {:approval_answered, :approve}
+  end
+
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 

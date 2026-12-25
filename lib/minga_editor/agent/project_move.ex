@@ -10,6 +10,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Buffer.TaskReject
   alias Minga.Core.FileIdentity
   alias Minga.Editing
+  alias Minga.Platform.System, as: PlatformSystem
   alias Minga.Project
   alias Minga.Project.MoveCoordinator
   alias Minga.Project.Root
@@ -17,6 +18,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias MingaAgent.Session
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Tasks
@@ -30,6 +32,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.{Conversation, Conversations, Windows}
   alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
@@ -59,6 +62,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:session_exited, term()}
           | :stale_move
           | :move_timed_out
+          | :same_directory
+          | :move_target_changed
+          | :session_changed
+          | :source_folder_changed
           | {:uncertain_commit, term()}
           | {:snapshot_commit_uncertain, term()}
           | {:snapshot_commit_reverted, term()}
@@ -75,6 +82,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
+          | {:retain_target_failure, move_error(), String.t()}
+          | {:staged_cleanup_failed, String.t(), term()}
           | term()
 
   @typedoc "A validated target waiting for scratch-file confirmation."
@@ -86,7 +95,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           required(:scratch_entries) => [String.t()],
           required(:origin) => origin(),
           optional(:request_id) => reference(),
-          optional(:source_canon_prefixes) => [String.t()]
+          optional(:source_canon_prefixes) => [String.t()],
+          optional(:move_binding) => MoveBinding.t() | nil
         }
 
   @typedoc "Outcome returned by a background preparation task."
@@ -127,11 +137,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep link_fn :: (String.t(), String.t() -> :ok | {:error, term()})
   @typep sync_dir_fn :: (String.t() -> :ok | {:error, term()})
+  @typep chmod_fn :: (String.t(), non_neg_integer() -> :ok | {:error, term()})
 
   @typep stage_ctx :: %{
            stage_dir: String.t(),
            link_fn: link_fn(),
-           sync_dir_fn: sync_dir_fn()
+           sync_dir_fn: sync_dir_fn(),
+           chmod_fn: chmod_fn()
          }
 
   @typep entry_fingerprint ::
@@ -182,7 +194,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           optional(:superseded_commit?) => boolean(),
           optional(:pending_settlement) => map(),
           optional(:source_canon_prefixes) => [String.t()],
-          optional(:session_call_opts) => keyword()
+          optional(:session_call_opts) => keyword(),
+          optional(:move_binding) => MoveBinding.t() | nil
         }
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
@@ -191,7 +204,8 @@ defmodule MingaEditor.Agent.ProjectMove do
            {:ok, WorkingFolder.t()}
            | {:ok, WorkingFolder.t(), [String.t()]}
            | {:error, move_error()}}
-          | {:prepared, move_attempt(), String.t(), String.t(), origin(), prepare_result()}
+          | {:prepared, move_attempt(), String.t(), AgentConnection.pending_move_input(),
+             origin(), prepare_result()}
           | {:moved, move_attempt(), String.t(), String.t(), origin(), execute_result()}
           | {:settled, move_attempt(), String.t(),
              {:committed, execute_result()} | :not_committed}
@@ -322,52 +336,79 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @doc "Handles a bound move request broadcast by an approved `move_to_project` builtin tool, queueing per session when busy."
+  @spec handle_tool_request(EditorState.t(), String.t(), MoveBinding.t()) :: EditorState.t()
+  def handle_tool_request(state, session_id, %MoveBinding{} = binding)
+      when is_binary(session_id) do
+    do_handle_tool_request(state, session_id, binding)
+  end
+
   @doc "Handles a move request broadcast by the approved `move_to_project` builtin tool, queueing per session when busy."
   @spec handle_tool_request(EditorState.t(), String.t(), String.t(), boolean()) :: EditorState.t()
   def handle_tool_request(state, session_id, canonical_path, _create?)
       when is_binary(session_id) and is_binary(canonical_path) do
+    do_handle_tool_request(state, session_id, canonical_path)
+  end
+
+  @spec do_handle_tool_request(
+          EditorState.t(),
+          String.t(),
+          AgentConnection.pending_move_input()
+        ) :: EditorState.t()
+  defp do_handle_tool_request(state, session_id, target) do
     case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
       {_ref, _pid, _mon, _src, _target, _mf?, :executing} ->
         if in_flight_origin(state, session_id) == :prompt do
-          handle_tool_while_prompt_in_flight(state, session_id, canonical_path)
+          handle_tool_while_prompt_in_flight(state, session_id, target)
         else
-          queue_superseded_tool_move(state, session_id, canonical_path)
+          queue_superseded_tool_move(state, session_id, target)
         end
 
       {_ref, _pid, _mon, _src, _target, _mf?, {:crash_reconciling, _reason}} ->
-        queue_superseded_tool_move(state, session_id, canonical_path)
+        queue_superseded_tool_move(state, session_id, target)
 
       nil ->
-        start_or_queue_tool_move(state, session_id, canonical_path)
+        start_or_queue_tool_move(state, session_id, target)
     end
   end
 
-  @spec queue_superseded_tool_move(EditorState.t(), String.t(), String.t()) :: EditorState.t()
-  defp queue_superseded_tool_move(state, session_id, canonical_path) do
+  @spec queue_superseded_tool_move(
+          EditorState.t(),
+          String.t(),
+          AgentConnection.pending_move_input()
+        ) :: EditorState.t()
+  defp queue_superseded_tool_move(state, session_id, target) do
     state
     |> supersede_pending_move(session_id, make_ref())
-    |> put_pending_tool_move(session_id, canonical_path)
+    |> put_pending_tool_move(session_id, target)
   end
 
-  @spec start_or_queue_tool_move(EditorState.t(), String.t(), String.t()) :: EditorState.t()
-  defp start_or_queue_tool_move(state, session_id, canonical_path) do
+  @spec start_or_queue_tool_move(
+          EditorState.t(),
+          String.t(),
+          AgentConnection.pending_move_input()
+        ) :: EditorState.t()
+  defp start_or_queue_tool_move(state, session_id, target) do
     ref = make_ref()
     state = supersede_pending_move(state, session_id, ref)
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
         if conversation_busy?(state, session_id),
-          do: put_pending_tool_move(state, session_id, canonical_path),
-          else: start_prepare(state, session_id, session, canonical_path, :tool, ref: ref)
+          do: put_pending_tool_move(state, session_id, target),
+          else: start_prepare(state, session_id, session, target, :tool, ref: ref)
 
       nil ->
-        put_pending_tool_move(state, session_id, canonical_path)
+        put_pending_tool_move(state, session_id, target)
     end
   end
 
-  @spec handle_tool_while_prompt_in_flight(EditorState.t(), String.t(), String.t()) ::
-          EditorState.t()
-  defp handle_tool_while_prompt_in_flight(state, session_id, canonical_path) do
+  @spec handle_tool_while_prompt_in_flight(
+          EditorState.t(),
+          String.t(),
+          AgentConnection.pending_move_input()
+        ) :: EditorState.t()
+  defp handle_tool_while_prompt_in_flight(state, session_id, target) do
     {dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
     {retained_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
 
@@ -381,17 +422,15 @@ defmodule MingaEditor.Agent.ProjectMove do
         if conversation_busy?(state, session_id) do
           state
           |> EditorState.begin_project_move(session_id, make_ref())
-          |> put_pending_tool_move(session_id, canonical_path)
+          |> put_pending_tool_move(session_id, target)
         else
-          start_prepare(state, session_id, session, canonical_path, :tool,
-            started_while_in_flight?: true
-          )
+          start_prepare(state, session_id, session, target, :tool, started_while_in_flight?: true)
         end
 
       nil ->
         state
         |> EditorState.begin_project_move(session_id, make_ref())
-        |> put_pending_tool_move(session_id, canonical_path)
+        |> put_pending_tool_move(session_id, target)
     end
   end
 
@@ -426,7 +465,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec run_pending_if_idle(EditorState.t(), pid() | nil, atom()) :: EditorState.t()
   def run_pending_if_idle(state, session_pid, status)
       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
-    case Conversations.id_for_session(state, session_pid) do
+    case session_id_for_pid(state, session_pid) do
       session_id when is_binary(session_id) ->
         state
         |> EditorState.note_project_move_settled(session_id)
@@ -441,8 +480,58 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def run_pending_if_idle(state, _session_pid, _status), do: state
 
+  @doc "Handles background session events that may initiate or drain a queued `move_to_project` move."
+  @spec handle_background_event(EditorState.t(), pid() | nil, term()) :: EditorState.t()
+  def handle_background_event(
+        state,
+        session_pid,
+        {:move_to_project_requested, session_id, _canonical_path, _create?,
+         %MoveBinding{} = binding}
+      )
+      when is_pid(session_pid) and is_binary(session_id) do
+    if resolve_local_session(state, session_id) == session_pid do
+      handle_tool_request(state, session_id, binding)
+    else
+      state
+    end
+  end
+
+  def handle_background_event(
+        state,
+        session_pid,
+        {:move_to_project_requested, session_id, canonical_path, create?, _invalid}
+      )
+      when is_pid(session_pid) and is_binary(session_id) and is_binary(canonical_path) do
+    if resolve_local_session(state, session_id) == session_pid do
+      handle_tool_request(state, session_id, canonical_path, create?)
+    else
+      state
+    end
+  end
+
+  def handle_background_event(
+        state,
+        session_pid,
+        {:move_to_project_requested, session_id, canonical_path, create?}
+      )
+      when is_pid(session_pid) and is_binary(session_id) and is_binary(canonical_path) do
+    if resolve_local_session(state, session_id) == session_pid do
+      handle_tool_request(state, session_id, canonical_path, create?)
+    else
+      state
+    end
+  end
+
+  def handle_background_event(state, session_pid, {event, status})
+      when event in [:status_changed, :display_status_changed],
+      do: run_pending_if_idle(state, session_pid, status)
+
+  def handle_background_event(state, _session_pid, _event), do: state
+
   @doc "Returns the map of currently queued tool-requested moves keyed by `session_id`."
-  @spec pending_tool_moves(EditorState.t()) :: %{optional(String.t()) => String.t()}
+  @spec pending_tool_moves(EditorState.t()) :: %{
+          optional(String.t()) => AgentConnection.pending_move_input()
+        }
   def pending_tool_moves(state), do: state.agent_connection.pending_project_moves
 
   @doc "Returns the map of retained scratch-file confirmations keyed by `session_id`."
@@ -963,13 +1052,13 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _session_id,
          nil,
-         canonical_path,
+         pending_move,
          _restart_entry,
          _stop_in_flight,
          _watches
        )
-       when is_binary(canonical_path) do
-    display = Project.collapse_home(canonical_path)
+       when is_binary(pending_move) or is_struct(pending_move, MoveBinding) do
+    display = Project.collapse_home(move_input_path(pending_move))
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
@@ -982,7 +1071,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _stop_in_flight,
          _watches
        ) do
-    display = Project.collapse_home(target_path)
+    display = Project.collapse_home(move_input_path(target_path))
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
@@ -1791,7 +1880,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> handle_busy_move(
           session_id,
           attempt.session,
-          target_path,
+          Map.get(attempt, :move_binding) || target_path,
           origin,
           attempt.ref,
           attempt.idle_gen,
@@ -1848,7 +1937,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           move_attempt(),
           String.t(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           origin(),
           prepare_result()
         ) :: EditorState.t()
@@ -1901,7 +1990,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           move_attempt(),
           String.t(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           origin(),
           prepare_result()
         ) :: EditorState.t()
@@ -1930,10 +2019,16 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     canon_prefixes = Map.get(attempt, :source_canon_prefixes)
     session_call_opts = Map.get(attempt, :session_call_opts, [])
+    binding = Map.get(attempt, :move_binding)
 
     cond do
       conversation_busy?(state, session_id) ->
-        queue_concurrent_prompt_move(state, attempt, session_id, elem(target, 1))
+        queue_concurrent_prompt_move(
+          state,
+          attempt,
+          session_id,
+          binding || elem(target, 1)
+        )
 
       unreviewed_edits?(state, session_id, canon_prefixes || source) ->
         state
@@ -1957,6 +2052,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           origin,
           ref: attempt.ref,
           session_call_opts: session_call_opts,
+          move_binding: binding,
           keep_in_flight?: true,
           prior_in_flight_ref: prior_ref
         )
@@ -1971,7 +2067,13 @@ defmodule MingaEditor.Agent.ProjectMove do
          _origin,
          {:prompt_scratch_confirm, pending}
        ) do
-    queue_concurrent_prompt_move(state, attempt, session_id, elem(pending.target, 1))
+    queue_concurrent_prompt_move(
+      state,
+      attempt,
+      session_id,
+      Map.get(pending, :move_binding) || Map.get(attempt, :move_binding) ||
+        elem(pending.target, 1)
+    )
   end
 
   defp handle_prompt_in_flight_concurrent_prepared(
@@ -2002,7 +2104,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           move_attempt(),
           String.t(),
-          String.t()
+          AgentConnection.pending_move_input()
         ) :: EditorState.t()
   defp queue_concurrent_prompt_move(state, attempt, session_id, target_path) do
     state
@@ -2014,7 +2116,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           move_attempt(),
           String.t(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           prepare_result()
         ) :: EditorState.t()
   defp handle_in_flight_concurrent_prepared(
@@ -2040,7 +2142,10 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     state
     |> supersede_pending_move(session_id, attempt.ref)
-    |> put_pending_tool_move(session_id, elem(target, 1))
+    |> put_pending_tool_move(
+      session_id,
+      Map.get(attempt, :move_binding) || elem(target, 1)
+    )
   end
 
   defp handle_in_flight_concurrent_prepared(
@@ -2048,11 +2153,14 @@ defmodule MingaEditor.Agent.ProjectMove do
          attempt,
          session_id,
          _input,
-         {:prompt_scratch_confirm, %{target: target}}
+         {:prompt_scratch_confirm, %{target: target} = pending}
        ) do
     state
     |> supersede_pending_move(session_id, attempt.ref)
-    |> put_pending_tool_move(session_id, elem(target, 1))
+    |> put_pending_tool_move(
+      session_id,
+      Map.get(pending, :move_binding) || Map.get(attempt, :move_binding) || elem(target, 1)
+    )
   end
 
   defp handle_in_flight_concurrent_prepared(
@@ -2247,17 +2355,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp apply_ready_prepared(state, attempt, session_id, origin, {source, target}) do
     canon_prefixes = Map.get(attempt, :source_canon_prefixes)
     session_call_opts = Map.get(attempt, :session_call_opts, [])
+    binding = Map.get(attempt, :move_binding)
+    queued_target = binding || elem(target, 1)
 
     cond do
       EditorState.in_flight_project_move?(state, session_id) ->
-        defer_while_in_flight(state, session_id, elem(target, 1), origin, attempt.ref)
+        defer_while_in_flight(state, session_id, queued_target, origin, attempt.ref)
 
       conversation_busy?(state, session_id) ->
         handle_busy_move(
           state,
           session_id,
           attempt.session,
-          elem(target, 1),
+          queued_target,
           origin,
           attempt.ref,
           attempt.idle_gen,
@@ -2281,7 +2391,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           false,
           origin,
           ref: attempt.ref,
-          session_call_opts: session_call_opts
+          session_call_opts: session_call_opts,
+          move_binding: binding
         )
     end
   end
@@ -2297,16 +2408,20 @@ defmodule MingaEditor.Agent.ProjectMove do
     canon_prefixes = Map.get(attempt, :source_canon_prefixes)
     pending_scope = Map.get(pending, :source_canon_prefixes) || canon_prefixes || pending.source
 
+    queued_target =
+      Map.get(pending, :move_binding) || Map.get(attempt, :move_binding) ||
+        elem(pending.target, 1)
+
     cond do
       EditorState.in_flight_project_move?(state, session_id) ->
-        defer_while_in_flight(state, session_id, elem(pending.target, 1), origin, attempt.ref)
+        defer_while_in_flight(state, session_id, queued_target, origin, attempt.ref)
 
       conversation_busy?(state, session_id) ->
         handle_busy_move(
           state,
           session_id,
           attempt.session,
-          elem(pending.target, 1),
+          queued_target,
           origin,
           attempt.ref,
           attempt.idle_gen,
@@ -2456,7 +2571,25 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, source} <- fetch_movable_folder(session),
          :ok <- ensure_no_unreviewed_edits(session_id, source, review_context),
          {:ok, target} <- WorkingFolder.validate_move_target(input) do
-      classify_prepared_move(session_id, session, source, target, origin)
+      classify_prepared_move(session_id, session, source, target, origin, nil)
+    end
+  end
+
+  @doc "Worker-safe preparation for a tool-approved move binding: re-validates the pinned destination and creation status."
+  @spec prepare_bound_move(String.t(), pid(), MoveBinding.t(), review_context()) ::
+          prepare_result()
+  def prepare_bound_move(
+        session_id,
+        session,
+        %MoveBinding{} = binding,
+        review_context \\ default_review_context()
+      ) do
+    with :ok <- ensure_session_idle(session),
+         {:ok, source} <- fetch_movable_folder(session),
+         :ok <- ensure_no_unreviewed_edits(session_id, source, review_context),
+         :ok <- validate_bound_target(session, session_id, binding),
+         :ok <- ensure_different_destination(source, binding.target, binding.identity) do
+      classify_prepared_move(session_id, session, source, binding.target, :tool, binding)
     end
   end
 
@@ -2496,9 +2629,19 @@ defmodule MingaEditor.Agent.ProjectMove do
            | nil}
   defp execute_move_io_with_receipt(session, source, target, move_files?, opts) do
     commit_token = Keyword.get(opts, :commit_token) || make_ref()
+    binding = Keyword.get(opts, :move_binding)
+
+    {target, opts} =
+      if match?(%MoveBinding{}, binding) do
+        {binding.target, opts}
+      else
+        {target, opts}
+      end
+
     opts = Keyword.put(opts, :commit_token, commit_token)
 
-    with {:ok, fence} <- fetch_move_fence(session, source),
+    with :ok <- preflight_bound_execute(session, source, target, binding, opts),
+         {:ok, fence} <- fetch_move_fence(session, source),
          :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?, commit_receipt, dest_check, committed_folder, observed_folder,
@@ -2536,6 +2679,24 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error, _reason} = error ->
         {error, nil}
+    end
+  end
+
+  @spec preflight_bound_execute(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          MoveBinding.t() | nil,
+          keyword()
+        ) :: :ok | {:error, move_error()}
+  defp preflight_bound_execute(_session, _source, _target, nil, _opts), do: :ok
+
+  defp preflight_bound_execute(session, source, _target, %MoveBinding{} = binding, opts) do
+    session_id = Keyword.get(opts, :session_id)
+
+    with :ok <- verify_origin_session(session, session_id, source),
+         :ok <- validate_bound_target(session, session_id, binding) do
+      ensure_different_destination(source, binding.target, binding.identity)
     end
   end
 
@@ -2690,7 +2851,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   Same-volume moves remove `scratch_dir` once empty; cross-volume copies preserve file contents, permissions, symlinks, and macOS extended attributes atomically before retiring scratch.
   """
   @spec move_scratch_files(String.t(), String.t(), keyword()) :: :ok | {:error, move_error()}
-  def move_scratch_files(scratch_dir, target_dir, opts \\ []) do
+  def move_scratch_files(scratch_dir, target_dir, opts \\ []) when is_list(opts) do
     case move_scratch_files_with_status(scratch_dir, target_dir, opts) do
       {:ok, _moved_any?} -> :ok
       {:cleanup_error, _moved_any?, reason} -> {:error, reason}
@@ -2806,6 +2967,18 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
+  def format_error(:same_directory), do: "Conversation is already in that folder."
+
+  def format_error(:session_changed),
+    do: "Move cancelled because this conversation was replaced before execution."
+
+  def format_error(:source_folder_changed),
+    do: "Move cancelled because the conversation's working folder changed before execution."
+
+  def format_error(:move_target_changed),
+    do:
+      "Destination or its creation status changed after approval; chat stayed in its original folder. Request a new move to approve it."
+
   def format_error(:session_unavailable), do: "Open a local agent chat to move it to a project."
 
   def format_error(:session_timeout),
@@ -2889,8 +3062,22 @@ defmodule MingaEditor.Agent.ProjectMove do
     do:
       "Scratch files changed in #{Project.collapse_home(path)} during the move; retry to transfer the updated files."
 
+  def format_error(
+        {:file_move_failed, _path, {:mode_not_preserved, entry_path, target_mode, actual_mode}}
+      ) do
+    "Could not preserve permissions on #{Project.collapse_home(entry_path)} (expected #{Integer.to_string(target_mode, 8)}, got #{Integer.to_string(actual_mode, 8)})."
+  end
+
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
+
+  def format_error({:retain_target_failure, reason, target_dir}),
+    do:
+      "#{format_error(reason)} Moved files could not be safely restored to scratch; last known destination path is #{Project.collapse_home(target_dir)}."
+
+  def format_error({:staged_cleanup_failed, stage, reason}),
+    do:
+      "#{format_error(reason)} Staged transfer data could not be cleaned up at #{Project.collapse_home(stage)}."
 
   def format_error({:worker_crashed, reason}),
     do: "Could not move chat to project: move worker failed (#{inspect(reason)})."
@@ -4622,7 +4809,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          {:interrupted_prepare, _retired_ref, target_path}
        ) do
-    display = Project.collapse_home(target_path)
+    display = Project.collapse_home(move_input_path(target_path))
 
     state
     |> clear_displaced_resync_for_exhausted_restart(session_id)
@@ -4811,8 +4998,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     {ref, _epoch, state} = EditorState.ensure_project_move_attempt(state, session_id)
     state = EditorState.finish_project_move(state, session_id, ref)
 
-    if is_binary(queued_target) do
-      display = Project.collapse_home(queued_target)
+    if is_nil(queued_target) do
+      state
+    else
+      display = Project.collapse_home(move_input_path(queued_target))
 
       message =
         "Could not confirm chat turn status for #{display} after the chat session restarted; queued move was not run."
@@ -4821,8 +5010,6 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> NoticeWorkflow.publish(message)
       |> NoticeWorkflow.publish_failure(message)
       |> MingaEditor.schedule_render(16)
-    else
-      state
     end
   end
 
@@ -6548,7 +6735,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       state
       |> NoticeWorkflow.publish(
-        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+        "Move to #{Project.collapse_home(move_input_path(target_path))} was interrupted when the chat session restarted."
       )
       |> MingaEditor.schedule_render(16)
     end
@@ -6635,16 +6822,27 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec apply_prepared_event(
           EditorState.t(),
           String.t(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           origin(),
           reference(),
           non_neg_integer(),
           prepare_result()
         ) :: EditorState.t()
   defp apply_prepared_event(state, session_id, input, origin, ref, attempt_epoch, result) do
+    binding = move_input_binding(input)
+
     case result do
       {:ready, source, target} ->
-        execute_prepared_move(state, session_id, source, target, origin, ref, attempt_epoch)
+        execute_prepared_move(
+          state,
+          session_id,
+          source,
+          target,
+          origin,
+          ref,
+          attempt_epoch,
+          binding
+        )
 
       {:prompt_scratch_confirm, pending} ->
         pending = Map.put_new(pending, :request_id, ref)
@@ -6680,16 +6878,18 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer()
         ) :: EditorState.t()
   defp handle_prepared_scratch_confirm(state, session_id, pending, origin, ref, attempt_epoch) do
+    queued_target = Map.get(pending, :move_binding) || elem(pending.target, 1)
+
     cond do
       EditorState.in_flight_project_move?(state, session_id) ->
-        defer_while_in_flight(state, session_id, elem(pending.target, 1), origin, ref)
+        defer_while_in_flight(state, session_id, queued_target, origin, ref)
 
       conversation_busy?(state, session_id) ->
         handle_busy_move(
           state,
           session_id,
           resolve_local_session(state, session_id),
-          elem(pending.target, 1),
+          queued_target,
           origin,
           ref,
           nil,
@@ -6710,19 +6910,31 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.move_target(),
           origin(),
           reference(),
-          non_neg_integer()
+          non_neg_integer(),
+          MoveBinding.t() | nil
         ) :: EditorState.t()
-  defp execute_prepared_move(state, session_id, source, target, origin, ref, attempt_epoch) do
+  defp execute_prepared_move(
+         state,
+         session_id,
+         source,
+         target,
+         origin,
+         ref,
+         attempt_epoch,
+         binding
+       ) do
+    queued_target = binding || elem(target, 1)
+
     cond do
       EditorState.in_flight_project_move?(state, session_id) ->
-        defer_while_in_flight(state, session_id, elem(target, 1), origin, ref)
+        defer_while_in_flight(state, session_id, queued_target, origin, ref)
 
       conversation_busy?(state, session_id) ->
         handle_busy_move(
           state,
           session_id,
           resolve_local_session(state, session_id),
-          elem(target, 1),
+          queued_target,
           origin,
           ref,
           nil,
@@ -6730,7 +6942,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       live_session = resolve_local_session(state, session_id) ->
-        start_execute(state, session_id, live_session, source, target, false, origin, ref: ref)
+        start_execute(state, session_id, live_session, source, target, false, origin,
+          ref: ref,
+          move_binding: binding
+        )
 
       true ->
         state
@@ -6744,7 +6959,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec defer_while_in_flight(
           EditorState.t(),
           String.t(),
-          String.t(),
+          AgentConnection.pending_move_input(),
           origin(),
           reference() | nil
         ) :: EditorState.t()
@@ -6791,13 +7006,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp run_confirmed_scratch_move(state, pending, live_session, move_files?, request_id, opts) do
     {ref, attempt_epoch, state} = ensure_request_attempt(state, pending.session_id, request_id)
     pending_scope = Map.get(pending, :source_canon_prefixes, pending.source)
+    binding = Map.get(pending, :move_binding)
+    queued_target = binding || elem(pending.target, 1)
 
     cond do
       EditorState.in_flight_project_move?(state, pending.session_id) ->
         defer_while_in_flight(
           state,
           pending.session_id,
-          elem(pending.target, 1),
+          queued_target,
           pending.origin,
           ref
         )
@@ -6807,7 +7024,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           state,
           pending.session_id,
           live_session,
-          elem(pending.target, 1),
+          queued_target,
           pending.origin,
           ref,
           nil,
@@ -6823,6 +7040,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       true ->
         execute_opts = [
           ref: ref,
+          move_binding: binding,
           session_call_opts: Keyword.get(opts, :session_call_opts, [])
         ]
 
@@ -6853,8 +7071,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     next
   end
 
-  @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin(), keyword()) ::
-          EditorState.t()
+  @spec start_prepare(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          AgentConnection.pending_move_input(),
+          origin(),
+          keyword()
+        ) :: EditorState.t()
   defp start_prepare(state, session_id, session, input, origin, opts) do
     editor = self()
     review_context = capture_review_context(state, session_id)
@@ -6878,6 +7102,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       end)
       |> Map.put(:attempt_epoch, attempt_epoch)
       |> Map.put(:committed_seq, committed_sequence(state, session_id, session))
+      |> maybe_put_move_binding(move_input_binding(input))
       |> maybe_put_started_while_in_flight(started_in_flight?)
       |> maybe_put_session_call_opts(Keyword.get(opts, :session_call_opts, []))
 
@@ -6981,11 +7206,13 @@ defmodule MingaEditor.Agent.ProjectMove do
       end
 
     session_call_opts = Keyword.get(opts, :session_call_opts, [])
+    binding = Keyword.get(opts, :move_binding)
 
     attempt =
       %{new_move_attempt(state, session_id, session) | ref: ref}
       |> Map.put(:target_path, target_path)
       |> Map.put(:move_files?, move_files?)
+      |> maybe_put_move_binding(binding)
       |> then(fn base ->
         case Keyword.get(opts, :prior_in_flight_ref) do
           r when is_reference(r) -> Map.put(base, :prior_in_flight_ref, r)
@@ -6999,6 +7226,11 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     execute_opts =
       [session_id: session_id, review_context: review_context, commit_token: commit_token]
+      |> then(fn base ->
+        if is_struct(binding, MoveBinding),
+          do: Keyword.put(base, :move_binding, binding),
+          else: base
+      end)
       |> then(fn base ->
         if session_call_opts == [],
           do: base,
@@ -7049,8 +7281,29 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec run_prepare_safely(String.t(), pid(), String.t(), origin(), review_context()) ::
-          prepare_result()
+  @spec maybe_put_move_binding(move_attempt(), MoveBinding.t() | nil) :: move_attempt()
+  defp maybe_put_move_binding(attempt, %MoveBinding{} = binding),
+    do: Map.put(attempt, :move_binding, binding)
+
+  defp maybe_put_move_binding(attempt, _other), do: attempt
+
+  @spec run_prepare_safely(
+          String.t(),
+          pid(),
+          AgentConnection.pending_move_input(),
+          origin(),
+          review_context()
+        ) :: prepare_result()
+  defp run_prepare_safely(session_id, session, %MoveBinding{} = binding, :tool, review_context) do
+    prepare_bound_move(session_id, session, binding, review_context)
+  rescue
+    exception ->
+      {:error, {:worker_crashed, exception}}
+  catch
+    kind, reason ->
+      {:error, {:worker_crashed, {kind, reason}}}
+  end
+
   defp run_prepare_safely(session_id, session, input, origin, review_context) do
     prepare_move(session_id, session, input, origin, review_context)
   rescue
@@ -7089,6 +7342,14 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp format_post_commit_error(canonical, {:file_move_failed, path, reason}) do
     "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files from #{Project.collapse_home(path)}: #{inspect(reason)}."
+  end
+
+  defp format_post_commit_error(canonical, {:retain_target_failure, reason, target_dir}) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but #{format_error({:retain_target_failure, reason, target_dir})}"
+  end
+
+  defp format_post_commit_error(canonical, :move_target_changed) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but destination state changed while transferring scratch files."
   end
 
   defp format_post_commit_error(_canonical, {:incomplete_transfer, _target, _preserved} = reason) do
@@ -7599,7 +7860,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             pending.canonical,
             {pending.created?, pending.move_files?, pending.dest_check, pending.new_folder},
             {superseded?, observed},
-            []
+            Map.get(pending, :opts, [])
           )
 
         settled_attempt =
@@ -7673,23 +7934,37 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           WorkingFolder.t(),
           WorkingFolder.move_target(),
-          origin()
+          origin(),
+          MoveBinding.t() | nil
         ) :: prepare_result()
-  defp classify_prepared_move(session_id, session, {:scratch, dir} = source, target, origin) do
+  defp classify_prepared_move(
+         session_id,
+         session,
+         {:scratch, dir} = source,
+         target,
+         origin,
+         binding
+       ) do
     with false <- same_directory?(dir, elem(target, 1)),
          :ok <- ensure_target_outside_source(source, elem(target, 1)),
          [_ | _] = entries <- non_empty_entries(dir),
          :ok <- maybe_check_existing_collisions(dir, target) do
-      {:prompt_scratch_confirm,
-       %{
-         session: session,
-         session_id: session_id,
-         source: source,
-         target: target,
-         scratch_entries: entries,
-         origin: origin,
-         source_canon_prefixes: source_canon_prefixes(source)
-       }}
+      pending = %{
+        session: session,
+        session_id: session_id,
+        source: source,
+        target: target,
+        scratch_entries: entries,
+        origin: origin,
+        source_canon_prefixes: source_canon_prefixes(source)
+      }
+
+      pending =
+        if is_struct(binding, MoveBinding),
+          do: Map.put(pending, :move_binding, binding),
+          else: pending
+
+      {:prompt_scratch_confirm, pending}
     else
       true -> {:ready, source, target}
       [] -> {:ready, source, target}
@@ -7697,7 +7972,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp classify_prepared_move(_session_id, _session, source, target, _origin),
+  defp classify_prepared_move(_session_id, _session, source, target, _origin, _binding),
     do: {:ready, source, target}
 
   @spec ensure_session_idle(pid()) ::
@@ -8010,45 +8285,55 @@ defmodule MingaEditor.Agent.ProjectMove do
          move_files?,
          opts
        ) do
-    canonical = resolve_canonical_dir(canonical)
-    coord = move_coordinator(opts)
+    session_id = Keyword.get(opts, :session_id)
+    binding = Keyword.get(opts, :move_binding)
 
-    case MoveCoordinator.claim_existing(canonical, self(), coord) do
-      nil ->
-        {:error, {:coordinator_unavailable, canonical}}
+    with :ok <- validate_bound_target_opt(session, session_id, binding) do
+      canonical = resolve_canonical_dir(canonical)
+      coord = move_coordinator(opts)
 
-      claim ->
-        rollback_info = {:existing, canonical, claim, coord}
+      case MoveCoordinator.claim_existing(canonical, self(), coord) do
+        nil ->
+          {:error, {:coordinator_unavailable, canonical}}
 
-        try do
-          new_folder = WorkingFolder.at(canonical)
+        claim ->
+          rollback_info = {:existing, canonical, claim, coord}
 
-          with :ok <- ensure_movable_destination(new_folder),
-               {:ok, dest_identity} <- fetch_destination_identity(canonical) do
-            commit_with_prestage(
-              session,
-              source,
-              new_folder,
-              fence,
-              canonical,
-              false,
-              rollback_info,
-              Keyword.merge(opts,
-                destination_check: {canonical, dest_identity},
-                move_files?: move_files?
+          try do
+            new_folder = WorkingFolder.at(canonical)
+
+            with :ok <-
+                   ensure_movable_destination_for_opts(new_folder, session, session_id, binding),
+                 {:ok, dest_identity} <-
+                   fetch_destination_identity(canonical, session, session_id, binding) do
+              commit_with_prestage(
+                session,
+                source,
+                new_folder,
+                fence,
+                canonical,
+                false,
+                rollback_info,
+                Keyword.merge(opts,
+                  destination_check: {canonical, dest_identity},
+                  move_files?: move_files?
+                )
               )
-            )
+            end
+          after
+            MoveCoordinator.release_claim(canonical, claim, coord)
           end
-        after
-          MoveCoordinator.release_claim(canonical, claim, coord)
-        end
+      end
     end
   end
 
   defp prepare_target_and_commit(session, source, fence, {:create, path}, move_files?, opts) do
+    session_id = Keyword.get(opts, :session_id)
+    binding = Keyword.get(opts, :move_binding)
     parent = Path.dirname(path)
 
-    with {:ok, created_parents} <- create_missing_dirs(parent),
+    with :ok <- validate_bound_target_opt(session, session_id, binding),
+         {:ok, created_parents} <- ensure_move_parents(session, session_id, path, parent, binding),
          {:ok, stage_dir, stage_identity, owned_git} <- stage_git_init(parent, created_parents) do
       publish_and_commit_created_target(
         session,
@@ -8249,7 +8534,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          opts
        )
        when is_pid(coord_pid) do
-    case claim_target_dir(path, created_parents) do
+    case claim_target_dir(path, created_parents, opts) do
       {:ok, created_dirs} ->
         publish_claimed_dir(
           coord_pid,
@@ -8302,22 +8587,28 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec claim_target_dir(String.t(), [created_dir()]) ::
+  @spec claim_target_dir(String.t(), [created_dir()], keyword()) ::
           {:ok, [created_dir()]} | {:error, move_error()}
-  defp claim_target_dir(path, created_parents) do
+  defp claim_target_dir(path, created_parents, opts) do
+    bound? = Keyword.has_key?(opts, :move_binding)
+
     case File.mkdir(path) do
       :ok ->
         {:ok, [{path, dir_identity(path)} | created_parents]}
 
       {:error, :eexist} ->
-        if File.dir?(path),
+        if not bound? and File.dir?(path),
           do: {:ok, created_parents},
-          else: {:error, {:mkdir_failed, path, :eexist}}
+          else: {:error, bound_or_mkdir_error(bound?, path, :eexist)}
 
       {:error, reason} ->
         {:error, {:mkdir_failed, path, reason}}
     end
   end
+
+  @spec bound_or_mkdir_error(boolean(), String.t(), atom()) :: move_error()
+  defp bound_or_mkdir_error(true, _path, _reason), do: :move_target_changed
+  defp bound_or_mkdir_error(false, path, reason), do: {:mkdir_failed, path, reason}
 
   @spec publish_staged_git(
           String.t(),
@@ -8330,6 +8621,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     staged_git = Path.join(stage_dir, ".git")
     dest_git = Path.join(path, ".git")
     rename_fn = Keyword.get(opts, :git_rename, &File.rename/2)
+    bound? = Keyword.has_key?(opts, :move_binding)
 
     case File.lstat(dest_git) do
       {:error, :enoent} ->
@@ -8340,12 +8632,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           path,
           staged_git,
           dest_git,
-          rename_fn
+          rename_fn,
+          bound?
         )
+
+      {:ok, %File.Stat{type: :directory}} when not bound? ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        verify_existing_git_repo(path)
 
       {:ok, %File.Stat{type: :directory}} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
-        verify_existing_git_repo(path)
+        {:error, :move_target_changed}
 
       {:ok, %File.Stat{type: type}} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -8364,7 +8661,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t(),
           String.t(),
-          (String.t(), String.t() -> :ok | {:error, File.posix()})
+          (String.t(), String.t() -> :ok | {:error, File.posix()}),
+          boolean()
         ) :: {:ok, published_git()} | {:error, move_error()}
   defp rename_staged_git(
          stage_dir,
@@ -8373,7 +8671,8 @@ defmodule MingaEditor.Agent.ProjectMove do
          path,
          staged_git,
          dest_git,
-         rename_fn
+         rename_fn,
+         bound?
        ) do
     case rename_fn.(staged_git, dest_git) do
       :ok ->
@@ -8381,11 +8680,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           _ = File.rmdir(stage_dir)
         end
 
+        _ = sync_directory(path)
+        _ = sync_directory(Path.dirname(path))
         {:ok, {:published, dest_git, owned_git}}
+
+      {:error, reason} when reason in [:eexist, :enotempty] and not bound? ->
+        cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+        verify_existing_git_repo(path)
 
       {:error, reason} when reason in [:eexist, :enotempty] ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
-        verify_existing_git_repo(path)
+        {:error, :move_target_changed}
 
       {:error, reason} ->
         cleanup_stage_dir(stage_dir, stage_identity, owned_git)
@@ -8423,9 +8728,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
     {:created, _published_git, created_dirs, _canon, _claim, identity, _coord} = rollback_info
+    session_id = Keyword.get(opts, :session_id)
+    binding = Keyword.get(opts, :move_binding)
+    commit_opts = Keyword.put(opts, :created_identity, identity)
 
     with :ok <- ensure_created_project_destination(new_folder, canonical),
          {:ok, dest_identity} <- ensure_created_identity(canonical, identity),
+         :ok <- validate_created_binding(session, session_id, binding, new_folder, dest_identity),
          :ok <-
            check_created_target_collisions(
              source,
@@ -8440,7 +8749,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         canonical,
         created_dirs != [],
         rollback_info,
-        Keyword.put(opts, :destination_check, {canonical, dest_identity})
+        Keyword.put(commit_opts, :destination_check, {canonical, dest_identity})
       )
     else
       {:error, _reason} = error ->
@@ -8624,7 +8933,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     move_files? = Keyword.get(opts, :move_files?, false)
     prestage = Keyword.get(opts, :prestage)
 
-    with :ok <- ensure_destination_intact(dest_check),
+    with :ok <- validate_before_commit_binding(opts),
+         :ok <- ensure_destination_intact(dest_check),
          :ok <- verify_scratch_before_commit(source, dest_check, move_files?),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
          :ok <-
@@ -8633,9 +8943,23 @@ defmodule MingaEditor.Agent.ProjectMove do
              source,
              Keyword.get(refreshed_opts, :review_context)
            ),
+         :ok <- validate_before_commit_binding(opts),
          :ok <- ensure_destination_intact(dest_check),
          :ok <- verify_scratch_before_commit(source, dest_check, move_files?) do
       verify_prestage_before_commit(source, prestage)
+    end
+  end
+
+  @spec validate_before_commit_binding(keyword()) :: :ok | {:error, :move_target_changed}
+  defp validate_before_commit_binding(opts) do
+    case Keyword.get(opts, :move_binding) do
+      %MoveBinding{} = binding ->
+        new_folder = WorkingFolder.at(binding.canonical_path)
+        created_identity = Keyword.get(opts, :created_identity)
+        MoveBinding.validate_for_folder_change(binding, new_folder, created_identity)
+
+      _other ->
+        :ok
     end
   end
 
@@ -8649,9 +8973,20 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp verify_prestage_before_commit(_source, _prestage), do: :ok
 
-  @spec fetch_destination_identity(String.t()) ::
-          {:ok, FileIdentity.t()} | {:error, :invalid_folder}
-  defp fetch_destination_identity(canonical) do
+  @spec fetch_destination_identity(String.t(), pid(), String.t() | nil, MoveBinding.t() | nil) ::
+          {:ok, FileIdentity.t()} | {:error, :invalid_folder | :move_target_changed}
+  defp fetch_destination_identity(canonical, session, session_id, %MoveBinding{} = binding) do
+    case dir_identity(canonical) do
+      identity when is_tuple(identity) and identity == binding.identity ->
+        {:ok, identity}
+
+      _missing_or_changed ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+    end
+  end
+
+  defp fetch_destination_identity(canonical, _session, _session_id, nil) do
     case dir_identity(canonical) do
       identity when is_tuple(identity) -> {:ok, identity}
       nil -> {:error, :invalid_folder}
@@ -9270,12 +9605,12 @@ defmodule MingaEditor.Agent.ProjectMove do
         :ok
 
       move_files? ->
-        with :ok <- ensure_destination_intact(dest_check) do
+        with :ok <- ensure_destination_intact_for_opts(dest_check, opts) do
           transfer_and_refresh_prefix(session, dir, canonical, committed_folder, opts)
         end
 
       true ->
-        _ = WorkingFolder.cleanup_if_empty(scratch)
+        _ = cleanup_scratch_after_commit(scratch, canonical)
         :ok
     end
   end
@@ -9330,6 +9665,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec ensure_destination_intact_for_opts(destination_check(), keyword()) ::
+          :ok | {:error, move_error()}
+  defp ensure_destination_intact_for_opts(dest_check, opts) do
+    case ensure_destination_intact(dest_check) do
+      :ok ->
+        :ok
+
+      {:error, {:destination_changed, _path}} = err ->
+        if Keyword.has_key?(opts, :move_binding), do: {:error, :move_target_changed}, else: err
+    end
+  end
+
   @spec same_directory?(String.t(), String.t()) :: boolean()
   defp same_directory?(path_a, path_b) when is_binary(path_a) and is_binary(path_b) do
     canon_same? =
@@ -9369,6 +9716,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> Keyword.put_new(:before_commit, make_before_commit_fn(source, opts))
       |> Keyword.put(:commit_receipt?, true)
       |> Keyword.put(:commit_token, Keyword.get(opts, :commit_token))
+      |> maybe_put_bound_session_opts(source, opts)
 
     case Session.change_working_folder(session, new_folder, fence, call_opts) do
       {:ok, receipt} -> {:ok, receipt}
@@ -9559,7 +9907,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid() | nil,
-          String.t(),
+          AgentConnection.pending_move_input(),
           origin(),
           reference() | nil,
           non_neg_integer() | nil,
@@ -9646,7 +9994,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid() | nil,
-          String.t(),
+          AgentConnection.pending_move_input(),
           reference() | nil,
           non_neg_integer() | nil,
           non_neg_integer()
@@ -9797,12 +10145,13 @@ defmodule MingaEditor.Agent.ProjectMove do
           conversation_busy?(state, session_id) ->
             {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
             {_ref, attempt_epoch, state} = ensure_request_attempt(state, session_id, request_id)
+            queued = Map.get(pending, :move_binding) || elem(pending.target, 1)
 
             handle_busy_move(
               state,
               session_id,
               live_session,
-              elem(pending.target, 1),
+              queued,
               pending.origin,
               request_id,
               nil,
@@ -10002,7 +10351,31 @@ defmodule MingaEditor.Agent.ProjectMove do
         session
 
       _ ->
-        nil
+        case find_task_by_session_id(state, session_id) do
+          %Tasks.Entry{pid: session} when is_pid(session) and node(session) == node() -> session
+          _ -> nil
+        end
+    end
+  end
+
+  @spec find_task_by_session_id(EditorState.t(), String.t()) :: Tasks.Entry.t() | nil
+  defp find_task_by_session_id(state, session_id) do
+    state.agent_connection.tasks.entries
+    |> Map.values()
+    |> Enum.find(&(&1.task_id == session_id))
+  end
+
+  @spec session_id_for_pid(EditorState.t(), pid()) :: String.t() | nil
+  defp session_id_for_pid(state, session_pid) do
+    case Conversations.id_for_session(state, session_pid) do
+      id when is_binary(id) ->
+        id
+
+      nil ->
+        case Tasks.fetch(state.agent_connection.tasks, session_pid) do
+          {:ok, %Tasks.Entry{task_id: id}} when is_binary(id) -> id
+          _ -> nil
+        end
     end
   end
 
@@ -10031,7 +10404,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           status not in [:idle, :stopped, :error, :plan]
 
       :error ->
-        false
+        case find_task_by_session_id(state, session_id) do
+          %Tasks.Entry{status: status} -> status not in [:idle, :stopped, :error, :plan]
+          nil -> false
+        end
     end
   end
 
@@ -10074,13 +10450,338 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec put_pending_tool_move(EditorState.t(), String.t(), String.t()) :: EditorState.t()
+  @spec put_pending_tool_move(
+          EditorState.t(),
+          String.t(),
+          AgentConnection.pending_move_input()
+        ) :: EditorState.t()
   defp put_pending_tool_move(state, session_id, canonical_path),
     do: EditorState.put_pending_project_move(state, session_id, canonical_path)
 
-  @spec pop_pending_tool_move(EditorState.t(), String.t()) :: {String.t() | nil, EditorState.t()}
+  @spec pop_pending_tool_move(EditorState.t(), String.t()) ::
+          {AgentConnection.pending_move_input() | nil, EditorState.t()}
   defp pop_pending_tool_move(state, session_id),
     do: EditorState.pop_pending_project_move(state, session_id)
+
+  @spec move_input_path(AgentConnection.pending_move_input()) :: String.t()
+  defp move_input_path(%MoveBinding{canonical_path: canonical}), do: canonical
+  defp move_input_path(path) when is_binary(path), do: path
+
+  @spec move_input_binding(AgentConnection.pending_move_input()) :: MoveBinding.t() | nil
+  defp move_input_binding(%MoveBinding{} = binding), do: binding
+  defp move_input_binding(_path), do: nil
+
+  @spec maybe_put_bound_session_opts(keyword(), WorkingFolder.t(), keyword()) :: keyword()
+  defp maybe_put_bound_session_opts(call_opts, source, opts) do
+    case Keyword.get(opts, :move_binding) do
+      %MoveBinding{} = binding ->
+        call_opts
+        |> Keyword.put(:move_binding, binding)
+        |> Keyword.put(:expected_source, source)
+        |> maybe_put_created_identity_opt(Keyword.get(opts, :created_identity))
+        |> maybe_put_expected_session_id_opt(Keyword.get(opts, :session_id))
+
+      _other ->
+        call_opts
+    end
+  end
+
+  @spec maybe_put_created_identity_opt(keyword(), FileIdentity.t() | nil) :: keyword()
+  defp maybe_put_created_identity_opt(opts, nil), do: opts
+  defp maybe_put_created_identity_opt(opts, id), do: Keyword.put(opts, :created_identity, id)
+
+  @spec maybe_put_expected_session_id_opt(keyword(), String.t() | nil) :: keyword()
+  defp maybe_put_expected_session_id_opt(opts, id) when is_binary(id),
+    do: Keyword.put(opts, :expected_session_id, id)
+
+  defp maybe_put_expected_session_id_opt(opts, _id), do: opts
+
+  @spec validate_bound_target_opt(pid(), String.t() | nil, MoveBinding.t() | nil) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_bound_target_opt(_session, _session_id, nil), do: :ok
+
+  defp validate_bound_target_opt(session, session_id, %MoveBinding{} = binding),
+    do: validate_bound_target(session, session_id, binding)
+
+  @spec validate_bound_target(pid(), String.t() | nil, MoveBinding.t()) ::
+          :ok | {:error, :move_target_changed}
+  defp validate_bound_target(session, session_id, %MoveBinding{} = binding) do
+    case MoveBinding.validate(binding) do
+      :ok ->
+        :ok
+
+      {:error, :move_target_changed} ->
+        notify_stale_move(session, session_id, binding.canonical_path)
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec ensure_movable_destination_for_opts(
+          WorkingFolder.t(),
+          pid(),
+          String.t() | nil,
+          MoveBinding.t() | nil
+        ) :: :ok | {:error, :invalid_folder | :move_target_changed}
+  defp ensure_movable_destination_for_opts(new_folder, session, session_id, %MoveBinding{} = b) do
+    if WorkingFolder.available?(new_folder) do
+      :ok
+    else
+      notify_stale_move(session, session_id, b.canonical_path)
+      {:error, :move_target_changed}
+    end
+  end
+
+  defp ensure_movable_destination_for_opts(new_folder, _session, _session_id, nil),
+    do: ensure_movable_destination(new_folder)
+
+  @spec ensure_move_parents(
+          pid(),
+          String.t() | nil,
+          String.t(),
+          String.t(),
+          MoveBinding.t() | nil
+        ) ::
+          {:ok, [created_dir()]} | {:error, move_error()}
+  defp ensure_move_parents(_session, _session_id, _path, parent, nil),
+    do: create_missing_dirs(parent)
+
+  defp ensure_move_parents(session, session_id, path, _parent, %MoveBinding{ancestor: ancestor}) do
+    ensure_canonical_parent(session, session_id, path, ancestor)
+  end
+
+  @spec validate_created_binding(
+          pid(),
+          String.t() | nil,
+          MoveBinding.t() | nil,
+          WorkingFolder.t(),
+          FileIdentity.t()
+        ) :: :ok | {:error, :move_target_changed}
+  defp validate_created_binding(_session, _session_id, nil, _new_folder, _dest_identity), do: :ok
+
+  defp validate_created_binding(
+         session,
+         session_id,
+         %MoveBinding{} = binding,
+         new_folder,
+         dest_identity
+       ) do
+    case MoveBinding.validate_for_folder_change(binding, new_folder, dest_identity) do
+      :ok ->
+        :ok
+
+      {:error, :move_target_changed} ->
+        notify_stale_move(session, session_id, binding.canonical_path)
+        {:error, :move_target_changed}
+    end
+  end
+
+  @spec verify_origin_session(pid(), String.t() | nil, WorkingFolder.t()) ::
+          :ok | {:error, :session_changed | :source_folder_changed | :no_session}
+  defp verify_origin_session(session, expected_session_id, expected_source) do
+    # minga:allow-blocking — runs inside a supervised Task worker, never on the Editor GenServer
+    id_ok? = is_nil(expected_session_id) or Session.session_id(session) == expected_session_id
+
+    cond do
+      not id_ok? -> {:error, :session_changed}
+      Session.working_folder(session) != expected_source -> {:error, :source_folder_changed}
+      true -> :ok
+    end
+  catch
+    :exit, _reason -> {:error, :no_session}
+  end
+
+  @spec notify_stale_move(pid(), String.t() | nil, String.t()) :: :ok
+  defp notify_stale_move(session, session_id, canonical) when is_binary(session_id) do
+    message =
+      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+
+    Session.add_system_message_for_id(session, session_id, message, :info)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp notify_stale_move(session, nil, canonical) do
+    message =
+      "Not moved: #{Project.collapse_home(canonical)} or its creation status changed after approval. Request a new move to approve it."
+
+    Session.add_system_message(session, message, :info)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec ensure_canonical_parent(
+          pid(),
+          String.t() | nil,
+          String.t(),
+          {String.t(), FileIdentity.t()} | nil
+        ) :: {:ok, [created_dir()]} | {:error, move_error()}
+  defp ensure_canonical_parent(session, session_id, canonical, {ancestor_dir, ancestor_id}) do
+    parent_dir = Path.dirname(canonical)
+
+    with :ok <- verify_directory_identity(ancestor_dir, ancestor_id),
+         {:ok, segments} <- missing_parent_segments(ancestor_dir, parent_dir),
+         {:ok, final_id, created} <-
+           create_parent_segments(segments, ancestor_dir, ancestor_id, []),
+         {:ok, ^parent_dir} <- Root.canonical_path(parent_dir),
+         :ok <- verify_directory_identity(parent_dir, final_id) do
+      {:ok, created}
+    else
+      {:error, {:mkdir_failed_with_rollback, created, err}} ->
+        cleanup_created_dirs(created)
+        {:error, err}
+
+      {:error, {:stale_with_rollback, created}} ->
+        cleanup_created_dirs(created)
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+
+      _changed ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+    end
+  end
+
+  defp ensure_canonical_parent(session, session_id, canonical, nil) do
+    notify_stale_move(session, session_id, canonical)
+    {:error, :move_target_changed}
+  end
+
+  @spec missing_parent_segments(String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, :move_target_changed}
+  defp missing_parent_segments(ancestor_dir, ancestor_dir), do: {:ok, []}
+
+  defp missing_parent_segments(ancestor_dir, parent_dir) do
+    rel = Path.relative_to(parent_dir, ancestor_dir)
+    segments = Path.split(rel)
+
+    if Path.type(rel) == :relative and not Enum.any?(segments, &(&1 in [".", ".."])),
+      do: {:ok, segments},
+      else: {:error, :move_target_changed}
+  end
+
+  # shortcut: BEAM lacks dirfd/RENAME_NOREPLACE, check-then-rename and FileIdentity have a small local race window
+  @spec create_parent_segments(
+          [String.t()],
+          String.t(),
+          FileIdentity.t(),
+          [created_dir()]
+        ) ::
+          {:ok, FileIdentity.t(), [created_dir()]}
+          | {:error,
+             {:stale_with_rollback, [created_dir()]}
+             | {:mkdir_failed_with_rollback, [created_dir()], move_error()}}
+  defp create_parent_segments([], _current_dir, current_id, created),
+    do: {:ok, current_id, created}
+
+  defp create_parent_segments([seg | rest], current_dir, current_id, created) do
+    next_dir = Path.join(current_dir, seg)
+
+    with :ok <- verify_directory_identity(current_dir, current_id),
+         {:ok, next_id} <- mkdir_exclusive_and_pin(next_dir) do
+      updated = [{next_dir, next_id} | created]
+
+      with :ok <- sync_dir_result(current_dir),
+           :ok <- sync_dir_result(next_dir) do
+        create_parent_segments(rest, next_dir, next_id, updated)
+      else
+        {:error, {:file_move_failed, failed_dir, reason}} ->
+          {:error, {:mkdir_failed_with_rollback, updated, {:mkdir_failed, failed_dir, reason}}}
+      end
+    else
+      {:error, :move_target_changed} ->
+        {:error, {:stale_with_rollback, created}}
+
+      {:error, {:mkdir_failed, _, _} = err} ->
+        {:error, {:mkdir_failed_with_rollback, created, err}}
+    end
+  end
+
+  @spec mkdir_exclusive_and_pin(String.t()) ::
+          {:ok, FileIdentity.t()} | {:error, :move_target_changed | move_error()}
+  defp mkdir_exclusive_and_pin(dir) do
+    case File.mkdir(dir) do
+      :ok ->
+        case dir_identity(dir) do
+          id when is_tuple(id) -> {:ok, id}
+          nil -> {:error, :move_target_changed}
+        end
+
+      {:error, :eexist} ->
+        {:error, :move_target_changed}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, dir, reason}}
+    end
+  end
+
+  @spec verify_directory_identity(String.t(), FileIdentity.t()) ::
+          :ok | {:error, :move_target_changed}
+  defp verify_directory_identity(dir, expected_id) do
+    if dir_identity(dir) == expected_id, do: :ok, else: {:error, :move_target_changed}
+  end
+
+  @spec ensure_different_destination(
+          WorkingFolder.t(),
+          WorkingFolder.move_target(),
+          FileIdentity.t() | nil
+        ) :: :ok | {:error, :same_directory}
+  defp ensure_different_destination(source, target, target_identity) do
+    source_root = WorkingFolder.root(source)
+    target_path = target_path_for_check(target)
+
+    if is_binary(source_root) and
+         (same_canonical_path?(source_root, target_path) or
+            same_directory_identity?(source_root, target_path, target_identity)) do
+      {:error, :same_directory}
+    else
+      :ok
+    end
+  end
+
+  @spec target_path_for_check(WorkingFolder.move_target()) :: String.t()
+  defp target_path_for_check({:existing, path}), do: path
+  defp target_path_for_check({:create, path}), do: path
+
+  @spec same_canonical_path?(String.t(), String.t()) :: boolean()
+  defp same_canonical_path?(source_root, target_path) do
+    case {Root.canonical_path(source_root), Root.canonical_path(target_path)} do
+      {{:ok, canon_src}, {:ok, canon_dst}} -> canon_src == canon_dst
+      _missing -> false
+    end
+  end
+
+  @spec same_directory_identity?(String.t(), String.t(), FileIdentity.t() | nil) :: boolean()
+  defp same_directory_identity?(source_root, target_path, target_identity) do
+    case {stat_identity(source_root), resolve_target_id(target_path, target_identity)} do
+      {{:ok, src_id}, {:ok, dst_id}} -> src_id == dst_id
+      _missing -> false
+    end
+  end
+
+  @spec resolve_target_id(String.t(), FileIdentity.t() | nil) ::
+          {:ok, FileIdentity.t()} | :error
+  defp resolve_target_id(_target_path, target_identity) when is_tuple(target_identity),
+    do: {:ok, target_identity}
+
+  defp resolve_target_id(target_path, nil), do: stat_identity(target_path)
+
+  @spec cleanup_scratch_after_commit(WorkingFolder.t(), String.t()) :: :ok
+  defp cleanup_scratch_after_commit({:scratch, dir} = scratch, canonical) do
+    if same_directory?(dir, canonical) do
+      :ok
+    else
+      _ = WorkingFolder.cleanup_if_empty(scratch)
+      :ok
+    end
+  end
+
+  @spec sync_dir_result(String.t()) :: :ok | {:error, move_error()}
+  defp sync_dir_result(dir) do
+    case sync_directory(dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:file_move_failed, dir, {:sync_failed, reason}}}
+    end
+  end
 
   @spec idle_generation(EditorState.t(), String.t()) :: non_neg_integer()
   defp idle_generation(state, session_id) do
@@ -10662,7 +11363,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          dest_check,
          opts
        ) do
-    with :ok <- ensure_destination_intact(dest_check),
+    with :ok <- ensure_destination_intact_for_opts(dest_check, opts),
          :ok <- publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
       _ = WorkingFolder.cleanup_if_empty(scratch)
       {:published, prestage.items != []}
@@ -10680,6 +11381,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp prestage_scratch_tree(scratch_dir, canonical, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(canonical, create_private_stage_dir(canonical, 5, sync_dir_fn)) do
@@ -10687,7 +11389,12 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       case create_payload_dir(payload_dir, stage_dir, stage_dir_id) do
         {:ok, payload_id} ->
-          stage_ctx = %{stage_dir: stage_dir, link_fn: link_fn, sync_dir_fn: sync_dir_fn}
+          stage_ctx = %{
+            stage_dir: stage_dir,
+            link_fn: link_fn,
+            sync_dir_fn: sync_dir_fn,
+            chmod_fn: chmod_fn
+          }
 
           finish_prestage(
             scratch_dir,
@@ -10781,12 +11488,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with :ok <- check_scratch_collisions(scratch_dir, canonical),
          :ok <- verify_prestage_sources_unchanged(scratch_dir, canonical, prestage.items),
          {:ok, published} <-
            publish_prestaged_items(prestage.items, prestage.payload_dir, canonical, link_fn),
-         :ok <- finalize_published_dirs(published, canonical, sync_dir_fn) do
+         :ok <- finalize_published_dirs(published, canonical, sync_dir_fn, chmod_fn) do
       case cleanup_moved_scratch(published, scratch_dir, canonical, opts) do
         :ok -> :ok
         {:error, reason} -> {:cleanup_error, reason}
@@ -10904,9 +11612,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec finalize_published_dirs([staged_item()], String.t(), sync_dir_fn()) ::
+  @spec finalize_published_dirs([staged_item()], String.t(), sync_dir_fn(), chmod_fn()) ::
           :ok | {:error, move_error()}
-  defp finalize_published_dirs(published, canonical, sync_dir_fn) do
+  defp finalize_published_dirs(published, canonical, sync_dir_fn, chmod_fn) do
     result =
       Enum.reduce_while(published, :ok, fn
         {:dir, src, final_dst, _src_fp, {:dir, final_id, _mode, _xattr}, mode}, :ok ->
@@ -10914,7 +11622,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                :ok <-
                  map_mode_err(
                    src,
-                   apply_mode_if_identity_matches(final_dst, final_id, mode),
+                   apply_mode_if_identity_matches(final_dst, final_id, mode, chmod_fn),
                    published
                  ) do
             {:cont, :ok}
@@ -11014,10 +11722,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp stage_into_existing_dir(scratch_dir, target_dir, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(target_dir, create_private_stage_dir(target_dir, 5, sync_dir_fn)) do
-      stage_ctx = %{stage_dir: stage_dir, link_fn: link_fn, sync_dir_fn: sync_dir_fn}
+      stage_ctx = %{
+        stage_dir: stage_dir,
+        link_fn: link_fn,
+        sync_dir_fn: sync_dir_fn,
+        chmod_fn: chmod_fn
+      }
 
       try do
         case stage_dir_contents(scratch_dir, target_dir, [], stage_ctx) do
@@ -11153,7 +11867,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, next_acc} <- stage_dir_contents(src, dst, staged, stage_ctx),
          :ok <- map_mode_err(src, copy_darwin_xattrs(src, dst), next_acc),
          :ok <- map_sync_err(src, dst, stage_ctx.sync_dir_fn.(dst), next_acc),
-         :ok <- map_mode_err(src, apply_mode_if_identity_matches(dst, dst_id, mode), next_acc) do
+         :ok <-
+           map_mode_err(
+             src,
+             apply_mode_if_identity_matches(dst, dst_id, mode, stage_ctx.chmod_fn),
+             next_acc
+           ) do
       {:ok, next_acc}
     end
   end
@@ -11222,7 +11941,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
   defp copy_file_privately(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
     if darwin?() do
-      copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx)
+      copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
     else
       copy_file_raw(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
     end
@@ -11234,9 +11953,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer(),
           binary(),
           binary() | nil,
+          non_neg_integer(),
           stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx) do
+  defp copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
     tmp_name = "f-#{System.unique_integer([:positive, :monotonic])}"
     tmp_file = Path.join(stage_ctx.stage_dir, tmp_name)
 
@@ -11250,7 +11970,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           expected_size,
           expected_sha,
           expected_xattr,
-          stage_ctx.link_fn
+          mode,
+          stage_ctx
         )
 
       {output, code} ->
@@ -11265,7 +11986,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer(),
           binary(),
           binary() | nil,
-          link_fn()
+          non_neg_integer(),
+          stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
   defp verify_and_publish_darwin_copy(
          tmp_file,
@@ -11273,19 +11995,27 @@ defmodule MingaEditor.Agent.ProjectMove do
          expected_size,
          expected_sha,
          expected_xattr,
-         link_fn
+         mode,
+         stage_ctx
        ) do
     tmp_identity = stat_identity(tmp_file)
 
     try do
       with {:ok, %File.Stat{type: :regular, size: size} = stat} <- File.lstat(tmp_file),
            tmp_id = FileIdentity.from_stat(stat),
+           :ok <-
+             apply_mode_if_identity_matches(
+               tmp_file,
+               tmp_id,
+               mode,
+               stage_ctx.chmod_fn
+             ),
            :ok <- sync_readonly_file(tmp_file),
            {:ok, sha} <- sha256_file(tmp_file),
            {:ok, xattr} <- xattr_digest(tmp_file),
            :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
            :ok <- verify_copied_xattr_match(xattr, expected_xattr) do
-        publish_copied_file(tmp_file, dst, tmp_id, sha, size, xattr, link_fn)
+        publish_copied_file(tmp_file, dst, tmp_id, sha, size, xattr, stage_ctx.link_fn)
       else
         {:ok, _other} -> {:error, {:destination_identity_mismatch, tmp_file}}
         {:error, reason} -> {:error, reason}
@@ -11314,7 +12044,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
         try do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
-               {:ok, sha, size} <- copy_restrictive_and_chmod(src, tmp_file, tmp_fd, tmp_id, mode),
+               {:ok, sha, size} <-
+                 copy_restrictive_and_chmod(
+                   src,
+                   tmp_file,
+                   tmp_fd,
+                   tmp_id,
+                   mode,
+                   stage_ctx.chmod_fn
+                 ),
                :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
             publish_copied_file(
               tmp_file,
@@ -11617,13 +12355,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           :file.io_device(),
           FileIdentity.t(),
-          non_neg_integer()
+          non_neg_integer(),
+          chmod_fn()
         ) :: {:ok, binary(), non_neg_integer()} | {:error, term()}
-  defp copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode) do
+  defp copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode, chmod_fn) do
     with :ok <- apply_mode_if_identity_matches(dst, opened_id, 0o600),
          :ok <- verify_fd_mode_private(dst, dst_fd) do
       with {:ok, sha, size} <- open_src_and_copy(src, dst_fd),
-           :ok <- apply_mode_if_identity_matches(dst, opened_id, mode) do
+           :ok <- apply_mode_if_identity_matches(dst, opened_id, mode, chmod_fn) do
         {:ok, sha, size}
       end
     else
@@ -11745,11 +12484,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec apply_mode_if_identity_matches(String.t(), FileIdentity.t(), non_neg_integer()) ::
+  @spec apply_mode_if_identity_matches(
+          String.t(),
+          FileIdentity.t(),
+          non_neg_integer(),
+          chmod_fn()
+        ) ::
           :ok | {:error, term()}
-  defp apply_mode_if_identity_matches(path, expected_identity, mode) do
+  defp apply_mode_if_identity_matches(
+         path,
+         expected_identity,
+         mode,
+         chmod_fn \\ &PlatformSystem.chmod_preserving_special/2
+       ) do
     with :ok <- verify_stat_identity(path, expected_identity) do
-      apply_mode(path, mode)
+      apply_mode(path, mode, chmod_fn)
     end
   end
 
@@ -11775,9 +12524,31 @@ defmodule MingaEditor.Agent.ProjectMove do
     :ok
   end
 
-  @spec apply_mode(String.t(), non_neg_integer()) :: :ok | {:error, File.posix()}
-  defp apply_mode(path, mode) do
-    File.chmod(path, Bitwise.band(mode, 0o7777))
+  @spec apply_mode(String.t(), non_neg_integer(), chmod_fn()) :: :ok | {:error, term()}
+  defp apply_mode(path, mode, chmod_fn \\ &PlatformSystem.chmod_preserving_special/2) do
+    target_mode = Bitwise.band(mode, 0o7777)
+
+    with :ok <- chmod_fn.(path, target_mode) do
+      verify_chmod_result(path, target_mode)
+    end
+  end
+
+  @spec verify_chmod_result(String.t(), non_neg_integer()) :: :ok | {:error, term()}
+  defp verify_chmod_result(path, target_mode) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, :unexpected_entry_type}
+
+      {:ok, %File.Stat{mode: actual_mode}} ->
+        actual_perm = Bitwise.band(actual_mode, 0o7777)
+
+        if actual_perm == target_mode,
+          do: :ok,
+          else: {:error, {:mode_not_preserved, path, target_mode, actual_perm}}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @spec rollback_staged([staged_item()]) :: :ok

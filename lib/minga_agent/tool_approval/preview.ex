@@ -8,12 +8,16 @@ defmodule MingaAgent.ToolApproval.Preview do
   @typedoc "Structured preview kind for an approval card."
   @type kind :: :diff | :command | :target | :args
 
+  @typedoc "Structured destination status for a `move_to_project` target preview."
+  @type move_status :: :existing | :create | :refused
+
   @typedoc "A public approval preview rendered by editor frontends."
   @type t :: %__MODULE__{
           kind: kind(),
           summary: String.t(),
           lines: [String.t()],
           creates_file?: boolean(),
+          move_status: move_status() | nil,
           numbers: [non_neg_integer()],
           added: non_neg_integer(),
           removed: non_neg_integer()
@@ -22,7 +26,16 @@ defmodule MingaAgent.ToolApproval.Preview do
   # The JSON presentation contract stays kind, summary and lines; the rest are editor-side facts.
   @derive {JSON.Encoder, only: [:kind, :summary, :lines]}
   @enforce_keys [:kind, :summary, :lines]
-  defstruct [:kind, :summary, :lines, creates_file?: false, numbers: [], added: 0, removed: 0]
+  defstruct [
+    :kind,
+    :summary,
+    :lines,
+    creates_file?: false,
+    move_status: nil,
+    numbers: [],
+    added: 0,
+    removed: 0
+  ]
 
   @doc """
   Creates an approval preview.
@@ -32,6 +45,10 @@ defmodule MingaAgent.ToolApproval.Preview do
     * `creates_file?: true` says the target did not exist when the request was presented, so the request creates it rather than replacing it.
     * `numbers:` the file line number of each line, one per line (0 when a line has none). Without it, no line is numbered.
     * `added:` and `removed:` the exact counts of added and removed lines in the whole change.
+
+  Options, for a `:target` preview:
+
+    * `move_status:` carries `:existing`, `:create`, or `:refused` from `move_to_project` binding resolution so UI surfaces never infer creation status from preview text.
   """
   @spec new(kind(), String.t(), [String.t()], keyword()) :: t()
   def new(kind, summary, lines, opts \\ [])
@@ -43,11 +60,17 @@ defmodule MingaAgent.ToolApproval.Preview do
       summary: summary,
       lines: lines,
       creates_file?: diff? and Keyword.get(opts, :creates_file?, false) == true,
+      move_status:
+        if(kind == :target, do: normalize_move_status(Keyword.get(opts, :move_status))),
       numbers: if(diff?, do: numbers(Keyword.get(opts, :numbers, []), lines), else: []),
       added: if(diff?, do: count(Keyword.get(opts, :added, 0)), else: 0),
       removed: if(diff?, do: count(Keyword.get(opts, :removed, 0)), else: 0)
     }
   end
+
+  @spec normalize_move_status(term()) :: move_status() | nil
+  defp normalize_move_status(status) when status in [:existing, :create, :refused], do: status
+  defp normalize_move_status(_other), do: nil
 
   @doc "The file line number of each preview line, 0 where a line has none."
   @spec line_numbers(t()) :: [non_neg_integer()]

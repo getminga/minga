@@ -15,6 +15,7 @@ defmodule MingaEditor.State.AgentConnection do
 
   alias Minga.Project.Root
   alias MingaAgent.InferenceRoute.StatusChangedEvent
+  alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.MCPSessions
@@ -33,6 +34,9 @@ defmodule MingaEditor.State.AgentConnection do
 
   @typedoc "Monotonic millisecond clock used by editor-local guards such as the question card arrival window."
   @type monotonic_clock :: (-> integer())
+
+  @typedoc "Queued or preparing tool move target: either a canonical path or a pinned MoveBinding."
+  @type pending_move_input :: String.t() | MoveBinding.t()
 
   @type t :: %__MODULE__{
           agent_ingest: pid() | nil,
@@ -53,7 +57,7 @@ defmodule MingaEditor.State.AgentConnection do
           task_receipts: TaskReceipts.t(),
           mcp_sessions: MCPSessions.t(),
           tasks: Tasks.t(),
-          pending_project_moves: %{optional(String.t()) => String.t()},
+          pending_project_moves: %{optional(String.t()) => pending_move_input()},
           pending_project_move_confirms: %{optional(String.t()) => map()},
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
           in_flight_project_moves: %{
@@ -62,13 +66,13 @@ defmodule MingaEditor.State.AgentConnection do
                :executing | {:crash_reconciling, term()}}
           },
           preparing_project_moves: %{
-            optional(String.t()) => {reference(), pid(), String.t(), :prompt | :tool}
+            optional(String.t()) => {reference(), pid(), pending_move_input(), :prompt | :tool}
           },
           concurrent_tool_prepare_refs: %{optional(String.t()) => reference()},
           restart_pending_project_moves: %{
             optional(String.t()) =>
               {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
-              | {:interrupted_prepare, reference(), String.t()}
+              | {:interrupted_prepare, reference(), pending_move_input()}
           },
           scratch_transfer_watches: %{
             optional(reference()) =>
@@ -315,13 +319,12 @@ defmodule MingaEditor.State.AgentConnection do
     do: %{connection | tasks: Tasks.withdraw_alert(connection.tasks, session)}
 
   @doc "Queues a tool-requested project move for `session_id`."
-  @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
-  def put_pending_project_move(%__MODULE__{} = connection, session_id, canonical_path)
-      when is_binary(session_id) and is_binary(canonical_path) do
+  @spec put_pending_project_move(t(), String.t(), pending_move_input()) :: t()
+  def put_pending_project_move(%__MODULE__{} = connection, session_id, target)
+      when is_binary(session_id) and (is_binary(target) or is_struct(target, MoveBinding)) do
     %{
       connection
-      | pending_project_moves:
-          Map.put(connection.pending_project_moves, session_id, canonical_path)
+      | pending_project_moves: Map.put(connection.pending_project_moves, session_id, target)
     }
   end
 
@@ -421,7 +424,7 @@ defmodule MingaEditor.State.AgentConnection do
           String.t(),
           reference(),
           pid(),
-          String.t(),
+          pending_move_input(),
           :prompt | :tool
         ) :: t()
   def start_preparing_project_move(
@@ -433,7 +436,7 @@ defmodule MingaEditor.State.AgentConnection do
         origin
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
-             is_binary(input) and origin in [:prompt, :tool] do
+             (is_binary(input) or is_struct(input, MoveBinding)) and origin in [:prompt, :tool] do
     %{
       connection
       | preparing_project_moves:
@@ -638,7 +641,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Pops any pending restart recovery entry for `session_id`."
   @spec pop_restart_pending_project_move(t(), String.t()) ::
           {{:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
-           | {:interrupted_prepare, reference(), String.t()}
+           | {:interrupted_prepare, reference(), pending_move_input()}
            | nil, t()}
   def pop_restart_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
@@ -1624,7 +1627,7 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   @doc "Pops and returns any queued tool-requested project move for `session_id`."
-  @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
+  @spec pop_pending_project_move(t(), String.t()) :: {pending_move_input() | nil, t()}
   def pop_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     {path, remaining} = Map.pop(connection.pending_project_moves, session_id)
@@ -1651,7 +1654,8 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   @doc "Clears any pending project move, retained scratch confirmation, preparation, restart recovery, in-flight execution, and active move request for `session_id`."
-  @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
+  @spec clear_pending_project_move(t(), String.t()) ::
+          {{pending_move_input() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     cleared_refs = refs_for_session(connection, session_id)

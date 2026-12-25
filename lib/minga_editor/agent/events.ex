@@ -218,6 +218,22 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(
         %EditorState{} = state,
         session_pid,
+        {:move_to_project_requested, session_id, _canonical_path, _create?,
+         %MingaAgent.ToolApproval.MoveBinding{} = binding}
+      )
+      when is_binary(session_id) do
+    case MingaEditor.State.Conversations.fetch(state, session_id) do
+      {:ok, %{session: ^session_pid}} ->
+        MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, binding)
+
+      _other ->
+        state
+    end
+  end
+
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
         {:move_to_project_requested, session_id, canonical_path, create?}
       )
       when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?) do

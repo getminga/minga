@@ -17,6 +17,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaAgent.SessionManager.SessionStoppedEvent
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.Tools
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
@@ -18708,6 +18710,683 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     test "MoveToProject prompt delegates to ProjectMove" do
       assert MovePrompt.label() == "Move chat to project: "
+    end
+
+    test "ToolApproval binds destination and creation status and offers only single-request decisions",
+         %{tmp_dir: dir} do
+      existing = Path.join(dir, "existing")
+      missing = Path.join(dir, "missing")
+      File.mkdir_p!(existing)
+
+      {existing_preview, {:move, %MoveBinding{create?: false} = existing_binding}} =
+        ToolApproval.prepare_approval("move_to_project", %{"path" => existing}, nil)
+
+      assert "target: #{existing_binding.canonical_path}" in existing_preview.lines
+      assert "status: existing directory" in existing_preview.lines
+
+      {create_preview, {:move, %MoveBinding{create?: true} = create_binding}} =
+        ToolApproval.prepare_approval("move_to_project", %{"path" => missing}, nil)
+
+      assert "target: #{create_binding.canonical_path}" in create_preview.lines
+      assert "status: will be created and initialized with git init" in create_preview.lines
+
+      approval =
+        ToolApproval.new(
+          tool_call_id: "move-1",
+          name: "move_to_project",
+          args: %{"path" => missing}
+        )
+
+      assert approval.move_binding == create_binding
+      assert approval.offer.actions == Offer.single_request().actions
+
+      assert approval.offer.access_lines == [
+               "Destination: #{create_binding.canonical_path}",
+               "Will create and initialize with git init"
+             ]
+
+      assert Enum.map(approval.offer.actions, &{&1.key, &1.decision}) == [
+               {"y", :approve},
+               {"n", :reject}
+             ]
+    end
+  end
+
+  describe "stale move binding guards and hardened scratch transfer" do
+    test "rejects queued creation move without creating directory or reconfiguring session when target appears before execution",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-create-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "notes.md"), "keep")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "created-after-approval")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      state =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(session_id, binding)
+
+      # Target directory comes into existence before the turn finishes and executes the move.
+      File.mkdir_p!(target)
+
+      after_idle =
+        state
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+
+      assert Session.working_folder(session) == scratch
+      refute File.dir?(Path.join(target, ".git"))
+      assert File.exists?(Path.join(scratch_dir, "notes.md"))
+      assert after_idle.shell_runtime.state.notice.message =~ "changed after approval"
+      assert ProjectMove.pending_tool_moves(after_idle) == %{}
+    end
+
+    test "rejects stale existing binding before git init, scratch file move, or provider reconfiguration",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-exec-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      existing = Path.join(dir, "existing-before-exec")
+      File.mkdir_p!(existing)
+      {:ok, binding} = MoveBinding.pin(existing)
+
+      # Delete existing target before execute_move_io runs.
+      File.rm_rf!(existing)
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(existing)
+      assert File.exists?(Path.join(scratch_dir, "proto.ex"))
+    end
+
+    test "rejects stale binding while MoveToProjectConfirm y/n prompt waits", %{tmp_dir: dir} do
+      session_id = "session-stale-confirm-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "confirm-target")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      prompted =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> ProjectMove.handle_tool_request(session_id, binding)
+        |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               prompted.shell_runtime.state.modal
+
+      # Target changes while waiting on the scratch y/n confirmation prompt.
+      File.mkdir_p!(target)
+
+      after_confirm = MoveToProjectConfirm.on_submit("y", prompted, context) |> await_event()
+      assert Session.working_folder(session) == scratch
+      refute File.dir?(Path.join(target, ".git"))
+      assert File.exists?(Path.join(scratch_dir, "proto.ex"))
+      assert after_confirm.shell_runtime.state.notice.message =~ "changed after approval"
+    end
+
+    test "Session.change_working_folder rejects stale binding before reconfiguring provider", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-stale-folder-change-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      provider_before = Session.get_provider(session)
+      proj_a = Path.join(dir, "proj-a")
+      proj_b = Path.join(dir, "proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      link = Path.join(dir, "alias")
+      File.ln_s!(proj_a, link)
+
+      {:ok, binding} = MoveBinding.pin(link)
+
+      # Retarget alias from proj_a to proj_b before Session.change_working_folder runs.
+      File.rm!(link)
+      File.ln_s!(proj_b, link)
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+
+      assert {:error, :move_target_changed} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_a),
+                 move_binding: binding
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert Session.get_provider(session) == provider_before
+    end
+
+    test "multi-segment missing parent creates segments exclusively and rolls back created parents on leaf failure",
+         %{tmp_dir: dir} do
+      session_id = "session-multi-seg-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      # Leaf name exceeding NAME_MAX fails File.mkdir after seg1/seg2 are created exclusively.
+      long_leaf = String.duplicate("a", 300)
+      failing_target = Path.join([dir, "seg1", "seg2", long_leaf])
+      {:ok, failing_binding} = MoveBinding.pin(failing_target)
+
+      assert {:error, {:mkdir_failed, _, :enametoolong}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 failing_binding.target,
+                 false,
+                 move_binding: failing_binding,
+                 session_id: session_id
+               )
+
+      refute File.exists?(Path.join(dir, "seg1"))
+      assert Session.working_folder(session) == scratch
+
+      # If an intermediate missing segment appears concurrently before execution, reject without descending.
+      nested_target = Path.join([dir, "parent1", "parent2", "app"])
+      {:ok, nested_binding} = MoveBinding.pin(nested_target)
+      File.mkdir_p!(Path.join(dir, "parent1"))
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 nested_binding.target,
+                 false,
+                 move_binding: nested_binding,
+                 session_id: session_id
+               )
+
+      refute File.exists?(Path.join([dir, "parent1", "parent2"]))
+      assert Session.working_folder(session) == scratch
+
+      # Unmodified multi-segment creation succeeds end to end.
+      clean_target = Path.join([dir, "clean1", "clean2", "app"])
+      {:ok, clean_binding} = MoveBinding.pin(clean_target)
+      canon_clean = clean_binding.canonical_path
+
+      assert {:ok, ^canon_clean, true, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 clean_binding.target,
+                 false,
+                 move_binding: clean_binding,
+                 session_id: session_id
+               )
+
+      assert File.dir?(Path.join(canon_clean, ".git"))
+      assert Session.working_folder(session) == {:project, canon_clean}
+    end
+
+    test "Session.change_working_folder rejects swapped created directory before reconfiguring provider",
+         %{tmp_dir: dir} do
+      session_id = "session-swap-created-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      provider_before = Session.get_provider(session)
+      target = Path.join(dir, "swapped-created")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      File.mkdir_p!(Path.join(binding.canonical_path, ".git"))
+      {:ok, orig_stat} = File.lstat(binding.canonical_path)
+      orig_identity = Minga.Core.FileIdentity.from_stat(orig_stat)
+
+      # Replace the created directory before Session.change_working_folder runs (keep old inode occupied).
+      File.rename!(binding.canonical_path, Path.join(dir, "swapped-old"))
+      File.mkdir_p!(Path.join(binding.canonical_path, ".git"))
+
+      assert {:error, :move_target_changed} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(binding.canonical_path),
+                 move_binding: binding,
+                 created_identity: orig_identity
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert Session.get_provider(session) == provider_before
+    end
+
+    test "busy session does not leave an orphan repo and requeued creation move succeeds when idle",
+         %{tmp_dir: dir} do
+      session_id = "session-busy-requeue-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "busy-then-idle-app")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      state =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(session_id, binding)
+
+      # Put the session's TurnExecution into an active turn while the move executes.
+      :sys.replace_state(session, fn s ->
+        {:ok, active} = MingaAgent.Session.TurnExecution.begin_turn(s.turn_execution)
+        %{s | turn_execution: active}
+      end)
+
+      assert {:error, :session_busy} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 false,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      # No orphan directory or .git repo was left behind.
+      refute File.exists?(canon_target)
+
+      assert ProjectMove.pending_tool_moves(state) == %{session_id => binding}
+
+      # Once the active turn finishes, the requeued creation binding succeeds cleanly.
+      :sys.replace_state(session, fn s ->
+        %{s | turn_execution: MingaAgent.Session.TurnExecution.reset(s.turn_execution)}
+      end)
+
+      moved =
+        state
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(Path.join(canon_target, ".git"))
+      assert moved.shell_runtime.state.notice.message =~ "Created project"
+      assert ProjectMove.pending_tool_moves(moved) == %{}
+    end
+
+    test "bound move binds provider ProjectView launch_folder to the moved directory identity", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-launch-pin-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "notes.txt"), "hello")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "pinned-dest")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      assert {:ok, ^canon_target, true, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert File.read!(Path.join(canon_target, "notes.txt")) == "hello"
+      refute File.exists?(scratch_dir)
+
+      # Verify the restarted provider carries a launch_folder pinned to the exact moved directory.
+      session_state = :sys.get_state(session)
+      launch = Keyword.get(session_state.provider.opts, :launch_folder)
+      assert WorkingFolder.launch_directory?(launch, canon_target)
+
+      assert %{project_root: ^canon_target, launch_folder: ^launch} =
+               Keyword.get(session_state.provider.opts, :project_view)
+    end
+
+    test "stale :session_busy reply from bound execute preserves MoveBinding when requeued", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-busy-exec-requeue-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "busy-exec-requeue-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      {ref, _epoch, state} =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :thinking))
+        |> EditorState.ensure_project_move_attempt(session_id)
+
+      attempt = %{
+        ref: ref,
+        session: session,
+        idle_gen: 0,
+        attempt_epoch: 0,
+        move_binding: binding
+      }
+
+      requeued =
+        ProjectMove.receive_event(
+          state,
+          {:moved, attempt, session_id, canon_target, :tool, {:error, :session_busy}}
+        )
+
+      assert ProjectMove.pending_tool_moves(requeued) == %{session_id => binding}
+
+      moved =
+        requeued
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert ProjectMove.pending_tool_moves(moved) == %{}
+    end
+
+    test "raising or throwing before_commit callback rolls back session folder, provider, and store without crashing Session",
+         %{tmp_dir: dir} do
+      session_id = "session-before-commit-raise-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-raise-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      target = Path.join(dir, "raise-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: PostCommitHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      assert {:error, {:before_commit_failed, "boom"}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> raise "boom" end
+               )
+
+      assert {:error, {:before_commit_failed, {:throw, :aborted}}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> throw(:aborted) end
+               )
+
+      assert {:error, {:before_commit_failed, :wat}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> :wat end
+               )
+
+      assert Process.alive?(session)
+      assert Session.working_folder(session) == scratch
+      provider_after = Session.get_provider(session)
+      assert is_pid(provider_after) and Process.alive?(provider_after)
+      assert :sys.get_state(session).provider.opts[:project_root] == scratch_dir
+      assert {:error, :enoent} = SessionStore.load(session_id, store_dir)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+    end
+
+    test "refuses bound move of an empty scratch conversation to a symlink alias of its own scratch directory without deleting it",
+         %{tmp_dir: dir} do
+      session_id = "session-self-alias-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      alias_link = Path.join(dir, "scratch-self-alias")
+      File.ln_s!(scratch_dir, alias_link)
+
+      {:ok, binding} = MoveBinding.pin(alias_link)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert {:error, :same_directory} =
+               ProjectMove.prepare_bound_move(session_id, session, binding)
+
+      assert {:error, :same_directory} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 false,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert File.dir?(scratch_dir)
+      assert Session.working_folder(session) == scratch
+    end
+
+    test "Session GenServer adopting a new conversation mid-move rejects stale bound move before mutation",
+         %{tmp_dir: dir} do
+      session_id_adopt = "session-adopt-guard-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_adopt} = scratch_adopt_folder = WorkingFolder.scratch(session_id_adopt)
+      on_exit(fn -> File.rm_rf(scratch_adopt) end)
+
+      target_adopt = Path.join(dir, "adopt-guard-dest")
+      File.mkdir_p!(Path.join(target_adopt, ".git"))
+      {:ok, binding_adopt} = MoveBinding.pin(target_adopt)
+      canon_adopt = binding_adopt.canonical_path
+
+      session_adopt =
+        start_session(
+          session_id: session_id_adopt,
+          provider_opts: [working_folder: scratch_adopt_folder, project_root: scratch_adopt]
+        )
+
+      assert :ok = Session.new_session(session_adopt)
+      replacement_id = Session.session_id(session_adopt)
+      refute replacement_id == session_id_adopt
+
+      assert {:error, :session_changed} =
+               ProjectMove.execute_move_io(
+                 session_adopt,
+                 scratch_adopt_folder,
+                 binding_adopt.target,
+                 false,
+                 move_binding: binding_adopt,
+                 session_id: session_id_adopt
+               )
+
+      assert {:error, :session_changed} =
+               Session.change_working_folder(
+                 session_adopt,
+                 {:project, canon_adopt},
+                 expected_session_id: session_id_adopt,
+                 expected_source: scratch_adopt_folder
+               )
+
+      assert Session.session_id(session_adopt) == replacement_id
+      assert Session.working_folder(session_adopt) == scratch_adopt_folder
+    end
+
+    test "scratch transfer rejects unreadable scratch directories, detects late unlisted entries, and preserves 0o7777 sticky modes",
+         %{tmp_dir: dir} do
+      # Case 1: Late-appearing file in scratch_dir during publish is rejected before deleting sources.
+      {:scratch, scratch_a} =
+        WorkingFolder.scratch("late-unlisted-src-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      dest_a = Path.join(dir, "late-unlisted-dest")
+      File.mkdir_p!(dest_a)
+      File.write!(Path.join(scratch_a, "first.txt"), "frozen entry")
+
+      spawn_late_file = fn staged_file, dst ->
+        with :ok <- File.ln(staged_file, dst) do
+          File.write!(Path.join(scratch_a, "late-comer.txt"), "appeared after prestage")
+        end
+      end
+
+      assert {:error, {:incomplete_transfer, ^dest_a, preserved}} =
+               ProjectMove.move_scratch_files(scratch_a, dest_a, link_fn: spawn_late_file)
+
+      assert preserved == [Path.join(scratch_a, "first.txt")]
+      assert File.read!(Path.join(scratch_a, "first.txt")) == "frozen entry"
+      assert File.read!(Path.join(scratch_a, "late-comer.txt")) == "appeared after prestage"
+
+      # Case 2: Unreadable scratch_dir surfaces {:file_move_failed, dir, :eacces}.
+      scratch_c = Path.join(dir, "frozen-unreadable-src")
+      dest_c = Path.join(dir, "frozen-unreadable-dest")
+      File.mkdir_p!(scratch_c)
+      File.mkdir_p!(dest_c)
+
+      on_exit(fn -> _ = File.chmod(scratch_c, 0o700) end)
+      File.chmod!(scratch_c, 0o000)
+
+      if match?({:error, :eacces}, File.ls(scratch_c)) do
+        assert {:error, {:file_move_failed, ^scratch_c, :eacces}} =
+                 ProjectMove.move_scratch_files(scratch_c, dest_c)
+      end
+
+      # Case 3: Preserves non-default file/directory modes and 0o1770 sticky bits across atomic staging.
+      {:scratch, scratch_sticky} =
+        WorkingFolder.scratch("sticky-mode-src-#{System.unique_integer([:positive])}")
+
+      dest_sticky = Path.join(dir, "sticky-mode-dst")
+      sub_dir = Path.join(scratch_sticky, "sticky")
+      leaf_dir = Path.join(sub_dir, "leaf")
+      File.mkdir_p!(leaf_dir)
+      File.mkdir_p!(dest_sticky)
+      script = Path.join(leaf_dir, "run.sh")
+      File.write!(script, "#!/bin/sh\necho ok\n")
+      File.chmod!(script, 0o740)
+      File.chmod!(leaf_dir, 0o700)
+      {_, 0} = System.cmd("chmod", ["--", "1770", sub_dir])
+
+      on_exit(fn ->
+        if File.exists?(sub_dir), do: File.chmod(sub_dir, 0o700)
+
+        if File.exists?(Path.join(dest_sticky, "sticky")),
+          do: File.chmod(Path.join(dest_sticky, "sticky"), 0o700)
+
+        File.rm_rf(scratch_sticky)
+      end)
+
+      assert :ok = ProjectMove.move_scratch_files(scratch_sticky, dest_sticky)
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky")).mode, 0o7777) == 0o1770
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf")).mode, 0o777) == 0o700
+
+      assert Bitwise.band(File.lstat!(Path.join(dest_sticky, "sticky/leaf/run.sh")).mode, 0o777) ==
+               0o740
+
+      refute File.exists?(scratch_sticky)
+
+      # Case 4: Fails with {:mode_not_preserved, ...} and leaves src intact if special bits are stripped.
+      {:scratch, scratch_drop} =
+        WorkingFolder.scratch("sticky-drop-src-#{System.unique_integer([:positive])}")
+
+      dest_drop = Path.join(dir, "sticky-drop-dst")
+      sticky_drop = Path.join(scratch_drop, "sticky-drop")
+      File.mkdir_p!(sticky_drop)
+      File.mkdir_p!(dest_drop)
+      File.write!(Path.join(sticky_drop, "item.txt"), "keep untouched")
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_drop])
+
+      on_exit(fn ->
+        if File.exists?(sticky_drop), do: File.chmod(sticky_drop, 0o700)
+        File.rm_rf(scratch_drop)
+      end)
+
+      strip_special_bits = fn path, mode -> File.chmod(path, Bitwise.band(mode, 0o777)) end
+
+      assert {:error, {:file_move_failed, ^sticky_drop, {:mode_not_preserved, _, 0o1770, 0o770}}} =
+               ProjectMove.move_scratch_files(
+                 scratch_drop,
+                 dest_drop,
+                 chmod_fn: strip_special_bits
+               )
+
+      assert File.read!(Path.join(sticky_drop, "item.txt")) == "keep untouched"
+      refute File.exists?(Path.join(dest_drop, "sticky-drop"))
     end
   end
 

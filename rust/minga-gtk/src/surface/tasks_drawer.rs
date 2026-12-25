@@ -542,12 +542,8 @@ mod frame_imp {
                 }
                 gtk::Orientation::Vertical => {
                     let (c_min, c_nat, _, _) = content.measure(orientation, for_size);
-                    let avail = self.available_height.get();
-                    if avail > 0 {
-                        let share = self.height_share.get().clamp(MINIMUM_SHARE, MAXIMUM_SHARE);
-                        let target = ((f64::from(avail) * share).round() as i32)
-                            .max(MINIMUM_HEIGHT_PX)
-                            .min(avail);
+                    let target = self.obj().target_height();
+                    if target > 0 {
                         let min_h = MINIMUM_HEIGHT_PX
                             .min(target)
                             .min(c_min.max(MINIMUM_HEIGHT_PX));
@@ -615,6 +611,18 @@ impl TasksDrawerFrame {
         self.imp().height_share.get()
     }
 
+    pub fn target_height(&self) -> i32 {
+        let avail = self.available_height();
+        if avail > 0 {
+            let share = self.height_share().clamp(MINIMUM_SHARE, MAXIMUM_SHARE);
+            ((f64::from(avail) * share).round() as i32)
+                .max(MINIMUM_HEIGHT_PX)
+                .min(avail)
+        } else {
+            0
+        }
+    }
+
     pub fn last_width(&self) -> i32 {
         self.imp().last_width.get()
     }
@@ -630,6 +638,86 @@ struct InnerState {
     last_columns: Option<DrawerColumns>,
     last_compact_header: Option<bool>,
     relayout_queued: bool,
+    selected_detail_box: Option<gtk::Box>,
+    diff_title_box: Option<gtk::Box>,
+}
+
+struct RenderedDrawer {
+    columns: Option<DrawerColumns>,
+    compact: bool,
+    selected_detail_box: Option<gtk::Box>,
+    diff_title_box: Option<gtk::Box>,
+}
+
+struct ViewportContext<'a> {
+    frame: &'a TasksDrawerFrame,
+    body_scroll: &'a gtk::ScrolledWindow,
+    body_box: &'a gtk::Box,
+}
+
+#[derive(Clone)]
+struct ViewportFitProbe {
+    frame: glib::WeakRef<TasksDrawerFrame>,
+    header_box: glib::WeakRef<gtk::Box>,
+    body_scroll: glib::WeakRef<gtk::ScrolledWindow>,
+    body_box: glib::WeakRef<gtk::Box>,
+    target: Option<glib::WeakRef<gtk::Box>>,
+    prompt: Option<glib::WeakRef<gtk::Label>>,
+    is_diff: bool,
+}
+
+impl ViewportFitProbe {
+    fn for_widget(ctx: &ViewportContext<'_>, target: Option<&gtk::Box>, is_diff: bool) -> Self {
+        Self {
+            frame: ctx.frame.downgrade(),
+            header_box: glib::WeakRef::new(),
+            body_scroll: ctx.body_scroll.downgrade(),
+            body_box: ctx.body_box.downgrade(),
+            target: target.map(ObjectExt::downgrade),
+            prompt: None,
+            is_diff,
+        }
+    }
+
+    fn for_prompt(frame: &TasksDrawerFrame, header_box: &gtk::Box, prompt: &gtk::Label) -> Self {
+        Self {
+            frame: frame.downgrade(),
+            header_box: header_box.downgrade(),
+            body_scroll: glib::WeakRef::new(),
+            body_box: glib::WeakRef::new(),
+            target: None,
+            prompt: Some(prompt.downgrade()),
+            is_diff: false,
+        }
+    }
+
+    fn fits(&self) -> bool {
+        let Some(frame) = self.frame.upgrade() else {
+            return false;
+        };
+        if !frame.is_visible() || !frame.is_mapped() {
+            return false;
+        }
+        if let Some(prompt_weak) = self.prompt.as_ref() {
+            let (Some(header_box), Some(prompt)) =
+                (self.header_box.upgrade(), prompt_weak.upgrade())
+            else {
+                return false;
+            };
+            return prompt_fits_frame(&frame, &header_box, &prompt);
+        }
+        let (Some(body_scroll), Some(body_box), Some(target_weak)) = (
+            self.body_scroll.upgrade(),
+            self.body_box.upgrade(),
+            self.target.as_ref(),
+        ) else {
+            return false;
+        };
+        let Some(target) = target_weak.upgrade() else {
+            return false;
+        };
+        widget_fits_viewport(&frame, &body_scroll, &body_box, &target, self.is_diff)
+    }
 }
 
 /// Native GTK4 Tasks Drawer surface (`SurfaceKind::TasksDrawer`).
@@ -783,6 +871,8 @@ impl TasksDrawer {
             last_columns: None,
             last_compact_header: None,
             relayout_queued: false,
+            selected_detail_box: None,
+            diff_title_box: None,
         }));
 
         let drawer = TasksDrawer {
@@ -855,7 +945,7 @@ impl TasksDrawer {
                     (state.drawer.clone(), state.roles.clone())
                 };
                 if let Some(d) = drawer_opt {
-                    let (cols, compact) = render_drawer_widgets(
+                    let rendered = render_drawer_widgets(
                         &frame,
                         &header_box,
                         &body_scroll,
@@ -866,8 +956,10 @@ impl TasksDrawer {
                         &sink,
                     );
                     let mut state = inner_rc.borrow_mut();
-                    state.last_columns = cols;
-                    state.last_compact_header = Some(compact);
+                    state.last_columns = rendered.columns;
+                    state.last_compact_header = Some(rendered.compact);
+                    state.selected_detail_box = rendered.selected_detail_box;
+                    state.diff_title_box = rendered.diff_title_box;
                 }
             });
         });
@@ -904,19 +996,50 @@ impl TasksDrawer {
         let Some(drawer) = state.drawer.as_ref() else {
             return false;
         };
-        if !drawer.prompt.is_empty() && drawer.focused != 0 && self.prompt_label.is_visible() {
-            return drawer.key_offer == offer;
+        if matches!(drawer.view, VIEW_LIST | VIEW_DIFF)
+            && !drawer.prompt.is_empty()
+            && drawer.focused != 0
+            && self.prompt_label.is_visible()
+        {
+            return drawer.key_offer == offer
+                && prompt_fits_frame(&self.frame, &self.header_box, &self.prompt_label);
         }
         if drawer.view == VIEW_DIFF {
-            return drawer.key_offer == offer && !drawer.view_title.is_empty();
+            if drawer.key_offer != offer || drawer.view_title.is_empty() {
+                return false;
+            }
+            return state.diff_title_box.as_ref().is_some_and(|title_box| {
+                widget_fits_viewport(
+                    &self.frame,
+                    &self.body_scroll,
+                    &self.body_box,
+                    title_box,
+                    true,
+                )
+            });
         }
         if drawer.view == VIEW_LIST {
-            return drawer.rows.iter().any(|row| {
+            let matches_row = drawer.rows.iter().any(|row| {
                 (row.flags & FLAG_SELECTED != 0)
                     && row.approval_offer == offer
                     && !row.detail.is_empty()
                     && drawer.prompt.is_empty()
             });
+            if !matches_row {
+                return false;
+            }
+            return state
+                .selected_detail_box
+                .as_ref()
+                .is_some_and(|detail_box| {
+                    widget_fits_viewport(
+                        &self.frame,
+                        &self.body_scroll,
+                        &self.body_box,
+                        detail_box,
+                        false,
+                    )
+                });
         }
         false
     }
@@ -939,6 +1062,8 @@ impl TasksDrawer {
             state.roles = next_roles;
             state.last_columns = None;
             state.last_compact_header = None;
+            state.selected_detail_box = None;
+            state.diff_title_box = None;
             drop(state);
             self.frame.set_visible(false);
             self.frame.remove_css_class("minga-tasks-focused");
@@ -949,7 +1074,7 @@ impl TasksDrawer {
             return;
         };
 
-        let (cols, compact) = render_drawer_widgets(
+        let rendered = render_drawer_widgets(
             &self.frame,
             &self.header_box,
             &self.body_scroll,
@@ -962,8 +1087,10 @@ impl TasksDrawer {
         let mut state = self.inner.borrow_mut();
         state.drawer = Some(d);
         state.roles = next_roles;
-        state.last_columns = cols;
-        state.last_compact_header = Some(compact);
+        state.last_columns = rendered.columns;
+        state.last_compact_header = Some(rendered.compact);
+        state.selected_detail_box = rendered.selected_detail_box;
+        state.diff_title_box = rendered.diff_title_box;
     }
 }
 
@@ -1058,7 +1185,7 @@ fn render_drawer_widgets(
     drawer: &GuiTasksDrawer,
     roles: &RoleColors,
     sink: &IntentSink,
-) -> (Option<DrawerColumns>, bool) {
+) -> RenderedDrawer {
     let focused = drawer.focused != 0;
     if focused {
         frame.add_css_class("minga-tasks-focused");
@@ -1084,9 +1211,6 @@ fn render_drawer_widgets(
     };
     let compact = width < COMPACT_HEADER_WIDTH_PX;
 
-    render_header(header_box, drawer, compact, sink);
-    let cols = render_body(frame, body_scroll, body_box, drawer, roles, width, sink);
-
     let prompt = checked_text(&drawer.prompt);
     if prompt.is_empty() {
         prompt_label.set_visible(false);
@@ -1096,8 +1220,33 @@ fn render_drawer_widgets(
         prompt_label.set_visible(true);
     }
 
+    let (cols, selected_detail_box, diff_title_box) =
+        render_body(frame, body_scroll, body_box, drawer, roles, width, sink);
+    let diff_probe = if drawer.view == VIEW_DIFF && !prompt.is_empty() {
+        Some(ViewportFitProbe::for_prompt(
+            frame,
+            header_box,
+            prompt_label,
+        ))
+    } else {
+        diff_title_box.as_ref().map(|title_box| {
+            let ctx = ViewportContext {
+                frame,
+                body_scroll,
+                body_box,
+            };
+            ViewportFitProbe::for_widget(&ctx, Some(title_box), true)
+        })
+    };
+    render_header(header_box, drawer, compact, sink, diff_probe.as_ref());
+
     frame.set_visible(true);
-    (cols, compact)
+    RenderedDrawer {
+        columns: cols,
+        compact,
+        selected_detail_box,
+        diff_title_box,
+    }
 }
 
 fn drawer_accessible_description(drawer: &GuiTasksDrawer) -> String {
@@ -1124,7 +1273,13 @@ fn drawer_accessible_description(drawer: &GuiTasksDrawer) -> String {
     }
 }
 
-fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, sink: &IntentSink) {
+fn render_header(
+    header_box: &gtk::Box,
+    drawer: &GuiTasksDrawer,
+    compact: bool,
+    sink: &IntentSink,
+    diff_probe: Option<&ViewportFitProbe>,
+) {
     clear_box(header_box);
     if let Some(scroll) = header_box
         .ancestor(gtk::ScrolledWindow::static_type())
@@ -1227,7 +1382,10 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
                 .css_classes(["minga-tasks-header-hints-flow"])
                 .build();
             for hint in &drawer.hints {
-                hints_flow.insert(&build_header_hint(hint, drawer, compact, sink), -1);
+                hints_flow.insert(
+                    &build_header_hint(hint, drawer, compact, sink, diff_probe),
+                    -1,
+                );
             }
             header_box.append(&hints_flow);
         } else {
@@ -1237,7 +1395,7 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
                 .valign(gtk::Align::Center)
                 .build();
             for hint in &drawer.hints {
-                hints_box.append(&build_header_hint(hint, drawer, compact, sink));
+                hints_box.append(&build_header_hint(hint, drawer, compact, sink, diff_probe));
             }
             header_box.append(&hints_box);
         }
@@ -1280,6 +1438,7 @@ fn build_header_hint(
     drawer: &GuiTasksDrawer,
     compact: bool,
     sink: &IntentSink,
+    diff_probe: Option<&ViewportFitProbe>,
 ) -> gtk::Widget {
     let key = checked_text(&hint.key);
     let label = checked_text(&hint.label);
@@ -1343,7 +1502,7 @@ fn build_header_hint(
         None
     };
 
-    if let Some((action_key, offer, target_visible, acc_label)) = click_spec {
+    if let Some((action_key, offer, use_diff_probe, acc_label)) = click_spec {
         let btn = gtk::Button::builder()
             .child(&inner)
             .focus_on_click(false)
@@ -1357,8 +1516,10 @@ fn build_header_hint(
         }
         let sink = sink.clone();
         let action_bytes = action_key.as_bytes().to_vec();
+        let probe = use_diff_probe.then(|| diff_probe.cloned()).flatten();
         btn.connect_clicked(move |_| {
-            send_click(&sink, b"", &action_bytes, offer, target_visible);
+            let visible = probe.as_ref().is_some_and(ViewportFitProbe::fits);
+            send_click(&sink, b"", &action_bytes, offer, visible);
         });
         btn.upcast()
     } else {
@@ -1377,7 +1538,7 @@ fn render_body(
     roles: &RoleColors,
     width: i32,
     sink: &IntentSink,
-) -> Option<DrawerColumns> {
+) -> (Option<DrawerColumns>, Option<gtk::Box>, Option<gtk::Box>) {
     clear_box(body_box);
     if drawer.view == VIEW_LIST && drawer.has_empty != 0 {
         body_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -1387,19 +1548,25 @@ fn render_body(
             roles,
             sink,
         ));
-        return None;
+        return (None, None, None);
     }
     if drawer.view == VIEW_LIST {
         body_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         let columns = measure_drawer_columns(frame, &drawer.rows, width);
-        let list = build_rows_list(drawer, &columns, roles, sink);
+        let viewport = ViewportContext {
+            frame,
+            body_scroll,
+            body_box,
+        };
+        let (list, selected_detail_box) = build_rows_list(drawer, &columns, roles, sink, &viewport);
         body_box.append(&list);
-        return Some(columns);
+        return (Some(columns), selected_detail_box, None);
     }
 
     body_scroll.set_hscrollbar_policy(gtk::PolicyType::Automatic);
-    body_box.append(&build_view_body(drawer));
-    None
+    let (view_widget, diff_title_box) = build_view_body(drawer);
+    body_box.append(&view_widget);
+    (None, None, diff_title_box)
 }
 
 fn build_empty_body(
@@ -1565,7 +1732,8 @@ fn build_rows_list(
     columns: &DrawerColumns,
     roles: &RoleColors,
     sink: &IntentSink,
-) -> gtk::Box {
+    viewport: &ViewportContext<'_>,
+) -> (gtk::Box, Option<gtk::Box>) {
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::list_drawer::ROW_GAP_PX as i32)
@@ -1577,18 +1745,17 @@ fn build_rows_list(
 
     let prompt_empty = drawer.prompt.is_empty();
     let focused = drawer.focused != 0;
+    let mut selected_detail_box = None;
 
     for row in &drawer.rows {
-        list.append(&build_task_row(
-            row,
-            columns,
-            focused,
-            prompt_empty,
-            roles,
-            sink,
-        ));
+        let (row_widget, row_detail_box) =
+            build_task_row(row, columns, focused, prompt_empty, roles, sink, viewport);
+        if selected_detail_box.is_none() {
+            selected_detail_box = row_detail_box;
+        }
+        list.append(&row_widget);
     }
-    list
+    (list, selected_detail_box)
 }
 
 fn build_task_row(
@@ -1598,12 +1765,13 @@ fn build_task_row(
     prompt_empty: bool,
     roles: &RoleColors,
     sink: &IntentSink,
-) -> gtk::Box {
+    viewport: &ViewportContext<'_>,
+) -> (gtk::Box, Option<gtk::Box>) {
     let is_last_child = row.flags & FLAG_LAST_CHILD != 0;
     let is_selected = row.flags & FLAG_SELECTED != 0;
     let state = SpineState::from_wire(row.state);
     let expanded = is_selected && !row.detail.is_empty();
-    let target_visible =
+    let track_visibility =
         is_selected && prompt_empty && row.approval_offer != 0 && !row.detail.is_empty();
 
     let mut wrap_classes = vec!["minga-tasks-row-wrap"];
@@ -1808,7 +1976,7 @@ fn build_task_row(
                         row,
                         action,
                         is_selected,
-                        target_visible,
+                        None,
                         false,
                         roles,
                         sink,
@@ -1822,8 +1990,8 @@ fn build_task_row(
         inner.append(&main_row);
     }
 
-    if expanded {
-        let detail_box = gtk::Box::builder()
+    let detail_box = if expanded {
+        let box_w = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(xs)
             .margin_start(title_inset)
@@ -1837,10 +2005,16 @@ fn build_task_row(
                 .wrap_mode(pango::WrapMode::WordChar)
                 .css_classes(["minga-tasks-detail", "monospace"])
                 .build();
-            detail_box.append(&line_lbl);
+            box_w.append(&line_lbl);
         }
-        inner.append(&detail_box);
-    }
+        inner.append(&box_w);
+        Some(box_w)
+    } else {
+        None
+    };
+
+    let visibility_probe = track_visibility
+        .then(|| ViewportFitProbe::for_widget(viewport, detail_box.as_ref(), false));
 
     if (expanded || !columns.inline_actions) && !row.actions.is_empty() {
         let h_gap = if expanded {
@@ -1862,7 +2036,7 @@ fn build_task_row(
                 row,
                 action,
                 is_selected,
-                target_visible,
+                visibility_probe.as_ref(),
                 expanded,
                 roles,
                 sink,
@@ -1904,7 +2078,7 @@ fn build_task_row(
     }
     wrap.add_controller(right_click);
 
-    wrap
+    (wrap, detail_box)
 }
 
 fn row_action_key_classes(
@@ -1932,7 +2106,7 @@ fn build_row_action_button(
     row: &TasksDrawerRow,
     action: &TasksDrawerHint,
     is_selected: bool,
-    target_visible: bool,
+    visibility: Option<&ViewportFitProbe>,
     pill: bool,
     roles: &RoleColors,
     sink: &IntentSink,
@@ -1989,13 +2163,15 @@ fn build_row_action_button(
     let row_id = row.id.clone();
     let action_key = action.key.clone();
     let offer = row.approval_offer;
+    let probe = visibility.cloned();
     btn.connect_clicked(move |_| {
-        send_click(&sink, &row_id, &action_key, offer, target_visible);
+        let visible = probe.as_ref().is_some_and(ViewportFitProbe::fits);
+        send_click(&sink, &row_id, &action_key, offer, visible);
     });
     btn
 }
 
-fn build_view_body(drawer: &GuiTasksDrawer) -> gtk::Box {
+fn build_view_body(drawer: &GuiTasksDrawer) -> (gtk::Box, Option<gtk::Box>) {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
@@ -2057,7 +2233,178 @@ fn build_view_body(drawer: &GuiTasksDrawer) -> gtk::Box {
         container.append(&build_view_line(drawer.view, line, num_width));
     }
 
-    container
+    let diff_title_box = (drawer.view == VIEW_DIFF && !title_str.is_empty()).then_some(title_box);
+    (container, diff_title_box)
+}
+
+fn prompt_fits_frame(
+    frame: &TasksDrawerFrame,
+    header_box: &gtk::Box,
+    prompt_label: &gtk::Label,
+) -> bool {
+    if !frame.is_visible() || !prompt_label.is_visible() {
+        return false;
+    }
+    let frame_h = {
+        let h = frame.height();
+        if h > 0 { h } else { frame.target_height() }
+    };
+    if frame_h <= 0 {
+        return false;
+    }
+    if prompt_label.is_mapped()
+        && prompt_label.height() > 0
+        && let Some(bounds) = prompt_label.compute_bounds(frame)
+        && bounds.height() > 0.0
+    {
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        return top >= -0.5 && bottom <= f64::from(frame_h) + 0.5;
+    }
+    let frame_w = {
+        let w = frame.width();
+        if w > 0 {
+            w
+        } else if frame.last_width() > 0 {
+            frame.last_width()
+        } else {
+            DEFAULT_MEASURE_WIDTH_PX
+        }
+    }
+    .max(1);
+    let (p_min_w, _, _, _) = prompt_label.measure(gtk::Orientation::Horizontal, -1);
+    let (_, prompt_h, _, _) =
+        prompt_label.measure(gtk::Orientation::Vertical, frame_w.max(p_min_w));
+    if prompt_h <= 0 {
+        return false;
+    }
+    let (h_min_w, _, _, _) = header_box.measure(gtk::Orientation::Horizontal, -1);
+    let (_, header_h, _, _) = header_box.measure(gtk::Orientation::Vertical, frame_w.max(h_min_w));
+    header_h + prompt_h <= frame_h
+}
+
+fn widget_fits_viewport(
+    frame: &TasksDrawerFrame,
+    body_scroll: &gtk::ScrolledWindow,
+    body_box: &gtk::Box,
+    target: &gtk::Box,
+    is_diff: bool,
+) -> bool {
+    let adj = body_scroll.vadjustment();
+    let page = adj.page_size();
+    let viewport_h = if page > 0.0 {
+        page
+    } else {
+        f64::from(body_scroll.height())
+    };
+    if viewport_h <= 0.0 {
+        return false;
+    }
+    let scroll_top = adj.value();
+    let scroll_bottom = scroll_top + viewport_h;
+
+    if let Some(bounds) = target.compute_bounds(body_box)
+        && bounds.height() > 0.0
+    {
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        return top >= scroll_top - 0.5 && bottom <= scroll_bottom + 0.5;
+    }
+
+    let body_w = {
+        let w = body_box.width();
+        if w > 0 {
+            w
+        } else if body_scroll.width() > 0 {
+            body_scroll.width()
+        } else if frame.last_width() > 0 {
+            frame.last_width()
+        } else {
+            DEFAULT_MEASURE_WIDTH_PX
+        }
+    };
+    let measured = if is_diff {
+        measure_diff_title_vertical_bounds(body_box, target, body_w)
+    } else {
+        measure_detail_vertical_bounds(body_box, target, body_w)
+    };
+    let Some((top, bottom)) = measured else {
+        return false;
+    };
+    top >= scroll_top - 0.5 && bottom <= scroll_bottom + 0.5
+}
+
+fn measure_detail_vertical_bounds(
+    body_box: &gtk::Box,
+    detail_box: &gtk::Box,
+    body_width: i32,
+) -> Option<(f64, f64)> {
+    let inner = detail_box.parent()?;
+    let row_wrap = inner.parent()?;
+    let list = row_wrap.parent()?;
+    if list.parent().as_ref() != Some(body_box.upcast_ref::<gtk::Widget>()) {
+        return None;
+    }
+    let body_pad_top = metrics::spacing::SM as i32;
+    let row_gap = metrics::list_drawer::ROW_GAP_PX as i32;
+    let side = metrics::list_drawer::SIDE_INSET_PX as i32;
+    let edge = SELECTION_EDGE_WIDTH_PX;
+    let inner_lead = side.saturating_sub(edge);
+    let inner_pad_top = metrics::spacing::XS as i32;
+    let list_w = body_width.max(1);
+    let inner_w = (list_w - edge - inner_lead - side).max(1);
+    let detail_w = (inner_w - detail_box.margin_start()).max(1);
+
+    let mut y = body_pad_top;
+    let mut row_cur = list.first_child();
+    while let Some(row_child) = row_cur {
+        if row_child == row_wrap {
+            break;
+        }
+        let (_, row_h, _, _) = row_child.measure(gtk::Orientation::Vertical, list_w);
+        y += row_h + row_gap;
+        row_cur = row_child.next_sibling();
+    }
+
+    y += inner_pad_top;
+    let detail_widget: gtk::Widget = detail_box.clone().upcast();
+    let mut inner_cur = inner.first_child();
+    while let Some(child) = inner_cur {
+        if child == detail_widget {
+            break;
+        }
+        let (_, child_h, _, _) = child.measure(gtk::Orientation::Vertical, inner_w);
+        y += child.margin_top() + child_h + child.margin_bottom();
+        inner_cur = child.next_sibling();
+    }
+
+    let top = y + detail_box.margin_top();
+    let (_, detail_h, _, _) = detail_box.measure(gtk::Orientation::Vertical, detail_w);
+    if detail_h <= 0 {
+        return None;
+    }
+    Some((f64::from(top), f64::from(top + detail_h)))
+}
+
+fn measure_diff_title_vertical_bounds(
+    body_box: &gtk::Box,
+    title_box: &gtk::Box,
+    body_width: i32,
+) -> Option<(f64, f64)> {
+    let container = title_box.parent()?;
+    if container.parent().as_ref() != Some(body_box.upcast_ref::<gtk::Widget>()) {
+        return None;
+    }
+    let body_pad_top = metrics::spacing::SM as i32;
+    let view_pad_top = metrics::spacing::SM as i32;
+    let side = metrics::list_drawer::SIDE_INSET_PX as i32;
+    let view_w = (body_width - 2 * side).max(1);
+    let top = body_pad_top + view_pad_top + title_box.margin_top();
+    let (_, title_h, _, _) = title_box.measure(gtk::Orientation::Vertical, view_w);
+    if title_h <= 0 {
+        return None;
+    }
+    Some((f64::from(top), f64::from(top + title_h)))
 }
 
 fn build_view_line(view: u8, line: &TasksDrawerLine, num_width: usize) -> gtk::Widget {

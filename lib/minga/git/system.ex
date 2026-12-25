@@ -17,12 +17,54 @@ defmodule Minga.Git.System do
   @default_timeout_ms 2_000
   @status_timeout_ms 2_000
 
+  # Clear Git location overrides so launching Minga from a Git hook never
+  # redirects repository initialization outside `path`.
+  @init_git_env [
+    {"GIT_DIR", nil},
+    {"GIT_COMMON_DIR", nil},
+    {"GIT_WORK_TREE", nil},
+    {"GIT_INDEX_FILE", nil},
+    {"GIT_OBJECT_DIRECTORY", nil},
+    {"GIT_ALTERNATE_OBJECT_DIRECTORIES", nil},
+    {"GIT_NAMESPACE", nil},
+    {"GIT_CEILING_DIRECTORIES", nil},
+    {"GIT_DISCOVERY_ACROSS_FILESYSTEM", nil},
+    {"GIT_IMPLICIT_WORK_TREE", nil},
+    {"GIT_SHALLOW_FILE", nil},
+    {"GIT_GRAFT_FILE", nil}
+  ]
+
   @doc "Initializes a Git repository at `path` using a timeout-bounded `git init` call."
-  @spec init_repo(String.t()) :: :ok | {:error, String.t()}
-  def init_repo(path) when is_binary(path) do
-    case git_cmd(["init", path], stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      {output, _status} -> {:error, String.trim(output)}
+  @spec init_repo(String.t(), keyword()) :: :ok | {:error, String.t()}
+  def init_repo(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    with {:ok, args, cmd_opts} <- init_repo_invocation(path, opts) do
+      case git_cmd(args, cmd_opts) do
+        {_output, 0} -> :ok
+        {output, _status} -> {:error, String.trim(output)}
+      end
+    end
+  end
+
+  @spec init_repo_invocation(String.t(), keyword()) ::
+          {:ok, [String.t()], keyword()} | {:error, String.t()}
+  defp init_repo_invocation(path, opts) do
+    env = Keyword.get(opts, :env, []) ++ @init_git_env
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory}} ->
+        {:ok, ["init"], [cd: path, env: env, stderr_to_stdout: true]}
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, "refusing to initialize git repository through symlink #{path}"}
+
+      {:ok, _other} ->
+        {:error, "not a directory: #{path}"}
+
+      {:error, :enoent} ->
+        {:ok, ["init", "--", path], [env: env, stderr_to_stdout: true]}
+
+      {:error, reason} ->
+        {:error, "could not inspect #{path}: #{inspect(reason)}"}
     end
   end
 

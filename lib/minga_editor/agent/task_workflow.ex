@@ -455,6 +455,14 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> NoticeWorkflow.publish(@already_answered)
   end
 
+  defp answered({:error, :move_target_changed}, state, session, target) do
+    state
+    |> resolved(session, target)
+    |> NoticeWorkflow.publish(
+      "The move destination changed while this waited, so it was not run; the agent can ask again"
+    )
+  end
+
   defp answered({:error, reason}, state, _session, _target) do
     Minga.Log.warning(:agent, "[Agent] task approval answer failed: #{inspect(reason)}")
     NoticeWorkflow.publish(state, "Could not answer the approval: #{inspect(reason)}")

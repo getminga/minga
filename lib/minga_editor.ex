@@ -3107,6 +3107,7 @@ defmodule MingaEditor do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
     state = route_active_shell_agent_event(state, session_pid, event)
     state = route_stashed_shell_agent_event(state, session_pid, event)
+    state = MingaEditor.Agent.ProjectMove.handle_background_event(state, session_pid, event)
     {:noreply, schedule_render(state, 16)}
   end
 
