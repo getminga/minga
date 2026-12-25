@@ -1542,7 +1542,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
   @spec preflight_edits_snapshot(Writer.preflight_result()) :: map() | nil
   defp preflight_edits_snapshot(gui_preflight) do
-    if Writer.queued_edit_keys(gui_preflight) != [] do
+    if is_integer(Map.get(gui_preflight, :writer_instance)) or
+         Writer.queued_edit_keys(gui_preflight) != [] do
       Map.take(gui_preflight, [
         :pre_dirty_values,
         :pre_pending_options,
@@ -1585,7 +1586,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
         []
       end
 
-    replay_result = replay_captured_edits(ctx.writer_server, clear_intent, blocked_paths, shared?)
+    replay_result =
+      replay_captured_edits(ctx, ctx.writer_server, clear_intent, blocked_paths, shared?)
 
     case {replay_result, parked_keys} do
       {:ok, []} -> :ok
@@ -1595,15 +1597,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   @spec replay_captured_edits(
+          save_context(),
           GenServer.server() | nil,
           map() | nil,
           [String.t()],
           boolean()
         ) :: :ok | {:lost, term(), [Writer.option_name()]}
-  defp replay_captured_edits(_writer_server, nil, _blocked_paths, _shared?), do: :ok
+  defp replay_captured_edits(_ctx, _writer_server, nil, _blocked_paths, _shared?), do: :ok
 
-  defp replay_captured_edits(writer_server, clear_intent, blocked_paths, shared?) do
-    keys = Writer.queued_edit_keys(clear_intent)
+  defp replay_captured_edits(ctx, writer_server, clear_intent, blocked_paths, shared?) do
+    ledger = Keyword.get(ctx.config_write_opts, :history_ledger, WriterHistory.default_ledger())
+    keys = Writer.uncommitted_edit_keys(clear_intent, ledger)
 
     cond do
       keys == [] ->

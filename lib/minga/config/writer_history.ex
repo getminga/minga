@@ -150,6 +150,114 @@ defmodule Minga.Config.WriterHistory do
     ArgumentError -> 0
   end
 
+  @doc "Records accepted unpersisted option values for `scope` at monotonic `seq`."
+  @spec record_queued_edits(ledger(), scope(), %{option_name() => term()}, pos_integer()) :: :ok
+  def record_queued_edits(ledger, scope, values, seq)
+      when is_map(values) and is_integer(seq) do
+    if table_alive?(ledger) do
+      try do
+        Enum.each(values, fn {key, value} ->
+          upsert_queued_entry(ledger, {:queued_edit, scope, key}, value, seq)
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Returns accepted unpersisted `%{key => {value, seq}}` entries for `scope`."
+  @spec queued_edits(ledger(), scope()) :: %{option_name() => {term(), pos_integer()}}
+  def queued_edits(ledger, scope) do
+    if table_alive?(ledger) do
+      ledger
+      |> :ets.match_object({{:queued_edit, scope, :_}, :_, :_})
+      |> Map.new(fn {{:queued_edit, ^scope, key}, value, seq} -> {key, {value, seq}} end)
+    else
+      %{}
+    end
+  rescue
+    ArgumentError -> %{}
+  end
+
+  @doc "Retires accepted queued edit entries for `keys` in `scope` whose sequence is `<= seq`."
+  @spec retire_queued_edits(ledger(), scope(), [option_name()], pos_integer()) :: :ok
+  def retire_queued_edits(ledger, scope, keys, seq) when is_list(keys) and is_integer(seq) do
+    if table_alive?(ledger) do
+      try do
+        Enum.each(keys, fn key ->
+          retire_queued_key(ledger, {:queued_edit, scope, key}, seq)
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Records accepted unpersisted pending options for `options_server` in `scope` at monotonic `seq`."
+  @spec record_queued_pending_options(
+          ledger(),
+          scope(),
+          term(),
+          %{option_name() => term()},
+          pos_integer()
+        ) :: :ok
+  def record_queued_pending_options(ledger, scope, options_server, values, seq)
+      when is_map(values) and is_integer(seq) do
+    if table_alive?(ledger) do
+      try do
+        Enum.each(values, fn {key, value} ->
+          upsert_queued_entry(ledger, {:queued_pending, scope, options_server, key}, value, seq)
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Returns accepted unpersisted `%{options_server => %{key => {value, seq}}}` entries for `scope`."
+  @spec queued_pending_options(ledger(), scope()) ::
+          %{term() => %{option_name() => {term(), pos_integer()}}}
+  def queued_pending_options(ledger, scope) do
+    if table_alive?(ledger) do
+      ledger
+      |> :ets.match_object({{:queued_pending, scope, :_, :_}, :_, :_})
+      |> Enum.reduce(%{}, fn {{:queued_pending, ^scope, server, key}, value, seq}, acc ->
+        Map.update(acc, server, %{key => {value, seq}}, &Map.put(&1, key, {value, seq}))
+      end)
+    else
+      %{}
+    end
+  rescue
+    ArgumentError -> %{}
+  end
+
+  @doc "Retires accepted pending option entries for `keys` in `scope` whose sequence is `<= seq`."
+  @spec retire_queued_pending_options(ledger(), scope(), [option_name()], pos_integer()) :: :ok
+  def retire_queued_pending_options(ledger, scope, keys, seq)
+      when is_list(keys) and is_integer(seq) do
+    if table_alive?(ledger) and keys != [] do
+      key_set = MapSet.new(keys)
+
+      try do
+        ledger
+        |> :ets.match_object({{:queued_pending, scope, :_, :_}, :_, :_})
+        |> Enum.each(fn {{:queued_pending, ^scope, _srv, key} = ets_key, _val, entry_seq} ->
+          if MapSet.member?(key_set, key) and entry_seq <= seq, do: :ets.delete(ledger, ets_key)
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
   @doc "Records the latest disk snapshot `{target_path, values}` for `scope`."
   @spec record_snapshot(ledger(), scope(), String.t(), %{option_name() => term()}) :: :ok
   def record_snapshot(ledger, scope, target_path, values)
@@ -555,6 +663,29 @@ defmodule Minga.Config.WriterHistory do
     (prev_keys ++ curr_keys)
     |> Enum.uniq()
     |> Enum.filter(fn key -> Map.fetch(prev_values, key) != Map.fetch(values, key) end)
+  end
+
+  @spec upsert_queued_entry(atom() | :ets.tid(), tuple(), term(), pos_integer()) :: :ok
+  defp upsert_queued_entry(ledger, ets_key, value, seq) do
+    case :ets.lookup(ledger, ets_key) do
+      [{^ets_key, _prev_val, prev_seq}] when is_integer(prev_seq) and prev_seq > seq -> :ok
+      _other -> :ets.insert(ledger, {ets_key, value, seq})
+    end
+
+    :ok
+  end
+
+  @spec retire_queued_key(atom() | :ets.tid(), tuple(), pos_integer()) :: :ok
+  defp retire_queued_key(ledger, ets_key, seq) do
+    case :ets.lookup(ledger, ets_key) do
+      [{^ets_key, _val, entry_seq}] when is_integer(entry_seq) and entry_seq <= seq ->
+        :ets.delete(ledger, ets_key)
+
+      _other ->
+        :ok
+    end
+
+    :ok
   end
 
   @spec lookup_version(atom() | :ets.tid(), scope(), option_name()) :: non_neg_integer()

@@ -3951,6 +3951,192 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert onb2.save_error =~ "could not be preserved"
       assert File.read!(config2) == original_cfg
       assert File.read!(gui2) == original_gui
+
+      # Case 3: Post-preflight tab_width: 8 survives Writer restart (replaces preflight tab_width: 4).
+      config3 = Path.join(dir, "config_restart_3.exs")
+      gui3 = Path.join(dir, "gui_restart_3.exs")
+      File.write!(config3, original_cfg)
+      File.write!(gui3, original_gui)
+      File.chmod!(config3, 0o600)
+      File.chmod!(gui3, 0o600)
+
+      {:ok, writer3_a} = GenServer.start(Writer, path: gui3, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer3_a), do: GenServer.stop(writer3_a, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer3_a, :tab_width, 4)
+
+      reg3 = :"onboarding_post_preflight_restart_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg3})
+      via3 = {:via, Registry, {reg3, :writer}}
+
+      proxy3 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg3, :writer, :ok)
+
+          proxy_restart_between_preflight_and_clear(
+            writer3_a,
+            reg3,
+            gui3,
+            fn w -> assert :ok = Writer.persist(w, :tab_width, 8) end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy3), do: Process.exit(proxy3, :kill)
+      end)
+
+      st3 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config3,
+          gui_settings_path: gui3
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via3)
+
+      assert %Onboarding{} = onb3 = current_onboarding(st3)
+      assert onb3.save_error =~ "settings writer restarted"
+      assert File.read!(config3) == original_cfg
+      assert File.read!(gui3) == original_gui
+
+      assert [{replacement3, _}] = Registry.lookup(reg3, :writer)
+      assert Writer.pending?(replacement3)
+      assert :ok = Writer.flush(replacement3)
+      flushed3 = File.read!(gui3)
+      assert flushed3 =~ "set :tab_width, 8"
+      refute flushed3 =~ "set :tab_width, 4"
+      assert flushed3 =~ "set :theme, :catppuccin_latte"
+      scope3 = :sys.get_state(replacement3).history_scope
+
+      assert Minga.Config.WriterHistory.queued_edits(
+               Minga.Config.WriterHistory.default_ledger(),
+               scope3
+             ) == %{}
+
+      if Process.alive?(replacement3), do: GenServer.stop(replacement3, :normal, 1_000)
+
+      # Case 4: Same post-preflight edit with no replacement Writer -> save_error names :tab_width as lost.
+      config4 = Path.join(dir, "config_restart_4.exs")
+      gui4 = Path.join(dir, "gui_restart_4.exs")
+      File.write!(config4, original_cfg)
+      File.write!(gui4, original_gui)
+      File.chmod!(config4, 0o600)
+      File.chmod!(gui4, 0o600)
+
+      {:ok, writer4} = GenServer.start(Writer, path: gui4, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer4), do: GenServer.stop(writer4, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer4, :tab_width, 4)
+
+      reg4 = :"onboarding_post_preflight_lost_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg4})
+      via4 = {:via, Registry, {reg4, :writer}}
+
+      proxy4 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg4, :writer, :ok)
+
+          proxy_restart_between_preflight_and_clear(
+            writer4,
+            nil,
+            gui4,
+            fn w -> assert :ok = Writer.persist(w, :tab_width, 8) end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy4), do: Process.exit(proxy4, :kill)
+      end)
+
+      st4 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config4,
+          gui_settings_path: gui4
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via4)
+
+      assert %Onboarding{} = onb4 = current_onboarding(st4)
+      assert onb4.save_error =~ ":tab_width"
+      assert onb4.save_error =~ "could not be preserved"
+      assert File.read!(config4) == original_cfg
+      assert File.read!(gui4) == original_gui
+
+      # Case 5: Unavailable history ledger across Writer restart -> save_error names :tab_width as lost.
+      config5 = Path.join(dir, "config_restart_5.exs")
+      gui5 = Path.join(dir, "gui_restart_5.exs")
+      File.write!(config5, original_cfg)
+      File.write!(gui5, original_gui)
+      File.chmod!(config5, 0o600)
+      File.chmod!(gui5, 0o600)
+
+      isolated_ledger = Minga.Config.WriterHistory.create_ledger()
+      on_exit(fn -> Minga.Config.WriterHistory.delete_ledger(isolated_ledger) end)
+
+      {:ok, writer5} =
+        GenServer.start(Writer,
+          path: gui5,
+          debounce_ms: 10_000,
+          history_ledger: isolated_ledger
+        )
+
+      on_exit(fn ->
+        if Process.alive?(writer5), do: GenServer.stop(writer5, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer5, :tab_width, 4)
+
+      reg5 = :"onboarding_post_preflight_no_history_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg5})
+      via5 = {:via, Registry, {reg5, :writer}}
+
+      proxy5 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg5, :writer, :ok)
+
+          proxy_restart_between_preflight_and_clear(
+            writer5,
+            reg5,
+            gui5,
+            fn w ->
+              assert :ok = Writer.persist(w, :tab_width, 8)
+              Minga.Config.WriterHistory.delete_ledger(isolated_ledger)
+            end,
+            isolated_ledger
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy5), do: Process.exit(proxy5, :kill)
+      end)
+
+      st5 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config5,
+          gui_settings_path: gui5
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: via5,
+          config_write_opts: [history_ledger: isolated_ledger]
+        )
+
+      assert %Onboarding{} = onb5 = current_onboarding(st5)
+      assert onb5.save_error =~ ":tab_width"
+      assert onb5.save_error =~ "could not be preserved"
+      assert File.read!(config5) == original_cfg
+      assert File.read!(gui5) == original_gui
+
+      assert [{replacement5, _}] = Registry.lookup(reg5, :writer)
+      if Process.alive?(replacement5), do: GenServer.stop(replacement5, :normal, 1_000)
     end
   end
 
@@ -4619,62 +4805,58 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
   end
 
-  defp proxy_restart_between_preflight_and_clear(real_writer, reg_name, gui_path) do
+  defp proxy_restart_between_preflight_and_clear(
+         real_writer,
+         reg_name,
+         gui_path,
+         after_preflight \\ fn _writer -> :ok end,
+         ledger \\ nil
+       ) do
     receive do
       {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
-        do_restart_after_preflight(
-          from,
-          real_writer,
-          names,
-          expected_path,
-          [],
-          reg_name,
-          gui_path
-        )
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        await_clear_and_restart(real_writer, reg_name, gui_path, after_preflight, ledger)
 
       {:"$gen_call", from, {:preflight_clear, names, expected_path, opts}} ->
-        do_restart_after_preflight(
-          from,
-          real_writer,
-          names,
-          expected_path,
-          opts,
-          reg_name,
-          gui_path
-        )
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
+        await_clear_and_restart(real_writer, reg_name, gui_path, after_preflight, ledger)
     end
   end
 
-  defp do_restart_after_preflight(
-         from,
-         real_writer,
-         names,
-         expected_path,
-         opts,
-         reg_name,
-         gui_path
-       ) do
-    history_scope = :sys.get_state(real_writer).history_scope
-    GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path, opts))
-
-    ref = Process.monitor(real_writer)
-    Process.exit(real_writer, :kill)
-
+  defp await_clear_and_restart(real_writer, reg_name, gui_path, after_preflight, ledger) do
     receive do
-      {:DOWN, ^ref, :process, ^real_writer, _reason} -> :ok
-    end
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        writer_state = :sys.get_state(real_writer)
+        history_scope = writer_state.history_scope
+        history_ledger = ledger || writer_state.history_ledger
+        after_preflight.(real_writer)
 
-    if reg_name != nil do
-      Registry.unregister(reg_name, :writer)
+        ref = Process.monitor(real_writer)
+        Process.exit(real_writer, :kill)
 
-      {:ok, _replacement} =
-        GenServer.start(
-          Writer,
-          [path: gui_path, debounce_ms: 10_000, history_scope: history_scope],
-          name: {:via, Registry, {reg_name, :writer}}
-        )
-    else
-      Process.exit(self(), :kill)
+        receive do
+          {:DOWN, ^ref, :process, ^real_writer, _reason} -> :ok
+        end
+
+        if reg_name != nil do
+          Registry.unregister(reg_name, :writer)
+
+          {:ok, replacement} =
+            GenServer.start(
+              Writer,
+              [
+                path: gui_path,
+                debounce_ms: 10_000,
+                history_scope: history_scope,
+                history_ledger: history_ledger
+              ],
+              name: {:via, Registry, {reg_name, :writer}}
+            )
+
+          GenServer.reply(from, Writer.clear_options(replacement, names, opts))
+        else
+          Process.exit(self(), :kill)
+        end
     end
   end
 end
