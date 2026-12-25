@@ -81,6 +81,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep transfer_ops :: %{
            move_fn: (String.t(), String.t() ->
                        :ok | {:error, term()} | {:error, term(), binary()}),
+           restore_fn: (String.t(), String.t() ->
+                          :ok | {:error, term()} | {:error, term(), binary()}),
            cp_r_fn: (String.t(), String.t() -> {:ok, [binary()]} | {:error, term(), binary()}),
            rm_rf_fn: (String.t() -> {:ok, [binary()]} | {:error, term(), binary()})
          }
@@ -1168,6 +1170,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp transfer_ops_from_opts(opts) do
     %{
       move_fn: Keyword.get(opts, :move_fn, &File.rename/2),
+      restore_fn: Keyword.get(opts, :restore_fn, &File.rename/2),
       cp_r_fn: Keyword.get(opts, :cp_r_fn, &File.cp_r/2),
       rm_rf_fn: Keyword.get(opts, :rm_rf_fn, &File.rm_rf/1)
     }
@@ -1340,7 +1343,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity) do
       restore_or_prune_delete_failed(src, dst, ctx.ops)
     else
-      _other -> :ok
+      _other -> :retain_target
     end
   end
 
@@ -1362,8 +1365,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp restore_or_prune_delete_failed(src, dst, ops) do
     case File.lstat(src) do
       {:error, :enoent} ->
-        _ = restore_renamed_entry(dst, src, ops)
-        :ok
+        case restore_renamed_entry(dst, src, ops) do
+          :ok -> :ok
+          {:error, _reason} -> :retain_target
+        end
 
       {:ok, %File.Stat{type: type}} when type != :directory ->
         _ = normalize_file_result(ops.rm_rf_fn.(dst))
@@ -1372,8 +1377,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, %File.Stat{type: :directory}} ->
         restore_partial_directory_from_copy(dst, src, ops)
 
-      _other ->
-        :ok
+      {:error, _reason} ->
+        :retain_target
     end
   end
 
@@ -1433,7 +1438,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec restore_renamed_entry(String.t(), String.t(), transfer_ops()) ::
           :ok | {:error, term()}
   defp restore_renamed_entry(dst, src, ops) do
-    case File.rename(dst, src) do
+    case normalize_file_result(ops.restore_fn.(dst, src)) do
       :ok ->
         :ok
 

@@ -2649,7 +2649,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                WorkingFolder.stored(scratch_fail_folder)
 
       refute Enum.any?(reopened_fail_record.messages, fn
-               %{content: content} when is_binary(content) ->
+               {:system, content, _} when is_binary(content) ->
                  content =~ "Working folder changed to"
 
                _ ->
@@ -2743,6 +2743,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
       assert primary_rejected.stored_working_folder == WorkingFolder.stored({:project, canon_a})
 
+      refute Enum.any?(primary_rejected.messages, fn
+               {:system, content, _} when is_binary(content) ->
+                 content =~ "Working folder changed to"
+
+               _ ->
+                 false
+             end)
+
       assert Session.working_folder(session) == scratch
       assert File.read!(Path.join(scratch_dir, "draft.txt")) == "keep durable"
 
@@ -2755,7 +2763,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert stored.stored_working_folder == WorkingFolder.stored(scratch)
 
       refute Enum.any?(stored.messages, fn
-               %{content: content} when is_binary(content) ->
+               {:system, content, _} when is_binary(content) ->
                  content =~ "Working folder changed to"
 
                _ ->
@@ -2764,9 +2772,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert {:ok, :resumable} = SessionStore.scratch_cleanup_status(scratch_dir, store_dir)
 
+      stop_and_wait(session)
+
       reopened =
         start_native_scratch_session(dir, store_dir,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          provider_opts: [working_folder: {:project, dir}, project_root: dir]
         )
 
       assert :ok = Session.load_session(reopened, session_id)
@@ -2938,6 +2948,179 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(aside_b, "a.txt")) == "renamed payload"
       assert File.read!(Path.join(scratch_b, "c.txt")) == "second exdev payload"
       assert Session.working_folder(session_b) == scratch_b_folder
+    end
+
+    test "committed folder move durably supersedes surviving rollback checkpoint when checkpoint removal fails",
+         %{tmp_dir: dir} do
+      session_id = "session-cleanup-fail-supersede-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-cleanup-fail-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "moved.txt"), "moved payload")
+
+      target = Path.join(dir, "committed-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      injector = fn
+        :before_folder_rollback_remove -> {:error, :eacces}
+        _other -> :ok
+      end
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before move")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.read!(Path.join(canon_target, "moved.txt")) == "moved payload"
+
+      rollback_checkpoint =
+        Path.join([
+          SessionStore.sessions_dir(store_dir),
+          ".folder_rollback",
+          "#{session_id}.json"
+        ])
+
+      assert File.exists?(rollback_checkpoint)
+
+      # Even with the stale checkpoint file still on disk, reopening reads the committed
+      # destination folder rather than reverting to scratch.
+      assert {:ok, reopened_record} = SessionStore.load_recoverable(session_id, store_dir)
+
+      assert reopened_record.stored_working_folder ==
+               WorkingFolder.stored({:project, canon_target})
+
+      assert Enum.any?(reopened_record.messages, fn
+               {:system, content, _} when is_binary(content) ->
+                 content =~ "Working folder changed to"
+
+               _ ->
+                 false
+             end)
+
+      :ok = GenServer.stop(session)
+
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
+        )
+
+      assert :ok = Session.load_session(reopened, session_id)
+      assert Session.working_folder(reopened) == {:project, canon_target}
+    end
+
+    test "propagates :retain_target from :delete_failed identity mismatch and missing-source restore failure",
+         %{tmp_dir: dir} do
+      # Case 1: :delete_failed entry cannot verify directory identity during rollback.
+      session_id_id = "session-delete-failed-id-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_id} = scratch_id_folder = WorkingFolder.scratch(session_id_id)
+      aside_id = Path.join(dir, "delete-failed-aside")
+      on_exit(fn -> File.rm_rf(scratch_id) end)
+      on_exit(fn -> File.rm_rf(aside_id) end)
+      File.write!(Path.join(scratch_id, "a.txt"), "copy payload")
+
+      dest_id = Path.join(dir, "delete-failed-id-dest")
+      File.mkdir_p!(Path.join(dest_id, ".git"))
+      {:ok, binding_id} = MoveBinding.pin(dest_id)
+      canon_id = binding_id.canonical_path
+
+      session_id_proc =
+        start_session(
+          session_id: session_id_id,
+          provider_opts: [working_folder: scratch_id_folder, project_root: scratch_id]
+        )
+
+      rm_swap_and_fail = fn path ->
+        if Path.basename(path) == "a.txt" and String.starts_with?(path, scratch_id) do
+          File.rename!(canon_id, aside_id)
+          File.mkdir_p!(Path.join(canon_id, ".git"))
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, {:eacces, _}}, ^canon_id}} =
+               ProjectMove.execute_move_io(
+                 session_id_proc,
+                 scratch_id_folder,
+                 binding_id.target,
+                 true,
+                 move_binding: binding_id,
+                 session_id: session_id_id,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_swap_and_fail
+               )
+
+      assert File.read!(Path.join(aside_id, "a.txt")) == "copy payload"
+      assert Session.working_folder(session_id_proc) == scratch_id_folder
+
+      # Case 2: :delete_failed entry has src already deleted (:enoent) and restoring dst -> src fails.
+      session_id_enoent = "session-delete-failed-enoent-#{System.unique_integer([:positive])}"
+
+      {:scratch, scratch_enoent} =
+        scratch_enoent_folder = WorkingFolder.scratch(session_id_enoent)
+
+      on_exit(fn -> File.rm_rf(scratch_enoent) end)
+      File.write!(Path.join(scratch_enoent, "only-copy.txt"), "precious payload")
+
+      dest_enoent = Path.join(dir, "delete-failed-enoent-dest")
+      File.mkdir_p!(Path.join(dest_enoent, ".git"))
+      {:ok, binding_enoent} = MoveBinding.pin(dest_enoent)
+      canon_enoent = binding_enoent.canonical_path
+
+      session_enoent =
+        start_session(
+          session_id: session_id_enoent,
+          provider_opts: [working_folder: scratch_enoent_folder, project_root: scratch_enoent]
+        )
+
+      rm_after_deleting_src = fn path ->
+        if Path.basename(path) == "only-copy.txt" and String.starts_with?(path, scratch_enoent) do
+          File.rm!(path)
+          {:error, :eio, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, {:eio, _}}, ^canon_enoent}} =
+               ProjectMove.execute_move_io(
+                 session_enoent,
+                 scratch_enoent_folder,
+                 binding_enoent.target,
+                 true,
+                 move_binding: binding_enoent,
+                 session_id: session_id_enoent,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 restore_fn: fn _dst, _src -> {:error, :eacces} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_after_deleting_src
+               )
+
+      assert File.read!(Path.join(canon_enoent, "only-copy.txt")) == "precious payload"
+      refute File.exists?(Path.join(scratch_enoent, "only-copy.txt"))
+      assert Session.working_folder(session_enoent) == scratch_enoent_folder
     end
   end
 end
