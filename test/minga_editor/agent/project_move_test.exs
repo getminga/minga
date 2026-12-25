@@ -5029,5 +5029,51 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(Path.join(canon, "notes.txt"))
       assert Session.working_folder(session) == scratch
     end
+
+    test "refuses moving an empty scratch conversation to a symlink alias of its own scratch directory without deleting it",
+         %{tmp_dir: dir} do
+      session_id = "session-self-alias-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      alias_link = Path.join(dir, "scratch-self-alias")
+      File.ln_s!(scratch_dir, alias_link)
+
+      {:ok, binding} = MoveBinding.pin(alias_link)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert {:error, :same_directory} =
+               ProjectMove.prepare_move(session_id, session, alias_link, :prompt)
+
+      assert {:error, :same_directory} =
+               ProjectMove.prepare_bound_move(session_id, session, binding)
+
+      assert {:error, :same_directory} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 false,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      assert {:error, :same_directory} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 false,
+                 session_id: session_id
+               )
+
+      assert File.dir?(scratch_dir)
+      assert Session.working_folder(session) == scratch
+    end
   end
 end

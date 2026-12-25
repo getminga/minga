@@ -43,6 +43,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :session_busy
           | :read_only
           | :no_session
+          | :same_directory
           | :move_target_changed
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
@@ -459,7 +460,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec prepare_move(String.t(), pid(), String.t(), origin()) :: prepare_result()
   def prepare_move(session_id, session, input, origin) do
     with {:ok, source} <- fetch_movable_folder(session, session_id),
-         {:ok, target} <- WorkingFolder.validate_move_target(input) do
+         {:ok, target} <- WorkingFolder.validate_move_target(input),
+         :ok <- ensure_different_destination(source, target) do
       classify_prepared_move(session_id, session, source, target, origin, nil)
     end
   end
@@ -468,7 +470,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec prepare_bound_move(String.t(), pid(), MoveBinding.t()) :: prepare_result()
   def prepare_bound_move(session_id, session, %MoveBinding{} = binding) do
     with {:ok, source} <- fetch_movable_folder(session, session_id),
-         :ok <- validate_bound_target(session, session_id, binding) do
+         :ok <- validate_bound_target(session, session_id, binding),
+         :ok <- ensure_different_destination(source, binding.target, binding.identity) do
       classify_prepared_move(session_id, session, source, binding.target, :tool, binding)
     end
   end
@@ -546,6 +549,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          call_opts
        ) do
     with :ok <- verify_origin_session(session, session_id, source),
+         :ok <- ensure_different_destination(source, target),
          :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <- ensure_project_dir(target) do
       perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts)
@@ -562,7 +566,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts) do
-    with {:ok, manifest} <- freeze_transfer_manifest(source, canonical, move_files?),
+    with :ok <- ensure_different_destination(source, canonical),
+         {:ok, manifest} <- freeze_transfer_manifest(source, canonical, move_files?),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <-
@@ -576,7 +581,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                end
              )
            ) do
-      _ = cleanup_scratch_after_commit(source)
+      _ = cleanup_scratch_after_commit(source, canonical)
       {:ok, canonical, created?, move_files?}
     else
       {:error, {:session_outcome_lost, reason}} ->
@@ -615,6 +620,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- verify_origin_session(session, session_id, source),
          :ok <- ensure_session_idle_before_create(session),
          :ok <- validate_bound_target(session, session_id, binding),
+         :ok <- ensure_different_destination(source, binding.target, binding.identity),
          {:ok, source_identity} <- capture_source_identity(source, move_files?),
          :ok <- preflight_scratch_collision(source, binding.target, move_files?),
          {:ok, canonical, created?, created_identity, created_parents} <-
@@ -686,6 +692,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     }
 
     with :ok <- verify_directory_identity(canonical, target_identity),
+         :ok <- ensure_different_destination(source, canonical, target_identity),
          {:ok, manifest} <-
            freeze_transfer_manifest(source, canonical, move_files?, target_identity),
          new_folder <- WorkingFolder.at(canonical),
@@ -713,7 +720,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                end
              )
            ) do
-      _ = cleanup_scratch_after_commit(source)
+      _ = cleanup_scratch_after_commit(source, canonical)
       {:ok, canonical, created?, move_files?}
     else
       {:error, {:folder_commit_uncertain, _target, _uncertain_reason, _persist_reason}} = err ->
@@ -828,7 +835,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp move_scratch_files(scratch_dir, target_dir, ops) do
     with {:ok, manifest} <- freeze_transfer_manifest({:scratch, scratch_dir}, target_dir, true),
          :ok <- finalize_frozen_scratch_entries(scratch_dir, target_dir, manifest, ops) do
-      _ = cleanup_scratch_after_commit({:scratch, scratch_dir})
+      _ = cleanup_scratch_after_commit({:scratch, scratch_dir}, target_dir)
       :ok
     end
   end
@@ -878,6 +885,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec format_error(move_error()) :: String.t()
   def format_error(:session_busy), do: @busy_message
   def format_error(:no_session), do: "Open a local agent chat to move it to a project."
+  def format_error(:same_directory), do: "Conversation is already in that folder."
 
   def format_error(:session_changed),
     do: "Move cancelled because this conversation was replaced before execution."
@@ -1191,17 +1199,71 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp finalize_scratch_after_move(_other, _canonical, _move_files?, _manifest, _ops), do: :ok
 
-  @spec cleanup_scratch_after_commit(WorkingFolder.t()) :: :ok
-  defp cleanup_scratch_after_commit({:scratch, dir} = scratch) do
-    case WorkingFolder.cleanup_if_empty(scratch) do
-      :ok -> _ = sync_directory(Path.dirname(dir))
-      _other -> :ok
+  @spec ensure_different_destination(
+          WorkingFolder.t(),
+          WorkingFolder.move_target() | String.t(),
+          FileIdentity.t() | nil
+        ) :: :ok | {:error, :same_directory}
+  defp ensure_different_destination(source, target, target_identity \\ nil) do
+    case WorkingFolder.root(source) do
+      nil ->
+        :ok
+
+      source_root ->
+        target_path = target_path_for_check(target)
+
+        if same_canonical_path?(source_root, target_path) or
+             same_directory_identity?(source_root, target_path, target_identity),
+           do: {:error, :same_directory},
+           else: :ok
+    end
+  end
+
+  @spec target_path_for_check(WorkingFolder.move_target() | String.t()) :: String.t()
+  defp target_path_for_check({:existing, path}), do: path
+  defp target_path_for_check({:create, path}), do: path
+  defp target_path_for_check(path) when is_binary(path), do: path
+
+  @spec same_canonical_path?(String.t(), String.t()) :: boolean()
+  defp same_canonical_path?(source_root, target_path) do
+    with {:ok, canonical_source} <- Root.canonical_path(source_root),
+         {:ok, canonical_target} <- Root.canonical_path(target_path) do
+      canonical_source == canonical_target
+    else
+      _missing_or_error -> Path.expand(source_root) == Path.expand(target_path)
+    end
+  end
+
+  @spec same_directory_identity?(String.t(), String.t(), FileIdentity.t() | nil) :: boolean()
+  defp same_directory_identity?(source_root, target_path, target_identity) do
+    with {:ok, source_id} <- capture_entry_identity(source_root),
+         {:ok, resolved_target_id} <- resolve_target_id(target_path, target_identity) do
+      source_id == resolved_target_id
+    else
+      _missing_or_error -> false
+    end
+  end
+
+  @spec resolve_target_id(String.t(), FileIdentity.t() | nil) ::
+          {:ok, FileIdentity.t()} | {:error, term()}
+  defp resolve_target_id(_target_path, target_identity) when is_tuple(target_identity),
+    do: {:ok, target_identity}
+
+  defp resolve_target_id(target_path, nil), do: capture_entry_identity(target_path)
+
+  @spec cleanup_scratch_after_commit(WorkingFolder.t(), String.t()) :: :ok
+  defp cleanup_scratch_after_commit({:scratch, dir} = scratch, canonical) do
+    if ensure_different_destination(scratch, canonical) == :ok do
+      case WorkingFolder.cleanup_if_empty(scratch) do
+        :ok -> _ = sync_directory(Path.dirname(dir))
+        _other -> :ok
+      end
     end
 
     :ok
   end
 
-  defp cleanup_scratch_after_commit(_other), do: :ok
+  defp cleanup_scratch_after_commit(_other, _canonical), do: :ok
 
   @spec ensure_session_idle_before_create(pid()) :: :ok | {:error, move_error()}
   defp ensure_session_idle_before_create(session) do
