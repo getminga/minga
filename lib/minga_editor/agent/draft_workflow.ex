@@ -1589,13 +1589,13 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   end
 
   @doc "Starts volatile queue recall without waiting for the arriving local Session."
-  @spec recall_volatile(State.t(), pid()) :: State.t()
-  def recall_volatile(state, session) do
+  @spec recall_volatile(State.t(), pid(), keyword()) :: State.t()
+  def recall_volatile(state, session, opts \\ []) when is_list(opts) do
     with %{target: %{session: ^session}, conversation: conversation}
          when is_reference(conversation) <-
            state.workspace.agent_ui.connection,
          owner when is_binary(owner) <- front_owner(state) do
-      :ok = Session.request_volatile_queue_recall(session, conversation, owner)
+      :ok = Session.request_volatile_queue_recall(session, conversation, owner, opts)
       state
     else
       _unconfirmed -> state
@@ -1608,22 +1608,39 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           pid(),
           reference(),
           String.t(),
-          [String.t() | [ReqLLM.Message.ContentPart.t()]]
+          [String.t() | [ReqLLM.Message.ContentPart.t()]],
+          keyword()
         ) :: State.t()
-  def apply_volatile_recall(state, _session, _conversation, _owner, []), do: state
+  def apply_volatile_recall(state, session, conversation, owner, queued, opts \\ []) do
+    announce? = Keyword.get(opts, :announce?, false)
 
-  def apply_volatile_recall(state, session, conversation, owner, queued) do
-    update_origin(state, owner, fn
-      %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
-        restored = Session.combine_queue_entries_to_text(queued)
-        draft = PromptBuffer.prompt_text(ui)
-        text = if draft == "", do: restored, else: restored <> "\n\n" <> draft
-        {:unchanged, PromptBuffer.set_prompt_text(ui, text)}
+    if queued == [] and not announce? do
+      state
+    else
+      update_origin(state, owner, fn
+        %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
+          apply_volatile_queue_entries(ui, queued, announce?)
 
-      ui ->
-        {:unchanged, ui}
-    end)
-    |> MingaEditor.schedule_render(16)
+        ui ->
+          {:unchanged, ui}
+      end)
+      |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec apply_volatile_queue_entries(
+          UIState.t(),
+          [String.t() | [ReqLLM.Message.ContentPart.t()]],
+          boolean()
+        ) :: {term(), UIState.t()}
+  defp apply_volatile_queue_entries(ui, [], _announce?), do: {:volatile_queue_empty, ui}
+
+  defp apply_volatile_queue_entries(ui, queued, announce?) do
+    restored = Session.combine_queue_entries_to_text(queued)
+    draft = PromptBuffer.prompt_text(ui)
+    text = if draft == "", do: restored, else: restored <> "\n\n" <> draft
+    outcome = if announce?, do: {:volatile_queue_restored, length(queued)}, else: :unchanged
+    {outcome, PromptBuffer.set_prompt_text(ui, text)}
   end
 
   @typep recall_scope :: :all | {:one, Session.QueuedInputSummary.identity()}
@@ -2726,6 +2743,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         state,
         "This session has too many unconfirmed queue replies. Your draft was kept. Use another session to queue new input."
       )
+
+  defp report(state, :volatile_queue_empty),
+    do: NoticeWorkflow.publish(state, "No queued messages")
+
+  defp report(state, {:volatile_queue_restored, count}) do
+    label = if count == 1, do: "message", else: "messages"
+    NoticeWorkflow.publish(state, "Restored #{count} queued #{label} to editor")
+  end
 
   defp report(state, :unchanged), do: state
 

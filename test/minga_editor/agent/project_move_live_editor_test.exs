@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaEditor.Agent.ProjectMove
+  alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
@@ -147,6 +148,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     editor = ctx.editor
 
+    snapshot = Session.editor_snapshot(session)
+
     :sys.replace_state(editor, fn state ->
       entry =
         Conversation.new(session_id, state.workspace.agent_ui)
@@ -156,6 +159,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
         state
         |> Conversations.open(entry)
         |> Conversations.open_in_split(session_id)
+        |> SessionEventWorkflow.connection_changed(session, snapshot.connection)
         |> AgentLifecycle.sync_transcript()
 
       ui =
@@ -220,6 +224,18 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
                "Wait for the project move to finish before running this command."
 
       _ = send_keys_sync(ctx, "<Esc>")
+
+      send_gui_action_sync(ctx, {:execute_command, "agent_dequeue"})
+
+      assert_receive {:trace, ^session, :receive,
+                      {:"$gen_cast",
+                       {:recall_volatile_queue, ^editor, _conv, ^session_id, [announce?: true]}}}
+
+      send(editor, {:agent_event, session, {:error, "simulated error"}})
+      _ = Call.state(editor)
+
+      assert_receive {:trace, ^session, :receive,
+                      {:"$gen_cast", {:recall_volatile_queue, ^editor, _conv, ^session_id}}}
     after
       :erlang.trace(session, false, [:receive])
     end
@@ -246,6 +262,13 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^editor, :receive,
                       {:agent_event, ^session, {:compact_error, _reason}}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:volatile_queue_recalled, ^session, _conv, ^session_id, [],
+                       [announce?: true]}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:volatile_queue_recalled, ^session, _conv, ^session_id, []}}
     after
       :erlang.trace(editor, false, [:receive])
     end

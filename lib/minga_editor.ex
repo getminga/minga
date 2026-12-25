@@ -2068,6 +2068,21 @@ defmodule MingaEditor do
      )}
   end
 
+  def handle_info(
+        {:volatile_queue_recalled, session, conversation, workspace, queued, opts},
+        state
+      ) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.apply_volatile_recall(
+       state,
+       session,
+       conversation,
+       workspace,
+       queued,
+       opts
+     )}
+  end
+
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
     Log.debug(:agent, "[event] #{inspect(event)}")
 

@@ -1408,34 +1408,12 @@ defmodule MingaEditor.Commands.Agent do
         state
 
       session ->
-        recall_queued_input(state, session, &do_dequeue_to_editor/2)
+        case DraftWorkflow.recall(state, session) do
+          {:saved, updated} -> updated
+          :volatile -> DraftWorkflow.recall_volatile(state, session, announce?: true)
+        end
     end
   end
-
-  @spec recall_queued_input(
-          state(),
-          pid(),
-          (state(), [String.t() | [ReqLLM.Message.ContentPart.t()]] -> state())
-        ) :: state()
-  defp recall_queued_input(state, session, restore) do
-    case DraftWorkflow.recall(state, session) do
-      {:saved, updated} -> updated
-      :volatile -> restore_volatile_queue(state, safe_recall_queues(session), restore)
-    end
-  end
-
-  @spec restore_volatile_queue(
-          state(),
-          {[String.t() | [ReqLLM.Message.ContentPart.t()]],
-           [String.t() | [ReqLLM.Message.ContentPart.t()]]}
-          | {:error, :saved_draft_required},
-          (state(), [String.t() | [ReqLLM.Message.ContentPart.t()]] -> state())
-        ) :: state()
-  defp restore_volatile_queue(state, {:error, :saved_draft_required}, _restore),
-    do: queue_recall_unavailable(state)
-
-  defp restore_volatile_queue(state, {steering, follow_up}, restore),
-    do: restore.(state, steering ++ follow_up)
 
   @doc """
   The composer's Enter, as in Claude Code: while Minga works the draft queues for after the current turn, and on an empty composer Enter sends the first queued message now; otherwise it is sent the way `submit_prompt/1` sends it, which also continues a stopped turn and runs a failed start's remedy.
@@ -2465,54 +2443,6 @@ defmodule MingaEditor.Commands.Agent do
     do: AgentSession.open_code_block(state, language, content)
 
   # ── Private helpers ─────────────────────────────────────────────────────────
-
-  @spec safe_recall_queues(pid()) ::
-          {[String.t() | [ReqLLM.Message.ContentPart.t()]],
-           [String.t() | [ReqLLM.Message.ContentPart.t()]]}
-          | {:error, :saved_draft_required}
-  defp safe_recall_queues(session) do
-    Session.recall_queues(session)
-  catch
-    :exit, _ -> {[], []}
-  end
-
-  @spec queue_recall_unavailable(state()) :: state()
-  defp queue_recall_unavailable(state),
-    do:
-      NoticeWorkflow.publish(
-        state,
-        "Open the saved composer to recall its queued input. The queue was kept."
-      )
-
-  @spec restore_queued_to_prompt(state(), [String.t() | [ReqLLM.Message.ContentPart.t()]]) ::
-          state()
-  defp restore_queued_to_prompt(state, all_queued) do
-    current_text = PromptBuffer.prompt_text(state.workspace.agent_ui.panel)
-    combined = Session.combine_queue_entries_to_text(all_queued)
-
-    restored =
-      if current_text != "",
-        do: combined <> "\n\n" <> current_text,
-        else: combined
-
-    update_agent_ui(state, &PromptBuffer.set_prompt_text(&1, restored))
-  end
-
-  @spec do_dequeue_to_editor(state(), [String.t() | [ReqLLM.Message.ContentPart.t()]]) ::
-          state()
-  defp do_dequeue_to_editor(state, []),
-    do: NoticeWorkflow.publish(state, "No queued messages")
-
-  defp do_dequeue_to_editor(state, all_queued) do
-    count = Enum.count(all_queued)
-    label = if count == 1, do: "message", else: "messages"
-    state = restore_queued_to_prompt(state, all_queued)
-
-    NoticeWorkflow.publish(
-      state,
-      "Restored #{count} queued #{label} to editor"
-    )
-  end
 
   @spec update_agent_ui(state(), (UIState.t() -> UIState.t())) :: state()
   defp update_agent_ui(state, fun),

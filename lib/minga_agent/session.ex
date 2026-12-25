@@ -2152,10 +2152,16 @@ defmodule MingaAgent.Session do
   end
 
   @doc "Recalls volatile queued input asynchronously for an exact local conversation."
-  @spec request_volatile_queue_recall(pid(), reference(), String.t()) :: :ok
-  def request_volatile_queue_recall(session, conversation, owner)
-      when node(session) == node() and is_reference(conversation) and is_binary(owner) do
-    GenServer.cast(session, {:recall_volatile_queue, self(), conversation, owner})
+  @spec request_volatile_queue_recall(pid(), reference(), String.t(), keyword()) :: :ok
+  def request_volatile_queue_recall(session, conversation, owner, opts \\ [])
+      when node(session) == node() and is_reference(conversation) and is_binary(owner) and
+             is_list(opts) do
+    message =
+      if opts == [],
+        do: {:recall_volatile_queue, self(), conversation, owner},
+        else: {:recall_volatile_queue, self(), conversation, owner, opts}
+
+    GenServer.cast(session, message)
   end
 
   @doc "Clears both queues without returning their contents."
@@ -6814,19 +6820,11 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast({:recall_volatile_queue, caller, conversation, owner}, state) do
-    if state.connection.conversation == conversation and
-         not Persistence.enabled?(state.persistence) do
-      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    handle_volatile_queue_recall(state, caller, conversation, owner, [])
+  end
 
-      send(
-        caller,
-        {:volatile_queue_recalled, self(), conversation, owner, steering ++ follow_up}
-      )
-
-      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
-    else
-      {:noreply, state}
-    end
+  def handle_cast({:recall_volatile_queue, caller, conversation, owner, opts}, state) do
+    handle_volatile_queue_recall(state, caller, conversation, owner, opts)
   end
 
   def handle_cast({:request_connection_worker, target, ref, worker, caller}, state) do
@@ -18918,6 +18916,26 @@ defmodule MingaAgent.Session do
 
     reply = if receipt?, do: {:ok, receipt}, else: :ok
     {:reply, reply, final}
+  end
+
+  @spec handle_volatile_queue_recall(state(), pid(), reference(), String.t(), keyword()) ::
+          {:noreply, state()}
+  defp handle_volatile_queue_recall(state, caller, conversation, owner, opts) do
+    if state.connection.conversation == conversation and
+         not Persistence.enabled?(state.persistence) do
+      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+      recalled = steering ++ follow_up
+
+      reply =
+        if opts == [],
+          do: {:volatile_queue_recalled, self(), conversation, owner, recalled},
+          else: {:volatile_queue_recalled, self(), conversation, owner, recalled, opts}
+
+      send(caller, reply)
+      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
+    else
+      {:noreply, state}
+    end
   end
 
   @spec record_move_commit_receipt(state(), term(), move_commit_receipt()) :: state()

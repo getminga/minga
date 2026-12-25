@@ -7,7 +7,6 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
 
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PendingApproval
-  alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.UIState
@@ -27,8 +26,6 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   alias MingaEditor.UI.Picker.AgentRetainedOutputSource
   alias MingaAgent.ToolApproval.Public, as: PublicApproval
   alias MingaAgent.ToolApproval.Target, as: ApprovalTarget
-
-  @typep queued_prompt :: String.t() | [ReqLLM.Message.ContentPart.t()]
 
   @doc "Installs the originating Session's complete approval without changing composer focus."
   @spec approval_pending(EditorState.t(), pid(), PublicApproval.t()) :: EditorState.t()
@@ -218,57 +215,16 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
 
   @spec restore_queued_prompts_after_error(EditorState.t(), :regular | :arrival) ::
           EditorState.t()
-  defp restore_queued_prompts_after_error(state, mode) do
+  defp restore_queued_prompts_after_error(state, _mode) do
     case MingaEditor.State.Conversations.session(state) do
       session when is_pid(session) ->
         case DraftWorkflow.recall(state, session) do
-          {:saved, updated} ->
-            updated
-
-          :volatile when mode == :arrival ->
-            DraftWorkflow.recall_volatile(state, session)
-
-          :volatile ->
-            restore_volatile_queue(state, safe_recall_queues(session))
+          {:saved, updated} -> updated
+          :volatile -> DraftWorkflow.recall_volatile(state, session)
         end
 
       _session ->
         state
     end
   end
-
-  @spec restore_volatile_queue(
-          EditorState.t(),
-          {[queued_prompt()], [queued_prompt()]} | {:error, :saved_draft_required}
-        ) :: EditorState.t()
-  defp restore_volatile_queue(state, {:error, :saved_draft_required}), do: state
-
-  defp restore_volatile_queue(state, {steering, follow_up}),
-    do: restore_queued_to_prompt(state, steering ++ follow_up)
-
-  @spec safe_recall_queues(pid()) ::
-          {[queued_prompt()], [queued_prompt()]} | {:error, :saved_draft_required}
-  defp safe_recall_queues(session) do
-    Session.recall_queues(session)
-  catch
-    :exit, _reason -> {[], []}
-  end
-
-  @spec restore_queued_to_prompt(EditorState.t(), [queued_prompt()]) :: EditorState.t()
-  defp restore_queued_to_prompt(state, []), do: state
-
-  defp restore_queued_to_prompt(state, queued) do
-    current_text = PromptBuffer.prompt_text(state.workspace.agent_ui)
-    combined = Session.combine_queue_entries_to_text(queued)
-    restored = append_current_prompt(combined, current_text)
-
-    TraditionalWorkflow.install_agent_ui(
-      state,
-      PromptBuffer.set_prompt_text(state.workspace.agent_ui, restored)
-    )
-  end
-
-  @spec append_current_prompt(String.t(), String.t()) :: String.t()
-  defp append_current_prompt(combined, ""), do: combined
-  defp append_current_prompt(combined, current_text), do: combined <> "\n\n" <> current_text
 end
