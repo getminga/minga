@@ -735,4 +735,128 @@ public enum PreviewFixtures {
             nav: nav
         )
     }
+
+    public static func onboardingAiSnapshot(
+        theme: String = "catppuccin_frappe",
+        plugins: [OnboardingAiPlugin]? = nil,
+        appleIntelligence: OnboardingAppleIntelligence? = nil,
+        oauth: OnboardingOAuthState = OnboardingOAuthState(status: 0, error: "", statusLabel: "Not connected", actionLabel: "Sign in"),
+        savedApiKeys: [OnboardingSavedApiKey] = [
+            OnboardingSavedApiKey(providerID: "anthropic", providerLabel: "Anthropic", maskedValue: "sk-ant-••••4f2a"),
+        ],
+        gateway: OnboardingGateway? = nil,
+        finish: OnboardingFinishResult = OnboardingFinishResult()
+    ) -> OnboardingSnapshot {
+        let base = onboardingSnapshot(stepIndex: 1, theme: theme)
+        let steps = [
+            OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: true),
+            OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé · 14", completed: true),
+            OnboardingStep(id: "ai", label: "AI and models", subtitle: "1 API key", completed: false),
+        ]
+        let header = OnboardingHeader(
+            headerSubtitle: base.header.headerSubtitle,
+            configPathDisplay: base.header.configPathDisplay,
+            saveError: "",
+            statusLabel: "3 of 3"
+        )
+        let resolvedPlugins = plugins ?? [
+            OnboardingAiPlugin(
+                id: "claude_bridge",
+                name: "Claude Code",
+                description: "Official Anthropic coding agent plugin.",
+                cliName: "claude",
+                cliStatus: 1,
+                cliStatusText: "claude detected",
+                installGuidance: "",
+                selected: true,
+                restartHint: "Takes effect after next launch."
+            ),
+            OnboardingAiPlugin(
+                id: "minga_antigravity",
+                name: "Antigravity",
+                description: "Official Google Antigravity plugin.",
+                cliName: "agy",
+                cliStatus: 2,
+                cliStatusText: "agy not found",
+                installGuidance: "Install agy and sign in once",
+                selected: false,
+                restartHint: ""
+            ),
+        ]
+        let resolvedApple = appleIntelligence ?? OnboardingAppleIntelligence(
+            visible: true,
+            status: 1,
+            reason: "",
+            selected: false,
+            canToggle: true,
+            sourceLabel: "",
+            label: "Use Apple Intelligence as default"
+        )
+        let resolvedGateway = gateway ?? OnboardingGateway(
+            expanded: false,
+            hasExisting: true,
+            existingGuidance: "Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model."
+        )
+        let ai = OnboardingAiSection(
+            plugins: resolvedPlugins,
+            appleIntelligence: resolvedApple,
+            oauth: oauth,
+            apiKeyProviders: [
+                OnboardingApiKeyProvider(id: "anthropic", label: "Anthropic", placeholder: "Anthropic API key"),
+                OnboardingApiKeyProvider(id: "openai", label: "OpenAI", placeholder: "OpenAI API key"),
+                OnboardingApiKeyProvider(id: "google", label: "Google", placeholder: "Google API key"),
+            ],
+            savedApiKeys: savedApiKeys,
+            gateway: resolvedGateway,
+            credentialsNote: "Saved API keys and completed OAuth sign-ins survive Cancel.",
+            configPreviewFootnote: "API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel."
+        )
+        let configLines = [
+            OnboardingConfigPreviewLine(lineNumber: 1, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "use", tone: 16),
+                OnboardingToken(text: " Minga.Config", tone: 27),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 2, isActiveStep: false, twistKind: 0, tokens: [
+                OnboardingToken(text: "set", tone: 16),
+                OnboardingToken(text: " :theme", tone: 23),
+                OnboardingToken(text: ", :\(theme)", tone: 23),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 3, isActiveStep: true, twistKind: 2, tokens: [
+                OnboardingToken(text: "# Work gateway (token in credentials.json)", tone: 21),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 4, isActiveStep: true, twistKind: 3, tokens: [
+                OnboardingToken(text: "model_gateway", tone: 16),
+                OnboardingToken(text: " :work", tone: 23),
+                OnboardingToken(text: ", base_url: \"https://llm-proxy.company.internal/v1\"", tone: 19),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 5, isActiveStep: true, twistKind: 4, tokens: [
+                OnboardingToken(text: "  models: [{\"claude-sonnet-4\", context_window: 200_000, max_output: 16_384, tools: true}]", tone: 19),
+            ]),
+        ]
+        let nav = OnboardingNav(
+            canBack: true,
+            canNext: true,
+            nextLabel: "Finish",
+            nextKey: "↩",
+            backLabel: "Back",
+            backKey: "⌫",
+            skipLabel: "Skip with defaults",
+            skipKey: "esc",
+            footerMoveKey: "j/k",
+            footerMoveLabel: "move",
+            footerNextKey: "↩",
+            footerNextLabel: "finish"
+        )
+        return OnboardingSnapshot(
+            stepIndex: 2,
+            steps: steps,
+            header: header,
+            keys: base.keys,
+            appearance: base.appearance,
+            configPreviewLines: configLines,
+            nav: nav,
+            ai: ai,
+            finish: finish
+        )
+    }
 }

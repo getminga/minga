@@ -27,6 +27,18 @@ public struct OnboardingView: View {
         case setFontLigatures(Bool)
         case copyConfigPreview
         case setAvailableFonts(String)
+        case toggleAiPlugin(pluginID: String, selected: Bool)
+        case setAppleIntelligence(Bool)
+        case oauthStart
+        case oauthCancel
+        case oauthSignOut
+        case apiKeySave(providerID: String, apiKey: String)
+        case apiKeyDelete(providerID: String)
+        case gatewayToggle(expanded: Bool)
+        case gatewayUpdate(OnboardingGatewayUpdate)
+        case gatewayVerify
+        case gatewayDiscardDraft
+        case aiInputFocus(Bool)
         case retryFailed
         case openHome
     }
@@ -178,7 +190,16 @@ public struct OnboardingView: View {
                                         )
                                     }
 
-                                    if activeStepID == "appearance" {
+                                    if activeStepID == "ai" {
+                                        OnboardingAiStepView(
+                                            ai: state.ai ?? OnboardingAiSection(),
+                                            configPreviewLines: state.configPreviewLines,
+                                            contentWidth: contentWidth,
+                                            isNarrow: isNarrow,
+                                            keyboard: keyboard,
+                                            sendAction: sendAction
+                                        )
+                                    } else if activeStepID == "appearance" {
                                         OnboardingAppearanceStepView(
                                             appearance: appearance,
                                             configPreviewLines: state.configPreviewLines,
@@ -274,9 +295,12 @@ public struct OnboardingView: View {
         .onChange(of: state.appearance) { _, appearance in
             keyboard.reconcilePendingMoves(appearance: appearance)
         }
-        .onChange(of: activeStepID) { _, _ in
+        .onChange(of: activeStepID) { _, newStep in
             keyboard.focusedControl = nil
             keyboard.resetPendingMoves()
+            if newStep != "ai" {
+                sendAction?(.aiInputFocus(false))
+            }
         }
         .onDisappear {
             keyboard.unregister(from: focusPolicy)
@@ -323,6 +347,26 @@ final class OnboardingKeyboardController {
         case fontSizeField
         case fontSizeIncrease
         case customFontField
+        case aiPlugin(String)
+        case appleIntelligence
+        case oauthAction
+        case apiKeyProvider(String)
+        case apiKeyField
+        case apiKeySave
+        case apiKeyDelete(String)
+        case gatewayToggle
+        case gatewayName
+        case gatewayBaseURL
+        case gatewayToken
+        case gatewayVerify
+        case gatewayDiscard
+        case gatewayModel(String)
+        case gatewayManualID
+        case gatewayManualContext
+        case gatewayManualMaxOutput
+        case gatewayManualTools
+        case gatewayManualAdd
+        case gatewayManualRemove(String)
         case copyConfigPreview
         case back
         case next
@@ -336,17 +380,42 @@ final class OnboardingKeyboardController {
             switch self {
             case .editingModel, .theme, .ligatures, .fontPicker,
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
-                 .customFontField, .copyConfigPreview, .statusWarnings:
+                 .customFontField, .aiPlugin, .appleIntelligence, .oauthAction,
+                 .apiKeyProvider, .apiKeyField, .apiKeySave, .apiKeyDelete,
+                 .gatewayToggle, .gatewayName, .gatewayBaseURL, .gatewayToken,
+                 .gatewayVerify, .gatewayDiscard, .gatewayModel,
+                 .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput,
+                 .gatewayManualTools, .gatewayManualAdd, .gatewayManualRemove,
+                 .copyConfigPreview, .statusWarnings:
                 return true
             case .back, .next, .retryFailed, .openHome, .step, .skip:
                 return false
             }
         }
+
+        var isAiTextField: Bool {
+            switch self {
+            case .apiKeyField, .gatewayName, .gatewayBaseURL, .gatewayToken,
+                 .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    struct AiActivation: Equatable {
+        let id: Int
+        let control: Control
     }
 
     var focusedControl: Control?
     var fontSizeFocusRequestID: Int = 0
     var customFontFocusRequestID: Int = 0
+    var aiFieldFocusRequestID: Int = 0
+    var pendingAiActivation: AiActivation?
+    var hasApiKeyDraft: Bool = false
+    var hasGatewayTokenDraft: Bool = false
 
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
@@ -389,6 +458,15 @@ final class OnboardingKeyboardController {
     func syncOverflowWarnings(hasWarnings: Bool, toggle: @escaping () -> Void) {
         hasOverflowWarnings = hasWarnings
         toggleStatusWarnings = toggle
+    }
+
+    func syncAiDraftPresence(hasApiKeyDraft: Bool, hasGatewayTokenDraft: Bool) {
+        if self.hasApiKeyDraft != hasApiKeyDraft {
+            self.hasApiKeyDraft = hasApiKeyDraft
+        }
+        if self.hasGatewayTokenDraft != hasGatewayTokenDraft {
+            self.hasGatewayTokenDraft = hasGatewayTokenDraft
+        }
     }
 
     func reconcilePendingMoves(appearance: OnboardingAppearanceSection?) {
@@ -436,7 +514,52 @@ final class OnboardingKeyboardController {
             activeID = "keys"
         }
 
-        if activeID == "appearance" {
+        if activeID == "ai" {
+            let ai = state.ai ?? OnboardingAiSection()
+            for plugin in ai.plugins {
+                controls.append(.aiPlugin(plugin.id))
+            }
+            if ai.appleIntelligence.visible && ai.appleIntelligence.canToggle {
+                controls.append(.appleIntelligence)
+            }
+            controls.append(.oauthAction)
+            for provider in ai.apiKeyProviders {
+                controls.append(.apiKeyProvider(provider.id))
+            }
+            controls.append(.apiKeyField)
+            if hasApiKeyDraft {
+                controls.append(.apiKeySave)
+            }
+            for saved in ai.savedApiKeys {
+                controls.append(.apiKeyDelete(saved.providerID))
+            }
+            controls.append(.gatewayToggle)
+            if ai.gateway.expanded {
+                controls.append(.gatewayName)
+                controls.append(.gatewayBaseURL)
+                controls.append(.gatewayToken)
+                if ai.gateway.hasDraft || hasGatewayTokenDraft {
+                    controls.append(.gatewayDiscard)
+                }
+                if ai.gateway.canVerify && (ai.gateway.hasToken || hasGatewayTokenDraft) && ai.gateway.verifyStatus != 1 {
+                    controls.append(.gatewayVerify)
+                }
+                for model in ai.gateway.discoveredModels {
+                    controls.append(.gatewayModel(model.id))
+                }
+                for model in ai.gateway.manualModels {
+                    controls.append(.gatewayManualRemove(model.id))
+                }
+                controls.append(.gatewayManualID)
+                controls.append(.gatewayManualContext)
+                controls.append(.gatewayManualMaxOutput)
+                controls.append(.gatewayManualTools)
+                controls.append(.gatewayManualAdd)
+            }
+            if !state.configPreviewLines.isEmpty {
+                controls.append(.copyConfigPreview)
+            }
+        } else if activeID == "appearance" {
             for option in appearance.themeOptions {
                 controls.append(.theme(option.id))
             }
@@ -498,6 +621,9 @@ final class OnboardingKeyboardController {
         } else if target == .customFontField {
             customFontFocusRequestID &+= 1
             sendAction?(.customFontFocus(true))
+        } else if target.isAiTextField {
+            aiFieldFocusRequestID &+= 1
+            sendAction?(.aiInputFocus(true))
         }
     }
 
@@ -513,9 +639,17 @@ final class OnboardingKeyboardController {
             return true
         }
 
-        // Space activates the currently focused control; Return stays routed to the
-        // wizard's advertised Next / Finish shortcut outside native text fields.
+        // Space activates the currently focused control; Return also activates focused
+        // Step 3 controls (outside .next and native text fields) so keyboard users can
+        // toggle plugins, OAuth, API keys, gateway controls, and Copy with Return.
         if mods.isEmpty, event.keyCode == 49, let focusedControl {
+            return activate(focusedControl, state: state)
+        }
+        if mods.isEmpty, event.keyCode == 36,
+           activeStepID(for: state) == "ai",
+           let focusedControl,
+           focusedControl != .next,
+           !focusedControl.isAiTextField {
             return activate(focusedControl, state: state)
         }
 
@@ -573,8 +707,44 @@ final class OnboardingKeyboardController {
         case .fontSizeIncrease:
             stepFontSize(delta: 1)
             return true
-        case .fontSizeField, .customFontField:
+        case .fontSizeField, .customFontField,
+             .apiKeyField, .gatewayName, .gatewayBaseURL, .gatewayToken,
+             .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput:
             return false
+        case .aiPlugin(let id):
+            let selected = state.ai?.plugins.first(where: { $0.id == id })?.selected ?? false
+            sendAction?(.toggleAiPlugin(pluginID: id, selected: !selected))
+            return true
+        case .appleIntelligence:
+            guard let apple = state.ai?.appleIntelligence, apple.canToggle else { return false }
+            sendAction?(.setAppleIntelligence(!apple.selected))
+            return true
+        case .oauthAction:
+            switch state.ai?.oauth.status ?? 0 {
+            case 1: sendAction?(.oauthCancel)
+            case 2: sendAction?(.oauthSignOut)
+            default: sendAction?(.oauthStart)
+            }
+            return true
+        case .apiKeyDelete(let providerID):
+            sendAction?(.apiKeyDelete(providerID: providerID))
+            return true
+        case .gatewayToggle:
+            let expanded = state.ai?.gateway.expanded ?? false
+            sendAction?(.gatewayToggle(expanded: !expanded))
+            return true
+        case .gatewayModel(let id):
+            let selected = state.ai?.gateway.discoveredModels.first(where: { $0.id == id })?.selected ?? false
+            sendAction?(.gatewayUpdate(.toggleModel(modelID: id, selected: !selected)))
+            return true
+        case .gatewayManualRemove(let id):
+            sendAction?(.gatewayUpdate(.removeManualModel(modelID: id)))
+            return true
+        case .apiKeyProvider, .apiKeySave, .gatewayVerify, .gatewayDiscard,
+             .gatewayManualTools, .gatewayManualAdd:
+            let nextID = (pendingAiActivation?.id ?? 0) &+ 1
+            pendingAiActivation = AiActivation(id: nextID, control: control)
+            return true
         case .copyConfigPreview:
             sendAction?(.copyConfigPreview)
             return true
@@ -754,7 +924,7 @@ private struct OnboardingStatusAccessibilityElement: NSViewRepresentable {
     }
 }
 
-private extension View {
+extension View {
     func onboardingFocusRing(active: Bool, cornerRadius: CGFloat, color: Color) -> some View {
         overlay(
             RoundedRectangle(cornerRadius: cornerRadius)
@@ -2647,12 +2817,20 @@ struct OnboardingCodeSampleCard: View {
     }
 }
 
-private struct OnboardingConfigPreviewCard: View {
+struct OnboardingConfigPreviewCard: View {
     let lines: [OnboardingConfigPreviewLine]
     let keyboard: OnboardingKeyboardController
     let sendAction: ViewActionHandler<OnboardingView.Action>?
+    var autoScrollActive: Bool = false
 
     @Environment(\.themeColors) private var theme
+    @State private var copiedConfig: Bool = false
+    @State private var copiedResetTask: Task<Void, Never>?
+
+    private var firstActiveTwistLineIndex: Int? {
+        lines.firstIndex(where: { $0.isActiveStep && $0.twistKind != 0 })
+            ?? lines.firstIndex(where: \.isActiveStep)
+    }
 
     var body: some View {
         let hasTwist = lines.contains { $0.twistKind != 0 }
@@ -2663,24 +2841,30 @@ private struct OnboardingConfigPreviewCard: View {
                     .foregroundStyle(theme.roleColor(.text))
                 Spacer(minLength: 0)
                 Button {
-                    sendAction?(.copyConfigPreview)
+                    triggerCopy()
                 } label: {
-                    Text("Copy")
+                    Text(copiedConfig ? "Copied ✓" : "Copy")
                         .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.roleColor(.text))
+                        .foregroundStyle(copiedConfig ? theme.roleColor(.done) : theme.roleColor(.text))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
                         .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
                         .overlay(
                             RoundedRectangle(cornerRadius: Radius.md)
-                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
+                                .stroke(
+                                    copiedConfig
+                                        ? theme.roleColor(.done).opacity(OnboardingMetrics.choiceSelectedBorderOpacity)
+                                        : theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity),
+                                    lineWidth: Spacing.pixel
+                                )
                         )
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor(isEnabled: true)
                 .id(OnboardingKeyboardController.Control.copyConfigPreview)
                 .onboardingFocusRing(active: keyboard.focusedControl == .copyConfigPreview, cornerRadius: Radius.md, color: theme.roleColor(.focus))
-                .accessibilityLabel("Copy config.exs")
+                .accessibilityLabel(copiedConfig ? "Copied config.exs" : "Copy config.exs")
+                .anatomyPart("onboarding.copyConfig", text: copiedConfig ? "Copied ✓" : "Copy", font: .small)
             }
             .padding(.horizontal, OnboardingMetrics.previewHeaderPaddingH)
             .frame(height: OnboardingMetrics.headerHeight)
@@ -2691,51 +2875,94 @@ private struct OnboardingConfigPreviewCard: View {
                     .frame(height: Spacing.pixel)
             }
 
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    HStack(spacing: Spacing.sm) {
-                        Text(verbatim: "\(line.lineNumber)")
-                            .font(Typography.font(.caption, design: .monospaced))
-                            .foregroundStyle(theme.roleColor(.textMuted))
-                            .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
-
-                        if hasTwist {
-                            OnboardingTwistMark(
-                                kind: line.twistKind,
-                                primary: theme.roleColor(.minga),
-                                shade: theme.roleColor(.mingaShade),
-                                cutout: theme.roleColor(.surfaceBar)
-                            )
-                            .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
-                        }
-
-                        OnboardingLigatureText(
-                            tokens: line.tokens,
-                            fontFamily: "Menlo",
-                            fontSize: Typography.Step.small.rawValue,
-                            ligatures: false,
-                            theme: theme
-                        )
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            if autoScrollActive {
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical) {
+                        previewLinesStack(hasTwist: hasTwist)
                     }
-                    .padding(.horizontal, Spacing.md)
-                    .frame(height: OnboardingMetrics.codeLineHeight)
-                    .background(
-                        line.isActiveStep
-                            ? theme.roleColor(.focus).opacity(OnboardingMetrics.activeLineFillOpacity)
-                            : Color.clear
-                    )
+                    .frame(maxHeight: OnboardingMetrics.configPreviewMaxHeight)
+                    .background(theme.roleColor(.surfaceBar))
+                    .onAppear {
+                        scrollToActiveLine(scrollProxy)
+                    }
+                    .onChange(of: lines) { _, _ in
+                        scrollToActiveLine(scrollProxy)
+                    }
                 }
+            } else {
+                previewLinesStack(hasTwist: hasTwist)
+                    .background(theme.roleColor(.surfaceBar))
             }
-            .padding(.vertical, Spacing.xs)
-            .background(theme.roleColor(.surfaceBar))
         }
         .clipShape(RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius))
         .overlay(
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
         )
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+        }
         .anatomyPart("onboarding.configPreview")
+    }
+
+    private func previewLinesStack(hasTwist: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                HStack(spacing: Spacing.sm) {
+                    Text(verbatim: "\(line.lineNumber)")
+                        .font(Typography.font(.caption, design: .monospaced))
+                        .foregroundStyle(line.twistKind != 0 ? theme.roleColor(.minga) : theme.roleColor(.textMuted))
+                        .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
+
+                    if hasTwist {
+                        OnboardingTwistMark(
+                            kind: line.twistKind,
+                            primary: theme.roleColor(.minga),
+                            shade: theme.roleColor(.mingaShade),
+                            cutout: theme.roleColor(.surfaceBar)
+                        )
+                        .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+                    }
+
+                    OnboardingLigatureText(
+                        tokens: line.tokens,
+                        fontFamily: "Menlo",
+                        fontSize: Typography.Step.small.rawValue,
+                        ligatures: false,
+                        theme: theme
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, Spacing.md)
+                .frame(height: OnboardingMetrics.codeLineHeight)
+                .background(
+                    line.isActiveStep
+                        ? (line.twistKind != 0
+                            ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity)
+                            : theme.roleColor(.focus).opacity(OnboardingMetrics.activeLineFillOpacity))
+                        : Color.clear
+                )
+                .id(idx)
+            }
+        }
+        .padding(.vertical, Spacing.xs)
+    }
+
+    private func scrollToActiveLine(_ proxy: ScrollViewProxy) {
+        guard let target = firstActiveTwistLineIndex else { return }
+        proxy.scrollTo(target, anchor: .center)
+    }
+
+    private func triggerCopy() {
+        sendAction?(.copyConfigPreview)
+        copiedResetTask?.cancel()
+        copiedConfig = true
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(for: OnboardingMetrics.copiedHoldDuration)
+            guard !Task.isCancelled else { return }
+            copiedConfig = false
+        }
     }
 }
 

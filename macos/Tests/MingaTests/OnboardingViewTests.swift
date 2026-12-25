@@ -533,4 +533,298 @@ struct OnboardingViewTests {
         #expect(OnboardingView.formattedPaletteTitle("Command palette (⇧⌘P)") == "COMMAND PALETTE (⇧⌘P)")
         #expect(OnboardingView.formattedPaletteTitle("Docked which-key (C-S-k)") == "DOCKED WHICH-KEY (C-S-k)")
     }
+
+    @Test("OnboardingView renders Step 3 AI and models across themes, widths, OAuth states, Apple states, and gateway states")
+    func stepThreeVariants() {
+        let themes = ["catppuccin_frappe", "catppuccin_latte", "astrodark"]
+        for theme in themes {
+            let state = OnboardingState()
+            state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(theme: theme))
+            let wide = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
+            #expect(wide.bounds.width == 1160)
+            let narrow = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 480, height: 860))
+            #expect(narrow.bounds.width == 480)
+        }
+
+        // OAuth waiting (normal + Reduce Motion), signed in, failed
+        let waitingState = OnboardingState()
+        waitingState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            oauth: OnboardingOAuthState(status: 1, error: "", statusLabel: "Waiting for browser…", actionLabel: "Cancel")
+        ))
+        let waitingReduced = NSHostingView(
+            rootView: OnboardingView(state: waitingState, sendAction: nil)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.motionPaused, true)
+        )
+        waitingReduced.frame = NSRect(origin: .zero, size: CGSize(width: 1160, height: 860))
+        waitingReduced.layoutSubtreeIfNeeded()
+        #expect(waitingReduced.bounds.width == 1160)
+
+        let oauthFailedState = OnboardingState()
+        oauthFailedState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            appleIntelligence: OnboardingAppleIntelligence(
+                visible: true,
+                status: 2,
+                reason: "Disabled in System Settings",
+                selected: false,
+                canToggle: false,
+                sourceLabel: "",
+                label: "Use Apple Intelligence as default"
+            ),
+            oauth: OnboardingOAuthState(
+                status: 3,
+                error: "Could not open browser. Retry sign-in to try again.",
+                statusLabel: "Sign-in failed",
+                actionLabel: "Retry sign-in"
+            ),
+            gateway: OnboardingGateway(
+                expanded: true,
+                hasExisting: true,
+                existingGuidance: "Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model.",
+                name: "work",
+                baseURL: "http://insecure.internal/v1",
+                hasToken: true,
+                verifyStatus: 3,
+                verifyError: "Model gateways require https:// so bearer tokens never traverse plain HTTP.",
+                validationError: "",
+                discoveredModels: [
+                    OnboardingGatewayModel(id: "claude-sonnet-4", selected: true, tools: true, contextWindow: 200_000, maxOutput: 16_384),
+                ],
+                manualModels: [
+                    OnboardingGatewayModel(id: "acme-coder-32b", selected: true, tools: true, contextWindow: 131_072, maxOutput: 16_384),
+                ],
+                canVerify: true,
+                hasDraft: true
+            )
+        ))
+        let failedView = host(OnboardingView(state: oauthFailedState, sendAction: nil), size: CGSize(width: 1160, height: 960))
+        #expect(failedView.bounds.width == 1160)
+
+        // Gateway verifying state
+        let verifyingState = OnboardingState()
+        verifyingState.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            gateway: OnboardingGateway(
+                expanded: true,
+                name: "work",
+                baseURL: "https://llm-proxy.company.internal/v1",
+                hasToken: true,
+                verifyStatus: 1,
+                canVerify: false,
+                hasDraft: true
+            )
+        ))
+        let verifyingView = host(OnboardingView(state: verifyingState, sendAction: nil), size: CGSize(width: 1160, height: 900))
+        #expect(verifyingView.bounds.width == 1160)
+    }
+
+    @Test("FrontendActionComposition maps every Step 3 OnboardingView.Action to its OutboundAction")
+    func stepThreeActionComposition() {
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.toggleAiPlugin(pluginID: "claude_bridge", selected: true)) == .onboardingToggleAiPlugin(pluginID: "claude_bridge", selected: true))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAppleIntelligence(true)) == .onboardingSetAppleIntelligence(selected: true))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthStart) == .onboardingOAuthStart)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthCancel) == .onboardingOAuthCancel)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.oauthSignOut) == .onboardingOAuthSignOut)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.apiKeySave(providerID: "anthropic", apiKey: "secret")) == .onboardingApiKeySave(providerID: "anthropic", apiKey: "secret"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.apiKeyDelete(providerID: "anthropic")) == .onboardingApiKeyDelete(providerID: "anthropic"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayToggle(expanded: true)) == .onboardingGatewayToggle(expanded: true))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setName("acme"))) == .onboardingGatewayUpdate(.setName("acme")))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setBaseURL("https://acme.internal/v1"))) == .onboardingGatewayUpdate(.setBaseURL("https://acme.internal/v1")))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.setToken("tok"))) == .onboardingGatewayUpdate(.setToken("tok")))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.toggleModel(modelID: "m1", selected: true))) == .onboardingGatewayUpdate(.toggleModel(modelID: "m1", selected: true)))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.upsertManualModel(modelID: "m2", tools: true, contextWindow: 131_072, maxOutput: 16_384))) == .onboardingGatewayUpdate(.upsertManualModel(modelID: "m2", tools: true, contextWindow: 131_072, maxOutput: 16_384)))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayUpdate(.removeManualModel(modelID: "m2"))) == .onboardingGatewayUpdate(.removeManualModel(modelID: "m2")))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayVerify) == .onboardingGatewayVerify)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.gatewayDiscardDraft) == .onboardingGatewayDiscardDraft)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.aiInputFocus(true)) == .onboardingAiInputFocus(focused: true))
+    }
+
+    @Test("OnboardingKeyboardController traverses Step 3 controls with Tab and Shift+Tab and activates with Space and Return")
+    func stepThreeKeyboardTraversalAndActivation() throws {
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            oauth: OnboardingOAuthState(status: 3, error: "Launch failed", statusLabel: "Sign-in failed", actionLabel: "Retry sign-in"),
+            gateway: OnboardingGateway(
+                expanded: true,
+                hasExisting: false,
+                name: "work",
+                baseURL: "https://llm.company.internal/v1",
+                hasToken: true,
+                verifyStatus: 0,
+                discoveredModels: [
+                    OnboardingGatewayModel(id: "m1", selected: false, tools: true, contextWindow: 128_000, maxOutput: 8_192),
+                ],
+                manualModels: [
+                    OnboardingGatewayModel(id: "m2", selected: true, tools: false, contextWindow: 64_000, maxOutput: 4_096),
+                ],
+                canVerify: true,
+                hasDraft: true
+            )
+        ))
+        var actions: [OnboardingView.Action] = []
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { actions.append($0) })
+        controller.syncAiDraftPresence(hasApiKeyDraft: true, hasGatewayTokenDraft: true)
+
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.aiPlugin("claude_bridge")))
+        #expect(controls.contains(.aiPlugin("minga_antigravity")))
+        #expect(controls.contains(.appleIntelligence))
+        #expect(controls.contains(.oauthAction))
+        #expect(controls.contains(.apiKeyProvider("anthropic")))
+        #expect(controls.contains(.apiKeyField))
+        #expect(controls.contains(.apiKeySave))
+        #expect(controls.contains(.apiKeyDelete("anthropic")))
+        #expect(controls.contains(.gatewayToggle))
+        #expect(controls.contains(.gatewayName))
+        #expect(controls.contains(.gatewayBaseURL))
+        #expect(controls.contains(.gatewayToken))
+        #expect(controls.contains(.gatewayDiscard))
+        #expect(controls.contains(.gatewayVerify))
+        #expect(controls.contains(.gatewayModel("m1")))
+        #expect(controls.contains(.gatewayManualRemove("m2")))
+        #expect(controls.contains(.gatewayManualID))
+        #expect(controls.contains(.gatewayManualContext))
+        #expect(controls.contains(.gatewayManualMaxOutput))
+        #expect(controls.contains(.gatewayManualTools))
+        #expect(controls.contains(.gatewayManualAdd))
+        #expect(controls.contains(.copyConfigPreview))
+
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        let shiftTabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        // Tab forward visits first control, Shift+Tab wraps back to last control.
+        #expect(controller.handleKeyDown(tabEvent))
+        #expect(controller.focusedControl == controls.first)
+        #expect(controller.handleKeyDown(shiftTabEvent))
+        #expect(controller.focusedControl == controls.last)
+
+        // Return on failed OAuth Retry sign-in triggers a fresh oauthStart attempt.
+        controller.focusedControl = .oauthAction
+        #expect(controller.handleKeyDown(returnEvent))
+        #expect(actions == [.oauthStart])
+
+        // Space on Apple Intelligence toggles default preference.
+        actions.removeAll()
+        controller.focusedControl = .appleIntelligence
+        #expect(controller.handleKeyDown(spaceEvent))
+        #expect(actions == [.setAppleIntelligence(true)])
+
+        // Advancing onto a Step 3 text field emits aiInputFocus(true) and Return is not hijacked.
+        actions.removeAll()
+        controller.focusedControl = .apiKeyProvider("google")
+        #expect(controller.handleKeyDown(tabEvent))
+        #expect(controller.focusedControl == .apiKeyField)
+        #expect(actions == [.aiInputFocus(true)])
+        #expect(!controller.handleKeyDown(returnEvent))
+    }
+
+    @Test("OnboardingSecureTextField isolates editing focus through EditorFocusPolicy and emits submit/cancel/tab")
+    func secureTextFieldFocusIsolation() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+        let editorView = NSView(frame: contentView.bounds)
+        contentView.addSubview(editorView)
+        let policy = EditorFocusPolicy(editorView: editorView, focusOwnerState: FocusOwnerState())
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 0, generation: 0))
+
+        var draft = "sk-test"
+        var focusEvents: [Bool] = []
+        var tabEvents: [Bool] = []
+        var submits = 0
+        var cancels = 0
+        let field = OnboardingNSSecureTextField(frame: NSRect(x: 10, y: 10, width: 200, height: 20))
+        field.isEditable = true
+        let coordinator = OnboardingTextField.Coordinator(
+            text: Binding(get: { draft }, set: { draft = $0 }),
+            onFocusChange: { focusEvents.append($0) },
+            onTextChange: nil,
+            onSubmit: { submits += 1 },
+            onCancel: { cancels += 1 },
+            onTab: { tabEvents.append($0) }
+        )
+        field.delegate = coordinator
+        field.focusCoordinator = coordinator
+        contentView.addSubview(field)
+
+        coordinator.reconcileFocusPolicy(policy, field: field, wantsFocus: true, focusRequestID: 1)
+        #expect(window.firstResponder === field || window.firstResponder === field.currentEditor())
+
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        let editor = (field.currentEditor() as? NSTextView) ?? NSTextView()
+        #expect(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(tabEvents == [false])
+
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        #expect(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        #expect(submits == 1)
+
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        #expect(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(cancels == 1)
+        #expect(focusEvents == [true, true, true])
+        policy.detach()
+    }
+
+    @Test("Finish handles restart-pending and failed save states on the 3-step macOS shell")
+    func threeStepFinishStates() {
+        let restartPending = OnboardingState()
+        restartPending.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 2,
+                applyOutcome: 4,
+                statusText: "Saved for next launch",
+                recoveryText: "Restart Minga to activate newly added plugins.",
+                restartSummary: "Restart required for Claude Code",
+                canRetry: false,
+                canOpenHome: true,
+                canContinueToHome: false
+            )
+        ))
+        let pendingView = host(OnboardingView(state: restartPending, sendAction: nil), size: CGSize(width: 1160, height: 860))
+        #expect(pendingView.bounds.width == 1160)
+        let pendingController = OnboardingKeyboardController()
+        pendingController.sync(state: restartPending, sendAction: nil)
+        #expect(pendingController.orderedControls().contains(.openHome))
+        #expect(!pendingController.orderedControls().contains(.retryFailed))
+
+        let failedSave = OnboardingState()
+        failedSave.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            finish: OnboardingFinishResult(
+                phase: 3,
+                applyOutcome: 0,
+                statusText: "Could not save config.exs",
+                recoveryText: "Permission denied writing config.exs",
+                restartSummary: "",
+                canRetry: true,
+                canOpenHome: false,
+                canContinueToHome: false
+            )
+        ))
+        let failedView = host(OnboardingView(state: failedSave, sendAction: nil), size: CGSize(width: 1160, height: 860))
+        #expect(failedView.bounds.width == 1160)
+        let failedController = OnboardingKeyboardController()
+        failedController.sync(state: failedSave, sendAction: nil)
+        #expect(failedController.orderedControls().contains(.retryFailed))
+        #expect(!failedController.orderedControls().contains(.openHome))
+    }
 }

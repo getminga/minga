@@ -427,11 +427,27 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
             return firstOversizedString(in: [sessionID, requestID, toolCallID], limit: Int(UInt16.max))
         case .actMenuFilterText(_, let text):
             return oversizedString(text, limit: Int(UInt32.max) - 15)
+        case .onboardingToggleAiPlugin(let pluginID, _):
+            return oversizedString(pluginID, limit: Int(UInt8.max))
+        case .onboardingApiKeySave(let providerID, let apiKey):
+            return oversizedString(providerID, limit: Int(UInt8.max))
+                ?? oversizedString(apiKey, limit: Int(UInt16.max))
+        case .onboardingApiKeyDelete(let providerID):
+            return oversizedString(providerID, limit: Int(UInt8.max))
+        case .onboardingGatewayUpdate(let update):
+            switch update {
+            case .setName(let value), .setBaseURL(let value), .setToken(let value),
+                 .toggleModel(let value, _), .upsertManualModel(let value, _, _, _),
+                 .removeManualModel(let value):
+                return oversizedString(value, limit: Int(UInt16.max))
+            }
         case .ready, .keyPress, .resize, .frontendForeground, .requestKeyframe, .frameApplied, .frameRejected,
              .windowReferenceMiss, .operationNativeResult, .nativePresentationObservation,
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
              .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
+             .onboardingSetAppleIntelligence, .onboardingOAuthStart, .onboardingOAuthCancel, .onboardingOAuthSignOut,
+             .onboardingGatewayToggle, .onboardingGatewayVerify, .onboardingGatewayDiscardDraft, .onboardingAiInputFocus,
              .onboardingRetryFailed, .onboardingOpenHome,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,

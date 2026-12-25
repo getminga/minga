@@ -2,7 +2,7 @@ defmodule MingaEditor.State.Onboarding do
   @moduledoc """
   BEAM-owned state machine for the `Servus.` onboarding wizard (#6085, #6172).
 
-  Separates implementing `:ai` machinery from exposing `:ai` to desktop frontends via `enabled_steps/1`. `:gtk4` enables `:ai` (`#6175`); `:macos` remains on `[:keys, :appearance]` until `#6173` opts in. Unit tests can pass `steps: [:keys, :appearance, :ai]` explicitly.
+  Separates implementing `:ai` machinery from exposing `:ai` to desktop frontends via `enabled_steps/1`. Both `:macos` and `:gtk4` enable `:ai` (`#6173`, `#6175`). Unit tests can pass `steps: [:keys, :appearance, :ai]` explicitly.
 
   Owns the active step, completion flags, pre-wizard rollback snapshot, text-input focus isolation flags, inline `save_error`, draft options, frontend-reported monospace fonts, `custom_font_status`, `6..72 pt` font-size clamping, Step 3 AI/plugin/Apple/OAuth/API-key/gateway draft state, and the shared `FinishResult`.
   """
@@ -234,10 +234,10 @@ defmodule MingaEditor.State.Onboarding do
   @doc """
   Returns the ordered list of steps exposed to frontends on `platform`.
 
-  `:gtk4` enables `:ai` (`#6175`). `:macos` remains on `[:keys, :appearance]` until `#6173` opts in so macOS never shows fallback Step 3 views.
+  Both `:macos` and `:gtk4` enable `:ai` (`#6173`, `#6175`).
   """
   @spec enabled_steps(platform()) :: [step_id()]
-  def enabled_steps(:macos), do: [:keys, :appearance]
+  def enabled_steps(:macos), do: [:keys, :appearance, :ai]
   def enabled_steps(:gtk4), do: [:keys, :appearance, :ai]
   def enabled_steps(_other), do: [:keys, :appearance]
 
