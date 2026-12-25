@@ -1378,6 +1378,155 @@ defmodule Minga.Config.WriterTest do
       assert flushed8_b =~ "set :wrap, false"
       assert flushed8_b =~ "set :font_size, 16"
       refute flushed8_b =~ "set :wrap, true"
+
+      # Subcase G: sync_restored_overlay preserves unreplaced pre-clear edits even if an unrelated
+      # flush already advanced Writer's loaded_revision between verified disk restore and sync.
+      gui9_a = Path.join(root, "gui9_a.exs")
+      gui9_b = Path.join(root, "gui9_b.exs")
+      gui9_link = Path.join(root, "gui9.exs")
+
+      File.write!(gui9_a, original7_a)
+      File.write!(gui9_b, original7_b)
+      File.chmod!(gui9_a, 0o600)
+      File.chmod!(gui9_b, 0o600)
+      File.ln_s!(gui9_a, gui9_link)
+
+      writer9 =
+        start_supervised!({Writer, name: nil, path: gui9_link, debounce_ms: 10_000}, id: :w_p9)
+
+      assert :ok = Writer.persist(writer9, :wrap, true)
+      token9 = make_ref()
+      assert :ok = Writer.clear_options(writer9, [:theme], commit_observer: {self(), token9})
+      assert_receive {:clear_receipt, ^token9, receipt9}
+
+      File.rm!(gui9_link)
+      File.ln_s!(gui9_b, gui9_link)
+
+      assert :ok = Writer.restore_cleared_overlay_target(receipt9)
+      assert File.read!(gui9_a) == original7_a
+
+      # Unrelated flush advances Writer's loaded_revision to gui9_b before sync_restored_overlay runs.
+      assert :ok = Writer.persist(writer9, :tab_width, 8)
+      assert :ok = Writer.flush(writer9)
+
+      assert :ok = Writer.sync_restored_overlay(writer9, receipt9)
+      assert Writer.pending?(writer9)
+      assert :ok = Writer.flush(writer9)
+
+      flushed9_b = File.read!(gui9_b)
+      assert flushed9_b =~ "set :tab_width, 8"
+      assert flushed9_b =~ "set :wrap, true"
+
+      # Same-target sync after a post-restore flush also keeps the newer flushed baseline and requeues wrap.
+      gui9c = Path.join(root, "gui9c.exs")
+      File.write!(gui9c, original7_a)
+      File.chmod!(gui9c, 0o600)
+
+      writer9c =
+        start_supervised!({Writer, name: nil, path: gui9c, debounce_ms: 10_000}, id: :w_p9c)
+
+      assert :ok = Writer.persist(writer9c, :wrap, true)
+      token9c = make_ref()
+      assert :ok = Writer.clear_options(writer9c, [:theme], commit_observer: {self(), token9c})
+      assert_receive {:clear_receipt, ^token9c, receipt9c}
+
+      assert :ok = Writer.restore_cleared_overlay_target(receipt9c)
+      assert :ok = Writer.persist(writer9c, :tab_width, 8)
+      assert :ok = Writer.flush(writer9c)
+
+      assert :ok = Writer.sync_restored_overlay(writer9c, receipt9c)
+      assert Writer.pending?(writer9c)
+      assert :ok = Writer.flush(writer9c)
+
+      flushed9c = File.read!(gui9c)
+      assert flushed9c =~ "set :theme, :catppuccin_latte"
+      assert flushed9c =~ "set :tab_width, 8"
+      assert flushed9c =~ "set :wrap, true"
+
+      # Subcase H: Restarting Writer after retargeting must not let the lower sequence in the
+      # replacement Writer get overwritten by an older pre-clear edit on rollback.
+      gui10_a = Path.join(root, "gui10_a.exs")
+      gui10_b = Path.join(root, "gui10_b.exs")
+      gui10_link = Path.join(root, "gui10.exs")
+
+      File.write!(gui10_a, original7_a)
+      File.write!(gui10_b, original7_b)
+      File.chmod!(gui10_a, 0o600)
+      File.chmod!(gui10_b, 0o600)
+      File.ln_s!(gui10_a, gui10_link)
+
+      writer10_a =
+        start_supervised!({Writer, name: nil, path: gui10_link, debounce_ms: 10_000}, id: :w_p10a)
+
+      assert :ok = Writer.persist(writer10_a, :wrap, true)
+      assert :ok = Writer.persist(writer10_a, :font_size, 15)
+      token10 = make_ref()
+      assert :ok = Writer.clear_options(writer10_a, [:theme], commit_observer: {self(), token10})
+      assert_receive {:clear_receipt, ^token10, receipt10}
+
+      File.rm!(gui10_link)
+      File.ln_s!(gui10_b, gui10_link)
+      :ok = stop_supervised(:w_p10a)
+
+      writer10_b =
+        start_supervised!({Writer, name: nil, path: gui10_link, debounce_ms: 10_000}, id: :w_p10b)
+
+      assert :ok = Writer.persist(writer10_b, :wrap, false)
+      assert :ok = Writer.flush(writer10_b)
+
+      assert :ok = Writer.restore_cleared_overlay(writer10_b, receipt10)
+      assert File.read!(gui10_a) == original7_a
+      assert Writer.pending?(writer10_b)
+      assert :ok = Writer.flush(writer10_b)
+
+      flushed10_b = File.read!(gui10_b)
+      assert flushed10_b =~ "set :tab_width, 4"
+      assert flushed10_b =~ "set :wrap, false"
+      assert flushed10_b =~ "set :font_size, 15"
+      refute flushed10_b =~ "set :wrap, true"
+
+      # Subcase I: Even after a second Writer restart clears all in-memory edit history, a fenced
+      # receipt from the earlier Writer instance must not overwrite wrap: false already on gui_b.
+      gui11_a = Path.join(root, "gui11_a.exs")
+      gui11_b = Path.join(root, "gui11_b.exs")
+      gui11_link = Path.join(root, "gui11.exs")
+
+      File.write!(gui11_a, original7_a)
+      File.write!(gui11_b, original7_b)
+      File.chmod!(gui11_a, 0o600)
+      File.chmod!(gui11_b, 0o600)
+      File.ln_s!(gui11_a, gui11_link)
+
+      writer11_a =
+        start_supervised!({Writer, name: nil, path: gui11_link, debounce_ms: 10_000}, id: :w_p11a)
+
+      assert :ok = Writer.persist(writer11_a, :wrap, true)
+      token11 = make_ref()
+      assert :ok = Writer.clear_options(writer11_a, [:theme], commit_observer: {self(), token11})
+      assert_receive {:clear_receipt, ^token11, receipt11}
+
+      File.rm!(gui11_link)
+      File.ln_s!(gui11_b, gui11_link)
+      :ok = stop_supervised(:w_p11a)
+
+      writer11_b =
+        start_supervised!({Writer, name: nil, path: gui11_link, debounce_ms: 10_000}, id: :w_p11b)
+
+      assert :ok = Writer.persist(writer11_b, :wrap, false)
+      assert :ok = Writer.flush(writer11_b)
+      :ok = stop_supervised(:w_p11b)
+
+      writer11_c =
+        start_supervised!({Writer, name: nil, path: gui11_link, debounce_ms: 10_000}, id: :w_p11c)
+
+      assert :ok = Writer.restore_cleared_overlay(writer11_c, receipt11)
+      refute Writer.pending?(writer11_c)
+      assert :ok = Writer.flush(writer11_c)
+
+      flushed11_b = File.read!(gui11_b)
+      assert flushed11_b =~ "set :tab_width, 4"
+      assert flushed11_b =~ "set :wrap, false"
+      refute flushed11_b =~ "set :wrap, true"
     end
   end
 
