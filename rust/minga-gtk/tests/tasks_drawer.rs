@@ -1200,13 +1200,14 @@ fn child() {
         "tall drawer fits all detail lines and marks offer 91 visible"
     );
 
-    let body_scroll: gtk::ScrolledWindow =
-        find_descendant(&short_drawer.widget(), &|_: &gtk::ScrolledWindow| true)
-            .expect("body ScrolledWindow exists");
     let body_box: gtk::Box = find_descendant(&short_drawer.widget(), &|b: &gtk::Box| {
         b.has_css_class("minga-tasks-body")
     })
     .expect("body box exists");
+    let body_scroll: gtk::ScrolledWindow = body_box
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .expect("body ScrolledWindow exists");
     let mut detail_labels = Vec::new();
     collect_descendants(
         &short_drawer.widget(),
@@ -1307,13 +1308,14 @@ fn child() {
         &mut diff_title_labels,
     );
     assert!(diff_title_labels.len() >= 2);
-    let diff_body_scroll: gtk::ScrolledWindow =
-        find_descendant(&short_drawer.widget(), &|_: &gtk::ScrolledWindow| true)
-            .expect("diff body ScrolledWindow exists");
     let diff_body_box: gtk::Box = find_descendant(&short_drawer.widget(), &|b: &gtk::Box| {
         b.has_css_class("minga-tasks-body")
     })
     .expect("diff body box exists");
+    let diff_body_scroll: gtk::ScrolledWindow = diff_body_box
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .expect("diff body ScrolledWindow exists");
     let diff_prompt: gtk::Label = find_descendant(&short_drawer.widget(), &|l: &gtk::Label| {
         l.has_css_class("minga-tasks-prompt")
     })
