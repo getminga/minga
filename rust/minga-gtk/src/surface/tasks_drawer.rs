@@ -2220,14 +2220,15 @@ fn build_view_body(drawer: &GuiTasksDrawer) -> (gtk::Box, Option<gtk::Box>) {
 }
 
 fn prompt_fits_frame(frame: &TasksDrawerFrame, prompt_label: &gtk::Label) -> bool {
-    if !prompt_label.is_visible() || !prompt_label.is_mapped() {
+    if !frame.is_visible() || !prompt_label.is_visible() {
         return false;
     }
     let frame_h = frame.height();
     if frame_h <= 0 {
         return false;
     }
-    if let Some(bounds) = prompt_label.compute_bounds(frame)
+    if prompt_label.is_mapped()
+        && let Some(bounds) = prompt_label.compute_bounds(frame)
         && bounds.height() > 0.0
     {
         let top = f64::from(bounds.y());
