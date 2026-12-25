@@ -160,10 +160,7 @@ defmodule MingaEditor.FileTree.Refresh do
           FileTree.t()
   def with_cached_git_status(%FileTree{} = tree, events_registry, watch \\ nil) do
     case cached_status_for_tree(tree.root) do
-      {:ok,
-       %StatusSnapshot{git_root: git_root, entry_base_path: entry_base_path, entries: entries}} ->
-        scope_root = entry_base_path || git_root
-
+      {:ok, %StatusSnapshot{git_root: git_root, entry_base_path: scope_root, entries: entries}} ->
         if Freshness.tree_snapshot_in_scope?(tree.root, git_root, scope_root) do
           status = GitStatus.from_entries(entries, scope_root, tree.root)
           FileTree.replace_git_status(tree, status)

@@ -30,11 +30,8 @@ defmodule MingaEditor.UI.Picker.ProjectFileSignals do
   end
 
   @spec rebase_snapshot_entries(Git.Repo.status_snapshot(), String.t()) :: %{String.t() => atom()}
-  defp rebase_snapshot_entries(
-         %{entries: entries, entry_base_path: base_path, git_root: git_root},
-         root
-       ) do
-    base = Path.expand(base_path || git_root)
+  defp rebase_snapshot_entries(%{entries: entries, entry_base_path: base_path}, root) do
+    base = Path.expand(base_path)
     canonical_base = canonical_path(base)
     expanded_root = Path.expand(root)
     canonical_root = canonical_path(expanded_root)

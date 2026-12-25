@@ -71,6 +71,25 @@ defmodule Minga.Git.Stub do
     :ok
   end
 
+  @doc "Sets the result returned by `untracked_files/3` for `git_root`."
+  @spec set_untracked_files(
+          String.t(),
+          {:ok, [String.t()]} | {:error, String.t()} | :unsupported
+        ) :: :ok
+  def set_untracked_files(git_root, result) do
+    :ets.insert(@table, {{:untracked_files, Path.expand(git_root)}, result})
+    :ok
+  end
+
+  @doc "Delegates `Git.Repo` status queries for `git_root` to `Minga.Git.System`."
+  @spec use_system(String.t()) :: :ok
+  def use_system(git_root) do
+    expanded = Path.expand(git_root)
+    set_root(expanded, expanded)
+    :ets.insert(@table, {{:use_system, expanded}, true})
+    :ok
+  end
+
   @doc "Sets the HEAD content for a file in a git root."
   @spec set_head(String.t(), String.t(), String.t()) :: :ok
   def set_head(git_root, relative_path, content) do
@@ -215,6 +234,8 @@ defmodule Minga.Git.Stub do
     :ets.match_delete(@table, {{:worktrees, expanded}, :_})
     :ets.match_delete(@table, {{:status, expanded}, :_})
     :ets.match_delete(@table, {{:status_error, expanded}, :_})
+    :ets.match_delete(@table, {{:untracked_files, expanded}, :_})
+    :ets.match_delete(@table, {{:use_system, expanded}, :_})
     :ets.match_delete(@table, {{:head, expanded, :_}, :_})
     :ets.match_delete(@table, {{:staged, expanded, :_}, :_})
     :ets.match_delete(@table, {{:staged_paths, expanded}, :_})
@@ -291,19 +312,39 @@ defmodule Minga.Git.Stub do
   def blame_line(_git_root, _relative_path, _line_number), do: :error
 
   @impl true
-  @spec status(String.t(), keyword()) :: {:ok, [Minga.Git.status_entry()]}
-  def status(git_root, _opts \\ []) do
+  @spec status(String.t(), keyword()) :: {:ok, [Minga.Git.status_entry()]} | {:error, String.t()}
+  def status(git_root, opts \\ []) do
     expanded = Path.expand(git_root)
 
-    case :ets.lookup(@table, {:status_error, expanded}) do
-      [{_, reason}] ->
-        {:error, reason}
+    if use_system?(expanded) do
+      Minga.Git.System.status(git_root, opts)
+    else
+      case :ets.lookup(@table, {:status_error, expanded}) do
+        [{_, reason}] ->
+          {:error, reason}
 
-      [] ->
-        case :ets.lookup(@table, {:status, expanded}) do
-          [{_, entries}] -> {:ok, entries}
-          [] -> {:ok, []}
-        end
+        [] ->
+          case :ets.lookup(@table, {:status, expanded}) do
+            [{_, entries}] -> {:ok, entries}
+            [] -> {:ok, []}
+          end
+      end
+    end
+  end
+
+  @impl true
+  @spec untracked_files(String.t(), [String.t()], keyword()) ::
+          {:ok, [String.t()]} | {:error, String.t()} | :unsupported
+  def untracked_files(git_root, dirs, opts \\ []) do
+    expanded = Path.expand(git_root)
+
+    if use_system?(expanded) do
+      Minga.Git.System.untracked_files(git_root, dirs, opts)
+    else
+      case :ets.lookup(@table, {:untracked_files, expanded}) do
+        [{_, result}] -> result
+        [] -> :unsupported
+      end
     end
   end
 
@@ -377,9 +418,15 @@ defmodule Minga.Git.Stub do
   @impl true
   @spec head_commit_with_time(String.t()) :: {:ok, {String.t(), String.t(), integer() | nil}}
   def head_commit_with_time(git_root) do
-    case :ets.lookup(@table, {:head_commit, Path.expand(git_root)}) do
-      [{_, head}] -> {:ok, head}
-      [] -> {:ok, {String.duplicate("0", 40), "stub commit message", nil}}
+    expanded = Path.expand(git_root)
+
+    if use_system?(expanded) do
+      Minga.Git.System.head_commit_with_time(git_root)
+    else
+      case :ets.lookup(@table, {:head_commit, expanded}) do
+        [{_, head}] -> {:ok, head}
+        [] -> {:ok, {String.duplicate("0", 40), "stub commit message", nil}}
+      end
     end
   end
 
@@ -408,18 +455,30 @@ defmodule Minga.Git.Stub do
   @impl true
   @spec current_branch(String.t()) :: {:ok, String.t()} | :error
   def current_branch(git_root) do
-    case :ets.lookup(@table, {:branch, Path.expand(git_root)}) do
-      [{_, branch}] -> {:ok, branch}
-      [] -> {:ok, "main"}
+    expanded = Path.expand(git_root)
+
+    if use_system?(expanded) do
+      Minga.Git.System.current_branch(git_root)
+    else
+      case :ets.lookup(@table, {:branch, expanded}) do
+        [{_, branch}] -> {:ok, branch}
+        [] -> {:ok, "main"}
+      end
     end
   end
 
   @impl true
   @spec ahead_behind(String.t()) :: {:ok, non_neg_integer(), non_neg_integer()} | :error
   def ahead_behind(git_root) do
-    case :ets.lookup(@table, {:ahead_behind, Path.expand(git_root)}) do
-      [{_, {ahead, behind}}] -> {:ok, ahead, behind}
-      [] -> {:ok, 0, 0}
+    expanded = Path.expand(git_root)
+
+    if use_system?(expanded) do
+      Minga.Git.System.ahead_behind(git_root)
+    else
+      case :ets.lookup(@table, {:ahead_behind, expanded}) do
+        [{_, {ahead, behind}}] -> {:ok, ahead, behind}
+        [] -> {:ok, 0, 0}
+      end
     end
   end
 
@@ -506,7 +565,13 @@ defmodule Minga.Git.Stub do
   @impl true
   @spec stash_list(String.t()) :: {:ok, [Minga.Git.stash_entry()]}
   def stash_list(git_root) do
-    {:ok, Enum.map(load_stash_state(Path.expand(git_root)), fn {entry, _snapshot} -> entry end)}
+    expanded = Path.expand(git_root)
+
+    if use_system?(expanded) do
+      Minga.Git.System.stash_list(git_root)
+    else
+      {:ok, Enum.map(load_stash_state(expanded), fn {entry, _snapshot} -> entry end)}
+    end
   end
 
   @impl true
@@ -620,6 +685,9 @@ defmodule Minga.Git.Stub do
   end
 
   # ── Private ────────────────────────────────────────────────────────────
+
+  @spec use_system?(String.t()) :: boolean()
+  defp use_system?(expanded), do: :ets.lookup(@table, {:use_system, expanded}) != []
 
   @spec default_index_blob(String.t(), String.t()) ::
           {:ok, binary() | nil} | {:error, String.t()}

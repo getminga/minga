@@ -246,11 +246,9 @@ defmodule MingaEditor.UI.Picker.BufferSource do
     |> apply_kill_result(pids, captured, bs, state)
   end
 
-  @spec capture_cursors([pid()], term()) :: [BufferRegistry.captured_cursor()]
+  @spec capture_cursors([pid()], EditorState.t()) :: [BufferRegistry.captured_cursor()]
   defp capture_cursors(pids, %EditorState{} = state),
     do: Enum.map(pids, &BufferRegistry.capture_closed_cursor(state, &1))
-
-  defp capture_cursors(_pids, _state), do: []
 
   @spec apply_kill_result(
           Buffers.t(),

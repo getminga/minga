@@ -109,6 +109,7 @@ defmodule Minga.Git.Repo do
           conflict_count: non_neg_integer(),
           last_commit_message: String.t(),
           stash_count: non_neg_integer(),
+          entries_complete?: boolean(),
           degraded?: boolean(),
           degraded_reason: degraded_reason() | nil
         }
