@@ -8,12 +8,14 @@ defmodule MingaAgent.Subagent.SessionOptions do
   alias MingaAgent.ProviderResolver
   alias MingaAgent.Session
   alias MingaAgent.SubagentContext
+  alias MingaAgent.WorkingFolder
 
-  @typedoc "Options: the parent session or context, explicit project root override, and provider options to add to the child's."
+  @typedoc "Options: the parent session or context, explicit project root or working folder override, and provider options to add to the child's."
   @type opts :: [
           parent_session: GenServer.server() | nil,
           parent_context: SubagentContext.t() | nil,
           project_root: String.t() | nil,
+          working_folder: WorkingFolder.t() | nil,
           provider_opts: keyword()
         ]
 
@@ -28,16 +30,24 @@ defmodule MingaAgent.Subagent.SessionOptions do
   @spec build(opts()) :: {:ok, keyword()} | {:error, {:provider_resolution_failed, String.t()}}
   def build(opts) do
     parent = resolve_parent_context(opts)
-    root = Keyword.get(opts, :project_root) || parent.project_root || Minga.Project.resolve_root()
+    caller_provider_opts = Keyword.get(opts, :provider_opts, [])
+
+    {working_folder, root} =
+      resolve_folder_and_root(
+        Keyword.get(opts, :working_folder) || Keyword.get(caller_provider_opts, :working_folder),
+        Keyword.get(opts, :project_root),
+        parent
+      )
 
     case resolve_provider(parent) do
       {:ok, provider} ->
         provider_opts =
           [project_root: root, provider: provider.name]
+          |> maybe_put(:working_folder, working_folder)
           |> maybe_put(:model, parent.model)
           |> maybe_put(:thinking_level, parent.thinking_level)
           |> maybe_put_skills(parent.active_skill_names)
-          |> Keyword.merge(passthrough(Keyword.get(opts, :provider_opts, [])))
+          |> Keyword.merge(passthrough(caller_provider_opts))
 
         {:ok,
          [
@@ -52,6 +62,50 @@ defmodule MingaAgent.Subagent.SessionOptions do
       {:error, reason} ->
         {:error, {:provider_resolution_failed, reason}}
     end
+  end
+
+  @spec resolve_folder_and_root(
+          WorkingFolder.t() | nil,
+          String.t() | nil,
+          SubagentContext.t()
+        ) :: {WorkingFolder.t() | nil, String.t() | nil}
+  defp resolve_folder_and_root({:unavailable, _reason} = unavailable, _explicit_root, _parent) do
+    {unavailable, nil}
+  end
+
+  defp resolve_folder_and_root(explicit_folder, explicit_root, _parent)
+       when is_tuple(explicit_folder) do
+    {explicit_folder, explicit_root || WorkingFolder.root(explicit_folder)}
+  end
+
+  defp resolve_folder_and_root(
+         nil,
+         explicit_root,
+         %{working_folder: {:scratch, explicit_root} = scratch}
+       )
+       when is_binary(explicit_root) do
+    {scratch, explicit_root}
+  end
+
+  defp resolve_folder_and_root(nil, explicit_root, _parent) when is_binary(explicit_root) do
+    {nil, explicit_root}
+  end
+
+  defp resolve_folder_and_root(nil, nil, %{working_folder: {:unavailable, _reason} = unavailable}) do
+    {unavailable, nil}
+  end
+
+  defp resolve_folder_and_root(
+         nil,
+         nil,
+         %{working_folder: {kind, folder_root} = folder, project_root: root}
+       )
+       when kind in [:project, :folder, :scratch] do
+    {folder, root || folder_root}
+  end
+
+  defp resolve_folder_and_root(nil, nil, %{working_folder: nil, project_root: root}) do
+    {nil, root || Minga.Project.resolve_root()}
   end
 
   @spec resolve_parent_context(opts()) :: SubagentContext.t()
@@ -104,7 +158,7 @@ defmodule MingaAgent.Subagent.SessionOptions do
   end
 
   @spec passthrough(keyword()) :: keyword()
-  defp passthrough(opts), do: Keyword.drop(opts, [:subscriber, :project_root])
+  defp passthrough(opts), do: Keyword.drop(opts, [:subscriber, :project_root, :working_folder])
 
   @spec maybe_put(keyword(), atom(), term()) :: keyword()
   defp maybe_put(opts, _key, nil), do: opts

@@ -18,6 +18,36 @@ extension EditorNSView {
         EditorFocusPolicy.shouldYieldSystemCommandShortcut(event)
     }
 
+    /// Only application-level shortcuts and Paste/Zoom yield to AppKit while the New Project modal owns input;
+    /// editor and window menu shortcuts (such as ⇧⌘N or ⌘N) route to the modal so they neither dispatch behind it nor beep.
+    package static func shouldYieldModalSystemShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if modifiers == .command {
+            switch event.charactersIgnoringModifiers {
+            case "q", "h", "m", ",", "v", "=", "+", "-", "0":
+                return true
+            default:
+                return false
+            }
+        }
+
+        if modifiers == [.command, .shift] {
+            switch event.charactersIgnoringModifiers {
+            case "=", "+":
+                return true
+            default:
+                return false
+            }
+        }
+
+        if modifiers == [.command, .control] {
+            return event.charactersIgnoringModifiers == "f"
+        }
+
+        return false
+    }
+
     /// Intercept key equivalents (Cmd+key, etc.) before AppKit/SwiftUI
     /// can consume them for menus or focus navigation.
     ///
@@ -33,6 +63,14 @@ extension EditorNSView {
             return false
         }
 
+        if dispatcher.guiState.newProjectModalState.visible {
+            if Self.shouldYieldModalSystemShortcut(event) {
+                return false
+            }
+            keyDown(with: event)
+            return true
+        }
+
         if focusPolicy.shouldYieldShortcut(event) {
             return false
         }
@@ -45,6 +83,9 @@ extension EditorNSView {
         // A key acts on the layout the BEAM committed, so a fold in motion shows its final state first, as in the terminal.
         endFoldTransition()
         resetCursorBlink()
+        if focusPolicy.handleModalKeyDown(event) {
+            return
+        }
         let mods = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         let presentedOrigin = tasksPresentationOrigin(receivedAt: event.timestamp)
         if event.isARepeat && heldReviewKeys.contains(event.keyCode) { return }
@@ -113,7 +154,8 @@ extension EditorNSView {
         }
 
         // ── Cmd+G / Cmd+Shift+G: Find next/prev using Find Pasteboard ──
-        if !ownsActMenu, event.modifierFlags.contains(.command),
+        if !ownsActMenu, !dispatcher.guiState.newProjectModalState.visible,
+           event.modifierFlags.contains(.command),
            let chars = event.charactersIgnoringModifiers,
            chars == "g"
         {
@@ -132,7 +174,8 @@ extension EditorNSView {
         }
 
         let minibuffer = dispatcher.guiState.minibufferState
-        if focusOwner?.ownsPrompt == true, minibuffer.visible, minibuffer.mode == .reviewConfirm,
+        if focusOwner?.ownsPrompt == true, !dispatcher.guiState.newProjectModalState.visible,
+           minibuffer.visible, minibuffer.mode == .reviewConfirm,
            !imeComposition.hasMarkedText, mods & ~0x01 == 0,
            let answer = event.characters?.lowercased(), answer == "y" || answer == "n" {
             if !event.isARepeat, let generation = minibuffer.presentedConfirmation(in: window, receivedAt: event.timestamp) {
@@ -145,7 +188,8 @@ extension EditorNSView {
         }
 
         if !imeComposition.hasMarkedText, mods == 0, (event.keyCode == 36 || event.keyCode == 76),
-           focusOwner?.ownsPrompt == true, minibuffer.isNewTask || minibuffer.presentedReview != nil {
+           focusOwner?.ownsPrompt == true, !dispatcher.guiState.newProjectModalState.visible,
+           minibuffer.isNewTask || minibuffer.presentedReview != nil {
             if !event.isARepeat, let generation = minibuffer.presentedReview {
                 encoder.send(.semanticItemActivate(
                     surface: .commandCompletion, intent: 1, generation: generation,
@@ -177,7 +221,7 @@ extension EditorNSView {
             return
         }
 
-        if !ownsActMenu, focusOwner?.ownsOutputDrawer != true {
+        if !ownsActMenu, focusOwner?.ownsPrompt != true, focusOwner?.ownsOutputDrawer != true {
             dispatcher.previewAgentHelpNavigation(event, in: window)
             let peek = dispatcher.guiState.subagentPeekState
             if let pane = peek.metadata.pane, focusOwner?.ownsAgentConversation == true,
@@ -378,6 +422,7 @@ extension EditorNSView {
         }
         let localEditorKeys = focusOwner?.ownsAgentQueue != true && focusOwner?.ownsActMenu != true
             && focusOwner?.ownsOutputDrawer != true && focusOwner?.ownsTasksDrawer != true
+            && focusOwner?.ownsPrompt != true
         if focusOwner?.ownsPicker == true,
            let preview = dispatcher.guiState.pickerState.previewActivation(codepoint: codepoint, modifiers: modifiers) {
             recoveryManager?.onKeySent()
@@ -393,7 +438,7 @@ extension EditorNSView {
         }
         recoveryManager?.onKeySent()
         let seq = dispatcher.latency.stamp()
-        let peekOwnsKeyboard = dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
+        let peekOwnsKeyboard = focusOwner?.ownsPrompt != true && dispatcher.guiState.subagentPeekState.metadata.pane?.focused == true
         let composerOffer = localEditorKeys && !peekOwnsKeyboard && (codepoint == 13 || codepoint == 102)
             ? dispatcher.guiState.agentChatState.draftAttachmentOffer : 0
 #if MINGA_VISIBLE_RESPONSE
@@ -415,6 +460,7 @@ extension EditorNSView {
 
     func tasksPresentationOrigin(receivedAt: TimeInterval? = nil) -> TasksKeyOrigin? {
         let owner = focusPolicy.focusOwnerState.decodedOwner
+        if owner?.ownsPrompt == true { return nil }
         let menu = dispatcher.guiState.actMenuState
         let committedMenu = owner?.ownsActMenu == true && menu.menu?.boundKeys == true ? menu.menu?.offerID : nil
         let paintedMenu = menu.keyboardPresentation.paintedKeyOffer(in: window, receivedAt: receivedAt)
@@ -461,6 +507,7 @@ extension EditorNSView {
     /// BEAM state remains authoritative; this adds a short local prediction so text typed immediately after `i` is not misclassified as a normal-mode leader chord before the status bar message catches up.
     private func spaceLeaderShouldTreatSpaceLiterally() -> Bool {
         if Self.statusModeUsesLiteralSpace(statusMode: statusBarState?.mode) { return true }
+        if dispatcher.guiState.newProjectModalState.visible { return true }
         if dispatcher.guiState.subagentPeekState.metadata.pane?.editing == true { return true }
         if dispatcher.guiState.agentChatState.question?.focused == true { return true }
         return optimisticTextInputMode

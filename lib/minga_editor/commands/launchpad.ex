@@ -14,6 +14,7 @@ defmodule MingaEditor.Commands.Launchpad do
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionRestore
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -76,16 +77,25 @@ defmodule MingaEditor.Commands.Launchpad do
   """
   @spec activate(state(), String.t()) :: state()
   def activate(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, item_id) do
-    run_activation(state, Launchpad.activation(lp, item_id))
+    if chat_row_id?(item_id) and item_id not in EmptyStateBuilder.retained_chat_ids(state) do
+      state
+    else
+      run_activation(state, Launchpad.activation(lp, item_id))
+    end
   end
 
   def activate(state, _item_id), do: state
 
+  @spec chat_row_id?(String.t()) :: boolean()
+  defp chat_row_id?("task-" <> id), do: byte_size(id) > 0
+  defp chat_row_id?("chat-" <> id), do: byte_size(id) > 0
+  defp chat_row_id?(_id), do: false
+
   @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, lp)
-    run_activation(state, Launchpad.numbered_activation(lp, number, tasks))
+    chat_ids = EmptyStateBuilder.retained_chat_ids(state)
+    run_activation(state, Launchpad.numbered_activation_for_chat_ids(lp, number, chat_ids))
   end
 
   def activate_number(state, _number), do: state
@@ -101,8 +111,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Blurs the `*home*` prompt composer back to list navigation."
   @spec blur_composer(state()) :: state()
   def blur_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
-    ids = Launchpad.ordered_chat_ids(home, tasks)
+    ids = EmptyStateBuilder.retained_chat_ids(state)
     put_home(state, Launchpad.blur_composer(home, ids))
   end
 
@@ -111,8 +120,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Toggles focus between the `*home*` prompt composer and list navigation."
   @spec toggle_composer_focus(state()) :: state()
   def toggle_composer_focus(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
-    ids = Launchpad.ordered_chat_ids(home, tasks)
+    ids = EmptyStateBuilder.retained_chat_ids(state)
     put_home(state, Launchpad.toggle_composer_focus(home, ids))
   end
 
@@ -122,7 +130,15 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec change_composer(state(), String.t()) :: state()
   def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
       when is_binary(text) do
-    put_home(state, Launchpad.set_composer_text(home, text))
+    case Launchpad.set_composer_text_checked(home, text) do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        state
+        |> NoticeWorkflow.publish(Launchpad.composer_limit_notice())
+        |> EditorState.reset_frontend_render_state()
+    end
   end
 
   def change_composer(state, _text), do: state
@@ -130,7 +146,13 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Appends a newline to the `*home*` prompt composer draft text."
   @spec insert_composer_newline(state()) :: state()
   def insert_composer_newline(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    put_home(state, Launchpad.append_composer_text(home, "\n"))
+    case Launchpad.append_composer_text_checked(home, "\n") do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        NoticeWorkflow.publish(state, Launchpad.composer_limit_notice())
+    end
   end
 
   def insert_composer_newline(state), do: state
@@ -186,7 +208,7 @@ defmodule MingaEditor.Commands.Launchpad do
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
-            state: %{modal: {:new_project, %NewProjectPayload{} = payload}}
+            state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
         path_text

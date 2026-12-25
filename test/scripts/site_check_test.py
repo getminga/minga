@@ -292,5 +292,21 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(copy.read_text(encoding="utf-8"), site_check.TS_BASELINE.read_text(encoding="utf-8"))
 
 
+class ShiftedChordTest(unittest.TestCase):
+    def test_shifted_letter_chords_normalize_to_uppercase(self) -> None:
+        self.assertEqual(site_check.chord({"C", "S"}, "p"), "C-S-P")
+        self.assertEqual(site_check.chord({"D", "S"}, "p"), "S-D-P")
+        self.assertEqual(site_check.parser_token("C-S-p"), "C-S-P")
+        self.assertEqual(site_check.glyph_chord("⌃⇧P"), "C-S-P")
+        self.assertEqual(site_check.glyph_chord("⇧⌘P"), "S-D-P")
+
+    def test_shipped_keys_include_shifted_desktop_chords(self) -> None:
+        keys = site_check.KeySets()
+        site_check.shipped_keys(keys)
+        for glyph in ("⇧⌘P", "⌃⇧P", "⇧⌘N", "⌃⇧N", "⇧⌘R", "⌃⇧R"):
+            with self.subTest(glyph=glyph):
+                self.assertIn(site_check.glyph_chord(glyph), keys.shipped)
+
+
 if __name__ == "__main__":
     unittest.main()

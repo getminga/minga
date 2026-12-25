@@ -1234,7 +1234,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end
   end
 
-  test "a tool blocked by a missing folder shows the remedy in the collapsed transcript" do
+  test "a tool blocked by a missing folder shows the refusal in the collapsed transcript without offering New agent in folder…" do
     line = "This conversation has no working folder."
     step = "File listing stopped. " <> line
     session = fake_session_pid()
@@ -1268,14 +1268,14 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
                  state: :stopped,
                  collapsed: true,
                  step: ^step,
-                 folder_recovery: {<<_::128>> = offer, "New agent in folder…", _key},
+                 folder_recovery: nil,
                  result: ^line
                } = card}},
              {2, {:tool_call, %ToolCallView{folder_recovery: nil, step: "You denied listing ."}}}
              | _
            ] = model.resident_messages
 
-    assert <<0x0D, ^offer::binary-size(16), _rest::binary>> =
+    assert <<0x04, _rest::binary>> =
              AgentChatMessageCodec.encode_message_body({:tool_call, card})
   end
 

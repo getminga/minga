@@ -2,6 +2,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   @moduledoc "Explicit allowlisted top-level Editor-to-Renderer frame boundary."
 
   alias Minga.Config.Options
+  alias Minga.Keymap.ShortcutDisplay
   alias Minga.RenderModel.UI.OutputDrawer
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
@@ -139,6 +140,44 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
         }
 
+  @type home_facts :: %{
+          editing_model: ShortcutDisplay.editing_model(),
+          platform: ShortcutDisplay.platform(),
+          keymap_server: Minga.Keymap.server(),
+          tasks: [MingaEditor.State.Launchpad.task()],
+          installing_count: non_neg_integer(),
+          provider_status: :none | :connected | :installing,
+          model_label: String.t(),
+          thinking_label: String.t(),
+          review_count: non_neg_integer()
+        }
+
+  @doc "Derives the project home's frame facts from editor state."
+  @spec home_facts(EditorState.t()) :: home_facts()
+  def home_facts(%EditorState{} = state) do
+    editing_model = if state.interaction.editing_model == :cua, do: :cua, else: :vim
+
+    platform =
+      case state.frontend.capabilities do
+        %{platform: plat} when plat in [:macos, :gtk4, :tui, :web, :headless] -> plat
+        _other -> :macos
+      end
+
+    installing_count = home_installing_count(state)
+
+    %{
+      editing_model: editing_model,
+      platform: platform,
+      keymap_server: state.interaction.keymap_server,
+      tasks: home_tasks(state),
+      installing_count: installing_count,
+      provider_status: home_provider_status(state, installing_count),
+      model_label: home_model_label(state),
+      thinking_label: home_thinking_label(state),
+      review_count: home_review_count(state)
+    }
+  end
+
   @doc "Compares render inputs exactly, ignoring input echo, base selection and token refresh bookkeeping."
   @spec same_material?(t(), t()) :: boolean()
   def same_material?(%__MODULE__{} = left, %__MODULE__{} = right) do
@@ -164,6 +203,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   def from_editor_state(%EditorState{} = state, file_identities \\ nil) do
     focus_owner = MingaEditor.FocusOwner.derive(state)
     tasks_drawer = tasks_drawer(state, focus_owner.surface == :tasks)
+    home = home_facts(state)
 
     %__MODULE__{
       port_manager: state.frontend.port_manager,
@@ -200,12 +240,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       cursor_animate: Options.get(state.interaction.options_server, :cursor_animate),
       gui_config_state: state.appearance.gui_config_state,
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
-      home_tasks: home_tasks(state),
-      home_installing_count: home_installing_count(state),
-      home_provider_status: home_provider_status(state),
-      home_model_label: home_model_label(state),
-      home_thinking_label: home_thinking_label(state),
-      home_review_count: home_review_count(state),
+      home_tasks: home.tasks,
+      home_installing_count: home.installing_count,
+      home_provider_status: home.provider_status,
+      home_model_label: home.model_label,
+      home_thinking_label: home.thinking_label,
+      home_review_count: home.review_count,
       conversation_title: conversation_title(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
@@ -291,10 +331,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
   end
 
-  @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
-  defp home_provider_status(%EditorState{} = state) do
+  @spec home_provider_status(EditorState.t(), non_neg_integer()) ::
+          :none | :connected | :installing
+  defp home_provider_status(%EditorState{} = state, installing_count) do
     MingaEditor.State.Launchpad.provider_status(
-      home_installing_count(state),
+      installing_count,
       state.agent_connection.agent_provider_module,
       map_size(state.conversations)
     )

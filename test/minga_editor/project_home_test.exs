@@ -5,9 +5,13 @@ defmodule MingaEditor.ProjectHomeTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
+  alias Minga.RenderModel.UI.EmptyState
   alias Minga.Test.Call
   alias MingaEditor.Input.EmptyState, as: HomeInput
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.Launchpad
 
   setup do
     root = Path.join(Minga.Test.TempDir.create!(), "project")
@@ -148,6 +152,380 @@ defmodule MingaEditor.ProjectHomeTest do
     send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
     refute showing_home?(connected)
     assert is_binary(Conversations.focused_id(editor_state(connected)))
+  end
+
+  test "a supported long paste remains visible, encodes in v3, and can be sent", ctx do
+    editor = open_home(ctx, editing_model: :cua)
+    max_draft = String.duplicate("λ", div(Launchpad.max_composer_bytes(), 2))
+    assert byte_size(max_draft) == Launchpad.max_composer_bytes()
+
+    send(editor.editor, {:minga_input, {:paste_event, max_draft}})
+    state = editor_state(editor)
+
+    assert showing_home?(editor)
+    assert state.workspace.launchpad.composer_text == max_draft
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    assert model.composer_text == max_draft
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+
+    send_keys_sync(editor, "<CR>")
+    refute showing_home?(editor)
+
+    state_after = editor_state(editor)
+    convo_id = Conversations.focused_id(state_after)
+    assert is_binary(convo_id)
+    {:ok, convo} = Conversations.fetch(state_after, convo_id)
+    assert MingaEditor.Agent.PromptBuffer.prompt_text(convo.ui) == max_draft
+  end
+
+  test "input beyond the composer draft limit is handled visibly without losing the existing draft",
+       ctx do
+    editor = open_home(ctx, editing_model: :cua)
+    existing = "Keep this existing draft"
+    send(editor.editor, {:minga_input, {:paste_event, existing}})
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+
+    too_big = String.duplicate("x", Launchpad.max_composer_bytes())
+    send(editor.editor, {:minga_input, {:paste_event, too_big}})
+
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+    assert notice_message(editor) == Launchpad.composer_limit_notice()
+
+    # Over-limit GUI composer change also preserves existing draft and notifies visibly.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, existing <> too_big}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == existing
+    assert notice_message(editor) == Launchpad.composer_limit_notice()
+
+    # Typing or inserting a newline when already at the exact limit preserves the draft and notifies visibly.
+    at_limit_editor = open_home(ctx, editing_model: :cua)
+    full_draft = String.duplicate("a", Launchpad.max_composer_bytes())
+    send(at_limit_editor.editor, {:minga_input, {:paste_event, full_draft}})
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+
+    send_keys_sync(at_limit_editor, "z")
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+    assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
+
+    send(
+      at_limit_editor.editor,
+      {:minga_input, {:gui_action, :empty_state_composer_insert_newline}}
+    )
+
+    assert editor_state(at_limit_editor).workspace.launchpad.composer_text == full_draft
+    assert notice_message(at_limit_editor) == Launchpad.composer_limit_notice()
+  end
+
+  test "workspace with a long list of recent chats renders a bounded view and keeps All sessions clickable",
+       ctx do
+    many_chats =
+      for i <- 1..300 do
+        %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
+      end
+
+    editor =
+      open_home(ctx, home: [place: :project, recents: ["lib/a.ex"], recent_chats: many_chats])
+
+    state = editor_state(editor)
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    chats = Enum.find(model.sections, &(&1.id == :recent_chats))
+    assert length(chats.items) == EmptyState.max_recent_chats() + 1
+    assert List.last(chats.items).id == "action-agent_session_history"
+    assert List.last(chats.items).label == "All sessions"
+
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    assert <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-agent_session_history"}}}
+    )
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+             editor_state(editor).shell_runtime.state.modal
+  end
+
+  test "keyboard navigation and Return stay within the byte-budgeted recent chat rows", ctx do
+    long_recents =
+      for i <- 1..EmptyState.max_primary_rows() do
+        "lib/#{String.duplicate("dir_", 30)}file_#{i}.ex"
+      end
+
+    # Use long ids, labels, snippets, and tags so the 32,767-byte non-composer budget trims below max_recent_chats (50).
+    long_chats =
+      for i <- 1..EmptyState.max_recent_chats() do
+        %{
+          id: "#{String.duplicate("c", 180)}-#{i}",
+          label: "Chat #{i} #{String.duplicate("l", 120)}",
+          live_state: :done,
+          group: :earlier,
+          target_label: String.duplicate("p", 64),
+          recency_label: String.duplicate("r", 32),
+          snippet: String.duplicate("s", 160)
+        }
+      end
+
+    editor =
+      open_home(ctx,
+        home: [place: :project, recents: long_recents, recent_chats: long_chats]
+      )
+
+    state = editor_state(editor)
+
+    model =
+      state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    retained_chats =
+      model.sections
+      |> Enum.find(&(&1.id == :recent_chats))
+      |> Map.fetch!(:items)
+      |> Enum.filter(&(&1.kind == :recent_chat))
+
+    assert retained_chats != []
+    assert length(retained_chats) < EmptyState.max_recent_chats()
+
+    retained_chat_ids = Enum.map(retained_chats, & &1.id)
+    trimmed_chat_id = Launchpad.task_id(List.last(long_chats).id)
+    refute trimmed_chat_id in retained_chat_ids
+
+    visible_item_ids = Launchpad.item_ids(state.workspace.launchpad, retained_chat_ids)
+    expected_last_chat_id = List.last(retained_chat_ids)
+    first_action_id = Launchpad.action_id(:project_find_file)
+
+    # Walk Down through every row on Home and verify focus never lands on an omitted chat row.
+    visited =
+      Enum.reduce(1..(length(visible_item_ids) + 3), [state.workspace.launchpad.focused_id], fn _,
+                                                                                                acc ->
+        send_key_sync(editor, 0xF701, 0)
+        [editor_state(editor).workspace.launchpad.focused_id | acc]
+      end)
+      |> Enum.reverse()
+      |> Enum.uniq()
+
+    assert visited == visible_item_ids
+    assert Enum.all?(visited, &(&1 in visible_item_ids))
+    refute trimmed_chat_id in visited
+
+    # Verify Down steps directly from the last retained chat to the first Next action.
+    home = editor_state(editor).workspace.launchpad
+
+    moved_from_last_chat =
+      Launchpad.move_focus(%{home | focused_id: expected_last_chat_id}, :next, retained_chat_ids)
+
+    assert moved_from_last_chat.focused_id == first_action_id
+
+    # Return on a stale/omitted chat id does not activate or leave Home.
+    stale_home = %{home | focused_id: trimmed_chat_id}
+
+    :sys.replace_state(editor.editor, fn s ->
+      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, stale_home)}
+    end)
+
+    send_key_sync(editor, 13, 0)
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.launchpad.focused_id == trimmed_chat_id
+  end
+
+  test "moving Up from Find a file onto the last retained max-ID chat at the byte boundary keeps it visible and Return opens it",
+       ctx do
+    long_recents =
+      for i <- 1..EmptyState.max_primary_rows(),
+          do: "lib/#{String.duplicate("dir_", 35)}file_#{i}.ex"
+
+    editor =
+      open_home(ctx,
+        home: [
+          place: :project,
+          git: %{branch: String.duplicate("b", 120), changed: 12},
+          recents: long_recents
+        ]
+      )
+
+    state = editor_state(editor)
+    canonical_root = state.workspace.launchpad.canonical_root
+    now = System.os_time(:second)
+
+    max_raw_id = fn i -> "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}" end
+
+    task_specs =
+      for i <- 1..EmptyState.max_recent_chats() do
+        pid =
+          start_supervised!({Task, fn -> receive do: (:stop -> :ok) end}, id: {:boundary_task, i})
+
+        {i, max_raw_id.(i), pid}
+      end
+
+    # First register all 50 tasks with 128-byte titles and 255-byte wire IDs.
+    populate_tasks = fn base_state, error_len_for ->
+      {tasks, conversations} =
+        Enum.reduce(task_specs, {MingaEditor.Agent.Tasks.new(), %{}}, fn {i, id, pid},
+                                                                         {tasks_acc, convos_acc} ->
+          title = "Chat #{String.pad_leading("#{i}", 2, "0")} " <> String.duplicate("t", 120)
+
+          tasks_acc =
+            MingaEditor.Agent.Tasks.follow(tasks_acc, pid, now, session_id: id, title: title)
+
+          tasks_acc =
+            case error_len_for.(i) do
+              0 ->
+                tasks_acc
+
+              len ->
+                MingaEditor.Agent.Tasks.observe(
+                  tasks_acc,
+                  pid,
+                  {:error, String.duplicate("e", len)},
+                  now
+                )
+            end
+
+          convo =
+            id
+            |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new(), canonical_root)
+            |> MingaEditor.State.Conversation.attach(pid)
+
+          {tasks_acc, Map.put(convos_acc, id, convo)}
+        end)
+
+      %{
+        base_state
+        | agent_connection: %{base_state.agent_connection | tasks: tasks},
+          conversations: conversations
+      }
+    end
+
+    last_item_id = Launchpad.task_id(max_raw_id.(50))
+    assert byte_size(last_item_id) == 255
+
+    # Measure slack when all 50 `:failed` tasks fit with `focused_id` set to the 255-byte ID.
+    probe_state =
+      state
+      |> populate_tasks.(fn _i -> 1 end)
+      |> then(fn s ->
+        lp = %{s.workspace.launchpad | focused_id: last_item_id}
+        %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
+      end)
+
+    probe_model =
+      probe_state
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    {probe_cmd, _} = EmptyStateEncoder.encode(probe_model, Caches.new())
+    <<_op::8, probe_len::16, _::binary-size(probe_len)>> = probe_cmd
+    probe_slack = EmptyState.max_non_composer_bytes() - probe_len
+    assert probe_slack > 0
+
+    # All 50 tasks already carry `"Failed · e"` (11 bytes each in detail + snippet).
+    # Each extra byte in `failure` adds 2 bytes on the wire (detail + snippet), up to 150 bytes (`10 + 150 = 160`).
+    # Place chat 50 ~100 bytes over the fixed 255-byte focus budget (well inside an unreserved 24-byte focus budget).
+    {error_lens, remaining} =
+      Enum.reduce(50..1//-1, {%{}, probe_slack + 100}, fn i, {acc, rem} ->
+        add = min(max(div(rem + 1, 2), 0), 149)
+        {Map.put(acc, i, 1 + add), rem - 2 * add}
+      end)
+
+    assert remaining <= 0
+
+    :sys.replace_state(editor.editor, fn s ->
+      s = populate_tasks.(s, &Map.get(error_lens, &1, 0))
+      lp = %{s.workspace.launchpad | focused_id: Launchpad.action_id(:project_find_file)}
+      %{s | workspace: MingaEditor.Session.State.set_launchpad(s.workspace, lp)}
+    end)
+
+    before_state = editor_state(editor)
+    retained_before = MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(before_state)
+    assert length(retained_before) == 49
+    expected_last_id = List.last(retained_before)
+    assert byte_size(expected_last_id) == 255
+
+    # Up from Find a file lands on the last retained max-ID chat without evicting it.
+    send_key_sync(editor, 0xF700, 0)
+
+    after_up = editor_state(editor)
+
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids(after_up) ==
+             retained_before
+
+    after_up_model =
+      after_up
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    assert after_up_model.focused_id == expected_last_id
+    assert {_, _} = EmptyStateEncoder.encode(after_up_model, Caches.new())
+
+    # Return activates that very row and leaves Home.
+    send_key_sync(editor, 13, 0)
+    refute showing_home?(editor)
+
+    assert Conversations.focused_id(editor_state(editor)) ==
+             String.replace_prefix(expected_last_id, "task-", "")
+  end
+
+  test "a long Vim leader remap bounds the displayed chord, keeps Home navigation working, and still invokes the binding",
+       ctx do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC p n")
+    long_keys = List.duplicate("z", 145)
+    long_binding = "SPC " <> Enum.join(long_keys, " ")
+    assert byte_size(long_binding) > 255
+
+    :ok =
+      Minga.Keymap.Active.bind(keymap, :normal, long_binding, :project_new, "Long new project")
+
+    editor =
+      open_home(ctx,
+        keymap_server: keymap,
+        home: [place: :outside, projects: [], recents: [], git: nil]
+      )
+
+    model =
+      editor
+      |> editor_state()
+      |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+      |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+    new_project_item =
+      model.sections
+      |> Enum.find(&(&1.id == :next))
+      |> Map.fetch!(:items)
+      |> Enum.find(&(&1.id == "action-project_new"))
+
+    assert String.valid?(new_project_item.chord)
+    assert byte_size(new_project_item.chord) <= 64
+    assert String.ends_with?(new_project_item.chord, "…")
+
+    {cmd, _} = EmptyStateEncoder.encode(model, Caches.new())
+    assert <<_op::8, len::16, _::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+
+    # Home keyboard navigation computes retained chat rows through the builder without raising EncodingError.
+    send_key_sync(editor, 0xF701, 0)
+    send_key_sync(editor, 0xF700, 0)
+    assert showing_home?(editor)
+
+    # The underlying long leader binding remains active on Home.
+    send_keys_sync(editor, "<Space>" <> Enum.join(long_keys))
+    assert {:new_project, _payload} = editor_state(editor).shell_runtime.state.modal
   end
 
   test "SPC p n opens the window-level New project modal and Esc cancels it", ctx do
@@ -934,6 +1312,470 @@ defmodule MingaEditor.ProjectHomeTest do
 
     cua = open_home(ctx, editing_model: :cua)
     assert mode_pill_text(cua) == "CUA"
+  end
+
+  describe "macOS named keys and modal command ownership (#6128)" do
+    test "Tab to Home lists, Up/Down move selection with macOS Kitty codes, and Return activates",
+         ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex", "lib/b.ex"], git: nil]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs the composer to the Home lists.
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "recent-1"
+
+      # macOS Kitty Down (57_353) moves selection to the second recent file; Up (57_352) returns.
+      after_down = send_key_sync(editor, 57_353)
+      assert after_down.workspace.launchpad.focused_id == "recent-2"
+
+      after_up = send_key_sync(editor, 57_352)
+      assert after_up.workspace.launchpad.focused_id == "recent-1"
+
+      # Down again, then Return (13) opens lib/b.ex.
+      send_key_sync(editor, 57_353)
+      send_key_sync(editor, 13)
+
+      refute showing_home?(editor)
+
+      assert Minga.Buffer.file_path(editor_state(editor).workspace.buffers.active) ==
+               Path.join(ctx.root, "lib/b.ex")
+    end
+
+    test "AppKit Up/Down codes also navigate Home lists after Tab", ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex", "lib/b.ex"], git: nil]
+        )
+
+      send_key_sync(editor, 9)
+      assert send_key_sync(editor, 0xF701).workspace.launchpad.focused_id == "recent-2"
+      assert send_key_sync(editor, 0xF700).workspace.launchpad.focused_id == "recent-1"
+    end
+
+    test "arrow, forward Delete, and named keys never insert private-use characters into Home draft",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_keys_sync(editor, "draft")
+      assert editor_state(editor).workspace.launchpad.composer_text == "draft"
+
+      named_keys = [
+        # macOS Kitty arrow keys (Left, Right, Up, Down)
+        57_350,
+        57_351,
+        57_352,
+        57_353,
+        # macOS Kitty Home, End, PageUp, PageDown, F1..F12, Forward Delete, legacy Kitty delete
+        57_360,
+        57_361,
+        57_362,
+        57_363,
+        57_364,
+        57_375,
+        57_376,
+        57_349,
+        # AppKit NSEvent PUA keys and surrogates / out-of-range scalars
+        0xF700,
+        0xF701,
+        0xF702,
+        0xF703,
+        0xF728,
+        0xF747,
+        0xD800,
+        0x110000
+      ]
+
+      for code <- named_keys do
+        state = send_key_sync(editor, code)
+        assert state.workspace.launchpad.composer_text == "draft"
+        assert state.workspace.launchpad.composer_focused?
+      end
+    end
+
+    test "literal characters outside named-key PUA ranges are still typed into Home draft and New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+
+      # U+F8FF and U+E62D lie outside Kitty 57_344..57_454 and AppKit 0xF700..0xF747.
+      send_gui_action_sync(editor, {:text_commit, :ordered, <<0xF8FF::utf8, 0xE62D::utf8>>})
+
+      assert editor_state(editor).workspace.launchpad.composer_text ==
+               <<0xF8FF::utf8, 0xE62D::utf8>>
+
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_gui_action_sync(editor, {:text_commit, :ordered, <<0xF8FF::utf8>>})
+
+      assert {:new_project, %{path_text: <<0xF8FF::utf8>>}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+
+    test "arrow, forward Delete, and named keys never insert private-use characters into New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, _} = editor_state(editor).shell_runtime.state.modal
+
+      send_keys_sync(editor, "~/code/app")
+      assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
+      assert payload.path_text == "~/code/app"
+
+      named_keys = [
+        9,
+        57_350,
+        57_351,
+        57_352,
+        57_353,
+        57_360,
+        57_361,
+        57_362,
+        57_363,
+        57_364,
+        57_375,
+        57_376,
+        57_349,
+        0xF700,
+        0xF701,
+        0xF702,
+        0xF703,
+        0xF728,
+        0xF747,
+        0xD800,
+        0x110000
+      ]
+
+      for code <- named_keys do
+        state = send_key_sync(editor, code)
+        assert {:new_project, kept} = state.shell_runtime.state.modal
+        assert kept.path_text == "~/code/app"
+      end
+    end
+
+    test "repeating New project or dispatching outside commands preserves the dialog and its path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/code/keep-me")
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      # Repeating project_new via GUI menu command, keybinding, or direct command execution keeps the path.
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_key_sync(editor, ?n, Bitwise.bor(0x08, 0x01))
+      send_key_sync(editor, ?N, Bitwise.bor(0x02, 0x01))
+
+      Call.replace_state(editor.editor, &MingaEditor.Commands.Project.execute(&1, :project_new))
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      # Outside GUI commands respect the modal's input ownership.
+      for action <- [
+            {:execute_command, "new_buffer"},
+            {:execute_command, "project_find_file"},
+            {:execute_command, "command_palette"},
+            {:execute_command, "quit"},
+            {:toggle_panel, 0},
+            {:search_focus, false},
+            {:empty_state_activate, "recent-1"},
+            {:empty_state_composer_change, "leaked"}
+          ] do
+        state = send_gui_action_sync(editor, action)
+        assert {:new_project, %{path_text: "~/code/keep-me"}} = state.shell_runtime.state.modal
+        assert showing_home?(editor)
+        assert state.workspace.buffers.list == []
+        assert state.workspace.launchpad.composer_text == ""
+      end
+
+      # Modal's own paste and cancel actions still work.
+      send(editor.editor, {:minga_input, {:paste_event, "-v2"}})
+      state = editor_state(editor)
+
+      assert {:new_project, %{path_text: "~/code/keep-me-v2"}} =
+               state.shell_runtime.state.modal
+
+      closed = send_gui_action_sync(editor, :new_project_modal_cancel)
+      assert closed.shell_runtime.state.modal == :none
+    end
+
+    test "CUA space_leader_gesture types literal spaces and chorded characters into New project path",
+         ctx do
+      editor = open_home(ctx, editing_model: :cua)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/My")
+
+      send_gui_action_sync(editor, {:space_leader_gesture, :begin})
+      after_tap = send_gui_action_sync(editor, {:space_leader_gesture, :tap})
+      assert {:new_project, %{path_text: "~/My "}} = after_tap.shell_runtime.state.modal
+
+      send_gui_action_sync(editor, {:space_leader_gesture, :begin})
+      after_chord = send_gui_action_sync(editor, {:space_leader_gesture, {:chord, ?P, 0}})
+      assert {:new_project, %{path_text: "~/My  P"}} = after_chord.shell_runtime.state.modal
+    end
+
+    test "Settings config_update succeeds while New project owns editor input, while open_config stays gated",
+         ctx do
+      options_server = start_supervised!({Minga.Config.Options, name: nil})
+      editor = open_home(ctx, editing_model: :cua, options_server: options_server)
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_keys_sync(editor, "~/code/keep-me")
+
+      after_update = send_gui_action_sync(editor, {:config_update, :tab_width, 4})
+      assert Minga.Config.Options.get(options_server, :tab_width) == 4
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               after_update.shell_runtime.state.modal
+
+      after_open_config = send_gui_action_sync(editor, {:execute_command, "open_config"})
+      assert after_open_config.workspace.buffers.list == []
+
+      assert {:new_project, %{path_text: "~/code/keep-me"}} =
+               after_open_config.shell_runtime.state.modal
+    end
+
+    test "opening New project while GUI search is active claims prompt focus and handles Esc",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :disabled
+        )
+
+      searching = send_gui_action_sync(editor, {:search_focus, false})
+      assert MingaEditor.FocusOwner.derive(searching).responder == :search_query
+
+      opened = send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, _} = opened.shell_runtime.state.modal
+      assert %{responder: :editor_view, surface: :prompt} = MingaEditor.FocusOwner.derive(opened)
+
+      send_keys_sync(editor, "~/code/app")
+
+      assert {:new_project, %{path_text: "~/code/app"}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      after_esc = send_key_sync(editor, 27)
+      assert after_esc.shell_runtime.state.modal == :none
+      assert MingaEditor.FocusOwner.derive(after_esc).responder == :search_query
+    end
+
+    test "Ctrl+. in Vim Insert over a buffer does not open Act menu while New project is open",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :vim,
+          rendering: :disabled
+        )
+
+      # Enter Vim Insert mode over the file buffer before opening New project.
+      send_key_sync(editor, ?i)
+      assert editor_state(editor).workspace.editing.mode == :insert
+
+      opened = send_gui_action_sync(editor, {:execute_command, "project_new"})
+      assert {:new_project, %{path_text: ""}} = opened.shell_runtime.state.modal
+
+      after_ctrl_period = send_key_sync(editor, ?., 0x02)
+      assert after_ctrl_period.shell_runtime.state.act_menu == nil
+
+      assert {:new_project, %{path_text: ""}} =
+               after_ctrl_period.shell_runtime.state.modal
+
+      assert %{responder: :editor_view, surface: :prompt} =
+               MingaEditor.FocusOwner.derive(after_ctrl_period)
+    end
+
+    test "open which-key panel does not intercept Escape or run commands while New project is open",
+         _ctx do
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :disabled
+        )
+
+      # Open the leader which-key panel via the mode pill path, then open New project.
+      state = editor_state(editor)
+      with_which_key = MingaEditor.Input.WhichKey.open(state)
+      assert with_which_key.shell_runtime.state.whichkey.node != nil
+
+      opened = MingaEditor.Commands.execute(with_which_key, :project_new)
+      assert {:new_project, %{path_text: ""}} = opened.shell_runtime.state.modal
+
+      after_key = MingaEditor.Input.Router.route_key(opened, ?b, 0)
+      assert {:new_project, %{path_text: "b"}} = after_key.shell_runtime.state.modal
+
+      after_esc = MingaEditor.Input.Router.route_key(after_key, 27, 0)
+      assert after_esc.shell_runtime.state.modal == :none
+
+      # Clicking the mode pill path while New project is open without an existing panel stays closed.
+      fresh_opened = MingaEditor.Commands.execute(state, :project_new)
+      assert fresh_opened.shell_runtime.state.whichkey.node == nil
+
+      assert MingaEditor.Input.WhichKey.open(fresh_opened).shell_runtime.state.whichkey.node ==
+               nil
+    end
+
+    test "live editor renders async New project failure without extra input and opens Home on success",
+         ctx do
+      ro_dir = Path.join(ctx.root, "readonly-parent")
+      File.mkdir_p!(ro_dir)
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      bad_path = Path.join(ro_dir, "blocked-app")
+
+      project_server =
+        start_supervised!(
+          {Minga.Project,
+           name: nil, subscribe: false, file_find_module: Minga.Project.SlowFileFind},
+          id: {:project, System.unique_integer([:positive])}
+        )
+
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :enabled,
+          project_server: project_server
+        )
+
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_gui_action_sync(editor, {:new_project_modal_change, bad_path})
+      send_gui_action_sync(editor, :new_project_modal_submit)
+
+      failed =
+        wait_until(editor, fn state ->
+          match?(
+            {:new_project, %{submitting?: false, error: err}} when err != "",
+            state.shell_runtime.state.modal
+          )
+        end)
+
+      assert {:new_project, %{path_text: ^bad_path, error: err}} =
+               failed.shell_runtime.state.modal
+
+      assert err =~ "Could not create"
+
+      # Path remains editable after the async failure.
+      after_backspace = send_key_sync(editor, 127)
+
+      assert {:new_project, %{path_text: edited_path, error: ""}} =
+               after_backspace.shell_runtime.state.modal
+
+      assert edited_path == String.slice(bad_path, 0..-2//1)
+
+      # Submitting an existing folder ignores a late GUI edit and opens Home without spawning git init.
+      outside =
+        Path.join(System.tmp_dir!(), "minga-live-new-proj-#{System.unique_integer([:positive])}")
+
+      good_path = Path.join(outside, "live-home-app")
+      File.mkdir_p!(good_path)
+      on_exit(fn -> File.rm_rf!(outside) end)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(good_path)
+
+      send_gui_action_sync(editor, {:new_project_modal_change, good_path})
+      send_gui_action_sync(editor, :new_project_modal_submit)
+      send_gui_action_sync(editor, {:new_project_modal_change, Path.join(outside, "late-edit")})
+
+      opened_home =
+        wait_until(editor, fn state ->
+          state.shell_runtime.state.modal == :none and
+            match?(%{place: :folder, root: ^canonical}, state.workspace.launchpad)
+        end)
+
+      assert opened_home.workspace.buffers.active == nil
+      assert opened_home.workspace.file_tree.project_root == canonical
+    end
+  end
+
+  describe "CUA Home All sessions footer reachability (#6133)" do
+    test "Tab and Down navigation reach All sessions with zero chats and Return activates it",
+         ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: [], git: nil, recent_chats: []]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs composer to list mode (first Next action).
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "action-project_find_file"
+
+      # Move down across the 4 project actions to reach All sessions.
+      Enum.each(1..4, fn _ -> send_key_sync(editor, 57_353) end)
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
+
+      model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert model.focused_id == "action-agent_session_history"
+      refute model.composer_focused?
+
+      # Return activates All sessions (opens AgentSessionSource picker).
+      send_key_sync(editor, 13)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+
+    test "Tab and Down navigation reach All sessions with many chats and Return activates it",
+         ctx do
+      many_chats =
+        for i <- 1..60 do
+          %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
+        end
+
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex"], git: nil, recent_chats: many_chats]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs composer to recent-1.
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "recent-1"
+
+      # Move down across 1 recent file + 50 retained chats + 4 project actions = 55 steps.
+      retained_count =
+        editor_state(editor)
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids()
+        |> length()
+
+      assert retained_count == EmptyState.max_recent_chats()
+
+      Enum.each(1..(1 + retained_count + 4), fn _ -> send_key_sync(editor, 57_353) end)
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
+
+      model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert model.focused_id == "action-agent_session_history"
+
+      send_key_sync(editor, 13)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
   end
 
   defp mode_pill_text(editor) do

@@ -124,6 +124,53 @@ defmodule MingaAgent.RemoteSubagentWorktreeTest do
     assert String.trim(git!(repo, ["branch", "--list", "minga/subagent/*"])) == ""
   end
 
+  test "start_remote_subagent preserves explicit scratch and unavailable working folders", %{
+    tmp_dir: dir
+  } do
+    scratch_dir = Path.join(dir, "remote-scratch")
+    File.mkdir_p!(scratch_dir)
+
+    stub_context =
+      MingaAgent.SubagentContext.new(
+        provider_module: Minga.Test.StubProvider,
+        provider_name: "stub",
+        provider_id: "stub",
+        provider_source: {:test, :stub}
+      )
+
+    assert {:ok, scratch_info} =
+             RemoteAPI.start_remote_subagent(
+               repo_root: scratch_dir,
+               worktree?: false,
+               child_id: "agent-scratch",
+               task: "Run in remote scratch",
+               parent_context: stub_context,
+               provider_opts: [working_folder: {:scratch, scratch_dir}]
+             )
+
+    on_exit(fn -> _ = RemoteAPI.stop_session(scratch_info.session_id, scratch_info.token) end)
+
+    assert Session.working_folder(scratch_info.pid) == {:scratch, scratch_dir}
+    assert :ok = RemoteAPI.stop_session(scratch_info.session_id, scratch_info.token)
+
+    assert {:ok, unavailable_info} =
+             RemoteAPI.start_remote_subagent(
+               repo_root: scratch_dir,
+               worktree?: false,
+               child_id: "agent-unavailable",
+               task: "Run with unavailable folder",
+               parent_context: stub_context,
+               provider_opts: [working_folder: {:unavailable, :none}]
+             )
+
+    on_exit(fn ->
+      _ = RemoteAPI.stop_session(unavailable_info.session_id, unavailable_info.token)
+    end)
+
+    assert Session.working_folder(unavailable_info.pid) == {:unavailable, :none}
+    assert :ok = RemoteAPI.stop_session(unavailable_info.session_id, unavailable_info.token)
+  end
+
   defp git!(cwd, args) do
     env = [
       {"GIT_CONFIG_GLOBAL", "/dev/null"},

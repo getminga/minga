@@ -4,10 +4,15 @@
 /// untracked, conflicts), and a commit message input. Matches the visual
 /// density and interaction patterns of FileTreeView.
 
+import AppKit
 import MingaProtocol
 import SwiftUI
 
 public struct GitStatusView: View {
+    @_spi(FocusPolicy) public static func isCommitEditorResponder(_ responder: NSResponder?) -> Bool {
+        responder is GitCommitTextView
+    }
+
     public enum Action: Equatable, Sendable {
         case discardFile(GitStatusEntryTarget)
         case unstageAll(panelID: UInt64)
@@ -29,6 +34,11 @@ public struct GitStatusView: View {
 
     public let state: GitStatusState
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
+
+    private var isSuspended: Bool {
+        focusPolicy?.focusOwnerState.promptControlsSuspended == true
+    }
 
     public let sendAction: ViewActionHandler<Action>?
     public let usesPreviewEagerLayout: Bool
@@ -556,18 +566,18 @@ public struct GitStatusView: View {
                             .foregroundStyle(theme.treeDisabledFg)
                             .padding(.horizontal, Spacing.md)
                             .padding(.vertical, Spacing.sm)
+                            .allowsHitTesting(false)
                     }
 
-                    TextEditor(text: Binding(
-                        get: { state.session.draft },
-                        set: { state.updateDraft($0, for: panelID) }
-                    ))
-                        .padding(.horizontal, Spacing.xs)
-                        .padding(.vertical, Spacing.sm)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.treeFg)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: commitMessageEditorHeight)
+                    GitCommitTextEditor(
+                        text: Binding(
+                            get: { state.session.draft },
+                            set: { state.updateDraft($0, for: panelID) }
+                        ),
+                        textColor: theme.treeFg,
+                        insertionPointColor: theme.accent
+                    )
+                    .frame(height: commitMessageEditorHeight)
 
                     // Character counter (bottom-right)
                     charCounter
@@ -632,6 +642,7 @@ public struct GitStatusView: View {
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.lg)
         }
+        .disabled(isSuspended)
         .frame(maxWidth: .infinity)
     }
 
@@ -866,6 +877,111 @@ private struct GitEntryAccessibilityActions: ViewModifier {
                 .accessibilityAction(named: Text("Discard Changes")) { perform(.discard) }
         }
     }
+}
+
+/// Native multi-line commit message editor so focus policy can hand off cleanly and preserve IME drafts.
+struct GitCommitTextEditor: NSViewRepresentable {
+    @Environment(\.editorFocusPolicy) private var focusPolicy
+    @Binding var text: String
+    let textColor: Color
+    let insertionPointColor: Color
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+
+        let textView = GitCommitTextView()
+        textView.delegate = context.coordinator
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.usesFindBar = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.font = NSFont.systemFont(ofSize: Typography.Step.body.rawValue)
+        textView.textContainerInset = NSSize(width: Spacing.xs, height: Spacing.sm)
+        textView.textContainer?.lineFragmentPadding = Spacing.xs
+        textView.textContainer?.widthTracksTextView = true
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.setAccessibilityLabel("Commit message")
+        textView.setAccessibilityIdentifier("minga.git-status.commit-message")
+        textView.isEditable = context.environment.isEnabled
+        textView.isSelectable = context.environment.isEnabled
+        applyStyle(to: textView)
+        context.coordinator.focusPolicy = focusPolicy
+        context.coordinator.reconcile(textView: textView, text: text)
+
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.focusPolicy = focusPolicy
+        guard let textView = scrollView.documentView as? GitCommitTextView else { return }
+        textView.isEditable = context.environment.isEnabled
+        textView.isSelectable = context.environment.isEnabled
+        applyStyle(to: textView)
+        context.coordinator.reconcile(textView: textView, text: text)
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.focusPolicy?.nativeTextEditingDidEnd()
+    }
+
+    private func applyStyle(to textView: GitCommitTextView) {
+        textView.textColor = NSColor(textColor)
+        textView.insertionPointColor = NSColor(insertionPointColor)
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        weak var focusPolicy: (any EditorFocusControlling)?
+        private var applyingAuthoritativeText = false
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func reconcile(textView: NSTextView, text: String) {
+            guard !applyingAuthoritativeText, !textView.hasMarkedText(), textView.string != text else { return }
+            applyingAuthoritativeText = true
+            let selection = textView.selectedRange()
+            textView.string = text
+            textView.setSelectedRange(SearchState.clampSelection(selection, to: text))
+            applyingAuthoritativeText = false
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !applyingAuthoritativeText,
+                  let textView = notification.object as? NSTextView,
+                  textView.isEditable,
+                  !textView.hasMarkedText()
+            else { return }
+            text.wrappedValue = textView.string
+            if focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true {
+                focusPolicy?.nativeTextEditingDidEnd()
+            }
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
+    }
+}
+
+final class GitCommitTextView: NSTextView {
+    override var mouseDownCanMoveWindow: Bool { false }
 }
 
 // MARK: - Previews

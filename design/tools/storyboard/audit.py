@@ -92,12 +92,21 @@ class Scale:
         self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
         home_block = re.search(r"enum HomeMetrics \{(.*?)\n\}", swift, re.S).group(1)
         self.home_max_width = _spacing_expr(self.points, home_block, "maxWidth")
+        self.home_column_gap = _spacing_expr(self.points, home_block, "columnGap")
         self.home_collapse_width = _spacing_expr(self.points, home_block, "collapseWidth")
+        self.home_outer_padding_h = _spacing_expr(self.points, home_block, "outerPaddingH")
         self.home_card_header_height = _spacing_expr(self.points, home_block, "cardHeaderHeight")
         self.home_card_footer_height = _spacing_expr(self.points, home_block, "cardFooterHeight")
         self.home_chats_min_height = _spacing_expr(self.points, home_block, "chatsMinHeight")
         self.home_action_height = _spacing_expr(self.points, home_block, "actionHeight")
         self.home_dialog_max_width = _spacing_expr(self.points, home_block, "dialogMaxWidth")
+        onboarding_block = re.search(r"enum OnboardingMetrics \{(.*?)\n\}", swift, re.S).group(1)
+        self.onboarding_max_width = _spacing_expr(self.points, onboarding_block, "maxWidth")
+        self.onboarding_collapse_width = _spacing_expr(self.points, onboarding_block, "collapseWidth")
+        self.onboarding_header_height = _spacing_expr(self.points, onboarding_block, "headerHeight")
+        self.onboarding_segmented_height = _spacing_expr(self.points, onboarding_block, "segmentedHeight")
+        self.onboarding_button_height = _spacing_expr(self.points, onboarding_block, "buttonHeight")
+        self.onboarding_secondary_button_height = _spacing_expr(self.points, onboarding_block, "secondaryButtonHeight")
 
     def step(self, metric):
         """The spacing step a part metric names in the Swift views (whichKeyColumnGap -> panel)."""
@@ -493,18 +502,72 @@ def pane_headers(audit, frame, parts, mac):
                 audit.flag(frame, "pane.header", "non-overlapping body", f"body starts at >= {hy + hh}", cp["frame"])
 
 
+def _home_is_stacked(audit, frame, parts, scale):
+    """Whether Home is in stacked layout: explicit `home.pane` mode (safe across half-pt rounding), else pane/card width."""
+    panes = [p for p in by_part(parts, "home.pane") if not p.get("missing")]
+    if panes:
+        pane = panes[0]
+        pane_width = pane["frame"][2]
+        mode = pane.get("text")
+        if mode in ("stacked", "twoColumn"):
+            is_stacked = mode == "stacked"
+            # Half-point rounding can map < 840 up to 840.0, never >= 840.5, and >= 840 never <= 839.5.
+            if is_stacked and pane_width >= scale.home_collapse_width + MAC_TOLERANCE:
+                audit.flag(frame, "home.pane", "layout mode", "twoColumn", mode)
+            elif not is_stacked and pane_width <= scale.home_collapse_width - MAC_TOLERANCE:
+                audit.flag(frame, "home.pane", "layout mode", "stacked", mode)
+            return is_stacked
+        return pane_width < scale.home_collapse_width
+
+    left_cards = [
+        p for p in by_part(parts, "home.composer") + by_part(parts, "home.primaryCard")
+        if not p.get("missing")
+    ]
+    chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
+    if left_cards and chats_cards:
+        left = left_cards[0]["frame"]
+        chats = chats_cards[0]["frame"]
+        if chats[0] >= left[0] + left[2] - MAC_TOLERANCE and chats[1] < left[1] + left[3] - MAC_TOLERANCE:
+            content_width = (chats[0] + chats[2]) - left[0]
+            return content_width + 2 * scale.home_outer_padding_h < scale.home_collapse_width
+        if chats[1] >= left[1] + left[3] - MAC_TOLERANCE:
+            content_width = max(left[2], chats[2])
+            return content_width + 2 * scale.home_outer_padding_h < scale.home_collapse_width
+
+    return int(str(frame["size"]).split("x")[0]) < scale.home_collapse_width
+
+
 def home(audit, frame, parts, mac):
     """Home (*home*) and window-level New project dialog metrics (docs/design/anatomy.md)."""
     if not mac:
         return
     scale = audit.scale
+    left_cards = [
+        p for p in by_part(parts, "home.composer") + by_part(parts, "home.primaryCard")
+        if not p.get("missing")
+    ]
     chats_cards = [p for p in by_part(parts, "home.chatsCard") if not p.get("missing")]
-    pane_width = int(str(frame["size"]).split("x")[0])
-    if pane_width >= scale.home_collapse_width:
+    if _home_is_stacked(audit, frame, parts, scale):
+        for card in chats_cards:
+            if left_cards:
+                bottom_y = max(p["frame"][1] + p["frame"][3] for p in left_cards)
+                if card["frame"][1] + MAC_TOLERANCE < bottom_y:
+                    audit.flag(frame, "home.chatsCard", "stacked below", f">= {bottom_y}", card["frame"][1])
+    else:
         for card in chats_cards:
             _, _, _, ch = card["frame"]
             if ch + MAC_TOLERANCE < scale.home_chats_min_height:
                 audit.flag(frame, "home.chatsCard", "min height", f">= {scale.home_chats_min_height}", ch)
+            if left_cards:
+                left = left_cards[0]["frame"]
+                audit.check(
+                    frame,
+                    "home.chatsCard",
+                    "column gap",
+                    scale.home_column_gap,
+                    card["frame"][0] - (left[0] + left[2]),
+                    MAC_TOLERANCE,
+                )
     for footer in [p for p in by_part(parts, "home.chatsFooter") if not p.get("missing")]:
         fx, fy, fw, fh = footer["frame"]
         audit.check(frame, "home.chatsFooter", "footer height", scale.home_card_footer_height, fh, MAC_TOLERANCE)
@@ -536,6 +599,59 @@ def home(audit, frame, parts, mac):
                 ix, iy, iw, ih = item["frame"]
                 if ix < dx - MAC_TOLERANCE or ix + iw > dx + dw + MAC_TOLERANCE or iy < dy - MAC_TOLERANCE or iy + ih > dy + dh + MAC_TOLERANCE:
                     audit.flag(frame, part_name, "inside dialog", dialog["frame"], item["frame"])
+
+
+def onboarding(audit, frame, parts, mac):
+    """Servus. onboarding wizard metrics (docs/design/anatomy.md)."""
+    if not mac:
+        return
+    shells = [p for p in by_part(parts, "onboarding.shell") if not p.get("missing")]
+    if not shells:
+        return
+    scale = audit.scale
+    pane_width = int(str(frame["size"]).split("x")[0])
+    is_narrow = pane_width < scale.onboarding_collapse_width
+
+    for header in [p for p in by_part(parts, "onboarding.previewHeader") if not p.get("missing")]:
+        audit.check(frame, "onboarding.previewHeader", "header height", scale.onboarding_header_height, header["frame"][3], MAC_TOLERANCE)
+    for header in [p for p in by_part(parts, "onboarding.sampleHeader") if not p.get("missing")]:
+        audit.check(frame, "onboarding.sampleHeader", "header height", scale.onboarding_header_height, header["frame"][3], MAC_TOLERANCE)
+    for stepper in [p for p in by_part(parts, "onboarding.fontStepper") if not p.get("missing")]:
+        audit.check(frame, "onboarding.fontStepper", "segmented height", scale.onboarding_segmented_height, stepper["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "onboarding.next") if not p.get("missing")]:
+        audit.check(frame, "onboarding.next", "button height", scale.onboarding_button_height, btn["frame"][3], MAC_TOLERANCE)
+    for btn in [p for p in by_part(parts, "onboarding.back") if not p.get("missing")]:
+        audit.check(frame, "onboarding.back", "button height", scale.onboarding_secondary_button_height, btn["frame"][3], MAC_TOLERANCE)
+
+    bodies = [p for p in by_part(parts, "onboarding.body") if not p.get("missing")]
+    footers = [p for p in by_part(parts, "onboarding.footer") if not p.get("missing")]
+    for body in bodies:
+        _, by, _, bh = body["frame"]
+        for footer in footers:
+            _, fy, _, _ = footer["frame"]
+            if by + bh > fy + MAC_TOLERANCE:
+                audit.flag(frame, "onboarding.footer", "zero body overlap", f"body maxY <= {fy}", by + bh)
+
+    subtitles = [p for p in by_part(parts, "onboarding.subtitle") if not p.get("missing")]
+    if is_narrow and subtitles:
+        audit.flag(frame, "onboarding.subtitle", "hidden when narrow", f"hidden below {scale.onboarding_collapse_width}", "visible")
+
+    for form_name, preview_name in (
+        ("onboarding.keysForm", "onboarding.keysPreview"),
+        ("onboarding.appearanceForm", "onboarding.appearancePreview"),
+    ):
+        forms = [p for p in by_part(parts, form_name) if not p.get("missing")]
+        previews = [p for p in by_part(parts, preview_name) if not p.get("missing")]
+        for form in forms:
+            fx, fy, fw, fh = form["frame"]
+            for preview in previews:
+                px, py, _, _ = preview["frame"]
+                if is_narrow:
+                    if py + MAC_TOLERANCE < fy + fh:
+                        audit.flag(frame, preview_name, "stacked below form", f"preview minY >= {fy + fh}", py)
+                else:
+                    if px + MAC_TOLERANCE < fx + fw:
+                        audit.flag(frame, preview_name, "beside form", f"preview minX >= {fx + fw}", px)
 
 
 def same_component(audit):
@@ -623,6 +739,7 @@ def run_audit(out, frontends, chosen=None):
             queue_header(audit, frame, parts, mac)
             pane_headers(audit, frame, parts, mac)
             home(audit, frame, parts, mac)
+            onboarding(audit, frame, parts, mac)
             act_menu(audit, frame, parts, export.get("samples", []), mac)
             fold_summary(audit, frame, parts, export.get("samples", []), mac)
     same_component(audit)

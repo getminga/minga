@@ -375,7 +375,6 @@ defmodule Minga.Keymap.Defaults do
     agent_attach_file: "copy",
     agent_attach_diagnostics: "check",
     agent_draft_attachments: "list",
-    agent_folder_recovery: "open",
     agent_session_history: "list",
     agent_session_rename: "edit",
     agent_session_archive: "toggles",
