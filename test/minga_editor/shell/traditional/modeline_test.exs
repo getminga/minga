@@ -85,6 +85,37 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
       end)
     end
 
+    test "onboarding keeps Welcome left and step count right regardless of configured segment layout" do
+      with_options(fn options ->
+        onboarding_data =
+          Map.merge(@full_data, %{
+            file_name: "Welcome",
+            dirty_marker: "",
+            source_caret?: false,
+            onboarding_step_label: "1 of 2"
+          })
+
+        for {left_names, right_names} <- [
+              {[:mode, :position, :filename], []},
+              {[:mode, :indent], [:percent]}
+            ] do
+          Options.set(options, :modeline_left_segments, left_names)
+          Options.set(options, :modeline_right_segments, right_names)
+
+          %{left: left, right: right, inspection_key: inspection_key} =
+            Modeline.gui_segments(onboarding_data, @theme)
+
+          assert [
+                   %Segment{id: :mode, text: "NORMAL"},
+                   %Segment{id: :filename, text: "Welcome", icon: nil}
+                 ] = left
+
+          assert [%Segment{id: :position, text: "1 of 2", drop: 0}] = right
+          assert inspection_key == ""
+        end
+      end)
+    end
+
     test "segments carry words without padding; the frontends own the gaps" do
       assert segment_text(segments(@full_data)) ==
                "NORMAL retry.ex ● Minga's edit 1 of 2 main 1 needs you 1 working 1 2 Elixir Ln 240, Col 31"
