@@ -82,7 +82,7 @@ public struct TasksDrawerView: View {
                         .frame(maxWidth: .infinity, minHeight: ListDrawerMetrics.rowHeight, alignment: .leading)
                         .anatomyPart("drawer.prompt", text: drawer.prompt, font: .emphasis)
                         .background {
-                            if drawer.focused {
+                            if drawer.view == .list && drawer.focused {
                                 ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
                                     .allowsHitTesting(false)
                             }
@@ -158,7 +158,7 @@ public struct TasksDrawerView: View {
                 }
             }
             .background {
-                if drawer.prompt.isEmpty && drawer.focused && drawer.view == .diff, !drawer.viewTitle.isEmpty {
+                if drawer.focused && drawer.view == .diff, !drawer.viewTitle.isEmpty {
                     ApprovalKeyboardDrawProbe(state: state.requestPresentation, offer: drawer.keyOffer)
                         .allowsHitTesting(false)
                 }

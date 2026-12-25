@@ -2298,5 +2298,99 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
       assert Session.working_folder(session) == scratch
     end
+
+    test "partially deleted source directory on :exdev cleanup restores deleted children from staged copy",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-partial-dir-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      bundle_dir = Path.join(scratch_dir, "bundle")
+      nested_dir = Path.join(bundle_dir, "nested")
+      File.mkdir_p!(nested_dir)
+      File.write!(Path.join(bundle_dir, "deleted-first.txt"), "restore-me")
+      File.write!(Path.join(bundle_dir, "locked.txt"), "kept-in-src")
+      File.write!(Path.join(nested_dir, "deleted-nested.txt"), "restore-nested")
+
+      target = Path.join(dir, "partial-dir-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      exdev_move_fn = fn _src, _dst -> {:error, :exdev} end
+
+      partial_rm_rf = fn path ->
+        if path == bundle_dir do
+          # Simulate File.rm_rf deleting some children before failing on a locked entry.
+          File.rm!(Path.join(bundle_dir, "deleted-first.txt"))
+          File.rm!(Path.join(nested_dir, "deleted-nested.txt"))
+          {:error, :eacces, Path.join(bundle_dir, "locked.txt")}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:file_move_failed, ^bundle_dir, {:eacces, _}}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: exdev_move_fn,
+                 rm_rf_fn: partial_rm_rf
+               )
+
+      assert File.read!(Path.join(bundle_dir, "deleted-first.txt")) == "restore-me"
+      assert File.read!(Path.join(bundle_dir, "locked.txt")) == "kept-in-src"
+      assert File.read!(Path.join(nested_dir, "deleted-nested.txt")) == "restore-nested"
+      refute File.exists?(canon_target)
+      assert Session.working_folder(session) == scratch
+    end
+
+    test "slow scratch transfer outliving GenServer.call timeout awaits authoritative outcome without wiping created target",
+         %{tmp_dir: dir} do
+      session_id = "session-slow-timeout-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "payload.txt"), "important")
+
+      target = Path.join(dir, "slow-transfer-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      slow_move_fn = fn src, dst ->
+        Process.sleep(100)
+        File.rename(src, dst)
+      end
+
+      assert {:ok, ^canon_target, true, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 call_timeout: 20,
+                 move_fn: slow_move_fn
+               )
+
+      assert File.read!(Path.join(canon_target, "payload.txt")) == "important"
+      assert File.dir?(Path.join(canon_target, ".git"))
+      assert Session.working_folder(session) == {:project, canon_target}
+    end
   end
 end

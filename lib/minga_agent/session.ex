@@ -1365,7 +1365,8 @@ defmodule MingaAgent.Session do
           :ok
           | {:error, :session_busy | :read_only | :invalid_folder | :move_target_changed | term()}
   def change_working_folder(session, folder, opts \\ []) when is_list(opts) do
-    GenServer.call(session, {:change_working_folder, folder, opts}, 30_000)
+    {call_timeout, call_opts} = Keyword.pop(opts, :call_timeout, :infinity)
+    GenServer.call(session, {:change_working_folder, folder, call_opts}, call_timeout)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -18389,6 +18390,18 @@ defmodule MingaAgent.Session do
               :session_busy | :read_only | :invalid_folder | :move_target_changed | term()},
            state()}
   defp change_working_folder_workflow(state, new_folder, opts) do
+    {:reply, reply, next_state} = do_change_working_folder_workflow(state, new_folder, opts)
+    notify_folder_change_outcome(opts, reply)
+    {:reply, reply, next_state}
+  end
+
+  @spec do_change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), keyword()) ::
+          {:reply,
+           :ok
+           | {:error,
+              :session_busy | :read_only | :invalid_folder | :move_target_changed | term()},
+           state()}
+  defp do_change_working_folder_workflow(state, new_folder, opts) do
     with :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_valid_move_destination(new_folder),
@@ -18400,6 +18413,18 @@ defmodule MingaAgent.Session do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec notify_folder_change_outcome(keyword(), :ok | {:error, term()}) :: :ok
+  defp notify_folder_change_outcome(opts, outcome) do
+    case Keyword.get(opts, :outcome_listener) do
+      {pid, ref} when is_pid(pid) ->
+        send(pid, {:working_folder_change_outcome, ref, outcome})
+        :ok
+
+      _other ->
+        :ok
     end
   end
 
