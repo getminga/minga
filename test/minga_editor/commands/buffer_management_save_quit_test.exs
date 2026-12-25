@@ -1921,7 +1921,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     end)
 
     assert_receive {:paused_clear_options_called, ^gated_writer}
-    assert File.read!(config_path) =~ "set :theme, :astrodark"
+    assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
 
     # Native Quit arriving between config.exs write and gui_settings.exs clear waits for Finish.
     send(ctx.editor, {:minga_input, {:application_quit_request, 530}})
@@ -1946,7 +1946,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 530::32, 1, _::binary>>}
     assert_receive {:shutdown, 0}
-    assert File.read!(config_path) =~ "set :theme, :astrodark"
+    assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
     refute File.read!(gui_path) =~ "set :theme"
     assert File.read!(gui_path) =~ "set :wrap, true"
   end

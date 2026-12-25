@@ -1562,8 +1562,8 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(config8) == newer_ro_config
       assert band(File.stat!(config8).mode, 0o7777) == 0o444
 
-      # Case 9: Intervening config.exs replacement / symlink retargeting after config write when GUI clear succeeds;
-      # OnboardingSave rechecks config.exs at the GUI commit boundary and refuses false success.
+      # Case 9: Real Writer clear verifies config.exs receipt at before_commit authorization AND
+      # conditionally restores gui_settings.exs if config.exs diverges after authorization.
       config9_target_a = Path.join(dir, "config9_a.exs")
       config9_target_b = Path.join(dir, "config9_b.exs")
       config9_link = Path.join(dir, "config9.exs")
@@ -1572,32 +1572,146 @@ defmodule MingaEditor.OnboardingTest do
       stale_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
       File.write!(config9_target_b, stale_b)
       File.ln_s!(config9_target_a, config9_link)
-      File.write!(gui9, "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n")
-      gated9 = start_gated_writer(test_pid, gui9)
+      original_gui9 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui9, original_gui9)
 
-      pair_state =
+      real_writer9 =
+        start_supervised!({Writer, name: nil, path: gui9, debounce_ms: 10_000}, id: :w9)
+
+      # 9a: config9_link retargeted before GUI clear runs -> before_commit refuses without stripping gui9.
+      proxy9a =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            real_writer9,
+            fn ->
+              File.rm!(config9_link)
+              File.ln_s!(config9_target_b, config9_link)
+            end,
+            fn -> :ok end
+          )
+        end)
+
+      st9a =
         OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config9_link,
           gui_settings_path: gui9
         )
         |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy9a)
 
-      task9 =
-        Task.async(fn ->
-          OnboardingCommands.finish(pair_state, writer_server: gated9)
+      assert %Onboarding{} = onb9a = current_onboarding(st9a)
+      assert onb9a.save_error =~ "was not updated"
+      assert onb9a.save_error =~ "Recovery:"
+      assert File.read!(gui9) == original_gui9
+      assert File.read!(config9_target_b) == stale_b
+
+      # 9b: config9_link retargeted AFTER real Writer clear commits -> conditionally restores gui9.
+      File.rm!(config9_link)
+      File.ln_s!(config9_target_a, config9_link)
+
+      proxy9b =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            real_writer9,
+            fn -> :ok end,
+            fn ->
+              File.rm!(config9_link)
+              File.ln_s!(config9_target_b, config9_link)
+            end
+          )
         end)
 
-      assert_receive {:clear_options_called, ^gated9}
-      File.rm!(config9_link)
-      File.ln_s!(config9_target_b, config9_link)
-      send(gated9, {:reply_clear, :ok})
+      st9b =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config9_link,
+          gui_settings_path: gui9
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy9b)
 
-      st9 = Task.await(task9, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
-      assert %Onboarding{} = onb9 = current_onboarding(st9)
-      assert onb9.save_error =~ "changed before setup finished"
-      assert onb9.save_error =~ "Recovery: inspect"
+      assert %Onboarding{} = onb9b = current_onboarding(st9b)
+      assert onb9b.save_error =~ "restored"
+      assert onb9b.save_error =~ "Recovery:"
+      assert File.read!(gui9) == original_gui9
       assert File.read!(config9_target_b) == stale_b
+      assert :ok = Writer.persist(real_writer9, :tab_width, 4)
+      assert :ok = Writer.flush(real_writer9)
+      assert File.read!(gui9) =~ "set :theme, :catppuccin_latte"
+      assert File.read!(gui9) =~ "set :tab_width, 4"
+
+      # 9c: newer external edit on gui9 after clear is preserved instead of overwritten by conditional restore.
+      File.write!(gui9, original_gui9)
+      File.rm!(config9_link)
+      File.ln_s!(config9_target_a, config9_link)
+
+      real_writer9c =
+        start_supervised!({Writer, name: nil, path: gui9, debounce_ms: 10_000}, id: :w9c)
+
+      newer_gui9 = "use Minga.Config\n\nset :tab_width, 6\nset :wrap, true\n"
+
+      proxy9c =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            real_writer9c,
+            fn -> :ok end,
+            fn ->
+              File.write!(gui9, newer_gui9)
+              File.rm!(config9_link)
+              File.ln_s!(config9_target_b, config9_link)
+            end
+          )
+        end)
+
+      st9c =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config9_link,
+          gui_settings_path: gui9
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy9c)
+
+      assert %Onboarding{} = onb9c = current_onboarding(st9c)
+      assert onb9c.save_error =~ "changed before setup finished"
+      assert onb9c.save_error =~ "Recovery: inspect"
+      assert File.read!(gui9) == newer_gui9
+
+      # Case 10: Writer exits with :committed native participant while config.exs changed post-authorization;
+      # resolve_participant_status(:committed, ...) routes through verify_committed_pair and restores gui10.
+      config10 = Path.join(dir, "config10.exs")
+      gui10 = Path.join(dir, "gui10.exs")
+      File.write!(config10, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      original_gui10 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui10, original_gui10)
+
+      real_writer10 =
+        start_supervised!({Writer, name: nil, path: gui10, debounce_ms: 10_000}, id: :w10)
+
+      newer_config10 = "use Minga.Config\nset :tab_width, 10\n"
+
+      proxy10 =
+        spawn(fn ->
+          proxy_crash_committed_clear_loop(real_writer10, fn ->
+            File.write!(config10, newer_config10)
+          end)
+        end)
+
+      st10 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config10,
+          gui_settings_path: gui10
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy10)
+
+      assert %Onboarding{} = onb10 = current_onboarding(st10)
+      assert onb10.save_error =~ "restored"
+      assert onb10.save_error =~ "Recovery:"
+      assert File.read!(gui10) == original_gui10
+      assert File.read!(config10) == newer_config10
     end
 
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
@@ -2914,6 +3028,41 @@ defmodule MingaEditor.OnboardingTest do
       {:"$gen_call", from, {:reconcile_cleared_options, names, preflight}} ->
         GenServer.reply(from, Writer.reconcile_cleared_options(real_writer, names, preflight))
         proxy_unconfirmed_committed_clear_loop(real_writer, on_clear)
+    end
+  end
+
+  defp proxy_real_writer_clear_loop(real_writer, before_clear, after_clear) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        before_clear.()
+        result = Writer.clear_options(real_writer, names, opts)
+        after_clear.()
+        GenServer.reply(from, result)
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:restore_cleared_overlay, preflight}} ->
+        GenServer.reply(from, Writer.restore_cleared_overlay(real_writer, preflight))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+    end
+  end
+
+  defp proxy_crash_committed_clear_loop(real_writer, after_commit) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_crash_committed_clear_loop(real_writer, after_commit)
+
+      {:"$gen_call", _from, {:clear_options, names, opts}} ->
+        observer = Keyword.get(opts, :commit_observer)
+        inner_opts = Keyword.delete(opts, :commit_observer)
+        :ok = Writer.clear_options(real_writer, names, inner_opts)
+        after_commit.()
+        spawn_simulated_participant(observer, fn -> :committed end)
+        Process.exit(self(), :kill)
     end
   end
 

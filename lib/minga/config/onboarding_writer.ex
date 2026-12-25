@@ -1147,6 +1147,19 @@ defmodule Minga.Config.OnboardingWriter do
     )
   end
 
+  @doc "Returns an actionable message when config.exs changed after GUI clear authorization and gui_settings.exs was conditionally restored."
+  @spec format_pair_restored_error(String.t(), String.t(), term()) :: String.t()
+  def format_pair_restored_error(config_path, gui_settings_path, reason)
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    detail = error_detail(reason)
+
+    cap_wire_error(
+      "#{config_display} changed before setup finished (#{detail}); restored #{gui_display}. Recovery: review #{config_display} and preserve any newer changes before re-running :setup."
+    )
+  end
+
   @doc "Returns an actionable message when gui_settings.exs was cleared but config.exs changed before setup finished."
   @spec format_pair_mismatch_error(String.t(), String.t(), term()) :: String.t()
   def format_pair_mismatch_error(config_path, gui_settings_path, reason)

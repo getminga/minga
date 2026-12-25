@@ -416,6 +416,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
        ) do
     commit_token = make_ref()
 
+    before_commit = fn ->
+      case OnboardingWriter.verify_written_receipt(ctx.config_path, receipt) do
+        :ok -> :ok
+        {:error, pair_reason} -> {:error, {:config_pair_changed, pair_reason}}
+      end
+    end
+
     result =
       Writer.clear_options(
         writer_server,
@@ -423,6 +430,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         expected_target: gui_preflight.target_info,
         expected_stamp: gui_preflight.expected_stamp,
         expected_content_hash: gui_preflight.expected_content_hash,
+        before_commit: before_commit,
         commit_observer: {self(), commit_token}
       )
 
@@ -430,6 +438,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
       :ok ->
         drain_commit_observer(commit_token)
         verify_committed_pair(ctx, receipt)
+
+      {:error, {:config_pair_changed, pair_reason}} ->
+        drain_commit_observer(commit_token)
+
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_ambiguous_config_error(
+            ctx.config_path,
+            ctx.gui_settings_path,
+            pair_reason
+          )}}
 
       {:error, {:writer_exited, _exit_reason} = reason} ->
         resolve_writer_exit(commit_token, reason, ctx, receipt)
@@ -533,13 +552,28 @@ defmodule MingaEditor.Effects.OnboardingSave do
           save_context(),
           OnboardingWriter.write_receipt() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp resolve_participant_status(:committed, _reason, ctx, _receipt) do
+  defp resolve_participant_status(:committed, _reason, ctx, receipt) do
     Writer.reconcile_cleared_options(ctx.writer_server, ctx.keys, ctx.gui_preflight)
-    {:ok, :committed}
+    verify_committed_pair(ctx, receipt)
   end
 
   defp resolve_participant_status(:aborted, reason, ctx, receipt) do
     rollback_config(ctx, receipt, reason)
+  end
+
+  defp resolve_participant_status(
+         {:refused, {:config_pair_changed, pair_reason}},
+         _reason,
+         ctx,
+         _receipt
+       ) do
+    {:error,
+     {:save_error,
+      OnboardingWriter.format_ambiguous_config_error(
+        ctx.config_path,
+        ctx.gui_settings_path,
+        pair_reason
+      )}}
   end
 
   defp resolve_participant_status({:refused, refusal_reason}, _reason, ctx, receipt) do
@@ -583,19 +617,30 @@ defmodule MingaEditor.Effects.OnboardingSave do
       :ok ->
         {:ok, :committed}
 
-      {:error, reason} ->
+      {:error, pair_reason} ->
+        restore_result = Writer.restore_cleared_overlay(ctx.writer_server, ctx.gui_preflight)
+
         Minga.Log.warning(
           :config,
-          "Setup cleared #{ctx.gui_settings_path} but #{ctx.config_path} could not be verified (#{inspect(reason)})"
+          "Setup cleared #{ctx.gui_settings_path} but #{ctx.config_path} could not be verified (#{inspect(pair_reason)}); gui_settings restore: #{inspect(restore_result)}"
         )
 
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_pair_mismatch_error(
-            ctx.config_path,
-            ctx.gui_settings_path,
-            reason
-          )}}
+        message =
+          if restore_result == :ok do
+            OnboardingWriter.format_pair_restored_error(
+              ctx.config_path,
+              ctx.gui_settings_path,
+              pair_reason
+            )
+          else
+            OnboardingWriter.format_pair_mismatch_error(
+              ctx.config_path,
+              ctx.gui_settings_path,
+              pair_reason
+            )
+          end
+
+        {:error, {:save_error, message}}
     end
   end
 

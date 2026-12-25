@@ -28,11 +28,12 @@ defmodule Minga.Config.Writer do
           stat: File.Stat.t() | nil
         }
   @type preflight_result :: %{
-          target_info: target_info(),
-          expected_bytes: binary(),
-          write_needed?: boolean(),
-          expected_stamp: WriteTarget.stamp() | nil,
-          expected_content_hash: binary() | nil
+          required(:target_info) => target_info(),
+          required(:expected_bytes) => binary(),
+          required(:write_needed?) => boolean(),
+          required(:expected_stamp) => WriteTarget.stamp() | nil,
+          required(:expected_content_hash) => binary() | nil,
+          optional(:original_bytes) => binary() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type loaded_revision ::
@@ -113,6 +114,15 @@ defmodule Minga.Config.Writer do
     GenServer.call(server, {:reconcile_cleared_options, names, preflight}, :infinity)
   catch
     :exit, _reason -> :ok
+  end
+
+  @doc "Conditionally restores `gui_settings.exs` to its pre-clear bytes if disk still matches the cleared overlay."
+  @spec restore_cleared_overlay(GenServer.server(), preflight_result()) ::
+          :ok | {:error, term()}
+  def restore_cleared_overlay(server, preflight) when is_map(preflight) do
+    GenServer.call(server, {:restore_cleared_overlay, preflight}, :infinity)
+  catch
+    :exit, _reason -> restore_cleared_overlay_on_disk(preflight)
   end
 
   @doc "Marks whether config reload is in progress so pending GUI writes cannot race reload."
@@ -210,7 +220,8 @@ defmodule Minga.Config.Writer do
       with :ok <- verify_loaded_overlay(state.load_error),
            :ok <- verify_expected_path(state.path, expected_path),
            {:ok, target_info} <- inspect_target(state.path),
-           {:ok, expected_stamp, expected_hash} <- capture_target_revision(target_info),
+           {:ok, expected_stamp, expected_hash, original_bytes} <-
+             capture_target_revision_with_bytes(target_info),
            :ok <-
              verify_loaded_revision(
                target_info,
@@ -225,7 +236,8 @@ defmodule Minga.Config.Writer do
            expected_bytes: expected_bytes,
            write_needed?: write_needed?,
            expected_stamp: expected_stamp,
-           expected_content_hash: expected_hash
+           expected_content_hash: expected_hash,
+           original_bytes: original_bytes
          }}
       end
 
@@ -246,7 +258,8 @@ defmodule Minga.Config.Writer do
         :commit_observer,
         :expected_stamp,
         :expected_content_hash,
-        :expected_mode
+        :expected_mode,
+        :before_commit
       ])
 
     with :ok <- verify_loaded_overlay(state.load_error),
@@ -279,6 +292,21 @@ defmodule Minga.Config.Writer do
       {:reply, :ok, reconciled_state}
     else
       {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:restore_cleared_overlay, _preflight}, _from, %{dirty?: true} = state) do
+    {:reply, {:error, :write_target_changed}, state}
+  end
+
+  def handle_call({:restore_cleared_overlay, preflight}, _from, state) do
+    case restore_cleared_overlay_on_disk(preflight) do
+      :ok ->
+        next_state = sync_restored_overlay_state(state, preflight)
+        {:reply, :ok, next_state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -771,14 +799,20 @@ defmodule Minga.Config.Writer do
          %{exists?: false, target_path: target_path},
          remaining,
          pending_options,
-         _native_opts,
+         native_opts,
          state
        )
        when remaining == state.values and not state.dirty? do
-    if parent_dir_or_missing?(target_path) do
-      {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
-    else
-      {:reply, {:error, :enotdir}, state}
+    case run_before_commit(native_opts) do
+      :ok ->
+        if parent_dir_or_missing?(target_path) do
+          {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
+        else
+          {:reply, {:error, :enotdir}, state}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -976,9 +1010,17 @@ defmodule Minga.Config.Writer do
 
   @spec capture_target_revision(target_info()) ::
           {:ok, WriteTarget.stamp() | nil, binary() | nil} | {:error, term()}
-  defp capture_target_revision(%{exists?: false}), do: {:ok, nil, nil}
+  defp capture_target_revision(target_info) do
+    with {:ok, stamp, hash, _bytes} <- capture_target_revision_with_bytes(target_info) do
+      {:ok, stamp, hash}
+    end
+  end
 
-  defp capture_target_revision(%{
+  @spec capture_target_revision_with_bytes(target_info()) ::
+          {:ok, WriteTarget.stamp() | nil, binary() | nil, binary() | nil} | {:error, term()}
+  defp capture_target_revision_with_bytes(%{exists?: false}), do: {:ok, nil, nil, nil}
+
+  defp capture_target_revision_with_bytes(%{
          exists?: true,
          target_path: target_path,
          stat: %File.Stat{} = stat
@@ -987,12 +1029,72 @@ defmodule Minga.Config.Writer do
 
     with {:ok, bytes} <- File.read(target_path),
          {:ok, ^stamp} <- WriteTarget.file_stamp(target_path) do
-      {:ok, stamp, :crypto.hash(:sha256, bytes)}
+      {:ok, stamp, :crypto.hash(:sha256, bytes), bytes}
     else
       {:ok, _changed} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @spec restore_cleared_overlay_on_disk(preflight_result()) :: :ok | {:error, term()}
+  defp restore_cleared_overlay_on_disk(%{
+         target_info: %{exists?: true, requested_path: path} = expected_target,
+         expected_bytes: expected_bytes,
+         expected_stamp: pre_stamp,
+         original_bytes: original_bytes
+       })
+       when is_binary(original_bytes) and is_binary(expected_bytes) do
+    expected_clear_hash = :crypto.hash(:sha256, expected_bytes)
+
+    with {:ok, %{exists?: true, stat: %File.Stat{mode: current_mode}} = current} <-
+           inspect_target(path),
+         :ok <- check_target_place(current, expected_target),
+         {:ok, clear_stamp, ^expected_clear_hash} <- capture_target_revision(current) do
+      cond do
+        original_bytes == expected_bytes ->
+          :ok
+
+        clear_stamp != pre_stamp ->
+          write_target_preserving(current, original_bytes, nil,
+            expected_stamp: clear_stamp,
+            expected_content_hash: expected_clear_hash,
+            expected_mode: band(current_mode, 0o7777)
+          )
+
+        true ->
+          {:error, :write_target_changed}
+      end
+    else
+      {:ok, _other} -> {:error, :write_target_changed}
+      {:ok, _stamp, _other_hash} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp restore_cleared_overlay_on_disk(_preflight), do: {:error, :write_target_changed}
+
+  @spec sync_restored_overlay_state(state(), preflight_result()) :: state()
+  defp sync_restored_overlay_state(
+         state,
+         %{target_info: %{target_path: target_path}, original_bytes: original_bytes}
+       )
+       when is_binary(original_bytes) do
+    case parse_strict_overlay_values(original_bytes) do
+      {:ok, values} ->
+        %{
+          state
+          | values: values,
+            dirty_values: %{},
+            dirty?: false,
+            loaded_revision: capture_written_revision(target_path, original_bytes)
+        }
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  defp sync_restored_overlay_state(state, _preflight), do: state
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::
           :ok | {:error, :write_target_changed}
