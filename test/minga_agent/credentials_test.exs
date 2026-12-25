@@ -244,4 +244,47 @@ defmodule MingaAgent.CredentialsTest do
                Credentials.request_options(credential, oauth_resolver: resolver)
     end
   end
+
+  describe "cross-instance lock file serialization" do
+    test "claim_new_gateway waits for an external lock holder and preserves unrelated credentials",
+         %{dir: dir} do
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      path = Path.join(minga_dir, "credentials.json")
+      lock_path = path <> ".lock"
+      File.write!(path, JSON.encode!(%{"anthropic" => "sk-ant-existing"}))
+
+      {:ok, lock_io} =
+        :file.open(String.to_charlist(lock_path), [:write, :binary, :raw, :exclusive])
+
+      {:ok, gateway} =
+        MingaAgent.ModelGateway.new("acme", base_url: "https://gw.example.com/v1")
+
+      task =
+        Task.async(fn ->
+          Credentials.claim_new_gateway(gateway, "gw-token-1", ["m1"], config_dir: dir)
+        end)
+
+      # Simulate another Minga instance updating an unrelated credential while holding the lock.
+      updated = %{"anthropic" => "sk-ant-existing", "openai" => "sk-openai-other-instance"}
+      File.write!(path, JSON.encode!(updated))
+      :ok = :file.close(lock_io)
+      File.rm!(lock_path)
+
+      assert {:ok, conn_id} = Task.await(task, 5_000)
+      decoded = path |> File.read!() |> JSON.decode!()
+      assert decoded["anthropic"] == "sk-ant-existing"
+      assert decoded["openai"] == "sk-openai-other-instance"
+
+      assert get_in(decoded, ["routes", "gateway-acme", "env", "MINGA_GATEWAY_TOKEN"]) ==
+               "gw-token-1"
+
+      # Rollback also honors the lock and removes only the matching gateway entry.
+      assert :ok = Credentials.rollback_new_gateway(gateway, conn_id, config_dir: dir)
+      after_rollback = path |> File.read!() |> JSON.decode!()
+      assert after_rollback["anthropic"] == "sk-ant-existing"
+      assert after_rollback["openai"] == "sk-openai-other-instance"
+      refute Map.has_key?(after_rollback, "routes")
+    end
+  end
 end

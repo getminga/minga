@@ -1929,7 +1929,7 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       first_ref = current_onboarding(st_running).finish_ref
       assert is_reference(first_ref)
-      assert_receive {:first_apply_entered, worker_pid}, 1_000
+      assert_receive {:first_apply_entered, worker_pid}
 
       st_reopened = open_step3(st_running, config_path: config_path, gui_settings_path: gui_path)
       assert current_onboarding(st_reopened).finish_ref == first_ref
@@ -1952,8 +1952,8 @@ defmodule MingaEditor.OnboardingStep3Test do
       refute_receive :second_apply_started, 50
 
       send(worker_pid, :release_first_apply)
-      assert_receive {:onboarding_finish_saved, ^first_ref, _digest, _snapshot}, 1_000
-      assert_receive {:onboarding_finish_result, ^first_ref, _outcome, _result_digest}, 1_000
+      assert_receive {:onboarding_finish_saved, ^first_ref, _digest, _snapshot}
+      assert_receive {:onboarding_finish_result, ^first_ref, _outcome, _result_digest}
     end
 
     test "Continue to Home reconciles live appearance instead of keeping an unsaved post-save preview" do
@@ -2045,6 +2045,206 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert st_after.shell_runtime.state.notice.message =~
                "Setup choices remain saved in #{config_path}"
     end
+
+    test "Continue to Home keeps Loader-applied settings on partial reload from failing after.exs" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      after_path = Path.join(minga_dir, "after.exs")
+      File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      assert Options.get(opts, :font_size) == 22
+
+      File.write!(after_path, "raise \"boom in after.exs\"\n")
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: loader,
+          async?: false
+        )
+
+      assert current_onboarding(st).finish.apply_outcome == :partially_applied
+      assert Options.get(opts, :font_size) == 18
+
+      st_preview = OnboardingCommands.set_font_size(st, 31)
+      assert Options.get(opts, :font_size) == 18
+
+      st_home = OnboardingCommands.open_home(st_preview)
+      assert Options.get(opts, :font_size) == 18
+      assert st_home.appearance.font_size_override == nil
+    end
+
+    test "footer and Enter match FinishResult for nonretryable rollback conflicts and allowed Continue to Home" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      st = open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+      st = OnboardingCommands.select_step(st, :ai)
+
+      nonretryable_conflict = %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :failed,
+        apply_outcome: :pending,
+        status_text: "Save failed; manual review needed",
+        recovery_text: "config.exs changed during rollback.",
+        restart_summary: "",
+        can_retry?: false,
+        can_open_home?: false,
+        can_continue_to_home?: false
+      }
+
+      st_conflict =
+        put_onboarding(
+          st,
+          Onboarding.set_finish_result(current_onboarding(st), nonretryable_conflict)
+        )
+
+      model_conflict = build_onboarding_model(st_conflict)
+      refute model_conflict.nav.can_next?
+      assert model_conflict.nav.next_label == ""
+
+      assert {:handled, after_enter_conflict} = OnboardingInput.handle_key(st_conflict, 13, 0)
+      assert current_onboarding(after_enter_conflict).finish_ref == nil
+
+      continue_only = %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :failed,
+        apply_outcome: :rejected,
+        status_text: "Saved for next launch",
+        recovery_text: "Reload rejected; continue to Home and restart.",
+        restart_summary: "",
+        can_retry?: false,
+        can_open_home?: false,
+        can_continue_to_home?: true
+      }
+
+      st_continue =
+        put_onboarding(
+          st,
+          %{
+            Onboarding.set_finish_result(current_onboarding(st), continue_only)
+            | config_saved?: true
+          }
+        )
+
+      model_continue = build_onboarding_model(st_continue)
+      assert model_continue.nav.can_next?
+      assert model_continue.nav.next_label == "Continue to Home"
+
+      assert {:handled, after_enter_home} = OnboardingInput.handle_key(st_continue, 13, 0)
+      assert current_onboarding(after_enter_home) == nil
+    end
+
+    test "reopening Setup while OAuth sign-in is waiting keeps the existing wizard and owner" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: oauth_path,
+          write_fun: fn _secret, _path -> :ok end
+        )
+
+      st = open_step3(state(ctx), oauth_owner: owner)
+      {:ok, ref} = OAuthOwner.begin(owner)
+      st_waiting = put_onboarding(st, Onboarding.set_oauth_waiting(current_onboarding(st), ref))
+
+      st_reopened = open_step3(st_waiting, config_path: Path.join(dir, "other.exs"))
+      assert current_onboarding(st_reopened).oauth_status == :waiting
+      assert current_onboarding(st_reopened).oauth_ref == ref
+      assert current_onboarding(st_reopened).oauth_owner == owner
+
+      assert :ok = OAuthOwner.commit_oauth(owner, ref, Secret.new(%{access: "ok"}))
+      st_done = OnboardingCommands.handle_oauth_result(st_reopened, ref, :ok)
+      assert current_onboarding(st_done).oauth_status == :signed_in
+    end
+
+    test "editing a manual gateway model invalidates an in-flight Verify result" do
+      ctx = start_editor("")
+      st = open_step3(state(ctx))
+
+      ref = make_ref()
+
+      onb =
+        current_onboarding(st)
+        |> Onboarding.set_gateway_name("acme")
+        |> Onboarding.set_gateway_base_url("https://gw.example.com/v1")
+        |> Onboarding.set_gateway_token("gw-secret")
+        |> Onboarding.start_gateway_verify(ref)
+
+      fp = Onboarding.gateway_draft_fingerprint(onb)
+      edited = Onboarding.upsert_gateway_manual_model(onb, "manual-1", true, 32_768, 4_096)
+
+      assert edited.gateway_verify_status == :idle
+      assert edited.gateway_verify_ref == nil
+      refute Onboarding.gateway_draft_fingerprint(edited) == fp
+
+      after_late = Onboarding.apply_gateway_verify_result(edited, ref, fp, {:ok, ["m1"]})
+      assert after_late.gateway_verify_status == :idle
+      assert after_late.gateway_discovered_models == []
+    end
+
+    test "real Loader loading apple:system from trusted .minga.exs sets Apple toggle and source" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      project_dir = Path.join(dir, "trusted_project")
+      File.mkdir_p!(minga_dir)
+      File.mkdir_p!(project_dir)
+      System.cmd("git", ["init", "-q"], cd: project_dir)
+
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      project_config = Path.join(project_dir, ".minga.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(project_config, "use Minga.Config\nset :agent_model, \"apple:system\"\n")
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: dir,
+           options_server: opts,
+           keymap_server: keymap,
+           project_root: project_dir}
+        )
+
+      assert Options.get(opts, :agent_model) == "apple:system"
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_open =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          loader_server: loader
+        )
+
+      assert current_onboarding(st_open).apple_selected? == true
+      assert current_onboarding(st_open).apple_source_label == "Set in .minga.exs"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
@@ -2080,6 +2280,21 @@ defmodule MingaEditor.OnboardingStep3Test do
        do: onb
 
   defp current_onboarding(_state), do: nil
+
+  defp build_onboarding_model(st) do
+    input = MingaEditor.RenderPipeline.Input.from_editor_state(st)
+
+    ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    MingaEditor.RenderModel.UI.OnboardingBuilder.build(ctx)
+  end
 
   defp tmp_dir do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)

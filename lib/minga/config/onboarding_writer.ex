@@ -252,19 +252,28 @@ defmodule Minga.Config.OnboardingWriter do
   @doc """
   Returns the config source that effectively sets `:agent_model` outside the managed block (if any), honoring load and source order including explicit `nil`.
 
-  Load order is `config.exs` -> `gui_settings.exs` -> `after.exs`. An assignment in `config.exs` before the managed block does not shadow a `:agent_model` directive written inside the managed block, so returning `:none` lets the user clear the wizard-owned choice.
+  Load order is `config.exs` -> trusted `.minga.exs` -> `gui_settings.exs` -> `after.exs`. An assignment in `config.exs` before the managed block does not shadow a `:agent_model` directive written inside the managed block, so returning `:none` lets the user clear the wizard-owned choice.
   """
-  @spec external_agent_model_source(String.t(), String.t()) ::
+  @spec external_agent_model_source(String.t(), String.t(), String.t() | nil) ::
           {:ok, String.t() | nil, String.t()} | :none
-  def external_agent_model_source(config_path, gui_settings_path)
+  def external_agent_model_source(config_path, gui_settings_path, project_config_path \\ nil)
       when is_binary(config_path) and is_binary(gui_settings_path) do
     after_path = Path.join(Path.dirname(config_path), "after.exs")
 
-    candidates = [
-      {after_path, "after.exs", :whole_file},
-      {gui_settings_path, "gui_settings.exs", :whole_file},
-      {config_path, display_path(config_path), :respect_managed_block}
-    ]
+    project_candidates =
+      if is_binary(project_config_path) and project_config_path != "",
+        do: [{project_config_path, ".minga.exs", :whole_file}],
+        else: []
+
+    candidates =
+      Enum.concat([
+        [
+          {after_path, "after.exs", :whole_file},
+          {gui_settings_path, "gui_settings.exs", :whole_file}
+        ],
+        project_candidates,
+        [{config_path, display_path(config_path), :respect_managed_block}]
+      ])
 
     Enum.find_value(candidates, :none, fn {path, label, mode} ->
       case external_agent_model_in_file(path, mode) do

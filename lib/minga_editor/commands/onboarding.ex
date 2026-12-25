@@ -41,10 +41,16 @@ defmodule MingaEditor.Commands.Onboarding do
   def open(%EditorState{} = state, opts \\ []) do
     case current_onboarding(state) do
       %Onboarding{} = existing ->
-        if Onboarding.finish_running?(existing) or is_reference(existing.finish_ref) do
-          state
-        else
-          open_fresh(state, opts)
+        cond do
+          Onboarding.finish_running?(existing) or is_reference(existing.finish_ref) ->
+            state
+
+          existing.oauth_status == :waiting ->
+            state
+
+          true ->
+            teardown_oauth(existing)
+            open_fresh(state, opts)
         end
 
       nil ->
@@ -63,6 +69,12 @@ defmodule MingaEditor.Commands.Onboarding do
     route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
     oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
     oauth_owner = Keyword.get(opts, :oauth_owner)
+    loader_server = Keyword.get(opts, :loader_server, Loader)
+
+    project_config_path =
+      Keyword.get_lazy(opts, :project_config_path, fn ->
+        active_project_config_path(loader_server)
+      end)
 
     snapshot = capture_snapshot(state)
     hydrated = OnboardingWriter.hydrate_file(config_path)
@@ -99,7 +111,8 @@ defmodule MingaEditor.Commands.Onboarding do
         existing_gateway_names: existing_gateways,
         saved_api_keys: saved_api_keys,
         oauth_signed_in?: oauth_signed_in?,
-        oauth_owner: oauth_owner
+        oauth_owner: oauth_owner,
+        project_config_path: project_config_path
       ]
       |> maybe_put_opt(opts, :steps)
       |> maybe_put_opt(opts, :external_agent_model)
@@ -847,9 +860,13 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec reconcile_on_open_home(state(), Onboarding.t()) :: state()
   defp reconcile_on_open_home(state, %Onboarding{
          config_saved?: true,
-         finish: %FinishResult{apply_outcome: :applied}
-       }),
-       do: state
+         finish: %FinishResult{apply_outcome: outcome}
+       })
+       when outcome in [:applied, :partially_applied] do
+    state = put_font_size_override(state, nil)
+    Startup.send_font_config(state)
+    EditorState.reset_frontend_render_state(state)
+  end
 
   defp reconcile_on_open_home(state, %Onboarding{rollback_snapshot: snapshot}) do
     restore_snapshot(state, snapshot)
@@ -1571,7 +1588,7 @@ defmodule MingaEditor.Commands.Onboarding do
     opts = state.interaction.options_server
 
     %{
-      editing_model: safe_option(opts, :editing_model, state.interaction.editing_model || :vim),
+      editing_model: safe_option(opts, :editing_model, state.interaction.editing_model),
       theme: safe_option(opts, :theme, state.appearance.theme.name || :catppuccin_frappe),
       font_family: safe_option(opts, :font_family, "Menlo"),
       font_size: safe_option(opts, :font_size, 13),
@@ -1717,6 +1734,21 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec resolved_gui_settings_path() :: String.t()
   defp resolved_gui_settings_path, do: Loader.gui_settings_path()
+
+  @spec active_project_config_path(GenServer.server() | nil) :: String.t() | nil
+  defp active_project_config_path(nil), do: nil
+
+  defp active_project_config_path(loader_server) do
+    case Loader.project_config(loader_server) do
+      {:loaded, _root, files, _left_out} ->
+        Enum.find(files, &(Path.basename(&1) == ".minga.exs"))
+
+      _other ->
+        nil
+    end
+  catch
+    :exit, _ -> nil
+  end
 
   @spec resolved_session_dir() :: String.t()
   defp resolved_session_dir do

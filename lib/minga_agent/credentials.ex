@@ -343,7 +343,7 @@ defmodule MingaAgent.Credentials do
 
     result =
       with :ok <- ensure_directory(Path.dirname(path)) do
-        with_credentials_lock(fn -> claim_gateway_entry(path, id, env) end)
+        with_credentials_lock(path, fn -> claim_gateway_entry(path, id, env) end)
       end
 
     case result do
@@ -379,7 +379,7 @@ defmodule MingaAgent.Credentials do
     id = ModelGateway.route_id(gateway)
 
     result =
-      with_credentials_lock(fn ->
+      with_credentials_lock(path, fn ->
         with {:ok, target} <- credential_write_target(path, 0),
              {:ok, existing} <- read_credentials_file(target) do
           delete_matching_gateway_entry(target, existing, id, connection_id)
@@ -538,7 +538,7 @@ defmodule MingaAgent.Credentials do
     id = ModelGateway.route_id(gateway)
     credential_path = credentials_path(opts)
 
-    with_credentials_lock(fn ->
+    with_credentials_lock(credential_path, fn ->
       with {:ok, data} <- read_credentials_file(credential_path),
            %{"env" => %{"MINGA_GATEWAY_CONNECTION" => connection}} when is_binary(connection) <-
              route_entry(Map.get(data, "routes"), id),
@@ -900,12 +900,69 @@ defmodule MingaAgent.Credentials do
 
   @spec update_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
   defp update_credentials(configured_path, update),
-    do: with_credentials_lock(fn -> merge_credentials(configured_path, update) end)
+    do:
+      with_credentials_lock(configured_path, fn -> merge_credentials(configured_path, update) end)
 
-  @spec with_credentials_lock((-> :ok | {:error, term()})) :: :ok | {:error, term()}
-  defp with_credentials_lock(write) do
-    :global.trans({{__MODULE__, :credential_updates}, self()}, write, [node()], :infinity)
-    |> lock_result()
+  @lock_retry_ms 10
+  @lock_max_attempts 500
+
+  @spec with_credentials_lock(String.t(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp with_credentials_lock(configured_path, write) do
+    case credential_write_target(configured_path, 0) do
+      {:ok, target} ->
+        :global.trans(
+          {{__MODULE__, :credential_updates, target}, self()},
+          fn -> with_file_lock(target, write) end,
+          [node()],
+          :infinity
+        )
+        |> lock_result()
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec with_file_lock(String.t(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp with_file_lock(target, write) do
+    if File.dir?(Path.dirname(target)) do
+      lock_path = target <> ".lock"
+
+      case acquire_file_lock(lock_path, @lock_max_attempts) do
+        {:ok, io} ->
+          try do
+            write.()
+          after
+            _ = :file.close(io)
+            _ = File.rm(lock_path)
+          end
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      write.()
+    end
+  end
+
+  @spec acquire_file_lock(String.t(), non_neg_integer()) ::
+          {:ok, :file.io_device()} | {:error, term()}
+  defp acquire_file_lock(_lock_path, 0), do: {:error, :credential_file_lock_timeout}
+
+  defp acquire_file_lock(lock_path, attempts) do
+    case :file.open(String.to_charlist(lock_path), [:write, :binary, :raw, :exclusive]) do
+      {:ok, io} ->
+        {:ok, io}
+
+      {:error, :eexist} ->
+        receive do
+        after
+          @lock_retry_ms -> acquire_file_lock(lock_path, attempts - 1)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @spec lock_result(:ok | {:error, term()} | :aborted) :: :ok | {:error, term()}

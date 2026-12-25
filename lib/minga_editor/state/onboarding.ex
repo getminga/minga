@@ -302,9 +302,15 @@ defmodule MingaEditor.State.Onboarding do
     saved_wizard_agent_model = Map.get(hydrated.options, :agent_model)
     pre_wizard_agent_model = Map.get(snapshot, :agent_model)
 
+    project_config_path = Keyword.get(opts, :project_config_path)
+
     external_source =
       Keyword.get_lazy(opts, :external_agent_model, fn ->
-        OnboardingWriter.external_agent_model_source(config_path, gui_settings_path)
+        OnboardingWriter.external_agent_model_source(
+          config_path,
+          gui_settings_path,
+          project_config_path
+        )
       end)
 
     {apple_selected?, apple_source_label} =
@@ -1036,6 +1042,7 @@ defmodule MingaEditor.State.Onboarding do
     updated = replace_or_append_model(state.gateway_manual_models, trimmed, entry)
 
     %{state | gateway_manual_models: updated}
+    |> invalidate_gateway_verification()
     |> refresh_gateway_validation()
   end
 
@@ -1057,6 +1064,7 @@ defmodule MingaEditor.State.Onboarding do
       updated = Enum.reject(state.gateway_manual_models, &(&1.id == model_id))
 
       %{state | gateway_manual_models: updated}
+      |> invalidate_gateway_verification()
       |> refresh_gateway_validation()
     end
   end
@@ -1085,10 +1093,16 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Computes a fingerprint of the current new-gateway draft inputs using a SHA-256 digest of any sealed token."
   @spec gateway_draft_fingerprint(t()) :: integer()
   def gateway_draft_fingerprint(%__MODULE__{} = state) do
+    manual_fingerprint =
+      Enum.map(state.gateway_manual_models, fn %GatewayModel{} = model ->
+        {model.id, model.selected?, model.tools?, model.context_window, model.max_output}
+      end)
+
     :erlang.phash2({
       state.gateway_name,
       normalize_gateway_url(state.gateway_base_url),
-      Secret.digest(state.gateway_token)
+      Secret.digest(state.gateway_token),
+      manual_fingerprint
     })
   end
 

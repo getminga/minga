@@ -441,11 +441,10 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   defp build_nav(%Onboarding{} = onboarding, step_index) do
     running? = Onboarding.finish_running?(onboarding)
     final? = Onboarding.final_step?(onboarding)
-    post_save? = onboarding.config_saved? and onboarding.finish.phase in [:completed, :failed]
-    can_back? = step_index > 0 and not running? and not post_save?
+    can_back? = step_index > 0 and not running? and not onboarding.config_saved?
 
     {can_next?, next_label, next_key, footer_next_label} =
-      nav_primary_action(onboarding, step_index, running?, final?, post_save?)
+      nav_primary_action(onboarding, step_index, running?, final?)
 
     footer_move_key = if onboarding.editing_model == :cua, do: "↑↓", else: "j/k"
 
@@ -465,37 +464,33 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     }
   end
 
-  @spec nav_primary_action(Onboarding.t(), non_neg_integer(), boolean(), boolean(), boolean()) ::
+  @spec nav_primary_action(Onboarding.t(), non_neg_integer(), boolean(), boolean()) ::
           {boolean(), String.t(), String.t(), String.t()}
-  defp nav_primary_action(_onboarding, _step_index, true, _final?, _post_save?) do
+  defp nav_primary_action(_onboarding, _step_index, true, _final?) do
     {false, "Saving…", "", ""}
   end
 
-  defp nav_primary_action(onboarding, _step_index, false, _final?, true) do
-    finish = onboarding.finish
-
+  defp nav_primary_action(%Onboarding{finish: finish} = onboarding, step_index, false, final?) do
     cond do
       finish.phase == :failed and finish.can_retry? ->
         {true, "Retry failed", "↩", "retry"}
 
-      finish.can_open_home? ->
+      finish.phase in [:completed, :failed] and finish.can_open_home? ->
         {true, "Open Home", "↩", "open home"}
 
-      finish.can_continue_to_home? ->
+      finish.phase in [:completed, :failed] and finish.can_continue_to_home? ->
         {true, "Continue to Home", "↩", "home"}
 
-      true ->
+      finish.phase == :failed and not finish.can_retry? ->
         {false, "", "", ""}
+
+      final? ->
+        {true, "Finish", "↩", "finish"}
+
+      true ->
+        next_step = Enum.at(onboarding.steps, step_index + 1)
+        {true, "Next: #{step_label(next_step)}", "↩", "next"}
     end
-  end
-
-  defp nav_primary_action(_onboarding, _step_index, false, true, false) do
-    {true, "Finish", "↩", "finish"}
-  end
-
-  defp nav_primary_action(onboarding, step_index, false, false, false) do
-    next_step = Enum.at(onboarding.steps, step_index + 1)
-    {true, "Next: #{step_label(next_step)}", "↩", "next"}
   end
 
   @spec strip_leader(String.t()) :: String.t()
