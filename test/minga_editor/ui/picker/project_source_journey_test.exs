@@ -5,14 +5,20 @@ defmodule MingaEditor.UI.Picker.ProjectSourceJourneyTest do
 
   use Minga.Test.EditorCase, async: true
 
+  alias Minga.Config.Options
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.RenderModel.UI.PickerBuilder
   alias MingaEditor.UI.Picker
 
   setup do
+    options = start_supervised!({Options, name: nil})
+    {:ok, false} = Options.set(options, :persist_known_projects, false)
+    {:ok, false} = Options.set(options, :persist_recent_files, false)
+
     project =
       start_supervised!(
-        {Minga.Project, name: nil, subscribe: false, command_frecency: %{}},
+        {Minga.Project,
+         name: nil, subscribe: false, command_frecency: %{}, options_server: options},
         id: make_ref()
       )
 
