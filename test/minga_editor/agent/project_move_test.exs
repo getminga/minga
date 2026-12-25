@@ -5170,5 +5170,273 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Bitwise.band(File.lstat!(leaf_rb).mode, 0o777) == 0o700
       assert Bitwise.band(File.lstat!(file_rb).mode, 0o777) == 0o640
     end
+
+    test "cross-volume copy preserves 0o1770 sticky directory bits and fails safely when destination drops special bits",
+         %{tmp_dir: dir} do
+      # Case 1: cross-volume (:exdev) move preserves sticky directory mode 0o1770.
+      session_id_ok = "session-sticky-ok-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_ok} = scratch_ok_folder = WorkingFolder.scratch(session_id_ok)
+      on_exit(fn -> File.rm_rf(scratch_ok) end)
+
+      sticky_ok = Path.join(scratch_ok, "sticky")
+      File.mkdir_p!(sticky_ok)
+      item_ok = Path.join(sticky_ok, "item.txt")
+      File.write!(item_ok, "sticky contents")
+      File.chmod!(item_ok, 0o640)
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_ok])
+      assert Bitwise.band(File.lstat!(sticky_ok).mode, 0o7777) == 0o1770
+
+      dest_ok = Path.join(dir, "sticky-dest-ok")
+      File.mkdir_p!(Path.join(dest_ok, ".git"))
+      {:ok, binding_ok} = MoveBinding.pin(dest_ok)
+      canon_ok = binding_ok.canonical_path
+
+      session_ok =
+        start_session(
+          session_id: session_id_ok,
+          provider_opts: [working_folder: scratch_ok_folder, project_root: scratch_ok]
+        )
+
+      assert {:ok, ^canon_ok, false, true} =
+               ProjectMove.execute_move_io(
+                 session_ok,
+                 scratch_ok_folder,
+                 binding_ok.target,
+                 true,
+                 move_binding: binding_ok,
+                 session_id: session_id_ok,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2
+               )
+
+      assert Bitwise.band(File.lstat!(Path.join(canon_ok, "sticky")).mode, 0o7777) == 0o1770
+
+      assert Bitwise.band(File.lstat!(Path.join(canon_ok, "sticky/item.txt")).mode, 0o7777) ==
+               0o640
+
+      # Case 2: cross-volume (:exdev) rollback preserves sticky directory mode 0o1770.
+      session_id_rb = "session-sticky-rb-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_rb} = scratch_rb_folder = WorkingFolder.scratch(session_id_rb)
+      on_exit(fn -> File.rm_rf(scratch_rb) end)
+
+      sticky_rb = Path.join(scratch_rb, "a-sticky")
+      File.mkdir_p!(sticky_rb)
+      File.write!(Path.join(sticky_rb, "item.txt"), "rollback sticky")
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_rb])
+      assert Bitwise.band(File.lstat!(sticky_rb).mode, 0o7777) == 0o1770
+      File.write!(Path.join(scratch_rb, "z-fail.txt"), "fail")
+
+      dest_rb = Path.join(dir, "sticky-dest-rb")
+      File.mkdir_p!(Path.join(dest_rb, ".git"))
+      {:ok, binding_rb} = MoveBinding.pin(dest_rb)
+
+      session_rb =
+        start_session(
+          session_id: session_id_rb,
+          provider_opts: [working_folder: scratch_rb_folder, project_root: scratch_rb]
+        )
+
+      move_a_fail_z = fn src, dst ->
+        case Path.basename(src) do
+          "a-sticky" -> File.rename(src, dst)
+          "z-fail.txt" -> {:error, :eacces}
+        end
+      end
+
+      assert {:error, {:file_move_failed, _, :eacces}} =
+               ProjectMove.execute_move_io(
+                 session_rb,
+                 scratch_rb_folder,
+                 binding_rb.target,
+                 true,
+                 move_binding: binding_rb,
+                 session_id: session_id_rb,
+                 move_fn: move_a_fail_z,
+                 restore_fn: fn _dst, _src -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2
+               )
+
+      assert Bitwise.band(File.lstat!(sticky_rb).mode, 0o7777) == 0o1770
+
+      # Case 3: when destination drops special mode bits, staging fails cleanly before deleting source.
+      session_id_drop = "session-sticky-drop-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_drop} = scratch_drop_folder = WorkingFolder.scratch(session_id_drop)
+      on_exit(fn -> File.rm_rf(scratch_drop) end)
+
+      sticky_drop = Path.join(scratch_drop, "sticky-drop")
+      File.mkdir_p!(sticky_drop)
+      File.write!(Path.join(sticky_drop, "item.txt"), "keep untouched")
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_drop])
+      assert Bitwise.band(File.lstat!(sticky_drop).mode, 0o7777) == 0o1770
+
+      dest_drop = Path.join(dir, "sticky-dest-drop")
+      File.mkdir_p!(Path.join(dest_drop, ".git"))
+      {:ok, binding_drop} = MoveBinding.pin(dest_drop)
+      canon_drop = binding_drop.canonical_path
+
+      session_drop =
+        start_session(
+          session_id: session_id_drop,
+          provider_opts: [working_folder: scratch_drop_folder, project_root: scratch_drop]
+        )
+
+      strip_special_bits = fn path, mode ->
+        File.chmod(path, Bitwise.band(mode, 0o777))
+      end
+
+      assert {:error, {:file_move_failed, ^sticky_drop, {:mode_not_preserved, _, 0o1770, 0o770}}} =
+               ProjectMove.execute_move_io(
+                 session_drop,
+                 scratch_drop_folder,
+                 binding_drop.target,
+                 true,
+                 move_binding: binding_drop,
+                 session_id: session_id_drop,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 chmod_fn: strip_special_bits
+               )
+
+      assert Bitwise.band(File.lstat!(sticky_drop).mode, 0o7777) == 0o1770
+      refute File.exists?(Path.join(canon_drop, "sticky-drop"))
+
+      assert Enum.filter(File.ls!(canon_drop), &String.starts_with?(&1, ".minga-move-stage-")) ==
+               []
+
+      assert Session.working_folder(session_drop) == scratch_drop_folder
+    end
+
+    test "partial-directory delete rollback retains destination when surviving source file is independently edited",
+         %{tmp_dir: dir} do
+      session_id = "session-partial-dir-edited-src-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_subdir = Path.join(scratch_dir, "bundle")
+      File.mkdir_p!(src_subdir)
+      File.write!(Path.join(src_subdir, "a.txt"), "original a")
+      surviving_b = Path.join(src_subdir, "b.txt")
+      File.write!(surviving_b, "original b")
+
+      dest = Path.join(dir, "partial-dir-edited-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      partial_delete_and_edit_survivor = fn path ->
+        if path == src_subdir do
+          File.rm!(Path.join(src_subdir, "a.txt"))
+          File.write!(surviving_b, "independently edited b")
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, ^src_subdir, {:eacces, ^src_subdir}},
+               ^canon}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: partial_delete_and_edit_survivor
+               )
+
+      assert File.read!(Path.join(src_subdir, "a.txt")) == "original a"
+      assert File.read!(surviving_b) == "independently edited b"
+      assert File.read!(Path.join(canon, "bundle/a.txt")) == "original a"
+      assert File.read!(Path.join(canon, "bundle/b.txt")) == "original b"
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon}}
+    end
+
+    test "partial-directory rollback restores broadened read-only source directory modes bottom-up on merge failure",
+         %{tmp_dir: dir} do
+      session_id = "session-partial-dir-restore-mode-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+
+      ro_dir = Path.join(scratch_dir, "ro_dir")
+      ro_sub = Path.join(ro_dir, "ro_sub")
+      File.mkdir_p!(ro_sub)
+      File.write!(Path.join(ro_sub, "a.txt"), "restore me")
+      File.write!(Path.join(ro_sub, "b.txt"), "keep me")
+      File.chmod!(ro_sub, 0o500)
+      File.chmod!(ro_dir, 0o555)
+
+      on_exit(fn ->
+        _ = File.chmod(ro_dir, 0o755)
+        _ = File.chmod(ro_sub, 0o755)
+        File.rm_rf(scratch_dir)
+      end)
+
+      dest = Path.join(dir, "partial-dir-restore-mode-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon = binding.canonical_path
+
+      on_exit(fn ->
+        _ = File.chmod(Path.join(canon, "ro_dir"), 0o755)
+        _ = File.chmod(Path.join(canon, "ro_dir/ro_sub"), 0o755)
+      end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      partial_delete_ro = fn path ->
+        if path == ro_dir do
+          File.chmod!(ro_dir, 0o755)
+          File.chmod!(ro_sub, 0o700)
+          File.rm!(Path.join(ro_sub, "a.txt"))
+          File.chmod!(ro_sub, 0o500)
+          File.chmod!(ro_dir, 0o555)
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      cp_forward_ok_fail_merge = fn src, dst ->
+        if String.starts_with?(src, canon) do
+          {:error, :eio, src}
+        else
+          File.cp_r(src, dst)
+        end
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, ^ro_dir, {:eacces, ^ro_dir}}, ^canon}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: cp_forward_ok_fail_merge,
+                 rm_rf_fn: partial_delete_ro
+               )
+
+      assert Bitwise.band(File.lstat!(ro_sub).mode, 0o7777) == 0o500
+      assert Bitwise.band(File.lstat!(ro_dir).mode, 0o7777) == 0o555
+      refute File.exists?(Path.join(ro_sub, "a.txt"))
+      assert File.read!(Path.join(canon, "ro_dir/ro_sub/a.txt")) == "restore me"
+    end
   end
 end

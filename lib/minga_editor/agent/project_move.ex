@@ -88,7 +88,9 @@ defmodule MingaEditor.Agent.ProjectMove do
            restore_fn: (String.t(), String.t() ->
                           :ok | {:error, term()} | {:error, term(), binary()}),
            cp_r_fn: (String.t(), String.t() -> {:ok, [binary()]} | {:error, term(), binary()}),
-           rm_rf_fn: (String.t() -> {:ok, [binary()]} | {:error, term(), binary()})
+           rm_rf_fn: (String.t() -> {:ok, [binary()]} | {:error, term(), binary()}),
+           chmod_fn: (String.t(), non_neg_integer() ->
+                        :ok | {:error, term()} | {:error, term(), binary()})
          }
 
   @typep moved_entry ::
@@ -1394,7 +1396,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       install_fn: Keyword.get(opts, :install_fn, &File.rename/2),
       restore_fn: Keyword.get(opts, :restore_fn, &File.rename/2),
       cp_r_fn: Keyword.get(opts, :cp_r_fn, &File.cp_r/2),
-      rm_rf_fn: Keyword.get(opts, :rm_rf_fn, &File.rm_rf/1)
+      rm_rf_fn: Keyword.get(opts, :rm_rf_fn, &File.rm_rf/1),
+      chmod_fn: Keyword.get(opts, :chmod_fn, &Minga.Platform.System.chmod_preserving_special/2)
     }
   end
 
@@ -1678,9 +1681,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec copy_staged_entry(String.t(), String.t(), String.t(), FileIdentity.t(), transfer_ctx()) ::
           {:ok, moved_entry()} | {:error, term()}
   defp copy_staged_entry(src, stage, dst, src_id, ctx) do
-    with :ok <- copy_preserving_modes(src, stage, ctx.ops.cp_r_fn),
+    with :ok <- normalize_file_result(ctx.ops.cp_r_fn.(src, stage)),
          {:ok, staged_id} <- capture_entry_identity(stage),
-         {:ok, staged_digest} <- entry_digest(stage),
+         :ok <- sync_staged_modes_and_verify(src, stage, staged_id, ctx.ops),
+         {:ok, staged_digest} <- entry_digest_for_stage(stage, staged_id),
          :ok <- verify_staged_and_rename(stage, staged_id, dst, ctx) do
       verify_installed_copy(src, dst, src_id, staged_id, staged_digest, ctx)
     else
@@ -1692,28 +1696,52 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec copy_preserving_modes(
+  @spec sync_staged_modes_and_verify(
           String.t(),
           String.t(),
-          (String.t(), String.t() -> {:ok, [binary()]} | {:error, term(), binary()})
-        ) :: :ok | {:error, term()}
-  defp copy_preserving_modes(src, dst, cp_r_fn) do
-    with :ok <- normalize_file_result(cp_r_fn.(src, dst)) do
-      sync_copied_modes(src, dst)
+          FileIdentity.t(),
+          transfer_ops()
+        ) :: :ok | {:error, {:stage_cleanup_check, FileIdentity.t(), term()}}
+  defp sync_staged_modes_and_verify(src, stage, staged_id, ops) do
+    with :ok <- sync_copied_modes(src, stage, ops),
+         {:ok, ^staged_id} <- capture_entry_identity(stage) do
+      :ok
+    else
+      {:ok, _mismatched_id} ->
+        {:error, {:stage_cleanup_check, staged_id, :destination_entry_changed}}
+
+      {:error, reason} ->
+        {:error, {:stage_cleanup_check, staged_id, reason}}
     end
   end
 
-  @spec sync_copied_modes(String.t(), String.t()) :: :ok | {:error, term()}
-  defp sync_copied_modes(src, dst) do
+  @spec entry_digest_for_stage(String.t(), FileIdentity.t()) ::
+          {:ok, binary()} | {:error, {:stage_cleanup_check, FileIdentity.t(), term()}}
+  defp entry_digest_for_stage(stage, staged_id) do
+    case entry_digest(stage) do
+      {:ok, digest} -> {:ok, digest}
+      {:error, reason} -> {:error, {:stage_cleanup_check, staged_id, reason}}
+    end
+  end
+
+  @spec copy_preserving_modes(String.t(), String.t(), transfer_ops()) :: :ok | {:error, term()}
+  defp copy_preserving_modes(src, dst, ops) do
+    with :ok <- normalize_file_result(ops.cp_r_fn.(src, dst)) do
+      sync_copied_modes(src, dst, ops)
+    end
+  end
+
+  @spec sync_copied_modes(String.t(), String.t(), transfer_ops()) :: :ok | {:error, term()}
+  defp sync_copied_modes(src, dst, ops) do
     case File.lstat(src) do
       {:ok, %File.Stat{type: :symlink}} ->
         :ok
 
       {:ok, %File.Stat{type: :regular, mode: mode}} ->
-        chmod_matching_type(dst, :regular, Bitwise.band(mode, 0o777))
+        chmod_matching_type(dst, :regular, Bitwise.band(mode, 0o7777), ops)
 
       {:ok, %File.Stat{type: :directory, mode: mode}} ->
-        sync_copied_dir_modes(src, dst, Bitwise.band(mode, 0o777))
+        sync_copied_dir_modes(src, dst, Bitwise.band(mode, 0o7777), ops)
 
       {:ok, _other} ->
         :ok
@@ -1723,43 +1751,68 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec sync_copied_dir_modes(String.t(), String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp sync_copied_dir_modes(src, dst, target_mode) do
+  @spec sync_copied_dir_modes(String.t(), String.t(), non_neg_integer(), transfer_ops()) ::
+          :ok | {:error, term()}
+  defp sync_copied_dir_modes(src, dst, target_mode, ops) do
     with {:ok, %File.Stat{type: :directory, mode: current_mode}} <- File.lstat(dst),
-         :ok <- ensure_owner_rwx(dst, current_mode),
+         :ok <- ensure_owner_rwx(dst, current_mode, ops),
          {:ok, children} <- File.ls(src),
-         :ok <- sync_copied_children_modes(src, dst, Enum.sort(children)) do
-      File.chmod(dst, target_mode)
+         :ok <- sync_copied_children_modes(src, dst, Enum.sort(children), ops) do
+      chmod_matching_type(dst, :directory, target_mode, ops)
     else
       {:ok, _other} -> {:error, :enotdir}
       {:error, _reason} = error -> error
     end
   end
 
-  @spec sync_copied_children_modes(String.t(), String.t(), [String.t()]) :: :ok | {:error, term()}
-  defp sync_copied_children_modes(src, dst, children) do
+  @spec sync_copied_children_modes(String.t(), String.t(), [String.t()], transfer_ops()) ::
+          :ok | {:error, term()}
+  defp sync_copied_children_modes(src, dst, children, ops) do
     Enum.reduce_while(children, :ok, fn name, :ok ->
-      case sync_copied_modes(Path.join(src, name), Path.join(dst, name)) do
+      case sync_copied_modes(Path.join(src, name), Path.join(dst, name), ops) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
       end
     end)
   end
 
-  @spec chmod_matching_type(String.t(), atom(), non_neg_integer()) :: :ok | {:error, term()}
-  defp chmod_matching_type(dst, expected_type, target_mode) do
-    case File.lstat(dst) do
-      {:ok, %File.Stat{type: ^expected_type}} -> File.chmod(dst, target_mode)
+  @spec chmod_matching_type(String.t(), atom(), non_neg_integer(), transfer_ops()) ::
+          :ok | {:error, term()}
+  defp chmod_matching_type(dst, expected_type, target_mode, ops) do
+    with {:ok, %File.Stat{type: ^expected_type}} <- File.lstat(dst),
+         :ok <- normalize_file_result(ops.chmod_fn.(dst, target_mode)) do
+      verify_chmod_result(dst, expected_type, target_mode)
+    else
       {:ok, _other} -> {:error, :unexpected_entry_type}
       {:error, _reason} = error -> error
     end
   end
 
-  @spec ensure_owner_rwx(String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp ensure_owner_rwx(dir, current_mode) do
-    if Bitwise.band(current_mode, 0o700) == 0o700,
+  @spec verify_chmod_result(String.t(), atom(), non_neg_integer()) :: :ok | {:error, term()}
+  defp verify_chmod_result(dst, expected_type, target_mode) do
+    case File.lstat(dst) do
+      {:ok, %File.Stat{type: ^expected_type, mode: actual_mode}} ->
+        actual_perm = Bitwise.band(actual_mode, 0o7777)
+
+        if actual_perm == target_mode,
+          do: :ok,
+          else: {:error, {:mode_not_preserved, dst, target_mode, actual_perm}}
+
+      {:ok, _other} ->
+        {:error, :unexpected_entry_type}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec ensure_owner_rwx(String.t(), non_neg_integer(), transfer_ops()) :: :ok | {:error, term()}
+  defp ensure_owner_rwx(dir, current_mode, ops) do
+    perm = Bitwise.band(current_mode, 0o7777)
+
+    if Bitwise.band(perm, 0o700) == 0o700,
       do: :ok,
-      else: File.chmod(dir, Bitwise.bor(current_mode, 0o700))
+      else: normalize_file_result(ops.chmod_fn.(dir, Bitwise.bor(perm, 0o700)))
   end
 
   @spec verify_staged_and_rename(
@@ -1951,7 +2004,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp entry_digest(path) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :regular, size: size, mode: mode}} ->
-        perm = Bitwise.band(mode, 0o777)
+        perm = Bitwise.band(mode, 0o7777)
 
         with {:ok, content_hash} <- hash_regular_file(path) do
           {:ok, hash_tagged("reg:#{size}:#{perm}:", content_hash)}
@@ -1963,7 +2016,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       {:ok, %File.Stat{type: :directory, mode: mode}} ->
-        hash_directory_tree(path, Bitwise.band(mode, 0o777))
+        hash_directory_tree(path, Bitwise.band(mode, 0o7777))
 
       {:ok, %File.Stat{type: type}} ->
         {:ok, hash_tagged("other:", Atom.to_string(type))}
@@ -2230,6 +2283,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- merge_missing_dir_tree(dst, src, ops),
          :ok <- sync_transferred_tree(src),
          :ok <- sync_directory(Path.dirname(src)),
+         {:ok, ^expected_digest} <- entry_digest(src),
          :ok <- normalize_file_result(ops.rm_rf_fn.(dst)) do
       :ok
     else
@@ -2241,9 +2295,41 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp merge_missing_dir_tree(dst_dir, src_dir, ops) do
     with {:ok, %File.Stat{type: :directory, mode: dst_mode}} <- File.lstat(dst_dir),
          {:ok, %File.Stat{type: :directory, mode: src_mode}} <- File.lstat(src_dir),
-         :ok <- ensure_owner_rwx(src_dir, src_mode),
-         :ok <- merge_missing_tree(dst_dir, src_dir, ops) do
-      File.chmod(src_dir, Bitwise.band(dst_mode, 0o777))
+         :ok <- ensure_owner_rwx(src_dir, src_mode, ops) do
+      original_src_mode = Bitwise.band(src_mode, 0o7777)
+      target_src_mode = Bitwise.band(dst_mode, 0o7777)
+      merge_and_restore_dir_mode(dst_dir, src_dir, original_src_mode, target_src_mode, ops)
+    else
+      {:ok, _other} -> {:error, :enotdir}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec merge_and_restore_dir_mode(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          transfer_ops()
+        ) :: :ok | {:error, term()}
+  defp merge_and_restore_dir_mode(dst_dir, src_dir, original_src_mode, target_src_mode, ops) do
+    with :ok <- merge_missing_tree(dst_dir, src_dir, ops),
+         :ok <- chmod_matching_type(src_dir, :directory, target_src_mode, ops) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = restore_broadened_dir_mode(src_dir, original_src_mode, ops)
+        error
+    end
+  end
+
+  @spec restore_broadened_dir_mode(String.t(), non_neg_integer(), transfer_ops()) ::
+          :ok | {:error, term()}
+  defp restore_broadened_dir_mode(src_dir, original_src_mode, ops) do
+    if Bitwise.band(original_src_mode, 0o700) != 0o700 do
+      normalize_file_result(ops.chmod_fn.(src_dir, original_src_mode))
+    else
+      :ok
     end
   end
 
@@ -2261,7 +2347,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp merge_missing_entry(dst_child, src_child, ops) do
     case File.lstat(src_child) do
       {:error, :enoent} ->
-        case copy_preserving_modes(dst_child, src_child, ops.cp_r_fn) do
+        case copy_preserving_modes(dst_child, src_child, ops) do
           :ok -> {:cont, :ok}
           {:error, reason} -> {:halt, {:error, reason}}
         end
@@ -2297,7 +2383,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         :ok
 
       {:error, :exdev} ->
-        with :ok <- copy_preserving_modes(dst, src, ops.cp_r_fn),
+        with :ok <- copy_preserving_modes(dst, src, ops),
              :ok <- sync_transferred_tree(src),
              :ok <- sync_directory(Path.dirname(src)) do
           normalize_file_result(ops.rm_rf_fn.(dst))
