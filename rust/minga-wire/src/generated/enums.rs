@@ -1979,6 +1979,69 @@ impl OnboardingApplyOutcome {
     }
 }
 
+/// The `onboarding_mcp_mode` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingMcpMode {
+    #[default]
+    Off,
+    ReadOnly,
+    Sessions,
+}
+
+impl OnboardingMcpMode {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingMcpMode> {
+        match raw {
+            0 => Some(OnboardingMcpMode::Off),
+            1 => Some(OnboardingMcpMode::ReadOnly),
+            2 => Some(OnboardingMcpMode::Sessions),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingMcpMode::Off => 0,
+            OnboardingMcpMode::ReadOnly => 1,
+            OnboardingMcpMode::Sessions => 2,
+        }
+    }
+}
+
+/// The `onboarding_mcp_harness_result` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingMcpHarnessResult {
+    #[default]
+    None,
+    Configured,
+    Failed,
+    Skipped,
+}
+
+impl OnboardingMcpHarnessResult {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingMcpHarnessResult> {
+        match raw {
+            0 => Some(OnboardingMcpHarnessResult::None),
+            1 => Some(OnboardingMcpHarnessResult::Configured),
+            2 => Some(OnboardingMcpHarnessResult::Failed),
+            3 => Some(OnboardingMcpHarnessResult::Skipped),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingMcpHarnessResult::None => 0,
+            OnboardingMcpHarnessResult::Configured => 1,
+            OnboardingMcpHarnessResult::Failed => 2,
+            OnboardingMcpHarnessResult::Skipped => 3,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {

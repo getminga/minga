@@ -83,6 +83,7 @@ const TONE_CLASSES: [&str; 6] = [
 type BeforeFollowLatest = Option<Box<dyn Fn(u64)>>;
 type RowWidgetEntry = (RowWidgets, Rc<RefCell<Option<ListRow>>>);
 type RowWidgetMap = Rc<RefCell<HashMap<usize, RowWidgetEntry>>>;
+type PendingFocus = Rc<RefCell<Option<(u64, bool, DrawerFocus)>>>;
 
 struct Actions {
     sink: IntentSink,
@@ -235,13 +236,95 @@ impl RowViewState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowFocusKey {
+    id: u64,
+    stable: String,
+}
+
+impl RowFocusKey {
+    fn from_row(surface: StructuredListSurface, row: &StructuredListRow) -> Self {
+        Self {
+            id: row.id,
+            stable: row_stable_key(surface, row),
+        }
+    }
+
+    fn matches(
+        &self,
+        surface: StructuredListSurface,
+        row: &StructuredListRow,
+        match_by_id: bool,
+    ) -> bool {
+        if match_by_id {
+            row.id == self.id
+        } else {
+            row_stable_key(surface, row) == self.stable
+        }
+    }
+
+    fn with_id(&self, id: u64) -> Self {
+        Self {
+            id,
+            stable: self.stable.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DrawerFocus {
     Hint(Vec<u8>),
     Control(Vec<u8>),
-    RowChevron(String),
-    RowPrimary(String),
-    RowAction(String, Vec<u8>),
+    RowChevron(RowFocusKey),
+    RowPrimary(RowFocusKey),
+    RowAction(RowFocusKey, Vec<u8>),
+}
+
+impl DrawerFocus {
+    fn row_key(&self) -> Option<&RowFocusKey> {
+        match self {
+            DrawerFocus::RowChevron(key)
+            | DrawerFocus::RowPrimary(key)
+            | DrawerFocus::RowAction(key, _) => Some(key),
+            DrawerFocus::Hint(_) | DrawerFocus::Control(_) => None,
+        }
+    }
+
+    fn with_row_id(&self, id: u64) -> Self {
+        match self {
+            DrawerFocus::RowChevron(key) => DrawerFocus::RowChevron(key.with_id(id)),
+            DrawerFocus::RowPrimary(key) => DrawerFocus::RowPrimary(key.with_id(id)),
+            DrawerFocus::RowAction(key, action_id) => {
+                DrawerFocus::RowAction(key.with_id(id), action_id.clone())
+            }
+            DrawerFocus::Hint(_) | DrawerFocus::Control(_) => self.clone(),
+        }
+    }
+}
+
+fn match_row_focus_target<'a>(
+    surface: StructuredListSurface,
+    rows: impl IntoIterator<Item = &'a StructuredListRow>,
+    focus: &DrawerFocus,
+    match_by_id: bool,
+) -> Option<(DrawerFocus, usize)> {
+    let key = focus.row_key()?;
+    let mut matched: Option<(usize, &StructuredListRow)> = None;
+    let mut count = 0usize;
+    for (idx, row) in rows.into_iter().enumerate() {
+        if key.matches(surface, row, match_by_id) {
+            count += 1;
+            matched = Some((idx, row));
+        }
+    }
+    if count == 1
+        && let Some((idx, row)) = matched
+        && row_has_enabled_focus_target(row, focus)
+    {
+        Some((focus.with_row_id(row.id), idx))
+    } else {
+        None
+    }
 }
 
 fn widget_has_focus(root: &gtk::Widget) -> bool {
@@ -261,9 +344,9 @@ fn try_restore_pending_focus(
     surface: StructuredListSurface,
     key: usize,
     matched_offer: u64,
-    pending: &Rc<RefCell<Option<(u64, DrawerFocus)>>>,
+    pending: &PendingFocus,
 ) -> bool {
-    let Some((offer, pending_target)) = pending.borrow().clone() else {
+    let Some((offer, match_by_id, pending_target)) = pending.borrow().clone() else {
         return true;
     };
     if offer != matched_offer {
@@ -276,7 +359,9 @@ fn try_restore_pending_focus(
     let still_matches = widgets_rc
         .borrow()
         .get(&key)
-        .and_then(|(rw, _)| rw.matching_focus_button(surface, &pending_target, matched_offer))
+        .and_then(|(rw, _)| {
+            rw.matching_focus_button(surface, &pending_target, matched_offer, match_by_id)
+        })
         .is_some_and(|matched| matched == *btn);
     if !still_matches {
         return true;
@@ -840,22 +925,28 @@ impl RowWidgets {
         surface: StructuredListSurface,
         focus: &DrawerFocus,
         expected_offer: u64,
+        match_by_id: bool,
     ) -> Option<gtk::Button> {
-        let row_key = self
-            .bound
-            .borrow()
+        let bound = self.bound.borrow();
+        let entry = bound
             .as_ref()
-            .filter(|entry| entry.offer == expected_offer)
-            .map(|entry| row_stable_key(surface, &entry.row))?;
+            .filter(|entry| entry.offer == expected_offer)?;
         let candidate = match focus {
-            DrawerFocus::RowChevron(key) if *key == row_key => Some(self.chevron.clone()),
-            DrawerFocus::RowPrimary(key) if *key == row_key => Some(self.button.clone()),
-            DrawerFocus::RowAction(key, action_id) if *key == row_key => self
-                .action_buttons
-                .borrow()
-                .iter()
-                .find(|(id, btn)| *id == *action_id && btn.is_sensitive())
-                .map(|(_, btn)| btn.clone()),
+            DrawerFocus::RowChevron(key) if key.matches(surface, &entry.row, match_by_id) => {
+                Some(self.chevron.clone())
+            }
+            DrawerFocus::RowPrimary(key) if key.matches(surface, &entry.row, match_by_id) => {
+                Some(self.button.clone())
+            }
+            DrawerFocus::RowAction(key, action_id)
+                if key.matches(surface, &entry.row, match_by_id) =>
+            {
+                self.action_buttons
+                    .borrow()
+                    .iter()
+                    .find(|(id, btn)| *id == *action_id && btn.is_sensitive())
+                    .map(|(_, btn)| btn.clone())
+            }
             _ => None,
         };
         candidate.filter(|btn| btn.is_visible() && btn.is_sensitive())
@@ -1048,7 +1139,7 @@ pub struct StructuredListDrawer {
     last_controls: RefCell<Option<(bool, u64, Vec<StructuredListControl>)>>,
     hint_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     control_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
-    pending_focus: Rc<RefCell<Option<(u64, DrawerFocus)>>>,
+    pending_focus: PendingFocus,
     viewport: Option<Rc<Viewport>>,
     revealed: Cell<u64>,
     revealed_row_key: RefCell<Option<String>>,
@@ -1151,7 +1242,7 @@ impl StructuredListDrawer {
         let realized: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
         let realized_widgets = RealizedWidgets::default();
         let view_state = Rc::new(Cell::new(RowViewState::default()));
-        let pending_focus: Rc<RefCell<Option<(u64, DrawerFocus)>>> = Rc::new(RefCell::new(None));
+        let pending_focus: PendingFocus = Rc::new(RefCell::new(None));
         let frame_weak: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>> =
             Rc::new(RefCell::new(None));
 
@@ -1201,12 +1292,17 @@ impl StructuredListDrawer {
                     .borrow_mut()
                     .insert(row_id, widget.downgrade());
                 let pending = bind_pending_focus.borrow().clone();
-                pending.and_then(|(expected_offer, target)| {
+                pending.and_then(|(expected_offer, match_by_id, target)| {
                     if entry.offer != expected_offer {
                         return None;
                     }
                     row_widgets
-                        .matching_focus_button(bind_actions.surface, &target, expected_offer)
+                        .matching_focus_button(
+                            bind_actions.surface,
+                            &target,
+                            expected_offer,
+                            match_by_id,
+                        )
                         .map(|btn| (expected_offer, btn))
                 })
             } else {
@@ -1745,7 +1841,7 @@ impl StructuredListDrawer {
                 .bound
                 .borrow()
                 .as_ref()
-                .map(|entry| row_stable_key(self.surface, &entry.row));
+                .map(|entry| RowFocusKey::from_row(self.surface, &entry.row));
             let Some(key) = row_key else { continue };
             if row_widgets.chevron.has_focus() {
                 return Some(DrawerFocus::RowChevron(key));
@@ -1766,10 +1862,11 @@ impl StructuredListDrawer {
         &self,
         focus: &DrawerFocus,
         expected_offer: u64,
+        match_by_id: bool,
     ) -> Option<gtk::Button> {
         for (row_widgets, _slot) in self.widgets.borrow().values() {
             if let Some(btn) =
-                row_widgets.matching_focus_button(self.surface, focus, expected_offer)
+                row_widgets.matching_focus_button(self.surface, focus, expected_offer, match_by_id)
             {
                 return Some(btn);
             }
@@ -1833,13 +1930,14 @@ impl StructuredListDrawer {
             self.pending_focus
                 .borrow()
                 .as_ref()
-                .map(|(_, focus)| focus.clone())
+                .map(|(_, _, focus)| focus.clone())
         } else {
             None
         };
         let saved_focus = captured_focus.or(prior_pending);
         *self.pending_focus.borrow_mut() = None;
 
+        let match_by_id = same_offer;
         let allows_cross_offer_row =
             self.surface == StructuredListSurface::Observatory || same_offer;
         let has_rows =
@@ -1849,35 +1947,20 @@ impl StructuredListDrawer {
                 saved_focus
                     .as_ref()
                     .and_then(|focus| {
-                        let key = match focus {
-                            DrawerFocus::RowChevron(k)
-                            | DrawerFocus::RowPrimary(k)
-                            | DrawerFocus::RowAction(k, _) => k,
-                            DrawerFocus::Hint(_) | DrawerFocus::Control(_) => return None,
-                        };
-                        let mut matched: Option<(usize, &StructuredListRow)> = None;
-                        let mut count = 0usize;
-                        for (idx, row) in next.rows.iter().enumerate() {
-                            if row_stable_key(self.surface, row) == *key {
-                                count += 1;
-                                matched = Some((idx, row));
-                            }
-                        }
-                        if count == 1
-                            && let Some((idx, row)) = matched
-                            && row_has_enabled_focus_target(row, focus)
-                        {
-                            Some((Some(focus.clone()), Some(idx)))
-                        } else {
-                            None
-                        }
+                        match_row_focus_target(
+                            self.surface,
+                            next.rows.iter().map(Arc::as_ref),
+                            focus,
+                            match_by_id,
+                        )
+                        .map(|(matched, idx)| (Some(matched), Some(idx)))
                     })
                     .unwrap_or((None, None))
             } else {
                 (None, None)
             };
         if let Some(focus) = pending_row_focus.as_ref() {
-            *self.pending_focus.borrow_mut() = Some((drawer.offer, focus.clone()));
+            *self.pending_focus.borrow_mut() = Some((drawer.offer, match_by_id, focus.clone()));
         }
 
         let resizable =
@@ -2001,7 +2084,9 @@ impl StructuredListDrawer {
             {
                 if !can_grab_pending_focus(self.frame.upcast_ref()) {
                     *self.pending_focus.borrow_mut() = None;
-                } else if let Some(btn) = self.find_realized_focus_button(row_focus, drawer.offer) {
+                } else if let Some(btn) =
+                    self.find_realized_focus_button(row_focus, drawer.offer, match_by_id)
+                {
                     if btn.grab_focus() {
                         *self.pending_focus.borrow_mut() = None;
                     }
@@ -2887,6 +2972,115 @@ mod tests {
         assert_eq!(
             row_accessible_label(&row, true),
             "lib/a.ex:12, bad\u{FFFD}text, current"
+        );
+    }
+
+    #[test]
+    fn same_offer_focus_matches_by_row_id_even_when_labels_collide() {
+        let first = StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE | ROW_EXPANDABLE,
+            title: b"Duplicate".to_vec(),
+            subtitle: b"shared".to_vec(),
+            actions: vec![StructuredListControl {
+                kind: StructuredListControlKind::RowAction,
+                action_id: b"open".to_vec(),
+                ..StructuredListControl::default()
+            }],
+            ..StructuredListRow::default()
+        };
+        let second = StructuredListRow {
+            id: 2,
+            ..first.clone()
+        };
+        let rows = [first, second];
+        for focus in [
+            DrawerFocus::RowPrimary(RowFocusKey::from_row(
+                StructuredListSurface::ExtensionSidebar,
+                &rows[1],
+            )),
+            DrawerFocus::RowChevron(RowFocusKey::from_row(
+                StructuredListSurface::ExtensionSidebar,
+                &rows[1],
+            )),
+            DrawerFocus::RowAction(
+                RowFocusKey::from_row(StructuredListSurface::ExtensionSidebar, &rows[1]),
+                b"open".to_vec(),
+            ),
+        ] {
+            let matched = match_row_focus_target(
+                StructuredListSurface::ExtensionSidebar,
+                rows.iter(),
+                &focus,
+                true,
+            );
+            assert_eq!(matched, Some((focus, 1)));
+        }
+    }
+
+    #[test]
+    fn cross_offer_observatory_focus_uses_stable_key_and_refreshes_row_id() {
+        let old_row = StructuredListRow {
+            id: 10,
+            title: b"Worker".to_vec(),
+            subtitle: b"<0.42.0>".to_vec(),
+            ..StructuredListRow::default()
+        };
+        let refreshed_rows = [
+            StructuredListRow {
+                id: 99,
+                title: b"Other".to_vec(),
+                subtitle: b"<0.1.0>".to_vec(),
+                ..StructuredListRow::default()
+            },
+            StructuredListRow {
+                id: 77,
+                title: b"Worker".to_vec(),
+                subtitle: b"<0.42.0>".to_vec(),
+                ..StructuredListRow::default()
+            },
+        ];
+        let focus = DrawerFocus::RowPrimary(RowFocusKey::from_row(
+            StructuredListSurface::Observatory,
+            &old_row,
+        ));
+        let matched = match_row_focus_target(
+            StructuredListSurface::Observatory,
+            refreshed_rows.iter(),
+            &focus,
+            false,
+        );
+        assert_eq!(
+            matched,
+            Some((
+                DrawerFocus::RowPrimary(RowFocusKey {
+                    id: 77,
+                    stable: "<0.42.0>".to_string(),
+                }),
+                1
+            ))
+        );
+
+        let ambiguous = [
+            StructuredListRow {
+                id: 77,
+                subtitle: b"<0.42.0>".to_vec(),
+                ..StructuredListRow::default()
+            },
+            StructuredListRow {
+                id: 78,
+                subtitle: b"<0.42.0>".to_vec(),
+                ..StructuredListRow::default()
+            },
+        ];
+        assert_eq!(
+            match_row_focus_target(
+                StructuredListSurface::Observatory,
+                ambiguous.iter(),
+                &focus,
+                false,
+            ),
+            None
         );
     }
 }

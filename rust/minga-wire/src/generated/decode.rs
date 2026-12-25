@@ -247,6 +247,34 @@ fn read_onboarding_gateway_verify_status(cursor: &mut Cursor<'_>) -> Result<Onbo
     }
 }
 
+fn read_onboarding_mcp_harness_result(cursor: &mut Cursor<'_>) -> Result<OnboardingMcpHarnessResult, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingMcpHarnessResult::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
+fn read_onboarding_mcp_mode(cursor: &mut Cursor<'_>) -> Result<OnboardingMcpMode, ErrorKind> {
+    let raw = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    match OnboardingMcpMode::from_wire(raw) {
+        Some(v) => Ok(v),
+        None => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+    }
+}
+
 fn read_onboarding_oauth_status(cursor: &mut Cursor<'_>) -> Result<OnboardingOauthStatus, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -873,6 +901,26 @@ fn read_array_u16_onboarding_gateway_model(cursor: &mut Cursor<'_>) -> Result<Ve
     let mut index = 0;
     while index < count {
         match decode_onboarding_gateway_model(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u16_onboarding_remote_host(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingRemoteHost>, ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 11 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_remote_host(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -1713,6 +1761,26 @@ fn read_array_u8_onboarding_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<Onbo
     let mut index = 0;
     while index < count {
         match decode_onboarding_key_hint(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
+fn read_array_u8_onboarding_mcp_harness(cursor: &mut Cursor<'_>) -> Result<Vec<OnboardingMcpHarness>, ErrorKind> {
+    let count = match cursor.read_u8() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 11 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_onboarding_mcp_harness(cursor) {
             Ok(v) => items.push(v),
             Err(e) => return Err(e),
         }
@@ -4615,6 +4683,129 @@ pub fn decode_onboarding_finish_result(cursor: &mut Cursor<'_>) -> Result<Onboar
         can_retry: f_can_retry,
         can_open_home: f_can_open_home,
         can_continue_to_home: f_can_continue_to_home,
+    })
+}
+
+/// Decodes one `OnboardingMcpHarness`.
+pub fn decode_onboarding_mcp_harness(cursor: &mut Cursor<'_>) -> Result<OnboardingMcpHarness, ErrorKind> {
+    let f_id = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_label = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_detected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selectable = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_selected = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_install_hint = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_result = match read_onboarding_mcp_harness_result(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_result_detail = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingMcpHarness {
+        id: f_id,
+        label: f_label,
+        detected: f_detected,
+        selectable: f_selectable,
+        selected: f_selected,
+        install_hint: f_install_hint,
+        result: f_result,
+        result_detail: f_result_detail,
+    })
+}
+
+/// Decodes one `OnboardingRemoteHost`.
+pub fn decode_onboarding_remote_host(cursor: &mut Cursor<'_>) -> Result<OnboardingRemoteHost, ErrorKind> {
+    let f_id = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_display = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_host = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_user = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_port = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_port = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingRemoteHost {
+        id: f_id,
+        display: f_display,
+        host: f_host,
+        user: f_user,
+        has_port: f_has_port,
+        port: f_port,
+    })
+}
+
+/// Decodes one `OnboardingIntegrationsSection`.
+pub fn decode_onboarding_integrations_section(cursor: &mut Cursor<'_>) -> Result<OnboardingIntegrationsSection, ErrorKind> {
+    let f_mcp_mode = match read_onboarding_mcp_mode(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_mcp_summary = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_harnesses = match read_array_u8_onboarding_mcp_harness(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_remote_hosts = match read_array_u16_onboarding_remote_host(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_remote_draft = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_can_add_remote = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_remote_error = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(OnboardingIntegrationsSection {
+        mcp_mode: f_mcp_mode,
+        mcp_summary: f_mcp_summary,
+        harnesses: f_harnesses,
+        remote_hosts: f_remote_hosts,
+        remote_draft: f_remote_draft,
+        can_add_remote: f_can_add_remote,
+        remote_error: f_remote_error,
     })
 }
 
@@ -7731,6 +7922,10 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_integrations = match decode_onboarding_integrations_section(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiOnboarding {
         visible: f_visible,
         step_index: f_step_index,
@@ -7743,6 +7938,7 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         ai: f_ai,
         finish: f_finish,
         font_selection_seq: f_font_selection_seq,
+        integrations: f_integrations,
     })
 }
 

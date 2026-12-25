@@ -282,6 +282,22 @@ fn write_array_u16_onboarding_gateway_model(out: &mut Vec<u8>, items: &[Onboardi
     Ok(())
 }
 
+fn write_array_u16_onboarding_remote_host(out: &mut Vec<u8>, items: &[OnboardingRemoteHost]) -> Result<(), TooLarge> {
+    match write_count_u16(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_remote_host(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 fn write_array_u16_onboarding_token(out: &mut Vec<u8>, items: &[OnboardingToken]) -> Result<(), TooLarge> {
     match write_count_u16(out, items.len()) {
         Ok(()) => {}
@@ -946,6 +962,22 @@ fn write_array_u8_onboarding_key_hint(out: &mut Vec<u8>, items: &[OnboardingKeyH
     let mut index = 0;
     while index < items.len() {
         match encode_onboarding_key_hint(&items[index], out) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn write_array_u8_onboarding_mcp_harness(out: &mut Vec<u8>, items: &[OnboardingMcpHarness]) -> Result<(), TooLarge> {
+    match write_count_u8(out, items.len()) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let mut index = 0;
+    while index < items.len() {
+        match encode_onboarding_mcp_harness(&items[index], out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -2867,6 +2899,81 @@ pub fn encode_onboarding_finish_result(value: &OnboardingFinishResult, out: &mut
     Ok(())
 }
 
+/// Encodes one `OnboardingMcpHarness`.
+pub fn encode_onboarding_mcp_harness(value: &OnboardingMcpHarness, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.label) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.detected);
+    out.push(value.selectable);
+    out.push(value.selected);
+    match write_string16(out, &value.install_hint) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.result.to_wire());
+    match write_string16(out, &value.result_detail) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Encodes one `OnboardingRemoteHost`.
+pub fn encode_onboarding_remote_host(value: &OnboardingRemoteHost, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.id) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.display) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.host) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.user) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.has_port);
+    write_u16(out, value.port);
+    Ok(())
+}
+
+/// Encodes one `OnboardingIntegrationsSection`.
+pub fn encode_onboarding_integrations_section(value: &OnboardingIntegrationsSection, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    out.push(value.mcp_mode.to_wire());
+    match write_string16(out, &value.mcp_summary) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u8_onboarding_mcp_harness(out, &value.harnesses) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_array_u16_onboarding_remote_host(out, &value.remote_hosts) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_string16(out, &value.remote_draft) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    out.push(value.can_add_remote);
+    match write_string16(out, &value.remote_error) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `PopoverBlock`.
 pub fn encode_popover_block(value: &PopoverBlock, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.kind.to_wire());
@@ -4510,6 +4617,10 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Err(e) => return Err(e),
     }
     write_u32(out, value.font_selection_seq);
+    match encode_onboarding_integrations_section(&value.integrations, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 

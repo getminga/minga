@@ -1288,37 +1288,6 @@ typedef struct MingaGitStatusEntry {
     MingaBytes path;
 } MingaGitStatusEntry;
 
-typedef struct MingaSidebars {
-    MingaBytes active_id;
-    size_t sidebar_count;
-} MingaSidebars;
-
-/** One hosted sidebar. `flags` bit 0 is visible, bit 1 focused; `badge_count` is 0xFFFF for no badge. */
-typedef struct MingaSidebar {
-    MingaBytes id;
-    MingaBytes display_name;
-    MingaBytes semantic_kind;
-    MingaBytes icon;
-    uint16_t order;
-    uint8_t flags;
-    uint16_t preferred_width;
-    uint16_t badge_count;
-} MingaSidebar;
-
-/** One Observatory process. `process_class` is the wire byte; `samples` is the last sparkline sent for its pid, normalized to [0, 65535], and empty when none was. */
-typedef struct MingaObservatoryNode {
-    MingaBytes pid;
-    MingaBytes parent_pid;
-    MingaBytes name;
-    uint8_t process_class;
-    uint8_t depth;
-    uint32_t memory;
-    uint16_t message_queue_len;
-    uint32_t reductions;
-    const uint16_t *samples;
-    size_t sample_count;
-} MingaObservatoryNode;
-
 bool minga_chrome_snapshot_file_tree(const MingaChromeSnapshot *snapshot, MingaFileTree *out);
 bool minga_chrome_snapshot_file_tree_row(const MingaChromeSnapshot *snapshot, size_t index, MingaFileTreeRow *out);
 bool minga_chrome_snapshot_file_tree_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
@@ -1335,13 +1304,6 @@ bool minga_chrome_snapshot_git_status_warning(const MingaChromeSnapshot *snapsho
 bool minga_chrome_snapshot_git_status_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
 bool minga_chrome_snapshot_git_status_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
 bool minga_chrome_snapshot_same_git_status(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_sidebars(const MingaChromeSnapshot *snapshot, MingaSidebars *out);
-bool minga_chrome_snapshot_sidebar(const MingaChromeSnapshot *snapshot, size_t index, MingaSidebar *out);
-bool minga_chrome_snapshot_same_sidebars(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-/** Writes how many processes the visible Observatory holds; false while it is hidden. */
-bool minga_chrome_snapshot_observatory(const MingaChromeSnapshot *snapshot, size_t *out);
-bool minga_chrome_snapshot_observatory_node(const MingaChromeSnapshot *snapshot, size_t index, MingaObservatoryNode *out);
-bool minga_chrome_snapshot_same_observatory(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /** The last structured list command that landed for one `surface_id`; offer 0 is hidden. `focused`, `placement`, `surface_id`, `status`, and `flags` are the wire bytes. */
 typedef struct MingaStructuredList {
@@ -1537,32 +1499,6 @@ typedef struct MingaNotificationAction {
     MingaBytes label;
     MingaBytes key;
 } MingaNotificationAction;
-
-/** The last edit timeline since the last keyframe. `generation` is 0 while hidden. */
-typedef struct MingaEditTimeline {
-    uint8_t visible;
-    uint16_t viewing_index;
-    uint32_t generation;
-    size_t entry_count;
-    size_t file_count;
-} MingaEditTimeline;
-
-/** One edit timeline entry; `entry_id` is empty while the timeline is hidden. */
-typedef struct MingaEditTimelineEntry {
-    uint8_t index;
-    MingaBytes tool_name;
-    uint32_t timestamp_delta;
-    MingaBytes entry_id;
-} MingaEditTimelineEntry;
-
-/** One file the edit timeline touched. */
-typedef struct MingaEditTimelineFile {
-    MingaBytes path;
-    uint8_t entry_count;
-    uint32_t lines_added;
-    uint32_t lines_removed;
-    uint8_t review_status;
-} MingaEditTimelineFile;
 
 /** The visible project home. */
 typedef struct MingaEmptyState {
@@ -1950,10 +1886,6 @@ bool minga_chrome_snapshot_notifications(const MingaChromeSnapshot *snapshot, Mi
 bool minga_chrome_snapshot_notification(const MingaChromeSnapshot *snapshot, size_t index, MingaNotification *out);
 bool minga_chrome_snapshot_notification_action(const MingaChromeSnapshot *snapshot, size_t index, size_t action, MingaNotificationAction *out);
 bool minga_chrome_snapshot_same_notifications(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
-bool minga_chrome_snapshot_edit_timeline(const MingaChromeSnapshot *snapshot, MingaEditTimeline *out);
-bool minga_chrome_snapshot_edit_timeline_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineEntry *out);
-bool minga_chrome_snapshot_edit_timeline_file(const MingaChromeSnapshot *snapshot, size_t index, MingaEditTimelineFile *out);
-bool minga_chrome_snapshot_same_edit_timeline(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 /** Writes the visible project home; false while it is hidden or not sent since the last keyframe. */
 bool minga_chrome_snapshot_empty_state(const MingaChromeSnapshot *snapshot, MingaEmptyState *out);
 bool minga_chrome_snapshot_empty_state_section(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyStateSection *out);
