@@ -77,8 +77,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
   end
 
   for {id, size, {cols, rows}} <- [
-        {"files.tree.empty", "120x40", {90, 40}},
-        {"git.status.clean", "80x24", {59, 24}}
+        {"files.tree.empty", "120x40", {90, 40}}
       ] do
     @id id
     @size size

@@ -39,6 +39,16 @@ defmodule MingaEditor.Extension.SidebarTest do
     end
   end
 
+  defmodule FocusHandler do
+    @spec activate(MingaEditor.State.t(), String.t(), map()) :: MingaEditor.State.t()
+    def activate(state, "activate", %{sidebar_id: id}) do
+      table = Sidebar.table_for(state)
+      entry = Sidebar.get(table, id)
+      :ok = Sidebar.focus(table, entry.source, id)
+      state
+    end
+  end
+
   setup do
     table = Module.concat(__MODULE__, "Table#{System.unique_integer([:positive])}")
     start_supervised!({Sidebar, name: table})
@@ -102,22 +112,6 @@ defmodule MingaEditor.Extension.SidebarTest do
              Sidebar.register(table, {:extension, :alpha}, %{
                id: "file_tree",
                display_name: "File Tree"
-             })
-  end
-
-  test "generic sidebar registration cannot claim the native Git Status id or kind", %{
-    table: table
-  } do
-    source = {:extension, :example}
-
-    assert {:error, {:reserved_sidebar_id, "git_status"}} =
-             Sidebar.register(table, source, %{id: "git_status", display_name: "Status"})
-
-    assert {:error, {:reserved_sidebar_kind, "git_status"}} =
-             Sidebar.register(table, source, %{
-               id: "custom",
-               display_name: "Status",
-               semantic_kind: "git_status"
              })
   end
 
@@ -893,6 +887,359 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert_raise ArgumentError, ~r/sidebar action returned invalid state/, fn ->
       Sidebar.dispatch_action(table, state, "bad_sched_core", "run_job", %{})
     end
+  end
+
+  test "focusing an extension sidebar clears file_tree focus and switches keymap_scope to :editor",
+       %{table: table} do
+    owner = activate_source([FocusHandler])
+
+    assert :ok =
+             Sidebar.register(table, :builtin, %{
+               id: "file_tree",
+               display_name: "Files",
+               priority: 10,
+               visible?: true,
+               focused?: true
+             })
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_panel",
+               display_name: "Ext",
+               priority: 20,
+               visible?: false,
+               focused?: false,
+               action_handler: {FocusHandler, :activate}
+             })
+
+    root = Path.join(System.tmp_dir!(), "ext_focus_project")
+    tree = Minga.Project.FileTree.new(root)
+    file_tree = %MingaEditor.State.FileTree{content: {:ready, tree}, visibility: :focused}
+
+    workspace =
+      %MingaEditor.Session.State{}
+      |> MingaEditor.Session.State.set_file_tree(file_tree)
+      |> MingaEditor.Session.State.set_keymap_scope(:file_tree)
+
+    state = %MingaEditor.State{
+      workspace: workspace,
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.State.FileTree.focused?(state.workspace.file_tree)
+    assert state.workspace.keymap_scope == :file_tree
+
+    assert {:ok, updated} = Sidebar.select(state, owner, "ext_panel")
+    refute MingaEditor.State.FileTree.focused?(updated.workspace.file_tree)
+    assert updated.workspace.keymap_scope == :editor
+    assert Sidebar.active_left(table).id == "ext_panel"
+  end
+
+  test "a command calling Sidebar.focus clears file_tree focus and switches keymap_scope to :editor",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_cmd_focus)}
+    command_registry = unique_name(:ext_cmd_registry)
+    start_supervised!({Minga.Command.Registry, name: command_registry})
+
+    assert :ok =
+             Sidebar.register(table, :builtin, %{
+               id: "file_tree",
+               display_name: "Files",
+               priority: 10,
+               visible?: true,
+               focused?: true
+             })
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "git_status",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: false,
+               focused?: false
+             })
+
+    :ok =
+      Minga.Command.Registry.register(
+        command_registry,
+        owner,
+        :git_status_toggle,
+        "Toggle Git Status",
+        fn current_state ->
+          :ok = Sidebar.focus(table, owner, "git_status")
+          current_state
+        end
+      )
+
+    root = Path.join(System.tmp_dir!(), "ext_cmd_focus_project")
+    tree = Minga.Project.FileTree.new(root)
+    file_tree = %MingaEditor.State.FileTree{content: {:ready, tree}, visibility: :focused}
+
+    workspace =
+      %MingaEditor.Session.State{}
+      |> MingaEditor.Session.State.set_file_tree(file_tree)
+      |> MingaEditor.Session.State.set_keymap_scope(:file_tree)
+
+    base = base_state()
+
+    state = %{
+      base
+      | workspace: workspace,
+        interaction: %{base.interaction | command_registry: command_registry},
+        extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.State.FileTree.focused?(state.workspace.file_tree)
+    assert state.workspace.keymap_scope == :file_tree
+
+    updated = MingaEditor.Commands.execute(state, :git_status_toggle)
+
+    assert Sidebar.get(table, "git_status").focused?
+    refute Sidebar.get(table, "file_tree").focused?
+    refute MingaEditor.State.FileTree.focused?(updated.workspace.file_tree)
+    assert updated.workspace.keymap_scope == :editor
+  end
+
+  test "registering with focused?: true or set_focused true clears focus on other left sidebars",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_focus_exclusive)}
+
+    assert :ok =
+             Sidebar.register(table, :builtin, %{
+               id: "file_tree",
+               display_name: "Files",
+               priority: 10,
+               visible?: true,
+               focused?: true
+             })
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_reg",
+               display_name: "Ext Reg",
+               priority: 20,
+               visible?: true,
+               focused?: true
+             })
+
+    assert Sidebar.get(table, "ext_reg").focused?
+    refute Sidebar.get(table, "file_tree").focused?
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_set",
+               display_name: "Ext Set",
+               priority: 30,
+               visible?: true,
+               focused?: false
+             })
+
+    assert :ok = Sidebar.set_focused(table, owner, "ext_set", true)
+    assert Sidebar.get(table, "ext_set").focused?
+    refute Sidebar.get(table, "ext_reg").focused?
+  end
+
+  test "an out-of-band Sidebar.focus yields File Tree focus on the next key through FileTreeHandler",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_oob_focus)}
+
+    assert :ok =
+             Sidebar.register(table, :builtin, %{
+               id: "file_tree",
+               display_name: "Files",
+               priority: 10,
+               visible?: true,
+               focused?: true
+             })
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_oob",
+               display_name: "Ext OOB",
+               priority: 20,
+               visible?: false,
+               focused?: false
+             })
+
+    root = Path.join(System.tmp_dir!(), "ext_oob_focus_project")
+    tree = Minga.Project.FileTree.new(root)
+    file_tree = %MingaEditor.State.FileTree{content: {:ready, tree}, visibility: :focused}
+
+    workspace =
+      %MingaEditor.Session.State{}
+      |> MingaEditor.Session.State.set_file_tree(file_tree)
+      |> MingaEditor.Session.State.set_keymap_scope(:file_tree)
+
+    state = %MingaEditor.State{
+      workspace: workspace,
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert :ok = Sidebar.focus(table, owner, "ext_oob")
+    assert {:passthrough, cleared} = MingaEditor.Input.FileTreeHandler.handle_key(state, ?j, 0)
+    refute MingaEditor.State.FileTree.focused?(cleared.workspace.file_tree)
+    assert cleared.workspace.keymap_scope == :editor
+  end
+
+  test "a sidebar row action calling EditorAPI.open_file releases sidebar focus while keeping it visible and lets j reach the editor",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_open_file)}
+    dir = Path.join(System.tmp_dir!(), "sidebar_open_file_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    path = Path.join(dir, "opened.ex")
+    File.write!(path, "one\ntwo\n")
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "git_status",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: true,
+               focused?: true
+             })
+
+    base = base_state()
+
+    state = %{
+      base
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(state, ?j, 0)
+
+    updated = MingaEditor.Extension.EditorAPI.open_file(state, path)
+
+    assert Sidebar.get(table, "git_status").visible?
+    refute Sidebar.get(table, "git_status").focused?
+    assert {:passthrough, ^updated} = MingaEditor.Input.Sidebar.handle_key(updated, ?j, 0)
+  end
+
+  test "a foreground VirtualBuffer.open releases sidebar focus while keeping it visible and lets j reach the editor",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_open_diff)}
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "git_status",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: true,
+               focused?: true
+             })
+
+    base = base_state()
+
+    state = %{
+      base
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(state, ?j, 0)
+
+    spec = %MingaEditor.Extension.VirtualBuffer.Spec{
+      key: :diff_view,
+      title: "Diff [sample.ex]",
+      content: "@@ -1 +1 @@\n-old\n+new\n",
+      activate?: true
+    }
+
+    assert {:ok, updated, diff_pid} =
+             Minga.Extension.InvocationContext.with_source(owner, fn ->
+               MingaEditor.Extension.VirtualBuffer.open(state, spec)
+             end)
+
+    assert updated.workspace.buffers.active == diff_pid
+    assert Sidebar.get(table, "git_status").visible?
+    refute Sidebar.get(table, "git_status").focused?
+    assert {:passthrough, ^updated} = MingaEditor.Input.Sidebar.handle_key(updated, ?j, 0)
+  end
+
+  test "a command calling Sidebar.focus releases Sessions sidebar focus so j goes to the new sidebar",
+       %{table: table} do
+    owner = {:extension, unique_name(:ext_from_sessions)}
+    command_registry = unique_name(:ext_from_sessions_registry)
+    start_supervised!({Minga.Command.Registry, name: command_registry})
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "git_status",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: false,
+               focused?: false
+             })
+
+    :ok =
+      Minga.Command.Registry.register(
+        command_registry,
+        owner,
+        :git_status_toggle,
+        "Toggle Git Status",
+        fn current_state ->
+          :ok = Sidebar.focus(table, owner, "git_status")
+          current_state
+        end
+      )
+
+    base = base_state()
+
+    state = %{
+      base
+      | interaction: %{base.interaction | command_registry: command_registry},
+        extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    sessions_open = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state)
+    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(sessions_open)
+
+    after_cmd = MingaEditor.Commands.execute(sessions_open, :git_status_toggle)
+
+    assert Sidebar.active_left(table).id == "git_status"
+    assert Sidebar.get(table, "git_status").focused?
+    refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(after_cmd)
+
+    assert {:passthrough, ^after_cmd} =
+             MingaEditor.Input.SessionsSidebar.handle_key(after_cmd, ?j, 0)
+
+    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(after_cmd, ?j, 0)
+  end
+
+  test "selecting an extension sidebar through SidebarSource releases Sessions focus so j goes to the new sidebar",
+       %{table: table} do
+    owner = activate_source(FocusHandler)
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "git_status",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: false,
+               focused?: false,
+               action_handler: {FocusHandler, :activate}
+             })
+
+    base = base_state()
+
+    state = %{
+      base
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    sessions_open = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.open(state)
+    assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(sessions_open)
+
+    item = %MingaEditor.UI.Picker.Item{id: {owner, "git_status"}, label: "Git Status"}
+    after_pick = MingaEditor.UI.Picker.SidebarSource.on_select(item, sessions_open)
+
+    assert Sidebar.active_left(table).id == "git_status"
+    assert Sidebar.get(table, "git_status").focused?
+    refute MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(after_pick)
+
+    assert {:passthrough, ^after_pick} =
+             MingaEditor.Input.SessionsSidebar.handle_key(after_pick, ?j, 0)
+
+    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(after_pick, ?j, 0)
   end
 
   defp activate_source(modules) do

@@ -750,15 +750,14 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
         let alreadyFocused = responderForDecodedOwner().map { hasFocus($0, in: window) } ?? false
         // A mounted picker or search toolbar field (Find or Replace) can hand focus to the Act menu.
-        // Search toolbar fields, File Tree inline rename, and Git Status commit editor hand focus
+        // Search toolbar fields and File Tree inline rename hand focus
         // to a BEAM prompt modal (such as New Project). Never interrupt marked IME text or unrelated fields.
         let searchHasFocus = searchQuery.map { hasFocus($0, in: window) } == true
         let searchReplaceHasFocus = SearchToolbar.isReplaceFieldResponder(window.firstResponder)
         let inlineEditHasFocus = inlineEdit.map { hasFocus($0, in: window) } == true
-        let gitCommitHasFocus = GitStatusView.isCommitEditorResponder(window.firstResponder)
         let pickerHasFocus = pickerQuery.map { hasFocus($0, in: window) } == true
         let searchToolbarHasFocus = searchHasFocus || searchReplaceHasFocus
-        let promptFieldHasFocus = searchToolbarHasFocus || inlineEditHasFocus || gitCommitHasFocus
+        let promptFieldHasFocus = searchToolbarHasFocus || inlineEditHasFocus
         let overlayFieldHandsOff = ((decodedOwner?.ownsActMenu == true && (pickerHasFocus || searchToolbarHasFocus))
             || (decodedOwner?.ownsPrompt == true && promptFieldHasFocus))
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true

@@ -3,13 +3,46 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
 
   use ExUnit.Case, async: true
 
-  @core_files Path.wildcard("lib/**/*.ex") ++ Path.wildcard("sdk/lib/declarations/**/*.ex")
+  @core_files Path.wildcard("lib/**/*.ex") ++
+                Path.wildcard("sdk/lib/**/*.ex")
   @registry_key_allowlist [
     "lib/minga/config/onboarding_extensions.ex",
     "lib/minga_editor/startup.ex"
   ]
+  # Golden parity oracle kept only until Wave 2 retires `gui_git_status` (0x85) from the protocol schema.
+  @golden_oracle_allowlist [
+    "lib/minga/render_model/ui/git_status.ex",
+    "lib/minga_editor/render_model/ui/git_status_builder.ex",
+    "lib/minga/frontend/adapter/gui/git_status_encoder.ex"
+  ]
   @concrete_namespace "MingaGitExtended"
   @extension_registry_key :minga_git_extended
+  @removed_socket_modules [
+    MingaEditor.Extension.GitStatus,
+    MingaEditor.Extension.GitDiff,
+    MingaEditor.Extension.GitDiff.Decoration,
+    MingaEditor.Extension.GitDiff.View,
+    MingaEditor.Extension.GitFeedback,
+    MingaEditor.Extension.RepositoryJob,
+    MingaEditor.GitStatus.Panel,
+    MingaEditor.GitStatus.CleanTree,
+    MingaEditor.GitStatus.TUIState,
+    MingaEditor.Commands.GitStatus,
+    MingaEditor.Input.GitStatus,
+    Minga.Keymap.Scope.GitStatus,
+    MingaEditor.State.Git,
+    MingaEditor.Shell.Traditional.GitToast,
+    MingaEditor.Shell.Traditional.GitToastWorkflow,
+    MingaEditor.UI.Prompt.GitDiscardConfirm,
+    MingaEditor.Effects.GitMutation,
+    MingaEditor.Effects.GitMutationAdmission,
+    MingaEditor.Effects.GitMutationResult,
+    MingaEditor.GitRepositoryIdentity,
+    MingaEditor.GitRepositoryResolver,
+    Minga.RenderModel.UI.GitStatus,
+    MingaEditor.RenderModel.UI.GitStatusBuilder,
+    Minga.Frontend.Adapter.GUI.GitStatusEncoder
+  ]
 
   for {files, batch} <- @core_files |> Enum.sort() |> Enum.chunk_every(160) |> Enum.with_index(1) do
     test "core respects GitExtended boundaries in source batch #{batch}" do
@@ -18,11 +51,21 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
           ast = file |> File.read!() |> Code.string_to_quoted!(file: file, columns: true)
           namespace = collect_namespace_violations(ast, file)
 
-          if file in @registry_key_allowlist do
-            namespace
-          else
-            namespace ++ collect_registry_key_violations(ast, file)
-          end
+          registry_violations =
+            if file in @registry_key_allowlist do
+              []
+            else
+              collect_registry_key_violations(ast, file)
+            end
+
+          socket_violations =
+            if file in @golden_oracle_allowlist do
+              []
+            else
+              collect_removed_socket_violations(ast, file)
+            end
+
+          namespace ++ registry_violations ++ socket_violations
         end)
 
       assert violations == [], format_violations(violations)
@@ -84,6 +127,41 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     Enum.uniq(violations)
   end
 
+  @spec collect_removed_socket_violations(Macro.t(), String.t()) :: [tuple()]
+  defp collect_removed_socket_violations(ast, file) do
+    {_ast, violations} =
+      Macro.prewalk(ast, [], fn
+        {:__aliases__, meta, parts} = node, acc ->
+          violation =
+            if Enum.all?(parts, &is_atom/1) and removed_socket_module?(Module.concat(parts)) do
+              [
+                {file, Keyword.get(meta, :line, 0),
+                 {:removed_git_status_socket, Module.concat(parts)}}
+              ]
+            else
+              []
+            end
+
+          {node, violation ++ acc}
+
+        atom, acc when is_atom(atom) ->
+          violation =
+            if removed_socket_module?(atom),
+              do: [{file, 0, {:removed_git_status_socket, atom}}],
+              else: []
+
+          {atom, violation ++ acc}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    Enum.uniq(violations)
+  end
+
+  @spec removed_socket_module?(atom()) :: boolean()
+  defp removed_socket_module?(module) when is_atom(module), do: module in @removed_socket_modules
+
   @spec concrete_extension_term?(Macro.t()) :: boolean()
   defp concrete_extension_term?({:__aliases__, _meta, parts}) do
     Enum.all?(parts, &is_atom/1) and concrete_namespace?(Module.concat(parts))
@@ -102,7 +180,7 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
   @spec format_violations([tuple()]) :: String.t()
   defp format_violations(violations) do
     Enum.map_join(violations, "\n", fn {file, line, kind} ->
-      "#{file}:#{line}: #{kind}"
+      "#{file}:#{line}: #{inspect(kind)}"
     end)
   end
 end

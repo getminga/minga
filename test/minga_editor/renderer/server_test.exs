@@ -3977,8 +3977,6 @@ defmodule MingaEditor.Renderer.ServerTest do
         window_id: 1
       },
       act_menu: :hidden,
-      diff_views: %{},
-      git_syncing: false,
       status_bar_data: nil,
       highlighting: %MingaEditor.State.Highlighting{},
       semantic_tokens: %{},

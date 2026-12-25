@@ -11,7 +11,7 @@ enum PreviewSnapshotPolicy {
         "AgentChatRollingRail", "AgentChatEmptyQueue", "AgentChatStickyPrompt",
         "AgentChatMarkdownFrappe", "AgentChatMarkdownLatte"
     ])
-    private static let eagerLayoutViews: Set<String> = ["GitStatusView", "FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "GitStatusClean", "GitStatusConflict", "GitStatusDense", "FileTreeRename"]
+    private static let eagerLayoutViews: Set<String> = ["FileTreeView", "FileTreeEmpty", "FileTreeError", "FileTreeDeep", "FileTreeRename"]
 
     enum CaptureError: Error {
         case unsupportedAgentWidth
@@ -42,9 +42,8 @@ enum PreviewSnapshotPolicy {
         case "AgentChromeView", "AgentWorkspaceChromeView":
             CGSize(width: (try? agentWidth(ProcessInfo.processInfo.environment["PREVIEW_AGENT_WIDTH"])) ?? 1200, height: 704)
         case "EditorChromeView", "InsertModeEditorView", "HoverEditorView", "SignatureHelpEditorView": CGSize(width: 1200, height: 704)
-        case "GitStatusView", "FileTreeView",
-             "FileTreeEmpty", "FileTreeError", "FileTreeDeep",
-             "GitStatusClean", "GitStatusConflict", "GitStatusDense": CGSize(width: 280, height: 600)
+        case "FileTreeView",
+             "FileTreeEmpty", "FileTreeError", "FileTreeDeep": CGSize(width: 280, height: 600)
         case "CompletionOverlay": CGSize(width: 400, height: 300)
         case "StatusBarView": CGSize(width: 800, height: 28)
         case "EmptyStateView", "EmptyStateFirstRun": CGSize(width: 900, height: 640)

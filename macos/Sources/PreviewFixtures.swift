@@ -141,24 +141,6 @@ public enum PreviewFixtures {
         )
     }
 
-    public static func populateGitStatus(_ state: GitStatusState) {
-        state.update(
-            repoState: .normal,
-            branchName: "feat/preview-host",
-            ahead: 2,
-            behind: 0,
-            syncing: false,
-            entries: gitStatusEntries(),
-            toast: nil,
-            entryBasePath: "/Users/dev/code/minga",
-            lastCommitMessage: "feat(editor): add preview host target",
-            stashCount: 1,
-            panelID: 1,
-            commitTargetID: 101
-        )
-        state.updateDraft("feat(macos): polish preview snapshots", for: state.snapshot.panelID)
-    }
-
     /// Project home fixture matching what the BEAM builder emits for a project with recents and a task (#4056).
     public static func emptyStateReturningUser() -> [Wire.EmptyStateSection] {
         [
@@ -264,7 +246,7 @@ public enum PreviewFixtures {
                 EmptyStateSectionModel(sectionId: EmptyStateSectionKind.next.rawValue, title: "Next", items: [
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "SPC SPC", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "SPC o p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.tree.rawValue),
-                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-git_status", label: "Git status", detail: "", jumpKey: "", chord: "SPC g g", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.git.rawValue),
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-git_status_toggle", label: "Git status", detail: "", jumpKey: "", chord: "SPC g g", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.git.rawValue),
                     EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_switch", label: "Switch project", detail: "", jumpKey: "", chord: "SPC p p", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.switchProject.rawValue),
                 ]),
                 EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recent.rawValue, title: "Recent files", items: [
@@ -400,22 +382,6 @@ public enum PreviewFixtures {
             Wire.CompletionItem(kind: 7, label: "defdelegate", detail: "keyword"),
             Wire.CompletionItem(kind: 2, label: "def", detail: "keyword"),
             Wire.CompletionItem(kind: 1, label: "Document", detail: "Minga.Buffer.Document"),
-        ]
-    }
-
-    public static func gitStatusEntries() -> [GitStatusEntry] {
-        [
-            GitStatusEntry(pathHash: 1, section: .staged, status: .modified, path: "lib/minga/editor.ex"),
-            GitStatusEntry(pathHash: 2, section: .staged, status: .added, path: "lib/minga/preview.ex"),
-            GitStatusEntry(pathHash: 3, section: .staged, status: .deleted, path: "lib/minga/old_module.ex"),
-            GitStatusEntry(pathHash: 4, section: .changed, status: .modified, path: "lib/minga/buffer/document.ex"),
-            GitStatusEntry(pathHash: 5, section: .changed, status: .modified, path: "lib/minga/buffer/process.ex"),
-            GitStatusEntry(pathHash: 6, section: .changed, status: .modified, path: "lib/minga/editor/render_pipeline.ex"),
-            GitStatusEntry(pathHash: 7, section: .changed, status: .modified, path: "test/minga/editor/render_pipeline_test.exs"),
-            GitStatusEntry(pathHash: 8, section: .changed, status: .renamed, path: "macos/Sources/Views/PreviewRegistry.swift"),
-            GitStatusEntry(pathHash: 9, section: .untracked, status: .untracked, path: "lib/minga/new_feature.ex"),
-            GitStatusEntry(pathHash: 10, section: .untracked, status: .untracked, path: "docs/SNAPSHOT_AUDIT.md"),
-            GitStatusEntry(pathHash: 11, section: .untracked, status: .untracked, path: "zig/tests/fixtures/full_editor.bin"),
         ]
     }
 

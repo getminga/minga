@@ -153,7 +153,6 @@ private enum ObservationOwnerProbePoint: CaseIterable {
     case agent
     case extensionOverlay
     case extensionRuntime
-    case gitStatus
     case feedbackPending
     case feedbackSpinner
 }
@@ -250,7 +249,6 @@ private struct ObservationOwnerProbeMatrix: View {
     let agentChat: AgentChatState
     let extensionOverlay: ExtensionOverlayState
     let extensionRuntime: FrontendExtensionRuntimeRegistry
-    let gitStatus: GitStatusState
     let feedback: FeedbackState
     let recorder: ObservationOwnerProbeRecorder
 
@@ -266,7 +264,6 @@ private struct ObservationOwnerProbeMatrix: View {
             ObservationOwnerProbe(point: .agent, owner: agentChat, materialize: { $0.model }, recorder: recorder)
             ObservationOwnerProbe(point: .extensionOverlay, owner: extensionOverlay, materialize: { $0.entries.first?.content ?? "" }, recorder: recorder)
             ObservationOwnerProbe(point: .extensionRuntime, owner: extensionRuntime, materialize: { $0.activeExtensionIDs.joined(separator: ",") }, recorder: recorder)
-            ObservationOwnerProbe(point: .gitStatus, owner: gitStatus, materialize: { "\($0.snapshot.branchName)|\($0.snapshot.totalCount)" }, recorder: recorder)
             ObservationOwnerProbe(point: .feedbackPending, owner: feedback, materialize: { String($0.isPending) }, recorder: recorder)
             ObservationOwnerProbe(point: .feedbackSpinner, owner: feedback, materialize: { String($0.showingSpinner) }, recorder: recorder)
         }
@@ -670,7 +667,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         let agentChat = AgentChatState()
         let extensionOverlay = ExtensionOverlayState()
         let extensionRuntime = FrontendExtensionRuntimeRegistry()
-        let gitStatus = GitStatusState()
         let feedback = FeedbackState()
         defer { feedback.cancel() }
 
@@ -684,7 +680,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             agentChat: agentChat,
             extensionOverlay: extensionOverlay,
             extensionRuntime: extensionRuntime,
-            gitStatus: gitStatus,
             feedback: feedback,
             recorder: recorder
         )
@@ -701,7 +696,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             .agent: "",
             .extensionOverlay: "",
             .extensionRuntime: "",
-            .gitStatus: "|0",
             .feedbackPending: "false",
             .feedbackSpinner: "false",
         ]
@@ -750,22 +744,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             extensionRuntime.register(extensionID: "mounted-extension", decoder: { _ in }) { _ in
                 AnyView(EmptyView())
             }
-        }
-        await expectOnlyOwnerProbeUpdate(.gitStatus, value: "feature/observation|1", recorder: recorder) {
-            gitStatus.update(
-                repoState: .normal,
-                branchName: "feature/observation",
-                ahead: 0,
-                behind: 0,
-                syncing: false,
-                entries: [GitStatusEntry(pathHash: 1, section: .changed, status: .modified, path: "lib/minga.ex")],
-                toast: nil,
-                entryBasePath: "/repo",
-                lastCommitMessage: "prior",
-                stashCount: 0,
-                panelID: 1,
-                commitTargetID: 101
-            )
         }
         await expectOnlyOwnerProbeUpdate(.outputDrawer, value: "40|message-entry|false", recorder: recorder) {
             outputDrawer.update(
@@ -911,7 +889,6 @@ struct GUIFrameSwiftUIInvalidationTests {
             ("SidebarHostState", "Sources/Views/Sidebar/SidebarHostState.swift", [
                 "@ObservationIgnored private var warnedUnknownKinds: Set<String> = []",
             ]),
-            ("GitStatusState", "Sources/Views/Sidebar/GitStatusState.swift", []),
             ("FocusOwnerState", "Sources/Views/Shared/FocusOwnerState.swift", []),
             ("CompletionState", "Sources/Views/Overlays/CompletionState.swift", [
                 "@ObservationIgnored private let localPresentationStore: LocalPresentationStore",

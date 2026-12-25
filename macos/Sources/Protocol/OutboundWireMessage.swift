@@ -321,33 +321,6 @@ extension OutboundAction {
             case .move: 3
             }
             return .guiAction(GUI_ACTION_INLINE_OBJECT_ACTION, kind: kind, u32s: [0, 0, objectID])
-        case .gitStageFile(let target):
-            return target.wireMessage(GUI_ACTION_GIT_STAGE_FILE)
-        case .gitUnstageFile(let target):
-            return target.wireMessage(GUI_ACTION_GIT_UNSTAGE_FILE)
-        case .gitDiscardFile(let target):
-            return target.wireMessage(GUI_ACTION_GIT_DISCARD_FILE)
-        case .gitOpenFile(let target):
-            return target.wireMessage(GUI_ACTION_GIT_OPEN_FILE)
-        case .gitOpenDiff(let target):
-            return target.wireMessage(GUI_ACTION_GIT_OPEN_DIFF)
-        case .gitStageAll(let panelID):
-            return .guiAction(GUI_ACTION_GIT_STAGE_ALL, u64s: [panelID])
-        case .gitUnstageAll(let panelID):
-            return .guiAction(GUI_ACTION_GIT_UNSTAGE_ALL, u64s: [panelID])
-        case .gitCommit(let panelID, let message):
-            return .guiAction(GUI_ACTION_GIT_COMMIT, flags: [false], u64s: [panelID], bytes: [Data(message.utf8)])
-        case .gitCommitAmend(let panelID, let message):
-            // macOS amends through git_commit's amend flag, the form the git panel has always sent.
-            return .guiAction(GUI_ACTION_GIT_COMMIT, flags: [true], u64s: [panelID], bytes: [Data(message.utf8)])
-        case .gitPush(let panelID):
-            return .guiAction(GUI_ACTION_GIT_PUSH, u64s: [panelID])
-        case .gitPull(let panelID):
-            return .guiAction(GUI_ACTION_GIT_PULL, u64s: [panelID])
-        case .gitFetch(let panelID):
-            return .guiAction(GUI_ACTION_GIT_FETCH, u64s: [panelID])
-        case .gitPullAndRetry(let toastID):
-            return .guiAction(GUI_ACTION_GIT_PULL_AND_RETRY, u64s: [toastID])
         case .spaceLeaderGesture(let gesture):
             switch gesture {
             case .begin: return .guiAction(GUI_ACTION_SPACE_LEADER_GESTURE, kind: 0)
@@ -424,12 +397,6 @@ private extension EditorTextTarget {
     /// A text position in the slots every message that names one shares: `u16s[0]` window, `u64s[0]` presentation, `u32s[0]` row index, `u64s[1]` row id, `u32s[1]` UTF-16 offset.
     nonisolated func positionMessage(opcode: UInt8) -> MingaOutboundMessage {
         MingaOutboundMessage(opcode: opcode, u16s: [windowID], u32s: [rowIndex, utf16Offset], u64s: [presentationID, rowID])
-    }
-}
-
-private extension GitStatusEntryTarget {
-    nonisolated func wireMessage(_ action: UInt8) -> MingaOutboundMessage {
-        .guiAction(action, u8s: [section], u64s: [panelID], bytes: [Data(path.utf8)])
     }
 }
 

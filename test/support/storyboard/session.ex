@@ -13,7 +13,6 @@ defmodule Minga.Test.Storyboard.Session do
   alias Minga.Buffer.Syntax
   alias Minga.Events.LogMessageEvent
   alias Minga.Test.Call
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
   alias Minga.Test.EditorCase
   alias Minga.Test.FakeTaskSession
@@ -2842,23 +2841,9 @@ defmodule Minga.Test.Storyboard.Session do
     %{session | children: [installer, tasks | session.children]}
   end
 
-  # Git Status comes from an extension (GitExtended), so a scenario installs the core panel with the repository facts it needs.
+  # Git Status moved to the external GitExtended extension (#6057).
   @spec install_git_status(EditorCase.editor_ctx(), Path.t(), map() | nil) :: :ok
-  defp install_git_status(_ctx, _root, nil), do: :ok
-
-  defp install_git_status(%{editor: editor}, root, facts) do
-    panel =
-      MingaEditor.GitStatus.Panel.new(Map.merge(%{git_root: root, entry_base_path: root}, facts))
-
-    Call.replace_state(editor, fn state ->
-      state
-      |> SidebarWorkflow.replace_git_status(panel)
-      |> SidebarWorkflow.handle_git_status_action("activate", :builtin)
-      |> MingaEditor.Renderer.render()
-    end)
-
-    :ok
-  end
+  defp install_git_status(_ctx, _root, _facts), do: :ok
 
   # Fake agent sessions for scenarios that show Minga's tasks (`Minga.Test.FakeTaskSession`), oldest first.
   @spec seed_tasks(

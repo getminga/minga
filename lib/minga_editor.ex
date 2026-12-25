@@ -2415,11 +2415,6 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
-  def handle_info({:git_toast_timeout, toast_id}, state) do
-    state = MingaEditor.Shell.Traditional.GitToastWorkflow.timeout(state, toast_id)
-    {:noreply, Renderer.render_or_async(state)}
-  end
-
   def handle_info({:dismiss_notification, id, dismiss_ref}, state) do
     state = %{
       state

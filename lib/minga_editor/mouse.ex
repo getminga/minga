@@ -94,19 +94,6 @@ defmodule MingaEditor.Mouse do
         ) ::
           state()
   def handle_text_event(
-        %{
-          shell_runtime: %{
-            state: %{
-              modal: {:prompt, %{prompt_ui: %{handler: MingaEditor.UI.Prompt.GitDiscardConfirm}}}
-            }
-          }
-        } = state,
-        %TextEvent{},
-        _target
-      ),
-      do: state
-
-  def handle_text_event(
         state,
         %TextEvent{button: :left, event_type: :press, mods: 0} = event,
         {:fold_capsule, %TextTarget{} = target}
@@ -858,7 +845,7 @@ defmodule MingaEditor.Mouse do
         {:ok,
          focused
          |> MingaEditor.Commands.FileTree.leave_focus()
-         |> MingaEditor.Shell.Traditional.SidebarWorkflow.leave_git_status_focus()
+         |> MingaEditor.Extension.Sidebar.leave_extension_focus()
          |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()}
 
       error ->

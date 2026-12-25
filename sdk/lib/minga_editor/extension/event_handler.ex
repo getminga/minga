@@ -8,7 +8,6 @@ defmodule MingaEditor.Extension.EventHandler do
   """
 
   alias MingaEditor.Extension.AsyncJob
-  alias MingaEditor.Extension.RepositoryJob
 
   @typedoc "Runtime editor events available to SDK consumers."
   @type event ::
@@ -22,7 +21,7 @@ defmodule MingaEditor.Extension.EventHandler do
   @typedoc "A successful state transition or explicit decline."
   @type callback_result ::
           {:handled, state :: term()}
-          | {:schedule, state :: term(), AsyncJob.t() | RepositoryJob.t()}
+          | {:schedule, state :: term(), AsyncJob.t()}
           | :not_matched
 
   @doc "Handles one runtime editor event synchronously."

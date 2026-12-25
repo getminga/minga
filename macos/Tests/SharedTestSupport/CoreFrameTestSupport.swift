@@ -1162,41 +1162,6 @@ final class CoreFrameHarness {
         return length16(OP_GUI_FILE_TREE_SELECTION, body)
     }
 
-    /// A `gui_git_status` (0x85) command. Panel id 0 with commit target 0 is the hidden panel.
-    static func gitStatus(
-        repoState: UInt8 = 0, syncing: Bool = false, ahead: UInt16 = 0, behind: UInt16 = 0, branchName: String = "",
-        entries: [Wire.GitStatusEntry] = [], toast: (message: String, level: UInt8, action: UInt8)? = nil, toastID: UInt64 = 0,
-        entryBasePath: String = "", lastCommitMessage: String = "", stashCount: UInt16 = 0,
-        panelID: UInt64 = 0, commitTargetID: UInt64 = 0, cleanTree: Wire.EmptyList? = nil
-    ) -> Data {
-        var data = Data([OP_GUI_GIT_STATUS, repoState, syncing ? 1 : 0])
-        appendU16(ahead, to: &data)
-        appendU16(behind, to: &data)
-        appendString16(branchName, to: &data)
-        appendU16(UInt16(entries.count), to: &data)
-        for entry in entries {
-            appendU32(entry.pathHash, to: &data)
-            data.append(contentsOf: [entry.section, entry.status])
-            appendString16(entry.path, to: &data)
-        }
-        if let toast {
-            data.append(contentsOf: [1, toast.level, toast.action])
-            appendString16(toast.message, to: &data)
-            appendU64(toastID, to: &data)
-        } else {
-            data.append(0)
-        }
-        appendString16(entryBasePath, to: &data)
-        appendString16(lastCommitMessage, to: &data)
-        appendU16(stashCount, to: &data)
-        appendU32(0, to: &data) // terminal cursor
-        data.append(0) // terminal collapsed sections
-        appendU64(panelID, to: &data)
-        appendU64(commitTargetID, to: &data)
-        appendEmptyList(cleanTree ?? Wire.EmptyList(glyph: "", title: "", why: "", selected: 0, actions: []), to: &data)
-        return data
-    }
-
     private static func appendEmptyList(_ empty: Wire.EmptyList, to data: inout Data) {
         appendString8(empty.glyph, to: &data)
         appendString16(empty.title, to: &data)

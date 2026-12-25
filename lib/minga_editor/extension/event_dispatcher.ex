@@ -15,7 +15,6 @@ defmodule MingaEditor.Extension.EventDispatcher do
   alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.EventDispatchResult
   alias MingaEditor.Extension.EventHandler
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.State, as: EditorState
 
   @doc "Dispatches an ordinary recognized event with its family policy."
@@ -294,10 +293,5 @@ defmodule MingaEditor.Extension.EventDispatcher do
   defp event_kind({:editor_action, _action, _arguments}), do: :editor_action
 
   @spec cast_job(term()) :: {:ok, EventDispatchResult.job()} | :error
-  defp cast_job(proposal) do
-    case AsyncJob.cast(proposal) do
-      {:ok, job} -> {:ok, job}
-      :error -> RepositoryJob.cast(proposal)
-    end
-  end
+  defp cast_job(proposal), do: AsyncJob.cast(proposal)
 end

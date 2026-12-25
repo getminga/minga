@@ -32,8 +32,7 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGitStatus, GuiStructuredList, StructuredListControl, StructuredListHint,
-    StructuredListRow,
+    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
 use minga_wire::outbound::{GuiAction, Outbound};
@@ -1683,122 +1682,7 @@ fn exercise_surfaces() {
     assert!(file_tree.widget().is_visible());
     assert!(!sidebar.widget().is_visible());
 
-    // Item 2: Shared leading slot switches cleanly between focused legacy Git Status and focused FileTree.
-    session.apply_cmd(
-        Command::GuiGitStatus(GuiGitStatus {
-            panel_id: 1,
-            ..Default::default()
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    session.apply_cmd(
-        Command::GuiFocusOwner(GuiFocusOwner {
-            responder: 0,
-            surface: 3,
-            window_id: 1,
-            generation: 1,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    session.apply_cmd(
-        Command::GuiFileTree(GuiFileTree {
-            tree_flags: 0x01,
-            tree_state: TreeState::Empty,
-            generation: 2,
-            selected_id: Vec::new(),
-            root: b"/proj".to_vec(),
-            tree_width: 240,
-            error_reason: Vec::new(),
-            rows: Vec::new(),
-            empty_list: None,
-            close_hint: None,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    flush();
-    assert!(sidebar.widget().is_visible());
-    assert!(!file_tree.widget().is_visible());
-
-    session.apply_cmd(
-        Command::GuiFileTree(GuiFileTree {
-            tree_flags: 0x03,
-            tree_state: TreeState::Empty,
-            generation: 3,
-            selected_id: Vec::new(),
-            root: b"/proj".to_vec(),
-            tree_width: 240,
-            error_reason: Vec::new(),
-            rows: Vec::new(),
-            empty_list: None,
-            close_hint: None,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    session.apply_cmd(
-        Command::GuiFocusOwner(GuiFocusOwner {
-            responder: 0,
-            surface: 1,
-            window_id: 1,
-            generation: 2,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    flush();
-    assert!(file_tree.widget().is_visible());
-    assert!(!sidebar.widget().is_visible());
-
-    session.apply_cmd(
-        Command::GuiFileTree(GuiFileTree {
-            tree_flags: 0x01,
-            tree_state: TreeState::Empty,
-            generation: 4,
-            selected_id: Vec::new(),
-            root: b"/proj".to_vec(),
-            tree_width: 240,
-            error_reason: Vec::new(),
-            rows: Vec::new(),
-            empty_list: None,
-            close_hint: None,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    session.apply_cmd(
-        Command::GuiFocusOwner(GuiFocusOwner {
-            responder: 0,
-            surface: 3,
-            window_id: 1,
-            generation: 3,
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
-    flush();
-    assert!(sidebar.widget().is_visible());
-    assert!(!file_tree.widget().is_visible());
-
     // Item 3: Custom extension filter/toolbar controls without icon or key keep visible labels in compact headers.
-    session.apply_cmd(
-        Command::GuiGitStatus(GuiGitStatus {
-            panel_id: 0,
-            ..Default::default()
-        }),
-        Some(&file_tree),
-        &sidebar,
-        &timeline,
-    );
     session.apply_cmd(
         Command::GuiFileTree(GuiFileTree {
             tree_flags: 0,

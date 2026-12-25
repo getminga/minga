@@ -1178,37 +1178,57 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:ok, %{session: ^session}} = Conversations.fetch(state, state.last_conversation)
   end
 
-  test "activating action-git_status on Project Home invokes SidebarWorkflow.toggle_git_status",
+  test "Project Home omits action-git_status_toggle until :git_status_toggle is registered",
        ctx do
     editor = open_home(ctx)
-    table = MingaEditor.Extension.Sidebar.table_for(editor_state(editor))
-    source = {:extension, table}
-    :ok = Minga.Extension.CodeLease.activate_source(source, [__MODULE__])
+    state = editor_state(editor)
+
+    refute "action-git_status_toggle" in Launchpad.item_ids(
+             Launchpad.put_git_status_available(
+               state.workspace.launchpad,
+               Launchpad.git_status_available?(state)
+             ),
+             []
+           )
+
+    test_pid = self()
+    registry = state.interaction.command_registry
+
+    :ok =
+      Minga.Command.Registry.register(
+        registry,
+        {:extension, :project_home_git_test},
+        :git_status_toggle,
+        "Toggle git status",
+        fn current_state ->
+          send(test_pid, :project_home_git_status_toggle_ran)
+          current_state
+        end
+      )
 
     on_exit(fn ->
-      {:ok, token} = Minga.Extension.CodeLease.quiesce_source(source)
-      Minga.Extension.CodeLease.complete_unload(token)
+      if Process.whereis(registry) do
+        Minga.Command.Registry.unregister_source(registry, {:extension, :project_home_git_test})
+      end
     end)
 
-    assert :ok = MingaEditor.Extension.Sidebar.register_git_status(table, source)
-    git_id = MingaEditor.Extension.Sidebar.Entry.git_status_id()
-    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+    updated = editor_state(editor)
+
+    assert "action-git_status_toggle" in Launchpad.item_ids(
+             Launchpad.put_git_status_available(
+               updated.workspace.launchpad,
+               Launchpad.git_status_available?(updated)
+             ),
+             []
+           )
 
     send(
       editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
+      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status_toggle"}}}
     )
 
     _ = editor_state(editor)
-    assert MingaEditor.Extension.Sidebar.get(table, git_id).visible?
-
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_activate, "action-git_status"}}}
-    )
-
-    _ = editor_state(editor)
-    refute MingaEditor.Extension.Sidebar.get(table, git_id).visible?
+    assert_receive :project_home_git_status_toggle_ran
   end
 
   test "a task started from the home returns to the home and its row opens it again", ctx do

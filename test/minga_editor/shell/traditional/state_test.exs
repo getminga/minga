@@ -1,7 +1,6 @@
 defmodule MingaEditor.Shell.Traditional.StateTest do
   use ExUnit.Case, async: true
 
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.State
   alias MingaEditor.SignatureHelp
@@ -77,24 +76,8 @@ defmodule MingaEditor.Shell.Traditional.StateTest do
     state = State.show_signature_help(%State{}, signature_help)
     assert state.signature_help == signature_help
 
-    panel = GitStatusPanel.new(%{entries: []})
-    state = State.replace_git_status_panel(state, panel)
-    assert State.git_status_panel(state) == panel
-
     assert_raise FunctionClauseError, fn ->
       invoke(State, :show_signature_help, [state, %{}])
-    end
-
-    assert_raise FunctionClauseError, fn ->
-      invoke(State, :replace_git_status_panel, [state, %{entries: []}])
-    end
-
-    assert_raise FunctionClauseError, fn ->
-      invoke(State, :replace_git_status_tui_state, [state, %{cursor_index: 0}])
-    end
-
-    assert_raise FunctionClauseError, fn ->
-      invoke(State, :replace_git_status_tui_state, [state, %URI{path: "/foreign"}])
     end
   end
 

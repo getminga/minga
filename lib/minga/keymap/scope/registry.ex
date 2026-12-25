@@ -26,7 +26,6 @@ defmodule Minga.Keymap.Scope.Registry do
     Minga.Keymap.Scope.Agent,
     Minga.Keymap.Scope.Diagnostics,
     Minga.Keymap.Scope.FileTree,
-    Minga.Keymap.Scope.GitStatus,
     Minga.Keymap.Scope.InstallOutput,
     Minga.Keymap.Scope.Picker,
     Minga.Keymap.Scope.Prompt,

@@ -85,43 +85,6 @@ impl OnboardingGatewayUpdate {
     }
 }
 
-/// The git panel section a file was listed in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GitSection {
-    Staged,
-    Changes,
-    Untracked,
-    Conflicts,
-}
-
-impl GitSection {
-    fn byte(self) -> u8 {
-        match self {
-            GitSection::Staged => 0,
-            GitSection::Changes => 1,
-            GitSection::Untracked => 2,
-            GitSection::Conflicts => 3,
-        }
-    }
-}
-
-/// A git panel file reference: the panel, a path relative to the repository, and the section it was listed in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GitFileRef {
-    pub panel_id: u64,
-    pub path: Vec<u8>,
-    pub section: GitSection,
-}
-
-impl GitFileRef {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
-        write_u64(out, self.panel_id);
-        check!(write_string16(out, &self.path));
-        out.push(self.section.byte());
-        Ok(())
-    }
-}
-
 /// A config option's new value, tagged as the BEAM reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfigValue {
@@ -803,21 +766,6 @@ pub enum GuiAction {
     ExecuteCommand {
         name: Vec<u8>,
     },
-    GitStageFile(GitFileRef),
-    GitUnstageFile(GitFileRef),
-    GitDiscardFile(GitFileRef),
-    GitStageAll {
-        panel_id: u64,
-    },
-    GitUnstageAll {
-        panel_id: u64,
-    },
-    GitCommit {
-        panel_id: u64,
-        amend: bool,
-        message: Vec<u8>,
-    },
-    GitOpenFile(GitFileRef),
     FindPasteboardSearch {
         direction: u8,
         text: Vec<u8>,
@@ -836,22 +784,6 @@ pub enum GuiAction {
     SystemDidWake,
     CmdCopy,
     CmdCut,
-    GitPush {
-        panel_id: u64,
-    },
-    GitPull {
-        panel_id: u64,
-    },
-    GitFetch {
-        panel_id: u64,
-    },
-    GitCommitAmend {
-        panel_id: u64,
-        message: Vec<u8>,
-    },
-    GitPullAndRetry {
-        toast_id: u64,
-    },
     FileTreeDrop {
         target_index: u16,
         target_path_hash: u32,
@@ -867,7 +799,6 @@ pub enum GuiAction {
         generation: u64,
         buffer_line: u32,
     },
-    GitOpenDiff(GitFileRef),
     ConfigUpdate {
         key: Vec<u8>,
         value: ConfigValue,
@@ -1127,13 +1058,6 @@ impl GuiAction {
             GuiAction::FileTreeRefresh => op::GUI_ACTION_FILE_TREE_REFRESH,
             GuiAction::AgentToolToggle { .. } => op::GUI_ACTION_AGENT_TOOL_TOGGLE,
             GuiAction::ExecuteCommand { .. } => op::GUI_ACTION_EXECUTE_COMMAND,
-            GuiAction::GitStageFile(_) => op::GUI_ACTION_GIT_STAGE_FILE,
-            GuiAction::GitUnstageFile(_) => op::GUI_ACTION_GIT_UNSTAGE_FILE,
-            GuiAction::GitDiscardFile(_) => op::GUI_ACTION_GIT_DISCARD_FILE,
-            GuiAction::GitStageAll { .. } => op::GUI_ACTION_GIT_STAGE_ALL,
-            GuiAction::GitUnstageAll { .. } => op::GUI_ACTION_GIT_UNSTAGE_ALL,
-            GuiAction::GitCommit { .. } => op::GUI_ACTION_GIT_COMMIT,
-            GuiAction::GitOpenFile(_) => op::GUI_ACTION_GIT_OPEN_FILE,
             GuiAction::FindPasteboardSearch { .. } => op::GUI_ACTION_FIND_PASTEBOARD_SEARCH,
             GuiAction::FileTreeEditConfirm { .. } => op::GUI_ACTION_FILE_TREE_EDIT_CONFIRM,
             GuiAction::FileTreeEditCancel => op::GUI_ACTION_FILE_TREE_EDIT_CANCEL,
@@ -1142,14 +1066,8 @@ impl GuiAction {
             GuiAction::SystemDidWake => op::GUI_ACTION_SYSTEM_DID_WAKE,
             GuiAction::CmdCopy => op::GUI_ACTION_CMD_COPY,
             GuiAction::CmdCut => op::GUI_ACTION_CMD_CUT,
-            GuiAction::GitPush { .. } => op::GUI_ACTION_GIT_PUSH,
-            GuiAction::GitPull { .. } => op::GUI_ACTION_GIT_PULL,
-            GuiAction::GitFetch { .. } => op::GUI_ACTION_GIT_FETCH,
-            GuiAction::GitCommitAmend { .. } => op::GUI_ACTION_GIT_COMMIT_AMEND,
-            GuiAction::GitPullAndRetry { .. } => op::GUI_ACTION_GIT_PULL_AND_RETRY,
             GuiAction::FileTreeDrop { .. } => op::GUI_ACTION_FILE_TREE_DROP,
             GuiAction::FoldToggleAtLine { .. } => op::GUI_ACTION_FOLD_TOGGLE_AT_LINE,
-            GuiAction::GitOpenDiff(_) => op::GUI_ACTION_GIT_OPEN_DIFF,
             GuiAction::ConfigUpdate { .. } => op::GUI_ACTION_CONFIG_UPDATE,
             GuiAction::ConfigQuery => op::GUI_ACTION_CONFIG_QUERY,
             GuiAction::NotificationDismiss { .. } => op::GUI_ACTION_NOTIFICATION_DISMISS,
@@ -1260,25 +1178,6 @@ impl GuiAction {
             }
             GuiAction::AgentToolToggle { message_id } => write_u32(out, *message_id),
             GuiAction::ExecuteCommand { name } => check!(write_string16(out, name)),
-            GuiAction::GitStageFile(file)
-            | GuiAction::GitUnstageFile(file)
-            | GuiAction::GitDiscardFile(file)
-            | GuiAction::GitOpenFile(file)
-            | GuiAction::GitOpenDiff(file) => check!(file.encode(out)),
-            GuiAction::GitStageAll { panel_id }
-            | GuiAction::GitUnstageAll { panel_id }
-            | GuiAction::GitPush { panel_id }
-            | GuiAction::GitPull { panel_id }
-            | GuiAction::GitFetch { panel_id } => write_u64(out, *panel_id),
-            GuiAction::GitCommit {
-                panel_id,
-                amend,
-                message,
-            } => {
-                write_u64(out, *panel_id);
-                push_flag(out, *amend);
-                check!(write_string16(out, message));
-            }
             GuiAction::FindPasteboardSearch { direction, text } => {
                 out.push(*direction);
                 check!(write_string16(out, text));
@@ -1296,11 +1195,6 @@ impl GuiAction {
                 write_u64(out, *generation);
                 write_u32(out, *line);
             }
-            GuiAction::GitCommitAmend { panel_id, message } => {
-                write_u64(out, *panel_id);
-                check!(write_string16(out, message));
-            }
-            GuiAction::GitPullAndRetry { toast_id } => write_u64(out, *toast_id),
             GuiAction::FileTreeDrop {
                 target_index,
                 target_path_hash,

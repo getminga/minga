@@ -27,7 +27,6 @@ defmodule MingaEditor.State do
   alias MingaEditor.State.ExtensionSurfaces
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.Frontend, as: FrontendState
-  alias MingaEditor.State.Git, as: GitState
   alias MingaEditor.State.Interaction
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Operation
@@ -86,7 +85,6 @@ defmodule MingaEditor.State do
             interaction: %Interaction{},
             extension_surfaces: %ExtensionSurfaces{},
             buffer_lifecycle: %BufferLifecycle{},
-            git: %GitState{},
             session: %EditorSessionState{},
             effect_scheduler: nil,
             feedback: %Feedback{},
@@ -107,7 +105,6 @@ defmodule MingaEditor.State do
           interaction: Interaction.t(),
           extension_surfaces: ExtensionSurfaces.t(),
           buffer_lifecycle: BufferLifecycle.t(),
-          git: GitState.t(),
           session: EditorSessionState.t(),
           effect_scheduler: GenServer.server() | nil,
           feedback: Feedback.t(),
@@ -1747,7 +1744,6 @@ defmodule MingaEditor.State do
       |> SessionState.retire_keep_input(pid)
 
     runtime = ShellRuntime.retire_buffer(state.shell_runtime, pid)
-    git = GitState.retire_buffer(state.git, pid)
     remote = Remote.retire_buffer(state.remote, pid)
 
     %{
@@ -1756,7 +1752,6 @@ defmodule MingaEditor.State do
         buffer_lifecycle: lifecycle,
         workspace: workspace,
         shell_runtime: runtime,
-        git: git,
         lsp: lsp,
         feedback: feedback,
         remote: remote
@@ -1890,21 +1885,8 @@ defmodule MingaEditor.State do
     {context, runtime} = resolve_tab_context(state, context)
     workspace = SessionState.restore_tab_context(state.workspace, context)
     workspace = activate_file_tab_buffer(workspace, runtime)
-    workspace = restore_git_status_scope(workspace, runtime)
     %{state | workspace: workspace, shell_runtime: runtime}
   end
-
-  @spec restore_git_status_scope(SessionState.t(), ShellRuntime.t()) :: SessionState.t()
-  defp restore_git_status_scope(
-         %SessionState{keymap_scope: :git_status} = workspace,
-         %ShellRuntime{state: %ShellState{} = shell}
-       ) do
-    if ShellState.git_status_panel(shell),
-      do: workspace,
-      else: SessionState.set_keymap_scope(workspace, :editor)
-  end
-
-  defp restore_git_status_scope(workspace, _runtime), do: workspace
 
   @doc "Purely switches tab-owned root values and returns the selected tab."
   @spec switch_tab(t(), Tab.id()) :: {t(), tab_switch_result()}

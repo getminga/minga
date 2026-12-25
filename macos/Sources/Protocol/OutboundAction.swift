@@ -40,19 +40,6 @@ nonisolated public enum ReviewRibbonKind: UInt8, Equatable, Sendable {
     case pending, deletion
 }
 
-/// A row offered by a particular installation of the Git status panel.
-nonisolated public struct GitStatusEntryTarget: Equatable, Sendable {
-    public let panelID: UInt64
-    public let path: String
-    public let section: UInt8
-
-    public init(panelID: UInt64, path: String, section: UInt8) {
-        self.panelID = panelID
-        self.path = path
-        self.section = section
-    }
-}
-
 /// A position in the immutable composed row that the frontend displayed.
 nonisolated public struct EditorTextTarget: Equatable, Sendable {
     public let windowID: UInt16
@@ -269,19 +256,6 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case dropFiles(dropID: UInt32, target: DropFilesTarget, paths: [String])
     /// An action on the inline object the BEAM named `objectID` in the row it sent.
     case inlineObjectAction(objectID: UInt32, intent: InlineObjectIntent)
-    case gitStageFile(GitStatusEntryTarget)
-    case gitUnstageFile(GitStatusEntryTarget)
-    case gitDiscardFile(GitStatusEntryTarget)
-    case gitStageAll(panelID: UInt64)
-    case gitUnstageAll(panelID: UInt64)
-    case gitCommit(panelID: UInt64, message: String)
-    case gitOpenFile(GitStatusEntryTarget)
-    case gitOpenDiff(GitStatusEntryTarget)
-    case gitPush(panelID: UInt64)
-    case gitPull(panelID: UInt64)
-    case gitFetch(panelID: UInt64)
-    case gitCommitAmend(panelID: UInt64, message: String)
-    case gitPullAndRetry(toastID: UInt64)
     case spaceLeaderGesture(SpaceLeaderGesture)
     /// Presses a which-key row's key while the panel on `path` is still open.
     case whichKeyPress(path: String, codepoint: UInt32, modifiers: UInt8)

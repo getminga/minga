@@ -29,7 +29,6 @@ defmodule Minga.Test.Storyboard.Registry do
     Scenarios.Errors,
     Scenarios.Edit,
     Scenarios.Search,
-    Scenarios.Git,
     Scenarios.Minga,
     Scenarios.Terminal,
     Scenarios.Windows,

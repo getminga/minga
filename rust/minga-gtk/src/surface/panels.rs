@@ -1,6 +1,6 @@
 //! Panels: the home screen, sidebars other than the file tree, the edit timeline, extension overlays and panels, and settings.
 //!
-//! Observatory and Extension Sidebars render through `SidebarStructuredListView` (`gui_structured_list`, `0xBB`), falling back to `Placeholder` only while legacy `gui_git_status` is open (until #6057). Edit Timeline renders as a compact horizontal strip through `EditTimelineStripView` (`gui_structured_list`, `0xBB`). Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`).
+//! Observatory and Extension Sidebars render through `SidebarStructuredListView` (`gui_structured_list`, `0xBB`). Edit Timeline renders as a compact horizontal strip through `EditTimelineStripView` (`gui_structured_list`, `0xBB`). Extension panels render through `ExtensionPanelCardsView` (`gui_popover_card`, `0xBC`).
 //!
 //! `gui_config_state` carries the settings panel's data but never opens it, so the settings fallback shows only once a settings surface exists to open. `gui_menu_bar` has no surface on Linux, which has no menu bar (`docs/design/linux.md`).
 
@@ -237,7 +237,6 @@ struct SidebarStructuredListView {
     default_width: Rc<Cell<i32>>,
     observatory: Rc<StructuredListDrawer>,
     extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
-    fallback: Placeholder,
 }
 
 impl SidebarStructuredListView {
@@ -330,9 +329,7 @@ impl SidebarStructuredListView {
             StructuredListSurface::Observatory,
             sink.clone(),
         ));
-        let fallback = Placeholder::new(SurfaceKind::Sidebar);
         content.append(&observatory.root_widget());
-        content.append(&fallback.widget());
         root.append(&content);
         root.append(&divider);
 
@@ -345,7 +342,6 @@ impl SidebarStructuredListView {
             default_width,
             observatory,
             extensions: RefCell::new(HashMap::new()),
-            fallback,
         }
     }
 
@@ -501,7 +497,6 @@ impl SidebarStructuredListView {
             _ => None,
         };
         let show_obs = active == Some(super::LeadingSidebarSlot::Observatory);
-        let show_legacy_git = active == Some(super::LeadingSidebarSlot::LegacyGitStatus);
         {
             let exts = self.extensions.borrow();
             for list in &visible_exts {
@@ -531,9 +526,7 @@ impl SidebarStructuredListView {
             self.observatory.present_chrome(None);
         }
 
-        self.fallback.set_open(show_legacy_git);
-
-        let any_visible = active_ext_id.is_some() || show_obs || show_legacy_git;
+        let any_visible = active_ext_id.is_some() || show_obs;
         self.root.set_can_target(any_visible);
         self.root.set_visible(any_visible);
     }

@@ -24,9 +24,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.Sidebar.BuiltinSurfaces
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Emit.Context
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
-  alias MingaEditor.GitStatus.TUIState
-  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderModel.UI.SidebarsBuilder
   alias MingaEditor.RenderPipeline.TestHelpers
@@ -43,8 +40,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.ResourcePressure
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.State.Tab
-  alias MingaEditor.State.TabBar
   alias MingaEditor.State.Windows
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
   alias MingaEditor.UI.Notification
@@ -330,130 +325,37 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     end
   end
 
-  @tag :tmp_dir
-  test "a pane label returns the keyboard to its pane without closing Git Status", %{
-    sidebar_registry: table,
-    tmp_dir: root
-  } do
+  test "admitted native :focus_window releases extension sidebar focus while keeping it visible and lets j reach the editor",
+       %{sidebar_registry: table} do
+    owner = {:extension, :focus_window_sidebar_test}
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_git",
+               display_name: "Git Status",
+               priority: 20,
+               visible?: true,
+               focused?: true
+             })
+
     state = base_state(table)
-    other = Window.new(2, state.workspace.buffers.active, 24, 40)
-    {:ok, tree} = WindowTree.split(state.workspace.windows.tree, 1, :vertical, other.id)
-    windows = state.workspace.windows |> Windows.add_window(other) |> Windows.set_tree(tree)
+    active_id = state.workspace.windows.active
+    window = Map.fetch!(state.workspace.windows.map, active_id)
+    generation = Window.accessibility_generation(window)
 
-    state =
-      %{state | workspace: SessionState.set_windows(state.workspace, windows)}
-      |> SidebarWorkflow.replace_git_status(GitStatusPanel.new(%{git_root: root, entries: []}))
+    assert {:handled, _} = MingaEditor.Input.Sidebar.handle_key(state, ?j, 0)
 
-    state =
-      SidebarWorkflow.handle_git_status_action(
-        state,
-        "activate",
-        Sidebar.get(table, "git_status").source
-      )
+    stale = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation + 1})
+    assert Sidebar.get(table, "ext_git").focused?
+    assert stale.workspace.windows.active == active_id
 
-    panel = SidebarWorkflow.git_status_panel(state)
-    assert state.workspace.keymap_scope == :git_status
-
-    for id <- [1, 2] do
-      generation = Window.accessibility_generation(Map.fetch!(windows.map, id))
-      stale = GuiActionHandler.dispatch(state, {:focus_window, id, generation + 1})
-      assert stale.workspace.windows.active == 1
-      assert stale.workspace.keymap_scope == :git_status
-
-      focused = GuiActionHandler.dispatch(state, {:focus_window, id, generation})
-      assert focused.workspace.windows.active == id
-      assert SidebarWorkflow.git_status_panel(focused) == panel
-      assert {:passthrough, _} = MingaEditor.Input.GitStatus.handle_key(focused, ?j, 0)
-      assert focused.workspace.keymap_scope == :editor
-    end
+    focused = GuiActionHandler.dispatch(state, {:focus_window, active_id, generation})
+    assert Sidebar.get(table, "ext_git").visible?
+    refute Sidebar.get(table, "ext_git").focused?
+    assert {:passthrough, ^focused} = MingaEditor.Input.Sidebar.handle_key(focused, ?j, 0)
   end
 
   @tag :tmp_dir
-  test "a native Git close targets the exact panel even from source focus", %{
-    sidebar_registry: table,
-    tmp_dir: root
-  } do
-    state =
-      table
-      |> base_state()
-      |> SidebarWorkflow.replace_git_status(GitStatusPanel.new(%{git_root: root, entries: []}))
-      |> SidebarWorkflow.select("git_status")
-
-    panel = SidebarWorkflow.git_status_panel(state)
-    assert %{surface: :editor} = FocusOwner.derive(state)
-
-    stale =
-      GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id + 1}"})
-
-    assert SidebarWorkflow.git_status_panel(stale) == panel
-    closed = GuiActionHandler.dispatch(state, {:execute_command, "git_status_close:#{panel.id}"})
-    assert SidebarWorkflow.git_status_panel(closed) == nil
-    assert SidebarWorkflow.active_id(closed) == nil
-    assert %{surface: :editor} = FocusOwner.derive(closed)
-    assert closed.workspace.buffers.active == state.workspace.buffers.active
-  end
-
-  @tag :tmp_dir
-  test "native Git header toggles the offered section exactly like TAB and rejects stale targets",
-       %{
-         sidebar_registry: table,
-         tmp_dir: root
-       } do
-    entries = [
-      %Minga.Git.StatusEntry{path: "shared", status: :modified, staged: true},
-      %Minga.Git.StatusEntry{path: "shared", status: :modified, staged: false},
-      %Minga.Git.StatusEntry{path: "new", status: :untracked, staged: false}
-    ]
-
-    state =
-      table
-      |> base_state()
-      |> SidebarWorkflow.replace_git_status(
-        GitStatusPanel.new(%{git_root: root, entries: entries})
-      )
-      |> SidebarWorkflow.select("git_status")
-
-    panel = SidebarWorkflow.git_status_panel(state)
-    action = {:execute_command, "git_status_toggle_section:#{panel.id}:1"}
-
-    for target <- ["#{panel.id + 1}:1", "#{panel.id}:3", "#{panel.id}:4"] do
-      assert GuiActionHandler.dispatch(
-               state,
-               {:execute_command, "git_status_toggle_section:" <> target}
-             ) == state
-    end
-
-    completion =
-      Completion.new([CompletionItem.from_fields(:test, %{label: "candidate"})], {0, 0})
-
-    modal =
-      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
-      |> ModalWorkflow.open({:completion, completion_payload(state, completion)})
-
-    assert GuiActionHandler.dispatch(modal, action) == modal
-
-    collapsed = GuiActionHandler.dispatch(state, action)
-    tui = SidebarWorkflow.git_status_tui_state(collapsed)
-    assert TUIState.presentation(tui) == {2, 2}
-    assert TUIState.current_entry(tui, entries) == {:section_header, :changes, 1}
-    assert %{surface: :editor} = FocusOwner.derive(collapsed)
-    refute Enum.any?(TUIState.flat_entries(tui, entries), &match?({:file, :changes, _}, &1))
-
-    expanded = GuiActionHandler.dispatch(collapsed, action)
-    assert TUIState.presentation(SidebarWorkflow.git_status_tui_state(expanded)) == {2, 0}
-
-    focused = MingaEditor.State.focus_keymap_scope(collapsed, :git_status)
-    assert {:handled, toggled} = MingaEditor.Input.GitStatus.handle_key(focused, 9, 0)
-
-    assert SidebarWorkflow.git_status_tui_state(toggled) ==
-             SidebarWorkflow.git_status_tui_state(expanded)
-
-    replaced = SidebarWorkflow.replace_git_status(expanded, panel)
-    assert GuiActionHandler.dispatch(replaced, action) == replaced
-    closed = SidebarWorkflow.close_git_status(expanded)
-    assert GuiActionHandler.dispatch(closed, action) == closed
-  end
-
   test "queued accessibility focus cannot target replacement content", %{sidebar_registry: table} do
     state = OutputDrawerWorkflow.open(base_state(table), :messages)
     active_id = state.workspace.windows.active
@@ -594,16 +496,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert file_tree_active.workspace.keymap_scope == :file_tree
     assert SidebarWorkflow.active_id(file_tree_active) == "file_tree"
 
-    git_state = SidebarWorkflow.replace_git_status(state, GitStatusPanel.new(%{entries: []}))
-
-    assert %{visible?: true, focused?: false} = Sidebar.get(table, "git_status")
-
-    git_active = Sidebar.dispatch_action(table, git_state, "git_status", "activate", %{})
-
-    assert git_active.workspace.keymap_scope == :git_status
-    assert SidebarWorkflow.active_id(git_active) == "git_status"
-    assert Sidebar.get(table, "git_status").focused?
-
     observatory_state =
       state
       |> SidebarWorkflow.open_observatory(nil)
@@ -617,76 +509,6 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     refute FileTreeState.focused?(observatory_active.workspace.file_tree)
     assert observatory_active.workspace.keymap_scope == :editor
     assert SidebarWorkflow.active_id(observatory_active) == "observatory"
-  end
-
-  @tag :tmp_dir
-  test "TUI open closes Git status before switching files, but only for the exact row", %{
-    sidebar_registry: table,
-    tmp_dir: root
-  } do
-    target_path = Path.join(root, "target.txt")
-    previous_path = Path.join(root, "previous.txt")
-    File.write!(target_path, "target\n")
-    File.write!(previous_path, "previous\n")
-
-    initial = base_state(table, backend: :tui, rendering: :disabled)
-    tab_bar = TabBar.new(Tab.new_file(1, "scratch"))
-
-    shell_state =
-      MingaEditor.Shell.Traditional.State.install_tab_bar(
-        Runtime.state(initial.shell_runtime),
-        tab_bar
-      )
-
-    state =
-      %{
-        initial
-        | shell_runtime: Runtime.install_traditional_state(initial.shell_runtime, shell_state)
-      }
-      |> BufferRegistry.open_file_by_path(target_path)
-      |> BufferRegistry.open_file_by_path(previous_path)
-
-    previous_tab_id = state.shell_runtime.state.tab_bar.active_id
-    entry = %Minga.Git.StatusEntry{path: "target.txt", status: :modified, staged: false}
-
-    focused =
-      state
-      |> SidebarWorkflow.replace_git_status(
-        GitStatusPanel.new(%{git_root: root, entries: [entry]})
-      )
-      |> then(&Sidebar.dispatch_action(table, &1, "git_status", "activate", %{}))
-
-    panel_id = SidebarWorkflow.git_status_panel(focused).id
-    denied = GuiActionHandler.dispatch(focused, {:git_open_file, panel_id, entry.path, 0})
-    assert denied.workspace.keymap_scope == :git_status
-    assert denied.shell_runtime.state.tab_bar.active_id == previous_tab_id
-    assert SidebarWorkflow.git_status_panel(denied).id == panel_id
-
-    {:handled, selected} = MingaEditor.Input.GitStatus.handle_key(denied, ?j, 0)
-    {:handled, opened} = MingaEditor.Input.GitStatus.handle_key(selected, ?o, 0)
-    assert Minga.Buffer.file_path(opened.workspace.buffers.active) == target_path
-    assert SidebarWorkflow.git_status_panel(opened) == nil
-
-    returned = BufferRegistry.open_file_by_path(opened, previous_path)
-    assert Minga.Buffer.file_path(returned.workspace.buffers.active) == previous_path
-    assert returned.workspace.keymap_scope == :editor
-    assert SidebarWorkflow.git_status_panel(returned) == nil
-
-    focused =
-      returned
-      |> SidebarWorkflow.replace_git_status(
-        GitStatusPanel.new(%{git_root: root, entries: [entry]})
-      )
-      |> then(&Sidebar.dispatch_action(table, &1, "git_status", "activate", %{}))
-
-    offered_id = SidebarWorkflow.git_status_panel(focused).id
-    switched = BufferRegistry.open_file_by_path(focused, target_path)
-    closed = GuiActionHandler.dispatch(switched, {:git_open_file, offered_id, entry.path, 1})
-    assert SidebarWorkflow.git_status_panel(closed) == nil
-
-    restored = BufferRegistry.open_file_by_path(closed, previous_path)
-    assert Minga.Buffer.file_path(restored.workspace.buffers.active) == previous_path
-    assert restored.workspace.keymap_scope == :editor
   end
 
   @tag :tmp_dir
@@ -822,7 +644,8 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert FileTreeState.tree(resolved.workspace.file_tree).cursor == 0
   end
 
-  test "the Git panel toggle cannot open an unavailable surface", %{sidebar_registry: table} do
+  test "the Git panel toggle routes to :git_status_toggle when registered and is a no-op otherwise",
+       %{sidebar_registry: table} do
     state = base_state(table)
 
     toggled = GuiActionHandler.dispatch(state, {:toggle_panel, 2})
@@ -832,6 +655,30 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     activated = Sidebar.dispatch_action(table, state, "git_status", "activate", %{})
 
     assert activated == state
+
+    command_registry = Module.concat(__MODULE__, "Cmds#{System.unique_integer([:positive])}")
+    start_supervised!({Minga.Command.Registry, name: command_registry})
+    test_pid = self()
+
+    :ok =
+      Minga.Command.Registry.register(
+        command_registry,
+        {:extension, :git_extended_test},
+        :git_status_toggle,
+        "Toggle git status",
+        fn current_state ->
+          send(test_pid, :git_status_toggle_ran)
+          current_state
+        end
+      )
+
+    registered = %{
+      state
+      | interaction: %{state.interaction | command_registry: command_registry}
+    }
+
+    assert %MingaEditor.State{} = GuiActionHandler.dispatch(registered, {:toggle_panel, 2})
+    assert_receive :git_status_toggle_ran
   end
 
   test "extension panel surface actions route semantic registry entries before legacy extensions",
@@ -954,7 +801,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
 
     state =
       %{state | frontend: frontend, workspace: workspace}
-      |> SidebarWorkflow.select("git_status")
+      |> SidebarWorkflow.select("file_tree")
 
     new_state = Commands.execute(state, :toggle_beam_observatory)
 

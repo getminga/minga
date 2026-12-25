@@ -13,7 +13,7 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
       assert function_exported?(Builder, :build_ui, 1)
     end
 
-    test "returns a UI struct with theme, notifications, search and Git status populated" do
+    test "returns a UI struct with theme, notifications and search populated" do
       ctx = build_minimal_context()
       ui = Builder.build_ui(ctx)
 
@@ -25,8 +25,7 @@ defmodule MingaEditor.RenderModel.UI.BuilderTest do
       assert ui.notifications.items == []
       assert %Minga.RenderModel.UI.SearchState{} = ui.search_state
       assert ui.search_state.active == false
-      assert %Minga.RenderModel.UI.GitStatus{} = ui.git_status
-      assert ui.git_status.repo_state == :not_a_repo
+      assert ui.git_status == nil
       assert ui.output_drawer == RenderModel.UI.OutputDrawer.hidden()
     end
 

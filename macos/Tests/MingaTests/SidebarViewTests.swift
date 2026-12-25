@@ -1,5 +1,4 @@
-/// View structure tests for sidebar components (FileTreeView, GitStatusView,
-/// SidebarContainer, SidebarHeaderButton).
+/// View structure tests for sidebar components (FileTreeView, SidebarContainer, SidebarHeaderButton).
 ///
 /// Verifies that structural refactors (header backgrounds, button extraction,
 /// shared resize handle) didn't break text rendering or button counts.
@@ -23,21 +22,6 @@ private func currentModifierBitsForTest() -> UInt8 {
     return mods
 }
 
-@MainActor
-private func publishGitStatus(
-    _ state: GitStatusState,
-    repoState: GitRepoState = .normal,
-    branchName: String = "main",
-    entries: [GitStatusEntry] = [],
-    lastCommitMessage: String = "",
-    stashCount: UInt16 = 0,
-    panelID: UInt64 = 1,
-    commitTargetID: UInt64 = 101,
-    cleanTree: Wire.EmptyList? = nil
-) {
-    state.update(repoState: repoState, branchName: branchName, ahead: 0, behind: 0, syncing: false, entries: entries, toast: nil, entryBasePath: "/repo", lastCommitMessage: lastCommitMessage, stashCount: stashCount, panelID: panelID, commitTargetID: commitTargetID, cleanTree: cleanTree)
-}
-
 // MARK: - SidebarContainer
 
 @Suite("SidebarContainer View Structure")
@@ -46,14 +30,11 @@ struct SidebarContainerViewTests {
     @MainActor func supportedKindsComposeConcreteViews() throws {
         let guiState = GUIState()
         guiState.fileTreeState.projectRoot = "/tmp/minga"
-        publishGitStatus(guiState.gitStatusState, branchName: "main")
 
         let fileTree = sidebarItem(id: "file_tree", displayName: "File Tree", kind: "file_tree")
-        let gitStatus = sidebarItem(id: "git_status", displayName: "Git Status", kind: "git_status")
         let observatory = sidebarItem(id: "observatory", displayName: "BEAM Observatory", kind: "observatory")
 
         let fileTreeHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .fileTree, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
-        let gitStatusHeader = NativeSidebarHeader(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
         guiState.observatoryListState.update(Wire.StructuredList(
             surface: .observatory, placement: Wire.StructuredListPlacement.sidebar.rawValue,
             offer: 1, focused: true, flags: [], status: .ready, statusLabel: "0",
@@ -63,16 +44,13 @@ struct SidebarContainerViewTests {
         let observatoryHeader = NativeSidebarHeader(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, projectName: "minga", gitBranch: "main", leadingPadding: 10)
 
         #expect(try fileTreeHeader.inspect().findAll(FileTreeHeaderView.self).count == 1)
-        #expect(try gitStatusHeader.inspect().findAll(GitStatusHeaderView.self).count == 1)
         let observatoryHeaderText = try observatoryHeader.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(observatoryHeaderText.contains("BEAM Observatory"))
 
         let fileTreeBody = NativeSidebarBody(input: guiState.shellInput, slot: .fileTree, sendAction: nil, frameProbe: nil)
-        let gitStatusBody = NativeSidebarBody(input: guiState.shellInput, slot: .gitStatus, sendAction: nil, frameProbe: nil)
         let observatoryBody = NativeSidebarBody(input: guiState.shellInput, slot: observatorySlot, sendAction: nil, frameProbe: nil)
 
         #expect(try fileTreeBody.inspect().findAll(FileTreeView.self).count == 1)
-        #expect(try gitStatusBody.inspect().findAll(GitStatusView.self).count == 1)
         #expect(try observatoryBody.inspect().findAll(StructuredListView.self).count == 1)
     }
 
@@ -1526,140 +1504,6 @@ struct SidebarHeaderButtonTests {
     }
 }
 
-// MARK: - GitStatusView Empty States
-
-@Suite("GitStatusView Empty States")
-struct GitStatusViewEmptyStateTests {
-
-    @Test("Not-a-repo state shows explanation text")
-    @MainActor func notARepo() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, repoState: .notARepo)
-
-        let sut = GitStatusView(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("Not a git repository"))
-    }
-
-    @Test("Loading state shows loading indicator text")
-    @MainActor func loading() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, repoState: .loading)
-
-        let sut = GitStatusView(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("Loading\u{2026}"))
-    }
-
-    @Test("Clean repo shows working-tree-clean message")
-    @MainActor func cleanRepo() throws {
-        let state = GitStatusState()
-        publishGitStatus(state)
-        // No entries = clean
-
-        let sut = GitStatusView(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("Nothing to commit"))
-        #expect(strings.contains("Working tree clean"))
-    }
-
-    @Test("The synchronized offer is local and a click keeps the displayed panel identity")
-    @MainActor func synchronizedInspectionUsesRenderedPanel() throws {
-        let state = GitStatusState()
-        let spy = SpyEncoder()
-        let empty = Wire.EmptyList(
-            glyph: "●", title: "Nothing to commit on main.", why: "Up to date with its upstream.", selected: 0,
-            actions: [
-                Wire.EmptyListAction(id: "git_log", key: "L", label: "Show log"),
-                Wire.EmptyListAction(id: "git_blame_line", key: "B", label: "Blame line")
-            ]
-        )
-
-        func logButton(in panelID: UInt64) throws -> InspectableView<ViewType.Button> {
-            publishGitStatus(state, panelID: panelID, cleanTree: empty)
-            let view = GitStatusView(
-                state: state,
-                sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) }
-            )
-            .environment(\.themeColors, ThemeColors())
-            let inspected = try view.inspect()
-            let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-            #expect(texts.contains("Show log"))
-            #expect(!texts.contains("Fetch"))
-            return try #require(inspected.findAll(ViewType.Button.self).first {
-                guard let label = try? $0.labelView() else { return false }
-                return label.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }.contains("Show log")
-            })
-        }
-
-        let oldLog = try logButton(in: 41)
-        let newLog = try logButton(in: 42)
-        try oldLog.tap()
-        try newLog.tap()
-        #expect(spy.actions == [
-            .executeCommand(name: "git_status_clean_action:41:git_log"),
-            .executeCommand(name: "git_status_clean_action:42:git_log")
-        ])
-    }
-}
-
-// MARK: - GitStatusView Branch Header
-
-@Suite("GitStatusHeaderView Branch Header")
-struct GitStatusViewBranchHeaderTests {
-
-    @Test("Branch header shows project and branch name")
-    @MainActor func showsBranchName() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, branchName: "feat/sidebar-polish")
-
-        let header = GitStatusHeaderView(
-            state: state, projectName: "minga", leadingPadding: SidebarSizing.headerLeadingInset
-        )
-        let body = try header.environment(\.themeColors, ThemeColors()).inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("minga"))
-        #expect(strings.contains("feat/sidebar-polish"))
-        #expect(header.accessibilityLabelText == "Git status for minga, branch feat/sidebar-polish")
-    }
-
-    @Test("Empty branch name falls back to 'No branch'")
-    @MainActor func fallbackBranchName() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, branchName: "")
-
-        let sut = GitStatusHeaderView(state: state, projectName: "minga", leadingPadding: 10)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("No branch"))
-    }
-
-    @Test("Branch header shows stash count when present")
-    @MainActor func showsStashCount() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, stashCount: 2)
-
-        let sut = GitStatusHeaderView(state: state, projectName: "minga", leadingPadding: 10)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("Stashes: 2"))
-    }
-}
-
 // MARK: - FileTreeView
 
 @Suite("FileTreeView View Structure")
@@ -2036,204 +1880,6 @@ struct FileTreeRowViewTests {
             #expect(row.accessibilityLabelText.contains("unsaved changes"))
             #expect(row.accessibilityLabelText.contains("git"))
         }
-    }
-}
-
-// MARK: - GitStatusView Section Headers
-
-@Suite("GitStatusView Section Headers")
-struct GitStatusViewSectionTests {
-
-    @Test("All four section labels render when entries exist in each section")
-    @MainActor func allSectionLabelsRender() throws {
-        let state = GitStatusState()
-        let entries = [
-            GitStatusEntry(pathHash: 1, section: .staged, status: .modified, path: "lib/a.ex"),
-            GitStatusEntry(pathHash: 2, section: .changed, status: .modified, path: "lib/b.ex"),
-            GitStatusEntry(pathHash: 3, section: .untracked, status: .untracked, path: "lib/c.ex"),
-            GitStatusEntry(pathHash: 4, section: .conflicted, status: .conflicted, path: "lib/d.ex"),
-        ]
-        publishGitStatus(state, entries: entries)
-
-        let sut = GitStatusView(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        // Section labels are uppercased in the view via .textCase(.uppercase),
-        // but the source string is the label property value.
-        #expect(strings.contains(where: { $0.localizedCaseInsensitiveContains("Staged") }))
-        #expect(strings.contains(where: { $0.localizedCaseInsensitiveContains("Changes") }))
-        #expect(strings.contains(where: { $0.localizedCaseInsensitiveContains("Untracked") }))
-        #expect(strings.contains(where: { $0.localizedCaseInsensitiveContains("Merge Conflicts") || $0.localizedCaseInsensitiveContains("Conflicted") }))
-    }
-
-    @Test("Amend mode pre-fills previous commit message without clobbering user text")
-    @MainActor func amendModePrefillsPreviousCommitMessageWithoutClobberingUserText() {
-        let state = GitStatusState()
-        publishGitStatus(state, lastCommitMessage: "feat: previous subject")
-
-        state.setAmendMode(true, for: 1)
-        #expect(state.session.draft == "feat: previous subject")
-
-        state.setAmendMode(false, for: 1)
-        state.updateDraft("fix: user typed subject", for: 1)
-        state.setAmendMode(true, for: 1)
-        #expect(state.session.draft == "fix: user typed subject")
-    }
-
-    @Test("File entries show status letter and filename")
-    @MainActor func fileEntriesShowStatusAndName() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, entries: [
-            GitStatusEntry(pathHash: 1, section: .changed, status: .modified, path: "lib/minga/editor.ex"),
-        ])
-
-        let sut = GitStatusView(state: state, sendAction: nil)
-            .environment(\.themeColors, ThemeColors())
-        let body = try sut.inspect()
-        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-
-        #expect(strings.contains("M"))
-        #expect(strings.contains("editor.ex"))
-    }
-
-    @Test("Git sections and rows expose names and current state without hover")
-    @MainActor func gitAccessibilityContract() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, entries: [
-            GitStatusEntry(pathHash: 1, section: .changed, status: .modified, path: "lib/minga/editor.ex"),
-        ])
-        let body = try GitStatusView(state: state, sendAction: nil, usesPreviewEagerLayout: true)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-        let stacks = body.findAll(ViewType.HStack.self)
-        let section = try #require(stacks.first {
-            (try? $0.accessibilityLabel().string()) == "Changes"
-        })
-        let row = try #require(stacks.first {
-            (try? $0.accessibilityLabel().string()) == "Modified file: editor.ex"
-        })
-
-        #expect(try section.accessibilityValue().string() == "1 file, expanded")
-        #expect(try row.accessibilityValue().string() == "Changes, lib/minga/editor.ex")
-
-        state.toggleSection(.changed)
-        let collapsedBody = try GitStatusView(state: state, sendAction: nil, usesPreviewEagerLayout: true)
-            .environment(\.themeColors, ThemeColors())
-            .inspect()
-        let collapsed = try #require(collapsedBody.findAll(ViewType.HStack.self).first {
-            (try? $0.accessibilityLabel().string()) == "Changes"
-        })
-        #expect(try collapsed.accessibilityValue().string() == "1 file, collapsed")
-    }
-
-    @Test("Draft and collapsed sections survive Git sidebar view reconstruction")
-    @MainActor func localSessionSurvivesViewReconstruction() throws {
-        let state = GitStatusState()
-        publishGitStatus(state, entries: [
-            GitStatusEntry(pathHash: 1, section: .staged, status: .modified, path: "lib/staged.ex"),
-            GitStatusEntry(pathHash: 2, section: .changed, status: .modified, path: "lib/changed.ex"),
-        ], lastCommitMessage: "previous subject")
-        state.updateDraft("typed subject\n\nbody", for: 1)
-        state.setAmendMode(true, for: 1)
-        state.toggleSection(.changed)
-
-        let firstView = GitStatusView(state: state, sendAction: nil, usesPreviewEagerLayout: true)
-            .environment(\.themeColors, ThemeColors())
-        let firstStrings = try firstView.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(firstStrings.contains("staged.ex"))
-        #expect(!firstStrings.contains("changed.ex"))
-
-        let reconstructedView = GitStatusView(state: state, sendAction: nil, usesPreviewEagerLayout: true)
-            .environment(\.themeColors, ThemeColors())
-        let reconstructedStrings = try reconstructedView.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(reconstructedStrings.contains("staged.ex"))
-        #expect(!reconstructedStrings.contains("changed.ex"))
-        #expect(state.session.draft == "typed subject\n\nbody")
-        #expect(state.session.amendMode == true)
-        #expect(state.session.collapsedSections == [.changed])
-    }
-
-    @Test("Commit controls submit from the refreshed panel without retargeting an older draft")
-    @MainActor func commitButtonUsesOwnerSubmission() throws {
-        let state = GitStatusState()
-        let changed = GitStatusEntry(pathHash: 1, section: .changed, status: .modified, path: "lib/stage-me.ex")
-        let staged = GitStatusEntry(pathHash: 1, section: .staged, status: .modified, path: "lib/stage-me.ex")
-        publishGitStatus(state, entries: [changed], panelID: 41)
-        state.updateDraft("  commit subject  ", for: 41)
-        state.toggleSection(.staged)
-        let spy = SpyEncoder()
-
-        func commitButton() throws -> InspectableView<ViewType.Button> {
-            let view = GitStatusView(
-                state: state,
-                sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) },
-                usesPreviewEagerLayout: true
-            )
-            .environment(\.themeColors, ThemeColors())
-            return try #require(view.inspect().findAll(ViewType.Button.self).last)
-        }
-
-        #expect(try commitButton().isDisabled())
-        publishGitStatus(state, entries: [staged], panelID: 42)
-        try commitButton().tap()
-
-        let commit = OutboundAction.gitCommit(panelID: 42, message: "commit subject")
-        #expect(spy.actions == [commit])
-        #expect(state.session.draft.isEmpty)
-        #expect(state.session.amendMode == false)
-        #expect(state.session.collapsedSections == [.staged])
-
-        state.updateDraft("amended subject", for: 42)
-        state.setAmendMode(true, for: 42)
-        let oldAmendButton = try commitButton()
-        publishGitStatus(state, panelID: 43)
-
-        try oldAmendButton.tap()
-        #expect(spy.actions == [commit])
-        try commitButton().tap()
-
-        let amend = OutboundAction.gitCommitAmend(panelID: 43, message: "amended subject")
-        #expect(spy.actions == [commit, amend])
-        #expect(state.session.draft.isEmpty)
-        #expect(state.session.amendMode == false)
-        #expect(state.session.collapsedSections == [.staged])
-
-        state.updateDraft("draft for main", for: 43)
-        state.setAmendMode(true, for: 43)
-        let oldTargetButton = try commitButton()
-        publishGitStatus(state, branchName: "feature/other", entries: [staged], panelID: 44, commitTargetID: 102)
-        #expect(try commitButton().isDisabled())
-        try oldTargetButton.tap()
-        #expect(spy.actions == [commit, amend])
-    }
-
-    @Test("a remote button keeps the panel that offered it through action composition")
-    @MainActor func remoteButtonRetainsRenderedPanel() throws {
-        let state = GitStatusState()
-        let spy = SpyEncoder()
-
-        func fetchButton(in panelID: UInt64) throws -> InspectableView<ViewType.Button> {
-            publishGitStatus(state, panelID: panelID)
-            let view = GitStatusView(
-                state: state,
-                sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) },
-                usesPreviewEagerLayout: true
-            )
-            .environment(\.themeColors, ThemeColors())
-
-            return try #require(view.inspect().findAll(ViewType.Button.self).first {
-                (try? $0.labelView().find(ViewType.Text.self).string()) == "Fetch"
-            })
-        }
-
-        let oldFetch = try fetchButton(in: 41)
-        let newFetch = try fetchButton(in: 42)
-        try oldFetch.tap()
-        try newFetch.tap()
-
-        #expect(spy.actions == [.gitFetch(panelID: 41), .gitFetch(panelID: 42)])
     }
 }
 

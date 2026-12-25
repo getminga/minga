@@ -21,11 +21,27 @@ defmodule MingaEditor.Input.SessionsSidebar do
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           Input.Handler.result()
   def handle_key(%EditorState{} = state, cp, mods) do
+    if SessionsSidebarWorkflow.focused?(state) do
+      cleared = MingaEditor.Extension.Sidebar.clear_file_tree_focus_if_superseded(state)
+
+      if SessionsSidebarWorkflow.focused?(cleared) do
+        dispatch_key(cleared, cp, mods)
+      else
+        {:passthrough, cleared}
+      end
+    else
+      {:passthrough, state}
+    end
+  end
+
+  @spec dispatch_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          Input.Handler.result()
+  defp dispatch_key(state, cp, mods) do
     cond do
-      SessionsSidebarWorkflow.focused?(state) and SessionsSidebarWorkflow.filter_open?(state) ->
+      SessionsSidebarWorkflow.filter_open?(state) ->
         handle_filter_key(state, cp, mods)
 
-      SessionsSidebarWorkflow.focused?(state) and not Input.key_sequence_pending?(state) and
+      not Input.key_sequence_pending?(state) and
           Editing.binding_state(state) in [:normal, :cua] ->
         prefix = SessionsSidebarWorkflow.awaited_key(state)
         state = if prefix, do: SessionsSidebarWorkflow.await_key(state, nil), else: state

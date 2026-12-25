@@ -14,10 +14,9 @@ defmodule MingaEditor.Extension.Sidebar do
   alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.Extension.Sidebar.Snapshot
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
+  alias MingaEditor.State.FileTree, as: FileTreeState
 
   @table __MODULE__
-  @git_status_id Entry.git_status_id()
   @reserved_builtin_ids MapSet.new(["file_tree", "observatory", "sessions"])
   @default_notify MingaEditor
 
@@ -104,19 +103,6 @@ defmodule MingaEditor.Extension.Sidebar do
 
   def register(table, source, attrs) when is_list(attrs) or is_map(attrs) do
     call_table(table, {:register, source, attrs})
-  end
-
-  @doc "Registers the reserved Git Status entry for its extension owner."
-  @spec register_git_status(table(), {:extension, atom()}) :: :ok | {:error, term()}
-  def register_git_status(table, {:extension, _name} = source) do
-    call_table(table, {:register_git_status, source})
-  end
-
-  @doc "Synchronizes the registered Git Status entry with the visible panel."
-  @spec sync_git_status(table(), non_neg_integer() | nil, boolean(), boolean()) ::
-          :ok | {:error, term()}
-  def sync_git_status(table, badge_count, focused?, install_fixture?) do
-    call_table(table, {:sync_git_status, badge_count, focused?, install_fixture?})
   end
 
   @doc "Unregisters a sidebar when it is owned by the caller's source."
@@ -230,7 +216,7 @@ defmodule MingaEditor.Extension.Sidebar do
   def find_by_offer(table, offer) when is_integer(offer) and offer > 0 do
     case active_left(table) do
       %Entry{offer: ^offer, id: id} = entry
-      when id not in ["file_tree", @git_status_id, "observatory"] ->
+      when id not in ["file_tree", "observatory"] ->
         entry
 
       _ ->
@@ -312,18 +298,11 @@ defmodule MingaEditor.Extension.Sidebar do
           String.t(),
           map()
         ) :: MingaEditor.State.t()
-  def dispatch_action_for_entry(
-        state,
-        %Entry{id: @git_status_id, source: source},
-        action,
-        _context
-      ) do
-    SidebarWorkflow.handle_git_status_action(state, action, source)
-  end
-
   def dispatch_action_for_entry(state, %Entry{} = entry, action, context) do
+    table = table_for(state)
+
     case dispatch_entry_action(entry, state, action, context) do
-      {:ok, new_state} -> new_state
+      {:ok, new_state} -> clear_file_tree_focus_if_superseded(new_state, table)
       :unavailable -> state
       :no_action_handler -> report_missing_handler(state, entry.id, action)
     end
@@ -337,7 +316,11 @@ defmodule MingaEditor.Extension.Sidebar do
     case get(table, id) do
       %Entry{source: ^source} = entry ->
         active? = match?(%Entry{id: ^id, source: ^source}, active_left(table))
-        select_entry(entry, state, active?)
+
+        case select_entry(entry, state, active?) do
+          {:ok, new_state} -> {:ok, clear_file_tree_focus_if_superseded(new_state, table)}
+          other -> other
+        end
 
       _ ->
         :unavailable
@@ -345,9 +328,6 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   @spec select_entry(entry(), MingaEditor.State.t(), boolean()) :: selection()
-  defp select_entry(%Entry{id: @git_status_id, source: source}, state, active?),
-    do: SidebarWorkflow.select_git_status(state, source, active?)
-
   defp select_entry(%Entry{} = entry, state, active?) do
     action = if active?, do: "toggle", else: "activate"
     dispatch_entry_action(entry, state, action, %{kind: entry.semantic_kind})
@@ -388,26 +368,6 @@ defmodule MingaEditor.Extension.Sidebar do
   @spec handle_call(term(), GenServer.from(), table()) :: {:reply, term(), table()}
   def handle_call({:register, source, attrs}, _from, table) do
     {:reply, do_register(table, source, attrs), table}
-  end
-
-  def handle_call({:register_git_status, source}, _from, table) do
-    result =
-      case lookup(table, @git_status_id) do
-        nil -> put_entry(table, Entry.git_status(source))
-        %{source: ^source} -> :ok
-        %{source: other} -> {:error, {:duplicate_sidebar_id, @git_status_id, other}}
-      end
-
-    {:reply, result, table}
-  end
-
-  def handle_call({:sync_git_status, badge_count, focused?, install_fixture?}, _from, table) do
-    result = sync_git_status_entry(table, badge_count, focused?, install_fixture?)
-    {:reply, result, table}
-  end
-
-  def handle_call({:unregister, _source, @git_status_id}, _from, table) do
-    {:reply, {:error, {:reserved_sidebar_id, @git_status_id}}, table}
   end
 
   def handle_call({:unregister, source, id}, _from, table) do
@@ -451,7 +411,7 @@ defmodule MingaEditor.Extension.Sidebar do
   def handle_call({:close_by_offer, offer}, _from, table) do
     case active_left(table) do
       %Entry{offer: ^offer, id: id} = entry
-      when id not in ["file_tree", @git_status_id, "observatory"] ->
+      when id not in ["file_tree", "observatory"] ->
         closed = entry |> Entry.set_visible(false) |> Entry.set_focused(false)
         :ets.insert(table, {id, closed})
         maybe_rotate_activated_offer(table, id)
@@ -472,35 +432,11 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
-  @spec sync_git_status_entry(table(), non_neg_integer() | nil, boolean(), boolean()) ::
-          :ok | {:error, :not_found}
-  defp sync_git_status_entry(table, badge_count, focused?, install_fixture?) do
-    case lookup(table, @git_status_id) do
-      nil when is_nil(badge_count) ->
-        :ok
-
-      nil when install_fixture? ->
-        fixture = Entry.git_status(:builtin)
-        put_entry(table, Entry.present_git_status(fixture, true, badge_count, focused?))
-
-      nil ->
-        {:error, :not_found}
-
-      %{source: :builtin} when is_nil(badge_count) ->
-        do_unregister(table, :builtin, @git_status_id)
-
-      entry ->
-        put_entry(
-          table,
-          Entry.present_git_status(entry, not is_nil(badge_count), badge_count || 0, focused?)
-        )
-    end
-  end
-
   @spec put_entry(table(), entry()) :: :ok
   defp put_entry(table, %Entry{id: id} = entry) do
     prev_active_id = active_left_id(table)
     :ets.insert(table, {id, entry})
+    if entry.placement == :left and entry.focused?, do: clear_other_left_focus(table, id)
     maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
   end
@@ -651,9 +587,6 @@ defmodule MingaEditor.Extension.Sidebar do
       nil ->
         {:error, :not_found}
 
-      %Entry{id: @git_status_id} ->
-        {:error, {:reserved_sidebar_id, @git_status_id}}
-
       %Entry{source: ^source} = entry ->
         prev_active_id = active_left_id(table)
         updated = entry |> Entry.set_visible(true) |> Entry.set_focused(true)
@@ -708,7 +641,7 @@ defmodule MingaEditor.Extension.Sidebar do
   defp maybe_rotate_activated_offer(table, prev_active_id) do
     case active_left(table) do
       %Entry{id: id} = entry
-      when id != prev_active_id and id not in ["file_tree", @git_status_id] ->
+      when id != prev_active_id and id != "file_tree" ->
         :ets.insert(table, {id, Entry.refresh_offer(entry)})
         :ok
 
@@ -735,12 +668,6 @@ defmodule MingaEditor.Extension.Sidebar do
   defp remove_source_entry(_table, _source, _id, %Entry{}, removed?), do: removed?
 
   @spec reject_reserved_entry(entry()) :: :ok | {:error, term()}
-  defp reject_reserved_entry(%Entry{id: @git_status_id}),
-    do: {:error, {:reserved_sidebar_id, @git_status_id}}
-
-  defp reject_reserved_entry(%Entry{semantic_kind: @git_status_id}),
-    do: {:error, {:reserved_sidebar_kind, @git_status_id}}
-
   defp reject_reserved_entry(%Entry{source: source, id: id}),
     do: reject_reserved_builtin_id(source, id)
 
@@ -771,12 +698,14 @@ defmodule MingaEditor.Extension.Sidebar do
       nil ->
         {:error, :not_found}
 
-      %Entry{id: @git_status_id} ->
-        {:error, {:reserved_sidebar_id, @git_status_id}}
-
       %{source: ^source} = entry ->
         prev_active_id = active_left_id(table)
-        :ets.insert(table, {id, fun.(entry)})
+        updated = fun.(entry)
+        :ets.insert(table, {id, updated})
+
+        if not entry.focused? and updated.placement == :left and updated.focused?,
+          do: clear_other_left_focus(table, id)
+
         maybe_rotate_activated_offer(table, prev_active_id)
         notify_changed(table)
         :ok
@@ -915,6 +844,93 @@ defmodule MingaEditor.Extension.Sidebar do
         {:ok, original_state}
     end
   end
+
+  @doc "Clears focus from the active extension sidebar while leaving it visible."
+  @spec leave_extension_focus(MingaEditor.State.t()) :: MingaEditor.State.t()
+  def leave_extension_focus(%MingaEditor.State{} = state) do
+    table = table_for(state)
+
+    case active_left(table) do
+      %Entry{source: source, id: id, focused?: true}
+      when id not in ["file_tree", "observatory", "sessions"] ->
+        _ = set_focused(table, source, id, false)
+        state
+
+      _ ->
+        state
+    end
+  end
+
+  @doc "Clears File Tree and Sessions focus when another left sidebar took focus."
+  @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t()) :: MingaEditor.State.t()
+  def clear_file_tree_focus_if_superseded(%MingaEditor.State{} = state) do
+    if state.workspace.keymap_scope == :file_tree or file_tree_focused?(state.workspace.file_tree) or
+         MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
+      clear_file_tree_focus_if_superseded(state, table_for(state))
+    else
+      state
+    end
+  end
+
+  @doc "Clears File Tree and Sessions focus when another left sidebar in `table` took focus."
+  @spec clear_file_tree_focus_if_superseded(MingaEditor.State.t(), table()) ::
+          MingaEditor.State.t()
+  def clear_file_tree_focus_if_superseded(state, table) do
+    case active_left(table) do
+      %Entry{id: id, focused?: true} ->
+        state
+        |> maybe_clear_file_tree_focus(id)
+        |> maybe_release_sessions_focus(id)
+
+      _ ->
+        state
+    end
+  end
+
+  @spec maybe_clear_file_tree_focus(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp maybe_clear_file_tree_focus(state, "file_tree"), do: state
+
+  defp maybe_clear_file_tree_focus(state, _id) do
+    state =
+      case state.workspace.file_tree do
+        %FileTreeState{} = file_tree ->
+          if FileTreeState.focused?(file_tree) do
+            workspace =
+              MingaEditor.Session.State.set_file_tree(
+                state.workspace,
+                FileTreeState.unfocus(file_tree)
+              )
+
+            %{state | workspace: workspace}
+          else
+            state
+          end
+
+        _ ->
+          state
+      end
+
+    if state.workspace.keymap_scope == :file_tree do
+      MingaEditor.State.focus_keymap_scope(state, :editor)
+    else
+      state
+    end
+  end
+
+  @spec maybe_release_sessions_focus(MingaEditor.State.t(), String.t()) :: MingaEditor.State.t()
+  defp maybe_release_sessions_focus(state, "sessions"), do: state
+
+  defp maybe_release_sessions_focus(state, _id) do
+    if MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(state) do
+      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release(state)
+    else
+      state
+    end
+  end
+
+  @spec file_tree_focused?(term()) :: boolean()
+  defp file_tree_focused?(%FileTreeState{} = file_tree), do: FileTreeState.focused?(file_tree)
+  defp file_tree_focused?(_other), do: false
 
   @spec validate_core_action_result(term(), source()) :: MingaEditor.State.t()
   defp validate_core_action_result(%MingaEditor.State{} = updated_state, _source),
