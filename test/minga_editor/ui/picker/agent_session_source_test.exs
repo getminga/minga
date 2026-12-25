@@ -202,15 +202,15 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
         cost: 0.0
       })
 
-    s_needs =
+    s_error =
       stub_session(%SessionMetadata{
-        id: "needs-old",
-        title: "Needs approval",
+        id: "error-old",
+        title: "Failed task",
         model_name: "Claude Sonnet 4.6",
         provider_name: "anthropic",
         created_at: ~U[2026-11-01 10:00:00Z],
         last_message_at: ~U[2026-11-01 10:30:00Z],
-        status: :needs_you,
+        status: :error,
         cost: 0.0
       })
 
@@ -218,7 +218,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
       "idle-new" => Conversation.new("idle-new", UIState.new()) |> Conversation.attach(s_idle),
       "working-mid" =>
         Conversation.new("working-mid", UIState.new()) |> Conversation.attach(s_working),
-      "needs-old" => Conversation.new("needs-old", UIState.new()) |> Conversation.attach(s_needs)
+      "error-old" => Conversation.new("error-old", UIState.new()) |> Conversation.attach(s_error)
     }
 
     context = %{
@@ -230,9 +230,9 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
 
     items = AgentSessionSource.candidates(context)
 
-    assert Enum.map(items, & &1.label) == ["Needs approval", "Working mid", "Idle newest"]
+    assert Enum.map(items, & &1.label) == ["Working mid", "Failed task", "Idle newest"]
     assert Enum.map(items, & &1.active) == [false, false, true]
-    assert Enum.map(items, & &1.annotation) == ["needs you", "working", nil]
+    assert Enum.map(items, & &1.annotation) == ["working", "failed", nil]
     refute Enum.any?(items, &String.contains?(&1.description, "$0.0"))
   end
 
