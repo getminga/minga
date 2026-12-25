@@ -360,9 +360,15 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:sync_restored_overlay, clear_receipt}, _from, state) do
-    if writer_targets_path?(state.path, clear_receipt.target_path) and
-         revision_matches_clear_receipt?(state.loaded_revision, clear_receipt) do
-      {:reply, :ok, sync_restored_overlay_state(state, clear_receipt)}
+    same_target? = writer_targets_path?(state.path, clear_receipt.target_path)
+
+    if revision_matches_clear_receipt?(state.loaded_revision, clear_receipt) do
+      next_state =
+        if same_target?,
+          do: sync_restored_overlay_state(state, clear_receipt),
+          else: requeue_retargeted_pending_edits(state, clear_receipt)
+
+      {:reply, :ok, next_state}
     else
       {:reply, :ok, state}
     end
@@ -1722,13 +1728,29 @@ defmodule Minga.Config.Writer do
     case restore_cleared_overlay_on_disk(clear_receipt, opts) do
       :ok ->
         next_state =
-          if same_target?, do: sync_restored_overlay_state(state, clear_receipt), else: state
+          if same_target?,
+            do: sync_restored_overlay_state(state, clear_receipt),
+            else: requeue_retargeted_pending_edits(state, clear_receipt)
 
         {:reply, :ok, next_state}
 
       {:error, _reason} = error ->
         {:reply, error, state}
     end
+  end
+
+  @spec requeue_retargeted_pending_edits(state(), clear_receipt()) :: state()
+  defp requeue_retargeted_pending_edits(state, clear_receipt) do
+    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+
+    next_state = %{
+      state
+      | values: Map.merge(state.values, combined_dirty),
+        dirty_values: combined_dirty,
+        pending_options: combined_pending
+    }
+
+    finish_reconciled_timer(next_state, combined_dirty != %{})
   end
 
   @spec writer_targets_path?(String.t(), String.t()) :: boolean()

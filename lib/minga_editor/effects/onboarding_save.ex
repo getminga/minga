@@ -762,7 +762,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
         )
 
       :not_committed ->
-        rollback_config(ctx, receipt, reason)
+        gui_target = ctx.gui_preflight.target_info.target_path
+        rollback_config(ctx, receipt, {:retargeted_not_committed, gui_target})
 
       :ambiguous ->
         config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
@@ -1288,6 +1289,27 @@ defmodule MingaEditor.Effects.OnboardingSave do
           String.t(),
           OnboardingWriter.snapshot()
         ) :: {:error, {:save_error, String.t()}}
+  defp report_rollback_outcome(
+         :restored,
+         _outcome_kind,
+         _rollback_reason,
+         {:retargeted_not_committed, gui_target},
+         retargeted?,
+         ctx,
+         target_path,
+         _target_snapshot
+       ) do
+    {:error,
+     {:save_error,
+      OnboardingWriter.format_retargeted_clear_not_committed_error(
+        ctx.config_path,
+        target_path,
+        ctx.gui_settings_path,
+        gui_target,
+        retargeted?
+      )}}
+  end
+
   defp report_rollback_outcome(
          :restored,
          _outcome_kind,

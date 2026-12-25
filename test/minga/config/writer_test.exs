@@ -1262,6 +1262,44 @@ defmodule Minga.Config.WriterTest do
       flushed5 = File.read!(gui5)
       assert flushed5 =~ "set :wrap, true"
       refute flushed5 =~ "set :theme"
+
+      # Subcase E: When symlink retargets before restore_cleared_overlay, Writer restores gui_a,
+      # keeps gui_link -> gui_b, and requeues pre-clear edits to rebase cleanly onto gui_b on flush.
+      gui6_a = Path.join(root, "gui6_a.exs")
+      gui6_b = Path.join(root, "gui6_b.exs")
+      gui6_link = Path.join(root, "gui6.exs")
+      original6_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      original6_b = "use Minga.Config\n\nset :tab_width, 4\n"
+
+      File.write!(gui6_a, original6_a)
+      File.write!(gui6_b, original6_b)
+      File.chmod!(gui6_a, 0o600)
+      File.chmod!(gui6_b, 0o600)
+      File.ln_s!(gui6_a, gui6_link)
+
+      writer6 =
+        start_supervised!({Writer, name: nil, path: gui6_link, debounce_ms: 10_000}, id: :w_p6)
+
+      assert :ok = Writer.persist(writer6, :wrap, true)
+      token6 = make_ref()
+      assert :ok = Writer.clear_options(writer6, [:theme], commit_observer: {self(), token6})
+      assert_receive {:clear_receipt, ^token6, receipt6}
+
+      File.rm!(gui6_link)
+      File.ln_s!(gui6_b, gui6_link)
+
+      assert :ok = Writer.restore_cleared_overlay(writer6, receipt6)
+      assert File.read!(gui6_a) == original6_a
+      assert File.read_link!(gui6_link) == gui6_b
+      assert Writer.pending?(writer6)
+      assert :ok = Writer.flush(writer6)
+
+      assert File.read!(gui6_a) == original6_a
+      assert File.read_link!(gui6_link) == gui6_b
+      flushed6_b = File.read!(gui6_b)
+      assert flushed6_b =~ "set :tab_width, 4"
+      assert flushed6_b =~ "set :wrap, true"
+      refute flushed6_b =~ "set :theme"
     end
   end
 

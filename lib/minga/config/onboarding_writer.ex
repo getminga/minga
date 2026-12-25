@@ -1227,6 +1227,38 @@ defmodule Minga.Config.OnboardingWriter do
     generate_fresh(options)
   end
 
+  @doc "Returns an actionable message when a retargeted GUI clear is proven not committed and the original config was restored."
+  @spec format_retargeted_clear_not_committed_error(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          boolean()
+        ) :: String.t()
+  def format_retargeted_clear_not_committed_error(
+        config_path,
+        original_config_target,
+        gui_settings_path,
+        original_gui_target,
+        config_retargeted?
+      )
+      when is_binary(config_path) and is_binary(original_config_target) and
+             is_binary(gui_settings_path) and is_binary(original_gui_target) do
+    gui_display = bounded_display_path(gui_settings_path)
+    gui_target_display = bounded_display_path(original_gui_target)
+
+    config_note =
+      if config_retargeted? do
+        "original target #{bounded_display_path(original_config_target)} while keeping #{bounded_display_path(config_path)} and #{gui_display} untouched"
+      else
+        "#{bounded_display_path(original_config_target)} while keeping #{gui_display} untouched"
+      end
+
+    cap_wire_error(
+      "#{gui_display} clear did not commit to #{gui_target_display} (target link changed); restored #{config_note}."
+    )
+  end
+
   @doc "Returns a short human-readable message for a config write failure, bounded for the wire protocol."
   @spec format_error(String.t(), term()) :: String.t()
   def format_error(path, reason) when is_binary(path) do
@@ -1880,6 +1912,12 @@ defmodule Minga.Config.OnboardingWriter do
     do: "target directory permissions do not allow safe atomic staging"
 
   defp error_detail(:write_outcome_unconfirmed), do: "write outcome could not be confirmed"
+
+  defp error_detail({:retargeted_not_committed, original_gui_target})
+       when is_binary(original_gui_target) do
+    "active link changed while clear did not commit to #{bounded_display_path(original_gui_target)}"
+  end
+
   defp error_detail({:atomic_save_unavailable, _reason}), do: "atomic save helper is unavailable"
   defp error_detail(:noproc), do: "settings writer process is not running"
   defp error_detail({:writer_exited, :noproc}), do: "settings writer process is not running"

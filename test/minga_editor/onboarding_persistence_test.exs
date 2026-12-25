@@ -1372,7 +1372,12 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       st7b = Task.await(task7b, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
       assert %Onboarding{} = onb7b = current_onboarding(st7b)
-      assert onb7b.save_error =~ "write outcome could not be confirmed"
+      assert onb7b.save_error =~ "did not commit"
+      assert onb7b.save_error =~ gui7b_target_a
+      assert onb7b.save_error =~ gui7b_link
+      assert onb7b.save_error =~ "restored"
+      assert onb7b.save_error =~ config7b
+      refute onb7b.save_error =~ "write outcome could not be confirmed"
       refute onb7b.save_error =~ "Recovery:"
       assert File.read!(config7b) == original_config7b
       assert File.read!(gui7b_target_a) == original_gui7
