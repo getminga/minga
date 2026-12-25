@@ -259,10 +259,9 @@ defmodule MingaEditor.Agent.Arrival do
 
   @spec snapshot_settles_home_draft?(Session.editor_snapshot()) :: boolean()
   defp snapshot_settles_home_draft?(snapshot) when is_map(snapshot) do
-    Map.get(snapshot, :pending_approval) != nil or
-      Map.get(snapshot, :pending_question) != nil or
-      Map.get(snapshot, :status) in [:thinking, :tool_executing] or
-      Map.get(snapshot, :active_tools, []) != []
+    not is_nil(Map.get(snapshot, :pending_approval)) or
+      not is_nil(Map.get(snapshot, :pending_question)) or
+      match?([_ | _], Map.get(snapshot, :active_tools))
   end
 
   @spec maybe_publish_restored_home_draft_error(

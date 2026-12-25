@@ -1797,6 +1797,158 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
     send(counter_pid, :count)
   end
 
+  @tag :tmp_dir
+  test "returning to chat while Native prefix count is held keeps pending_home_draft armed across :thinking arrival so provider refusal restores the prompt",
+       %{state: base, tmp_dir: dir} do
+    owner = self()
+    root = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(root, ".git"))
+    uncounted_rule = "Slow rule for return during admission"
+    File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+      if held?, do: send(owner, {:admission_return_prefix_counting, self()})
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      receive do
+        :count -> {:ok, %{counts: counts, context: 4_096}}
+      after
+        if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+      end
+    end
+
+    credential_opts = [
+      config_dir: dir,
+      oauth_path: Path.join(dir, "oauth.json"),
+      env: %{}
+    ]
+
+    {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+
+    state = %{
+      base
+      | agent_connection: %{base.agent_connection | agent_ingest: ingest}
+    }
+
+    session_a =
+      start_supervised!(
+        {Session,
+         provider: MingaAgent.Providers.Native,
+         provider_opts: [
+           credential_opts: credential_opts,
+           project_root: root,
+           apple_counter: counter,
+           model_resolver_opts:
+             MingaAgent.Test.ModelSelectionFixture.resolver_opts()
+             |> Keyword.delete(:credential_snapshot)
+             |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+         ],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false,
+         provider_restart_backoff_base_ms: 5_000},
+        id: :home_held_prefix_return_session_a
+      )
+
+    session_b =
+      start_supervised!(
+        {Session,
+         provider: HoldingTurnProvider,
+         provider_opts: [model: "mock-model"],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false},
+        id: :home_held_prefix_return_session_b
+      )
+
+    assert :ok = Session.set_model(session_a, "apple:system", Minga.Test.Call.timeout())
+    Minga.Test.Call.replace_state(session_a, &%{&1 | prefix_count_wait: 10})
+    File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    id_a = unique_id("home-return-admission-a")
+    id_b = unique_id("home-return-admission-b")
+    conv_a = Conversation.attach(Conversation.new(id_a, UIState.new()), session_a)
+
+    conv_b =
+      Conversation.attach(
+        Conversation.new(id_b, UIState.set_model_name(UIState.new(), "mock-model")),
+        session_b
+      )
+
+    :ok = Session.subscribe(session_a, ingest)
+    :ok = Session.subscribe(session_b, ingest)
+
+    armed =
+      state
+      |> Conversations.open(conv_a)
+      |> Conversations.open(conv_b)
+      |> Conversations.open_in_split(id_a)
+      |> MingaEditor.Agent.SessionFollowUp.run(
+        id_a,
+        session_a,
+        {:home_prompt, "Returned during admission draft"}
+      )
+
+    assert_receive {:admission_return_prefix_counting, counter_pid}
+
+    # Switch to chat B, then return to chat A while prefix counting is still held (:thinking).
+    on_b = MingaEditor.Agent.ConversationWorkflow.open(armed, id_b)
+    drain_agent_events(session_a)
+
+    assert %{status: :thinking, active_tools: []} = Session.editor_snapshot(session_a)
+
+    returning = MingaEditor.Agent.ConversationWorkflow.open(on_b, id_a)
+
+    returned =
+      case returning.agent_connection.arrival do
+        nil ->
+          returning
+
+        %{session: ^session_a, token: token} ->
+          assert_receive {:agent_event, ^session_a, {:editor_arrival_ready, ^token, _capture}} =
+                           arrival_msg
+
+          {:noreply, arrived} = MingaEditor.handle_info(arrival_msg, returning)
+          arrived
+      end
+
+    # Returning during admission must keep pending_home_draft armed.
+    assert {:ok,
+            %{
+              pending_home_draft: "Returned during admission draft",
+              pending_home_draft_session: ^session_a
+            }} = Conversations.fetch(returned, id_a)
+
+    # Now kill the provider before it ever receives the prompt.
+    provider_a = Session.get_provider(session_a)
+    assert is_pid(provider_a)
+    Process.exit(provider_a, :kill)
+
+    settled = settle_through_editor(returned)
+
+    expected_reason = "Could not send prompt: the model was still starting"
+
+    assert PromptBuffer.prompt_text(settled.workspace.agent_ui) ==
+             "Returned during admission draft"
+
+    assert settled.shell_runtime.state.notice.message == expected_reason
+
+    assert {:ok,
+            %{
+              pending_home_draft: nil,
+              restored_home_draft_error: ^expected_reason
+            }} = Conversations.fetch(settled, id_a)
+
+    send(counter_pid, :count)
+  end
+
   test "accepted-send crash in the open chat publishes the failure notice alongside agent.error and restored draft, and arrival while recovering still publishes the notice",
        %{state: base} do
     {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
