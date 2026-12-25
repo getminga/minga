@@ -730,7 +730,12 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Queues a displayed composer into exactly the rendered saved-session turn."
   @spec queue_displayed_prompt(state(), :steering | :follow_up, Session.queue_target()) :: state()
-  def queue_displayed_prompt(state, kind, target) do
+  def queue_displayed_prompt(state, kind, target),
+    do: guard_read_only_peek(state, &do_queue_displayed_prompt(&1, kind, target))
+
+  @spec do_queue_displayed_prompt(state(), :steering | :follow_up, Session.queue_target()) ::
+          state()
+  defp do_queue_displayed_prompt(state, kind, target) do
     panel = state.workspace.agent_ui.panel
     text = pressed_text(state)
 
@@ -1392,7 +1397,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Stops the turn shown on an attached Agent surface, never its replacement."
   @spec stop_displayed_turn(state(), {String.t(), String.t()}) :: state()
-  def stop_displayed_turn(state, target) do
+  def stop_displayed_turn(state, target),
+    do: guard_read_only_peek(state, &do_stop_displayed_turn(&1, target))
+
+  @spec do_stop_displayed_turn(state(), {String.t(), String.t()}) :: state()
+  defp do_stop_displayed_turn(state, target) do
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
     with {session, ^target} <- agent.stop_target,

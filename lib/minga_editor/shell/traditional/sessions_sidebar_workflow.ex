@@ -372,6 +372,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @doc "Returns true when `offer` is valid for the given Sessions sidebar action."
+  @spec matches_surface_offer?(
+          SessionsSidebar.t(),
+          non_neg_integer(),
+          String.t(),
+          non_neg_integer()
+        ) :: boolean()
+  def matches_surface_offer?(%SessionsSidebar{} = sidebar, offer, action_id, row_id) do
+    if row_id == 0 and action_id in ["set_query", "finish_filter", "clear_filter"] do
+      filter_offer_matches?(sidebar, offer)
+    else
+      sidebar.visible? and offer == sidebar.offer and offer > 0
+    end
+  end
+
   @doc "Handles a generic `surface_action_payload` (`0x8A`) targeting the Sessions sidebar."
   @spec handle_surface_action_payload(
           EditorState.t(),
@@ -395,7 +410,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     if filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
       editor
-      |> update(&SessionsSidebar.set_query(&1, payload))
+      |> update(&SessionsSidebar.set_query(&1, payload, offer))
       |> sync_registry()
     else
       editor

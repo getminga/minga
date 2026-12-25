@@ -1790,4 +1790,273 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(switched, ?k, 0)
     assert SessionsSidebarWorkflow.state(switched).selected_key == selected_before
   end
+
+  test "GuiActionHandler routes rapid filter exits on both opening and refreshed offers while keeping row actions strict",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    p_needs =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    put_fake_entry(ctx, p_needs, %Entry{
+      pid: p_needs,
+      seq: 1,
+      task_id: "t-gui-rapid-filter",
+      title: "GUI rapid filter target",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: fake_approval(p_needs, "mix test --only gui-rapid")
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    {:handled, filtering1} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
+    offer1 = SessionsSidebarWorkflow.state(filtering1).offer
+
+    # First edit + immediate finish_filter on the same offer through GuiActionHandler.dispatch/2.
+    after_q1 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        filtering1,
+        {:surface_action_payload, 7, offer1, "set_query", 0, 0, "first"}
+      )
+
+    finished1 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q1,
+        {:surface_action, 7, offer1, "finish_filter", 0}
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(finished1)
+    assert SessionsSidebarWorkflow.state(finished1).query == "first"
+
+    # Re-open filter, edit on offer2, then receive refreshed offer3, edit again on offer3,
+    # and immediately finish_filter on offer3 (not pinned to offer2).
+    {:handled, filtering2} = MingaEditor.Input.SessionsSidebar.handle_key(finished1, ?/, 0)
+    offer2 = SessionsSidebarWorkflow.state(filtering2).offer
+
+    after_q2 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        filtering2,
+        {:surface_action_payload, 7, offer2, "set_query", 0, 0, "gu"}
+      )
+
+    offer3 = SessionsSidebarWorkflow.state(after_q2).offer
+    assert offer3 > offer2
+
+    after_q3 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q2,
+        {:surface_action_payload, 7, offer3, "set_query", 0, 0, "gui"}
+      )
+
+    # Row action on stale offer3 after set_query bumped offer is rejected through GuiActionHandler.
+    row_id =
+      SessionsSidebarBuilder.build_for_editor(after_q3, true, now: now, saved_sessions: []).rows
+      |> Enum.find(&(&1.title == "GUI rapid filter target"))
+      |> Map.fetch!(:id)
+
+    _ =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q3,
+        {:surface_action, 7, offer3, "approve_once", row_id}
+      )
+
+    refute_receive {:approval_decision, _, _}, 50
+
+    finished3 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q3,
+        {:surface_action, 7, offer3, "finish_filter", 0}
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(finished3)
+    assert SessionsSidebarWorkflow.state(finished3).query == "gui"
+
+    # Same refreshed-offer flow with immediate clear_filter clears query and closes editing.
+    {:handled, filtering3} = MingaEditor.Input.SessionsSidebar.handle_key(finished3, ?/, 0)
+    offer4 = SessionsSidebarWorkflow.state(filtering3).offer
+
+    after_q4 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        filtering3,
+        {:surface_action_payload, 7, offer4, "set_query", 0, 0, "x"}
+      )
+
+    offer5 = SessionsSidebarWorkflow.state(after_q4).offer
+
+    after_q5 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q4,
+        {:surface_action_payload, 7, offer5, "set_query", 0, 0, "xy"}
+      )
+
+    cleared5 =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        after_q5,
+        {:surface_action, 7, offer5, "clear_filter", 0}
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(cleared5)
+    assert SessionsSidebarWorkflow.state(cleared5).query == ""
+  end
+
+  @tag :tmp_dir
+  test "native Send (queue_displayed_prompt) and Stop (stop_displayed_turn) buttons are blocked during live cross-project peek",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+    id = "live-cross-gui-btns-1"
+
+    {:ok, ^id, live_pid} =
+      MingaAgent.SessionManager.start_or_get_session(
+        editor_state(ctx).agent_connection.session_manager,
+        id,
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [
+          working_folder: {:folder, canonical_other.path},
+          project_root: canonical_other.path
+        ]
+      )
+
+    on_exit(fn ->
+      if Process.alive?(live_pid) do
+        _ = MingaAgent.SessionManager.stop_session(MingaAgent.SessionManager, id)
+      end
+    end)
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: current_project}
+
+    conv =
+      id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(live_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    state0 =
+      %{
+        base
+        | conversations: Map.put(base.conversations, id, conv),
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        live_pid => %Entry{
+          pid: live_pid,
+          seq: 1,
+          task_id: id,
+          title: "Live writable GUI buttons",
+          started_at: now - 1_000,
+          changed_at: now - 500,
+          status: :thinking
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+      |> SessionsSidebarWorkflow.run(:sessions_toggle_projects, now: now, saved_sessions: [])
+
+    list = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    row = Enum.find(list.rows, &(&1.title == "Live writable GUI buttons"))
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list.offer,
+        "visit",
+        row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    {:ok, prompt_buf} = Minga.Buffer.Process.start_link(content: "blocked gui send")
+    on_exit(fn -> if Process.alive?(prompt_buf), do: Process.exit(prompt_buf, :normal) end)
+
+    stop_target = {id, "turn-1"}
+    queue_target = {id, "turn-1"}
+
+    agent_state =
+      MingaEditor.Shell.Traditional.State.agent(peeked.shell_runtime.state)
+      |> Map.put(:stop_target, {live_pid, stop_target})
+
+    shell =
+      MingaEditor.Shell.Traditional.State.replace_agent(peeked.shell_runtime.state, agent_state)
+
+    panel = %{peeked.workspace.agent_ui.panel | prompt_buffer: prompt_buf}
+    ui = %{peeked.workspace.agent_ui | panel: panel}
+
+    peeked_wired =
+      %{peeked | shell_runtime: Runtime.install_traditional_state(peeked.shell_runtime, shell)}
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+
+    # Direct button handlers are guarded.
+    after_queue =
+      MingaEditor.Commands.Agent.queue_displayed_prompt(peeked_wired, :steering, queue_target)
+
+    assert after_queue.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_stop = MingaEditor.Commands.Agent.stop_displayed_turn(peeked_wired, stop_target)
+    assert after_stop.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    # Full GUI dispatcher route for Stop button is guarded as well.
+    after_gui_stop =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        peeked_wired,
+        {:agent_stop_turn, stop_target}
+      )
+
+    assert after_gui_stop.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    # Full GUI dispatcher route for Send/Queue button never mutates or sends to the live session.
+    after_gui_queue =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(
+        peeked_wired,
+        {:agent_composer_queue, 0, 0, :steering, queue_target}
+      )
+
+    assert after_gui_queue.shell_runtime.state.notice.message =~
+             ~r/Read-only peek|The draft changed/
+
+    assert Process.alive?(live_pid)
+    refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(live_pid))
+  end
+
+  test "clicking back into a source buffer releases Sessions focus so keys route to the editor",
+       ctx do
+    now = System.os_time(:millisecond)
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    assert SessionsSidebarWorkflow.focused?(state0)
+    assert FocusOwner.derive(state0).surface == :sessions_sidebar
+
+    active_id = state0.workspace.windows.active
+    active_win = Map.fetch!(state0.workspace.windows.map, active_id)
+    gen = MingaEditor.Window.accessibility_generation(active_win)
+
+    # Clicking back via {:focus_window, window_id, generation} releases Sessions focus.
+    focused =
+      MingaEditor.Handlers.GuiActionHandler.dispatch(state0, {:focus_window, active_id, gen})
+
+    refute SessionsSidebarWorkflow.focused?(focused)
+    assert FocusOwner.derive(focused).surface == :editor
+    assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(focused, ?j, 0)
+
+    # Clicking directly on a buffer position via MingaEditor.Mouse moves the cursor and releases Sessions focus.
+    buf = state0.workspace.buffers.active
+    :ok = Minga.Buffer.replace_content(buf, "hello world\nsecond line\n")
+    reopened = SessionsSidebarWorkflow.open(focused, now: now, saved_sessions: [])
+    assert SessionsSidebarWorkflow.focused?(reopened)
+
+    clicked = MingaEditor.Mouse.handle(reopened, 1, 3, :left, 0, :press, 1)
+    refute SessionsSidebarWorkflow.focused?(clicked)
+    assert FocusOwner.derive(clicked).surface == :editor
+    assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(clicked, ?j, 0)
+  end
 end

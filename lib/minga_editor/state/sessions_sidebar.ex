@@ -158,13 +158,25 @@ defmodule MingaEditor.State.SessionsSidebar do
     %{state | filter_open?: false, filter_offer: nil, offer: bump_if_visible(state)}
   end
 
-  @doc "Updates the live filter query string."
-  @spec set_query(t(), String.t()) :: t()
-  def set_query(%__MODULE__{query: query} = state, query), do: state
+  @doc "Updates the live filter query string, retaining the accepted edit's offer for rapid exits."
+  @spec set_query(t(), String.t(), non_neg_integer() | nil) :: t()
+  def set_query(state, query, source_offer \\ nil)
 
-  def set_query(%__MODULE__{} = state, query) when is_binary(query) do
+  def set_query(%__MODULE__{query: query} = state, query, source_offer) do
+    if is_integer(source_offer) and source_offer > 0 do
+      %{state | filter_offer: source_offer}
+    else
+      state
+    end
+  end
+
+  def set_query(%__MODULE__{} = state, query, source_offer) when is_binary(query) do
     filter_offer =
-      state.filter_offer || if(state.visible? and state.offer > 0, do: state.offer, else: nil)
+      if is_integer(source_offer) and source_offer > 0 do
+        source_offer
+      else
+        state.filter_offer || if(state.visible? and state.offer > 0, do: state.offer, else: nil)
+      end
 
     %{state | query: query, filter_offer: filter_offer, offer: bump_if_visible(state)}
   end

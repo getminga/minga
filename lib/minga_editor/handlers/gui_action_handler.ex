@@ -22,6 +22,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Shell.Traditional.ModelineInspection
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
   alias MingaEditor.Shell.Traditional.SidebarWorkflow
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.SignatureHelpWorkflow
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias Minga.FileWatcher
@@ -309,8 +310,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:agent_continue_turn, target}),
     do: AgentCommands.continue_displayed_turn(state, target)
 
-  defp dispatch_action(state, {:agent_queue_action, origin, action, row, source}),
-    do: MingaEditor.Agent.QueueWorkflow.click(state, origin, action, row, source)
+  defp dispatch_action(state, {:agent_queue_action, origin, action, row, source}) do
+    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        state
+        |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
+        |> NoticeWorkflow.publish(message)
+
+      :writable ->
+        MingaEditor.Agent.QueueWorkflow.click(state, origin, action, row, source)
+    end
+  end
 
   defp dispatch_action(
          state,
@@ -341,9 +351,19 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   # A click runs the remedy only while the active tab still offers it; a click
   # on a notice that has since changed does nothing.
   defp dispatch_action(state, {:agent_start_remedy, remedy}) do
-    if MingaEditor.Agent.UIState.start_remedy(state.workspace.agent_ui) == remedy,
-      do: MingaEditor.Commands.execute(state, :agent_start_remedy),
-      else: state
+    if MingaEditor.Agent.UIState.start_remedy(state.workspace.agent_ui) == remedy do
+      case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
+        {:read_only, message} ->
+          state
+          |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
+          |> NoticeWorkflow.publish(message)
+
+        :writable ->
+          MingaEditor.Commands.execute(state, :agent_start_remedy)
+      end
+    else
+      state
+    end
   end
 
   defp dispatch_action(state, {:tasks_drawer_action, {:click, row_id, action}, offer}),
@@ -485,10 +505,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
        do: state
 
   defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
-    sessions = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+    sessions = SessionsSidebarWorkflow.state(state)
 
-    if sessions.visible? and offer == sessions.offer and offer > 0 do
-      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_surface_action(
+    if SessionsSidebarWorkflow.matches_surface_offer?(
+         sessions,
+         offer,
+         action_id,
+         row_id
+       ) do
+      SessionsSidebarWorkflow.handle_surface_action(
         state,
         offer,
         action_id,
@@ -503,10 +528,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
        ) do
-    sessions = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.state(state)
+    sessions = SessionsSidebarWorkflow.state(state)
 
-    if sessions.visible? and offer == sessions.offer and offer > 0 do
-      MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.handle_surface_action_payload(
+    if SessionsSidebarWorkflow.matches_surface_offer?(
+         sessions,
+         offer,
+         action_id,
+         row_id
+       ) do
+      SessionsSidebarWorkflow.handle_surface_action_payload(
         state,
         offer,
         action_id,
@@ -1447,7 +1477,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     with_target(state, {:window, window_id, generation}, fn {:window, window} ->
       case state |> Commands.FileTree.leave_focus() |> WindowFocus.focus_result(window.id) do
         {:ok, focused} ->
-          SidebarWorkflow.leave_git_status_focus(focused)
+          focused
+          |> SidebarWorkflow.leave_git_status_focus()
+          |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.release()
 
         {:error, _reason} ->
           reject_target(state, {:window, window_id, generation}, :target_mismatch)
