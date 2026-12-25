@@ -525,7 +525,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   def background_conversation_event(state, id, {:display_status_changed, status}) do
     Conversations.update(state, id, fn entry ->
       entry = Conversation.set_status(entry, status)
-      if status == :idle, do: Conversation.set_pending_home_draft(entry, nil), else: entry
+
+      if status == :idle,
+        do: Conversation.clear_pending_home_draft(entry, entry.session),
+        else: entry
     end)
   end
 
@@ -533,17 +536,26 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
       activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
       entry = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
-      if status == :idle, do: Conversation.set_pending_home_draft(entry, nil), else: entry
+
+      if status == :idle,
+        do: Conversation.clear_pending_home_draft(entry, entry.session),
+        else: entry
     end)
   end
 
   def background_conversation_event(state, id, {:error, _message}) do
     case Conversations.fetch(state, id) do
-      {:ok, %Conversation{pending_home_draft: draft}} when is_binary(draft) and draft != "" ->
+      {:ok,
+       %Conversation{
+         session: session,
+         pending_home_draft: draft,
+         pending_home_draft_session: session
+       }}
+      when is_binary(draft) and draft != "" ->
         state
         |> Conversations.update(id, fn entry ->
           entry
-          |> Conversation.set_pending_home_draft(nil)
+          |> Conversation.clear_pending_home_draft(session)
           |> Conversation.set_status(:error)
         end)
         |> MingaEditor.Commands.AgentSession.restore_home_draft(id, draft)
@@ -578,7 +590,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   def background_conversation_event(state, id, event) do
     if MingaEditor.Commands.AgentSession.settles_pending_home_draft?(event) do
-      Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
+      Conversations.update(state, id, &Conversation.clear_pending_home_draft(&1, &1.session))
     else
       state
     end
@@ -609,10 +621,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       {:ok, %Conversation{session: ^pid, ui: _ui, remote_driver: driver}} ->
         if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
 
-        state =
-          if abnormal_session_exit?(reason),
-            do: MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid),
-            else: MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, pid)
+        state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
 
         finish_conversation(state, id, pid, reason)
 
@@ -620,14 +629,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         MingaEditor.Commands.BufferManagement.handle_agent_session_down(state, pid, reason)
 
       _detached ->
-        state
+        MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
     end
   end
-
-  @spec abnormal_session_exit?(term()) :: boolean()
-  defp abnormal_session_exit?(reason) when reason in [:normal, :shutdown], do: false
-  defp abnormal_session_exit?({:shutdown, _detail}), do: false
-  defp abnormal_session_exit?(_reason), do: true
 
   @spec finish_conversation(EditorState.t(), String.t(), pid(), term()) ::
           EditorState.t()
@@ -711,6 +715,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          :ok <- subscribe_to_restarted_session(state, event) do
       state =
         state
+        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft(old)
         |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, new))
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, new)

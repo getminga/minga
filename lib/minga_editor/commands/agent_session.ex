@@ -346,41 +346,44 @@ defmodule MingaEditor.Commands.AgentSession do
   def track_pending_home_draft(state, id, session, draft)
       when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
     Conversations.update(state, id, fn
-      %Conversation{session: ^session} = conv -> Conversation.set_pending_home_draft(conv, draft)
-      other -> other
+      %Conversation{session: ^session} = conv ->
+        Conversation.set_pending_home_draft(conv, draft, session)
+
+      other ->
+        other
     end)
   end
 
   def track_pending_home_draft(state, _id, _session, _draft), do: state
 
-  @doc "Restores and clears a pending Home draft if the initial provider request fails."
+  @doc "Restores and clears a pending Home draft if the originating Session's initial request fails or exits."
   @spec restore_pending_home_draft(state(), pid() | nil) :: state()
   def restore_pending_home_draft(state, session) when is_pid(session) do
-    with id when is_binary(id) <- Conversations.id_for_session(state, session),
-         {:ok, %Conversation{session: ^session, pending_home_draft: draft}}
-         when is_binary(draft) and draft != "" <- Conversations.fetch(state, id) do
-      state
-      |> Conversations.update(id, &Conversation.set_pending_home_draft(&1, nil))
-      |> restore_home_draft(id, draft)
-    else
-      _none -> state
+    case pending_home_draft_for_session(state, session) do
+      {id, draft} ->
+        state
+        |> Conversations.update(id, &Conversation.clear_pending_home_draft(&1, session))
+        |> restore_home_draft(id, draft)
+
+      nil ->
+        state
     end
   end
 
   def restore_pending_home_draft(state, _session), do: state
 
   @doc """
-  Restores and clears `draft` into conversation `id` only while `pending_home_draft` still matches `draft`.
+  Restores and clears `draft` into conversation `id` only while `pending_home_draft` still matches `draft` for `session`.
 
-  Prevents a late follow-up error or exit settlement from re-inserting the original draft after a session error event already restored it and the user began editing.
+  Prevents a late follow-up error or exit settlement from re-inserting the original draft after a session error event or restart already restored it and the user began editing.
   """
-  @spec restore_pending_home_draft_for(state(), String.t(), String.t()) :: state()
-  def restore_pending_home_draft_for(state, id, draft)
-      when is_binary(id) and is_binary(draft) and draft != "" do
+  @spec restore_pending_home_draft_for(state(), String.t(), pid() | nil, String.t()) :: state()
+  def restore_pending_home_draft_for(state, id, session, draft)
+      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
     case Conversations.fetch(state, id) do
-      {:ok, %Conversation{pending_home_draft: ^draft}} ->
+      {:ok, %Conversation{pending_home_draft: ^draft, pending_home_draft_session: ^session}} ->
         state
-        |> Conversations.update(id, &Conversation.set_pending_home_draft(&1, nil))
+        |> Conversations.update(id, &Conversation.clear_pending_home_draft(&1, session))
         |> restore_home_draft(id, draft)
 
       _already_settled ->
@@ -388,21 +391,33 @@ defmodule MingaEditor.Commands.AgentSession do
     end
   end
 
-  def restore_pending_home_draft_for(state, _id, _draft), do: state
+  def restore_pending_home_draft_for(state, _id, _session, _draft), do: state
 
-  @doc "Clears a pending Home draft once the initial provider turn settles or emits work."
+  @doc "Clears a pending Home draft once the originating Session's initial turn settles or emits work."
   @spec clear_pending_home_draft(state(), pid() | nil) :: state()
   def clear_pending_home_draft(state, session) when is_pid(session) do
-    with id when is_binary(id) <- Conversations.id_for_session(state, session),
-         {:ok, %Conversation{session: ^session, pending_home_draft: draft}}
-         when is_binary(draft) <- Conversations.fetch(state, id) do
-      Conversations.update(state, id, &Conversation.set_pending_home_draft(&1, nil))
-    else
-      _none -> state
+    case pending_home_draft_for_session(state, session) do
+      {id, _draft} ->
+        Conversations.update(state, id, &Conversation.clear_pending_home_draft(&1, session))
+
+      nil ->
+        state
     end
   end
 
   def clear_pending_home_draft(state, _session), do: state
+
+  @spec pending_home_draft_for_session(state(), pid()) :: {String.t(), String.t()} | nil
+  defp pending_home_draft_for_session(%{conversations: conversations}, session) do
+    Enum.find_value(conversations, fn
+      {id, %Conversation{pending_home_draft: draft, pending_home_draft_session: ^session}}
+      when is_binary(draft) and draft != "" ->
+        {id, draft}
+
+      _other ->
+        nil
+    end)
+  end
 
   @doc "Returns true when `event` proves the initial Home request settled or produced work."
   @spec settles_pending_home_draft?(term()) :: boolean()

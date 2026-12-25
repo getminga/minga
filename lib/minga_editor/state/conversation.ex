@@ -18,6 +18,7 @@ defmodule MingaEditor.State.Conversation do
           provider_id: String.t() | nil,
           initial_model_selection: MingaAgent.ModelSelection.t() | nil,
           pending_home_draft: String.t() | nil,
+          pending_home_draft_session: pid() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
@@ -33,6 +34,7 @@ defmodule MingaEditor.State.Conversation do
     :provider_id,
     :initial_model_selection,
     :pending_home_draft,
+    :pending_home_draft_session,
     :project_root,
     opened_order: 0,
     status: :idle,
@@ -72,10 +74,30 @@ defmodule MingaEditor.State.Conversation do
   def set_initial_model_selection(%__MODULE__{} = conversation, selection),
     do: %{conversation | initial_model_selection: selection}
 
-  @doc "Tracks or clears an unsent Home draft waiting on the conversation's initial provider outcome."
+  @doc "Tracks or clears an unsent Home draft waiting on the originating Session's initial provider outcome."
   @spec set_pending_home_draft(t(), String.t() | nil) :: t()
-  def set_pending_home_draft(%__MODULE__{} = conversation, draft),
-    do: %{conversation | pending_home_draft: draft}
+  def set_pending_home_draft(%__MODULE__{} = conversation, nil),
+    do: %{conversation | pending_home_draft: nil, pending_home_draft_session: nil}
+
+  def set_pending_home_draft(%__MODULE__{session: session} = conversation, draft)
+      when is_binary(draft),
+      do: %{conversation | pending_home_draft: draft, pending_home_draft_session: session}
+
+  @spec set_pending_home_draft(t(), String.t(), pid()) :: t()
+  def set_pending_home_draft(%__MODULE__{} = conversation, draft, session)
+      when is_binary(draft) and is_pid(session),
+      do: %{conversation | pending_home_draft: draft, pending_home_draft_session: session}
+
+  @doc "Clears a pending Home draft only when settled by its originating Session."
+  @spec clear_pending_home_draft(t(), pid() | nil) :: t()
+  def clear_pending_home_draft(
+        %__MODULE__{pending_home_draft_session: session} = conversation,
+        session
+      )
+      when is_pid(session),
+      do: set_pending_home_draft(conversation, nil)
+
+  def clear_pending_home_draft(%__MODULE__{} = conversation, _session), do: conversation
 
   @spec attach(t(), pid()) :: t()
   def attach(%__MODULE__{} = conversation, session) when is_pid(session),

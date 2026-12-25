@@ -382,7 +382,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       request = Session.request_composer_send(stand_in, :prompt, "Draft once", "Draft once")
 
       cleaned =
-        MingaEditor.State.track_agent_session_follow_up(bound, %{
+        bound
+        |> Conversations.update(
+          id,
+          &Conversation.set_pending_home_draft(&1, "Draft once", stand_in)
+        )
+        |> MingaEditor.State.track_agent_session_follow_up(%{
           follow_up
           | session: stand_in,
             request: request
@@ -570,6 +575,230 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(final, id)
         assert PromptBuffer.prompt_text(final.workspace.agent_ui) == "User edited replacement"
       end
+    end
+
+    test "a normal Session stop delivered before the follow-up :DOWN restores pending_home_draft once without duplicating user edits",
+         %{state: state} do
+      test_pid = self()
+      id = unique_id("normal-stop-home")
+
+      stand_in =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               {:"$gen_call", _from, {:composer_send, :prompt, _text, _authored}} ->
+                 send(test_pid, {:called_normal_stop, self()})
+
+                 receive do
+                   :stop -> :ok
+                 end
+             end
+           end},
+          id: :"normal_stop_stand_in_#{System.unique_integer([:positive])}"
+        )
+
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), stand_in)
+
+      armed =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionFollowUp.run(
+          id,
+          stand_in,
+          {:home_prompt, "Normal stop draft"}
+        )
+
+      assert_receive {:called_normal_stop, ^stand_in}
+
+      assert {:ok,
+              %{pending_home_draft: "Normal stop draft", pending_home_draft_session: ^stand_in}} =
+               Conversations.fetch(armed, id)
+
+      stopped_event = %MingaAgent.SessionManager.SessionStoppedEvent{
+        session_id: id,
+        pid: stand_in,
+        reason: :normal
+      }
+
+      after_stop =
+        MingaEditor.Handlers.EventDispatcher.dispatch(
+          armed,
+          :agent_session_stopped,
+          stopped_event,
+          {:minga_event, :agent_session_stopped, stopped_event}
+        )
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_stop, id)
+
+      assert PromptBuffer.prompt_text(after_stop.workspace.agent_ui) == "Normal stop draft"
+
+      buf = after_stop.workspace.agent_ui.panel.prompt_buffer
+      :ok = Minga.Buffer.replace_content(buf, "Edited after normal stop")
+
+      send(stand_in, :stop)
+      assert_receive {:DOWN, _req_ref, :process, ^stand_in, :normal} = down
+      {:noreply, after_down} = MingaEditor.handle_info(down, after_stop)
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_down, id)
+
+      assert PromptBuffer.prompt_text(after_down.workspace.agent_ui) ==
+               "Edited after normal stop"
+    end
+
+    @tag :tmp_dir
+    test "a Session restart after :sent preserves pending_home_draft across the replacement Session's initial :idle arrival",
+         %{tmp_dir: dir} do
+      {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+      events = Minga.Events.default_registry()
+
+      supervisor =
+        start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: :restart_sup)
+
+      manager_name = :"restart_manager_#{System.unique_integer([:positive])}"
+
+      manager =
+        start_supervised!(
+          {MingaAgent.SessionManager,
+           name: manager_name, session_supervisor: supervisor, events: events},
+          id: :restart_mgr
+        )
+
+      base = persisted_state()
+
+      state = %{
+        base
+        | agent_connection: %{
+            base.agent_connection
+            | session_manager: manager,
+              agent_ingest: ingest
+          }
+      }
+
+      id = unique_id("restart-after-sent")
+      Minga.Events.subscribe(:agent_session_restarted, events)
+
+      {:ok, ^id, session} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id,
+          provider: HoldingTurnProvider,
+          persist?: true,
+          session_store_dir: dir,
+          restart_backoff_base_ms: 10
+        )
+
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+      sent_state =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionFollowUp.run(
+          id,
+          session,
+          {:home_prompt, "Sent before restart"}
+        )
+        |> settle_through_editor()
+
+      assert sent_state.agent_connection.session_follow_ups == %{}
+
+      assert {:ok,
+              %{pending_home_draft: "Sent before restart", pending_home_draft_session: ^session}} =
+               Conversations.fetch(sent_state, id)
+
+      # Even if a replacement session delivers its initial :idle arrival while still armed
+      # under the originating session, it must not clear the originating session's draft.
+      foreign_session =
+        start_supervised!(
+          {Task,
+           fn ->
+             receive do
+               :stop -> :ok
+             end
+           end},
+          id: :foreign_arrival_session
+        )
+
+      rebound_only =
+        Conversations.update(
+          sent_state,
+          id,
+          &Conversation.refresh_session_pid(&1, session, foreign_session)
+        )
+
+      foreign_snapshot = MingaAgent.Session.editor_snapshot(session)
+      foreign_transcript = MingaAgent.Session.editor_transcript(session, :snapshot)
+      foreign_token = make_ref()
+
+      rebound_with_arrival =
+        MingaEditor.State.install_agent_arrival(rebound_only, %MingaEditor.Agent.Arrival{
+          token: foreign_token,
+          conversation: id,
+          session: foreign_session,
+          phase: :forwarded
+        })
+
+      after_foreign_arrival =
+        MingaEditor.Agent.Arrival.ready(
+          rebound_with_arrival,
+          foreign_session,
+          foreign_token,
+          {foreign_snapshot, foreign_transcript}
+        )
+
+      assert {:ok,
+              %{pending_home_draft: "Sent before restart", pending_home_draft_session: ^session}} =
+               Conversations.fetch(after_foreign_arrival, id)
+
+      provider_pid = MingaAgent.Session.get_provider(session)
+      Process.exit(session, :kill)
+      if is_pid(provider_pid), do: Process.exit(provider_pid, :kill)
+
+      assert_receive {:minga_event, :agent_session_restarted,
+                      %MingaAgent.SessionManager.SessionRestartedEvent{
+                        session_id: ^id,
+                        old_pid: ^session,
+                        new_pid: replacement
+                      } = event} = msg
+
+      restarted =
+        MingaEditor.Handlers.EventDispatcher.dispatch(
+          sent_state,
+          :agent_session_restarted,
+          event,
+          msg
+        )
+
+      assert {:ok,
+              %{
+                session: ^replacement,
+                pending_home_draft: nil,
+                pending_home_draft_session: nil
+              }} = Conversations.fetch(restarted, id)
+
+      assert PromptBuffer.prompt_text(restarted.workspace.agent_ui) == "Sent before restart"
+
+      # Simulate the replacement Session's initial :idle arrival in Arrival.ready/4.
+      snapshot = MingaAgent.Session.editor_snapshot(replacement)
+      transcript = MingaAgent.Session.editor_transcript(replacement, :snapshot)
+      arrival = restarted.agent_connection.arrival
+      assert arrival.session == replacement
+
+      after_arrival =
+        MingaEditor.Agent.Arrival.ready(
+          restarted,
+          replacement,
+          arrival.token,
+          {snapshot, transcript}
+        )
+
+      assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+               Conversations.fetch(after_arrival, id)
+
+      assert PromptBuffer.prompt_text(after_arrival.workspace.agent_ui) == "Sent before restart"
     end
 
     test "background_conversation_event clears pending_home_draft on tool_executing, approval_pending, and question_requested",

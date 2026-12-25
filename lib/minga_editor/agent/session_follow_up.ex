@@ -602,6 +602,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     state
     |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
       follow_up.conversation,
+      follow_up.session,
       draft
     )
     |> NoticeWorkflow.publish(exited_message(follow_up.work))
@@ -646,6 +647,7 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     state
     |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
       follow_up.conversation,
+      follow_up.session,
       draft
     )
     |> NoticeWorkflow.publish(message)
