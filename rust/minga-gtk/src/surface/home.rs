@@ -386,32 +386,43 @@ pub fn review_action() -> GuiAction {
     GuiAction::EmptyStateReview
 }
 
-fn scroll_widget_into_view(
-    scroller: &gtk::ScrolledWindow,
-    content: &gtk::Widget,
-    target: &gtk::Widget,
-) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollReveal {
+    Pending,
+    Done { moved: bool },
+}
+
+fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget) -> ScrollReveal {
+    let Some(viewport) = scroller.child() else {
+        return ScrollReveal::Pending;
+    };
     let adj = scroller.vadjustment();
     let page = adj.page_size();
     let upper = adj.upper();
     if page <= 0.0 || target.height() <= 0 {
-        return false;
+        return ScrollReveal::Pending;
     }
-    let Some(bounds) = target.compute_bounds(content) else {
-        return false;
+    let Some(bounds) = target.compute_bounds(&viewport) else {
+        return ScrollReveal::Pending;
     };
     if bounds.height() <= 0.0 {
-        return false;
+        return ScrollReveal::Pending;
     }
-    let top = f64::from(bounds.y());
+    let current = adj.value();
+    let top = current + f64::from(bounds.y());
     let bottom = top + f64::from(bounds.height());
     if bottom > upper + 0.5 {
-        return false;
+        return ScrollReveal::Pending;
     }
-    if let Some(next) = next_scroll_offset(adj.value(), page, upper, top, bottom) {
-        adj.set_value(next);
+    if let Some(next) = next_scroll_offset(current, page, upper, top, bottom) {
+        let moved = (next - current).abs() > 0.5;
+        if moved {
+            adj.set_value(next);
+        }
+        ScrollReveal::Done { moved }
+    } else {
+        ScrollReveal::Done { moved: false }
     }
-    true
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -439,7 +450,6 @@ struct HomeInner {
     sink: IntentSink,
     root: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
-    content_outer: gtk::Box,
     content_box: gtk::Box,
     header_box: gtk::Box,
     two_col_grid: gtk::Grid,
@@ -472,6 +482,7 @@ struct HomeInner {
     applying_focus: Cell<bool>,
     pending_outer_scroll: Cell<bool>,
     pending_chat_scroll: Cell<bool>,
+    reveal_tick_active: Cell<bool>,
     last_focus_key: RefCell<Option<(u8, Vec<u8>)>>,
     focused_outer_target: RefCell<Option<gtk::Widget>>,
     focused_chat_target: RefCell<Option<gtk::Widget>>,
@@ -732,7 +743,6 @@ impl HomeSurface {
             sink,
             root,
             scroller,
-            content_outer,
             content_box,
             header_box,
             two_col_grid,
@@ -765,6 +775,7 @@ impl HomeSurface {
             applying_focus: Cell::new(false),
             pending_outer_scroll: Cell::new(false),
             pending_chat_scroll: Cell::new(false),
+            reveal_tick_active: Cell::new(false),
             last_focus_key: RefCell::new(None),
             focused_outer_target: RefCell::new(None),
             focused_chat_target: RefCell::new(None),
@@ -1029,29 +1040,67 @@ impl HomeInner {
                 .set(self.focused_outer_target.borrow().is_some());
             self.pending_chat_scroll
                 .set(self.focused_chat_target.borrow().is_some());
-            if self.pending_outer_scroll.get() || self.pending_chat_scroll.get() {
-                let weak = Rc::downgrade(self);
-                glib::idle_add_local_once(move || {
-                    if let Some(inner) = weak.upgrade() {
-                        inner.try_reveal_focused();
-                    }
-                });
-            }
+            self.ensure_reveal_scheduled();
         }
     }
 
-    fn try_reveal_focused(&self) {
-        if self.pending_chat_scroll.get()
-            && let Some(target) = self.focused_chat_target.borrow().as_ref()
-            && scroll_widget_into_view(&self.chats_scroll, self.chats_body.upcast_ref(), target)
-        {
-            self.pending_chat_scroll.set(false);
+    fn ensure_reveal_scheduled(self: &Rc<Self>) {
+        if !self.pending_outer_scroll.get() && !self.pending_chat_scroll.get() {
+            return;
         }
-        if self.pending_outer_scroll.get()
-            && let Some(target) = self.focused_outer_target.borrow().as_ref()
-            && scroll_widget_into_view(&self.scroller, self.content_outer.upcast_ref(), target)
-        {
-            self.pending_outer_scroll.set(false);
+        self.try_reveal_focused();
+        if !self.pending_outer_scroll.get() && !self.pending_chat_scroll.get() {
+            return;
+        }
+        if self.reveal_tick_active.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.root.add_tick_callback(move |_, _| {
+            let Some(inner) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            inner.try_reveal_focused();
+            if inner.pending_outer_scroll.get() || inner.pending_chat_scroll.get() {
+                glib::ControlFlow::Continue
+            } else {
+                inner.reveal_tick_active.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    fn try_reveal_focused(&self) {
+        if self.pending_chat_scroll.get() {
+            let target = self.focused_chat_target.borrow().clone();
+            match target {
+                Some(target) => match scroll_widget_into_view(&self.chats_scroll, &target) {
+                    ScrollReveal::Done { moved } => {
+                        self.pending_chat_scroll.set(false);
+                        if moved {
+                            // Wait one frame tick so GtkViewport allocates chats_body at its new
+                            // scroll offset before measuring target inside the outer viewport.
+                            return;
+                        }
+                    }
+                    ScrollReveal::Pending => return,
+                },
+                None => self.pending_chat_scroll.set(false),
+            }
+        }
+        if self.pending_outer_scroll.get() {
+            let target = self.focused_outer_target.borrow().clone();
+            match target {
+                Some(target) => {
+                    if matches!(
+                        scroll_widget_into_view(&self.scroller, &target),
+                        ScrollReveal::Done { .. }
+                    ) {
+                        self.pending_outer_scroll.set(false);
+                    }
+                }
+                None => self.pending_outer_scroll.set(false),
+            }
         }
     }
 
@@ -1892,9 +1941,9 @@ impl HomeInner {
                             && item.id == home.focused_id;
                         let row = self.build_chat_row(item, focused);
                         if focused {
-                            *self.focused_chat_target.borrow_mut() = Some(row.clone().upcast());
-                            *self.focused_outer_target.borrow_mut() =
-                                Some(self.chats_card.clone().upcast());
+                            let widget: gtk::Widget = row.clone().upcast();
+                            *self.focused_chat_target.borrow_mut() = Some(widget.clone());
+                            *self.focused_outer_target.borrow_mut() = Some(widget);
                         }
                         self.chats_body.append(&row);
                     }
@@ -1911,9 +1960,9 @@ impl HomeInner {
                             && item.id == home.focused_id;
                         let row = self.build_chat_row(item, focused);
                         if focused {
-                            *self.focused_chat_target.borrow_mut() = Some(row.clone().upcast());
-                            *self.focused_outer_target.borrow_mut() =
-                                Some(self.chats_card.clone().upcast());
+                            let widget: gtk::Widget = row.clone().upcast();
+                            *self.focused_chat_target.borrow_mut() = Some(widget.clone());
+                            *self.focused_outer_target.borrow_mut() = Some(widget);
                         }
                         self.chats_body.append(&row);
                     }
@@ -2123,6 +2172,9 @@ impl Surface for HomeSurface {
                 self.inner.root.set_visible(false);
             }
             self.inner.composer_focused.set(false);
+            self.inner.pending_outer_scroll.set(false);
+            self.inner.pending_chat_scroll.set(false);
+            self.inner.last_focus_key.borrow_mut().take();
             self.inner.last_home.borrow_mut().take();
             return;
         };
@@ -2131,6 +2183,9 @@ impl Surface for HomeSurface {
                 self.inner.root.set_visible(false);
             }
             self.inner.composer_focused.set(false);
+            self.inner.pending_outer_scroll.set(false);
+            self.inner.pending_chat_scroll.set(false);
+            self.inner.last_focus_key.borrow_mut().take();
             return;
         }
         if !self.inner.root.is_visible() {
