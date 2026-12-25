@@ -709,6 +709,29 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
+  @doc "Binds the first reported account when an unchecked selection (`account_ref: nil`) meets a ready route."
+  @spec bind_initial_contributed_account(ModelSelection.t(), RouteEntry.t()) ::
+          ModelSelection.t()
+  def bind_initial_contributed_account(
+        %ModelSelection{
+          credential: %RouteOwned{route_id: route_id, account_ref: nil}
+        } = selection,
+        %RouteEntry{spec: %{id: route_id}, status: %RouteStatus{availability: {:ready, account}}}
+      ) do
+    case ModelSelection.build(
+           %{id: selection.backend_id, module: selection.backend_module},
+           selection.route,
+           RouteOwned.new(route_id, account),
+           selection.policy,
+           selection.evidence
+         ) do
+      {:ok, bound} -> bound
+      {:error, _reason} -> selection
+    end
+  end
+
+  def bind_initial_contributed_account(selection, _entry), do: selection
+
   @spec validate_contributed_account(String.t(), String.t() | nil, RouteStatus.t()) ::
           :ok | {:error, String.t()}
   defp validate_contributed_account(_route_id, _account, %RouteStatus{

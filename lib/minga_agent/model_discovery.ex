@@ -53,6 +53,14 @@ defmodule MingaAgent.ModelDiscovery do
       else: :ok
   end
 
+  @doc "Begins shared Home discovery on demand when a user action needs it."
+  @spec request_shared() :: :ok
+  def request_shared do
+    if ensure_started() == :ok,
+      do: GenServer.cast(__MODULE__, :preload),
+      else: :ok
+  end
+
   @doc "Registers a local native session without waiting for provider discovery."
   @spec register(pid(), ModelSelection.t() | nil, keyword()) :: :ok
   def register(session, selection, opts) do
@@ -106,6 +114,17 @@ defmodule MingaAgent.ModelDiscovery do
   rescue
     ArgumentError ->
       Application.get_env(:minga, :agent_catalog_preload, true)
+  end
+
+  @doc "Returns true when shared Home discovery has neither started nor settled yet."
+  @spec shared_unstarted?() :: boolean()
+  def shared_unstarted? do
+    case :ets.lookup(@table, :shared_status) do
+      [{:shared_status, _status}] -> false
+      [] -> cached_shared() == :unavailable
+    end
+  rescue
+    ArgumentError -> true
   end
 
   @doc "Returns true when the shared Home discovery context settled successfully."

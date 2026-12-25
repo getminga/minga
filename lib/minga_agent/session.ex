@@ -9442,8 +9442,11 @@ defmodule MingaAgent.Session do
 
   defp dispatch_admitted_prompt(content, kind, state, draft_revision, reply_to) do
     case validate_initial_contributed_before_dispatch(state) do
-      :ok -> dispatch_validated_prompt(content, kind, state, draft_revision, reply_to)
-      {:error, message} -> {:reply, {:error, message}, state}
+      {:ok, validated_state} ->
+        dispatch_validated_prompt(content, kind, validated_state, draft_revision, reply_to)
+
+      {:error, message} ->
+        {:reply, {:error, message}, state}
     end
   end
 
@@ -14488,7 +14491,8 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec validate_initial_contributed_before_dispatch(state()) :: :ok | {:error, String.t()}
+  @spec validate_initial_contributed_before_dispatch(state()) ::
+          {:ok, state()} | {:error, String.t()}
   defp validate_initial_contributed_before_dispatch(
          %{
            credentials_configured: true,
@@ -14499,52 +14503,67 @@ defmodule MingaAgent.Session do
          } = state
        ) do
     if TurnExecution.active?(execution) do
-      :ok
+      {:ok, state}
     else
-      registry =
-        state
-        |> model_resolution_opts()
-        |> Keyword.get(:inference_routes, InferenceRouteRegistry)
-
-      case lookup_route_for_home_prompt(registry, route_id) do
-        {:ok, entry} ->
-          selection_to_validate = initial_contributed_selection_to_validate(selection, entry)
-          ModelResolver.validate_contributed_selection(selection_to_validate, entry)
-
-        {:error, :not_found} ->
-          {:error, InferenceRouteRegistry.unregistered_message(route_id)}
-
-        :unavailable ->
-          :ok
-      end
+      validate_initial_contributed_entry(state, selection, route_id)
     end
   end
 
-  defp validate_initial_contributed_before_dispatch(_state), do: :ok
+  defp validate_initial_contributed_before_dispatch(state), do: {:ok, state}
 
-  # A route configured before its initial readiness probe settles resolves with
-  # account_ref: nil; once the first ready report arrives, bind against that
-  # reported account while still rejecting switches between two named accounts.
-  @spec initial_contributed_selection_to_validate(
-          ModelSelection.t(),
-          InferenceRouteRegistry.Entry.t()
-        ) :: ModelSelection.t()
-  defp initial_contributed_selection_to_validate(
-         %ModelSelection{
-           credential: %MingaAgent.ModelSelection.Credential.RouteOwned{
-             route_id: route_id,
-             account_ref: nil
-           }
-         } = selection,
-         %InferenceRouteRegistry.Entry{status: %{availability: {:ready, account}}}
-       ) do
-    %{
-      selection
-      | credential: MingaAgent.ModelSelection.Credential.RouteOwned.new(route_id, account)
-    }
+  @spec validate_initial_contributed_entry(state(), ModelSelection.t(), String.t()) ::
+          {:ok, state()} | {:error, String.t()}
+  defp validate_initial_contributed_entry(state, selection, route_id) do
+    registry =
+      state
+      |> model_resolution_opts()
+      |> Keyword.get(:inference_routes, InferenceRouteRegistry)
+
+    case lookup_route_for_home_prompt(registry, route_id) do
+      {:ok, entry} ->
+        bound_selection = ModelResolver.bind_initial_contributed_account(selection, entry)
+
+        with :ok <- ModelResolver.validate_contributed_selection(bound_selection, entry) do
+          {:ok, persist_bound_initial_contributed(state, selection, bound_selection)}
+        end
+
+      {:error, :not_found} ->
+        {:error, InferenceRouteRegistry.unregistered_message(route_id)}
+
+      :unavailable ->
+        {:ok, state}
+    end
   end
 
-  defp initial_contributed_selection_to_validate(selection, _entry), do: selection
+  @spec persist_bound_initial_contributed(state(), ModelSelection.t(), ModelSelection.t()) ::
+          state()
+  defp persist_bound_initial_contributed(state, selection, selection), do: state
+
+  defp persist_bound_initial_contributed(state, _previous, bound_selection) do
+    sync_initial_contributed_provider(state.provider, bound_selection)
+
+    state
+    |> install_model_selection(bound_selection)
+    |> commit_connection_selection(state)
+  end
+
+  @spec sync_initial_contributed_provider(ProviderLifecycle.t(), ModelSelection.t()) :: :ok
+  defp sync_initial_contributed_provider(
+         %{module: MingaAgent.Providers.Native} = provider,
+         bound_selection
+       ) do
+    case ProviderLifecycle.pid(provider) do
+      pid when is_pid(pid) ->
+        GenServer.call(pid, {:bind_initial_contributed_selection, bound_selection})
+
+      nil ->
+        :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp sync_initial_contributed_provider(_provider, _bound_selection), do: :ok
 
   @spec validate_initial_external_model?(module(), String.t()) :: boolean()
   defp validate_initial_external_model?(MingaAgent.Providers.Native, _raw_model_name), do: false

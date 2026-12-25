@@ -364,7 +364,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
           {Task,
            fn ->
              receive do
-               {:"$gen_call", from, {:send_prompt, "Draft once"}} ->
+               {:"$gen_call", from, {:composer_send, :prompt, "Draft once", _authored}} ->
                  GenServer.reply(from, {:error, :provider_not_ready})
 
                  receive do
@@ -379,7 +379,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       [token] = Map.keys(bound.agent_connection.session_follow_ups)
       follow_up = Map.fetch!(bound.agent_connection.session_follow_ups, token)
-      request = Session.request_send_prompt(stand_in, "Draft once")
+      request = Session.request_composer_send(stand_in, :prompt, "Draft once", "Draft once")
 
       cleaned =
         MingaEditor.State.track_agent_session_follow_up(bound, %{
@@ -408,7 +408,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
             {Task,
              fn ->
                receive do
-                 {:"$gen_call", from, {:send_prompt, _text}} ->
+                 {:"$gen_call", from, {:composer_send, :prompt, _text, _authored}} ->
                    send(test_pid, {:called, scenario, from})
 
                    receive do
@@ -579,6 +579,114 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       assert inspect(Session.messages(session)) =~ "It authenticates users."
     end
+  end
+
+  @tag :tmp_dir
+  test "Home send defers a held Native prefix count and completes once the count finishes", %{
+    state: state,
+    tmp_dir: dir
+  } do
+    owner = self()
+    root = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(root, ".git"))
+    uncounted_rule = "Slow rule for Home prefix count"
+    File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+      if held?, do: send(owner, {:home_prefix_counting, self()})
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      receive do
+        :count -> {:ok, %{counts: counts, context: 4_096}}
+      after
+        if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+      end
+    end
+
+    llm_client = fn model, messages, _opts ->
+      send(owner, {:home_deferred_llm_request, model.id, messages})
+
+      {:ok, metadata_handle} =
+        ReqLLM.StreamResponse.MetadataHandle.start_link(fn ->
+          %{usage: %{input_tokens: 1, output_tokens: 1}, finish_reason: :stop}
+        end)
+
+      {:ok,
+       %ReqLLM.StreamResponse{
+         stream: [
+           ReqLLM.StreamChunk.text("Deferred reply"),
+           ReqLLM.StreamChunk.meta(%{finish_reason: :stop, terminal?: true})
+         ],
+         metadata_handle: metadata_handle,
+         cancel: fn -> :ok end,
+         model: model,
+         context: ReqLLM.Context.new(messages)
+       }}
+    end
+
+    credential_opts = [
+      config_dir: dir,
+      oauth_path: Path.join(dir, "oauth.json"),
+      env: %{}
+    ]
+
+    session =
+      start_supervised!(
+        {Session,
+         provider: MingaAgent.Providers.Native,
+         provider_opts: [
+           credential_opts: credential_opts,
+           project_root: root,
+           apple_counter: counter,
+           llm_client: llm_client,
+           model_resolver_opts:
+             MingaAgent.Test.ModelSelectionFixture.resolver_opts()
+             |> Keyword.delete(:credential_snapshot)
+             |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+         ],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false},
+        id: :home_held_prefix_session
+      )
+
+    assert :ok = Session.set_model(session, "apple:system", Minga.Test.Call.timeout())
+    Minga.Test.Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
+    File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    id = unique_id("home-held-prefix")
+    conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+    Session.subscribe(session)
+
+    armed =
+      state
+      |> Conversations.open(conv)
+      |> Conversations.open_in_split(id)
+      |> MingaEditor.Agent.SessionFollowUp.run(id, session, {:home_prompt, "Deferred Home draft"})
+
+    assert_receive {:home_prefix_counting, counter_pid}
+    assert {:ok, %{pending_home_draft: "Deferred Home draft"}} = Conversations.fetch(armed, id)
+    refute_receive {[:alias | _ref], _reply}, 50
+
+    send(counter_pid, :count)
+    settled = settle_through_editor(armed)
+
+    assert settled.shell_runtime.state.notice.message == nil
+    assert_receive {:home_deferred_llm_request, "system", messages}
+    assert Enum.any?(messages, &(&1.role == :user))
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    {:noreply, final_state} =
+      MingaEditor.handle_info({:agent_event, session, {:status_changed, :idle}}, settled)
+
+    assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(final_state, id)
   end
 
   # The held provider must not block startup follow-up dispatch from source.

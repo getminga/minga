@@ -107,7 +107,12 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     state
     |> MingaEditor.Commands.AgentSession.clear_matching_home_draft(workspace_id, prompt)
     |> MingaEditor.Commands.AgentSession.track_pending_home_draft(workspace_id, session, prompt)
-    |> track(workspace_id, session, work, Session.request_send_prompt(session, prompt))
+    |> track(
+      workspace_id,
+      session,
+      work,
+      Session.request_composer_send(session, :prompt, prompt, prompt)
+    )
   end
 
   def run(state, workspace_id, session, {:prompt, goal, id} = work)
@@ -624,14 +629,10 @@ defmodule MingaEditor.Agent.SessionFollowUp do
          %__MODULE__{work: {:home_prompt, _draft}} = follow_up,
          {:sent, {_record, _request, _next} = target}
        ) do
-    state
-    |> MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(follow_up.session, target)
-    |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(follow_up.session)
+    MingaEditor.Agent.StatusEventWorkflow.queue_target_changed(state, follow_up.session, target)
   end
 
-  defp answered(state, %__MODULE__{work: {:home_prompt, _draft}} = follow_up, {:sent, _target}) do
-    MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, follow_up.session)
-  end
+  defp answered(state, %__MODULE__{work: {:home_prompt, _draft}}, {:sent, _target}), do: state
 
   defp answered(
          state,

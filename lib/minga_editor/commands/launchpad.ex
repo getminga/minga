@@ -177,6 +177,14 @@ defmodule MingaEditor.Commands.Launchpad do
         |> put_home(Launchpad.mark_pending_submit(home))
         |> NoticeWorkflow.publish("Checking available models…")
 
+      Launchpad.shared_discovery_unstarted?(state, home) and
+          not Launchpad.send_ready?(state, home) ->
+        :ok = MingaAgent.ModelDiscovery.request_shared()
+
+        state
+        |> put_home(Launchpad.mark_pending_submit(home))
+        |> NoticeWorkflow.publish("Checking available models…")
+
       not Launchpad.send_ready?(state, home) ->
         reason = Launchpad.unavailable_reason(state)
 
@@ -279,11 +287,17 @@ defmodule MingaEditor.Commands.Launchpad do
 
     home = state.workspace.launchpad
 
-    if Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or
-         Launchpad.send_ready?(state, home) do
-      MingaEditor.UI.Picker.AgentModelSource.open_home(state)
-    else
-      open_provider_setup(state, home.composer_text)
+    cond do
+      Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or
+          Launchpad.send_ready?(state, home) ->
+        MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+
+      Launchpad.shared_discovery_unstarted?(state, home) ->
+        :ok = MingaAgent.ModelDiscovery.request_shared()
+        MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+
+      true ->
+        open_provider_setup(state, home.composer_text)
     end
   end
 

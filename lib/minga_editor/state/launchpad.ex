@@ -428,6 +428,7 @@ defmodule MingaEditor.State.Launchpad do
     provider_opts = state.agent_connection.agent_provider_opts
     options_server = state.interaction.options_server
     provider_id = target_extension_provider_id(state, home)
+    extension_lookup = if(is_binary(provider_id), do: ProviderRegistry.cached_lookup(provider_id))
     configured_model = safe_configured_model(options_server)
 
     {native?, configured_resolution} =
@@ -450,7 +451,8 @@ defmodule MingaEditor.State.Launchpad do
         configured_model,
         configured_resolution,
         options_server,
-        provider_opts
+        provider_opts,
+        extension_lookup
       )
 
     cache = %{
@@ -462,12 +464,13 @@ defmodule MingaEditor.State.Launchpad do
       configured_model: configured_model,
       configured_resolution: configured_resolution,
       provider_id: provider_id,
+      extension_lookup: extension_lookup,
       extension_ready?:
         if(is_binary(provider_id),
           do:
-            compute_extension_choice_ready?(
+            extension_lookup_ready?(
               home.model_choice,
-              provider_id,
+              extension_lookup,
               state,
               provider_opts
             ),
@@ -480,6 +483,22 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   def refresh_readiness(state), do: state
+
+  @doc "Returns true when shared Home discovery is applicable and has not started yet."
+  @spec shared_discovery_unstarted?(map(), t() | nil) :: boolean()
+  def shared_discovery_unstarted?(_state, %__MODULE__{overrides: %{provider_status: _}}),
+    do: false
+
+  def shared_discovery_unstarted?(state, home) do
+    provider_opts = state.agent_connection.agent_provider_opts
+
+    llm_override? =
+      Keyword.has_key?(provider_opts, :llm_client) and
+        not Keyword.has_key?(provider_opts, :credential_opts)
+
+    native_provider_target?(state, home) and shared_discovery_path?(provider_opts) and
+      not llm_override? and ModelDiscovery.shared_unstarted?()
+  end
 
   @doc """
   Returns true when Home is waiting for shared model discovery or an exact configured-model rebuild.
@@ -676,15 +695,36 @@ defmodule MingaEditor.State.Launchpad do
         selected_unavailable_reason(selection, provider_opts)
 
       {:provider, provider_id, label} ->
-        extension_unavailable_reason(provider_id, label)
+        lookup = cached_extension_lookup(state.workspace.launchpad, provider_id)
+        format_extension_lookup_unavailable(lookup, nil, label)
 
       {:provider_model, provider_id, model_id, label} ->
-        extension_model_unavailable_reason(provider_id, model_id, label)
+        lookup = cached_extension_lookup(state.workspace.launchpad, provider_id)
+        format_extension_lookup_unavailable(lookup, model_id, label)
 
       nil ->
         default_unavailable_reason(state, state.interaction.options_server, provider_opts)
     end
   end
+
+  @spec cached_extension_lookup(t() | nil, String.t()) ::
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()}
+  defp cached_extension_lookup(
+         %__MODULE__{
+           model_choice: choice,
+           readiness_cache: %{
+             choice: choice,
+             provider_id: provider_id,
+             extension_lookup: {tag, _} = lookup
+           }
+         },
+         provider_id
+       )
+       when tag in [:ok, :error],
+       do: lookup
+
+  defp cached_extension_lookup(_home, provider_id),
+    do: ProviderRegistry.cached_lookup(provider_id)
 
   @spec selected_unavailable_reason(ModelSelection.t(), keyword()) :: String.t()
   defp selected_unavailable_reason(
@@ -733,39 +773,36 @@ defmodule MingaEditor.State.Launchpad do
     end)
   end
 
-  @spec extension_model_unavailable_reason(String.t(), String.t(), String.t()) :: String.t()
-  defp extension_model_unavailable_reason(provider_id, model_id, label) do
-    case ProviderRegistry.cached_lookup(provider_id) do
-      {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
-        "#{label} cannot send: #{bound_remedy(remedy)}"
+  @spec format_extension_lookup_unavailable(
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()},
+          String.t() | nil,
+          String.t()
+        ) :: String.t()
+  defp format_extension_lookup_unavailable(
+         {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}},
+         _model_id,
+         label
+       ) do
+    "#{label} cannot send: #{bound_remedy(remedy)}"
+  end
 
-      {:ok, %ProviderRegistry.Entry{} = entry} ->
-        if ProviderRegistry.model_offered?(entry, model_id),
-          do: "#{label} is unavailable.",
-          else:
-            "#{label} was removed from #{entry.spec.display_name}. Choose another model in /model."
-
-      {:error, :disabled} ->
-        "#{label} is disabled."
-
-      {:error, :not_found} ->
-        "#{label} is no longer available."
+  defp format_extension_lookup_unavailable(
+         {:ok, %ProviderRegistry.Entry{} = entry},
+         model_id,
+         label
+       ) do
+    if is_binary(model_id) and not ProviderRegistry.model_offered?(entry, model_id) do
+      "#{label} was removed from #{entry.spec.display_name}. Choose another model in /model."
+    else
+      "#{label} is unavailable."
     end
   end
 
-  @spec extension_unavailable_reason(String.t(), String.t()) :: String.t()
-  defp extension_unavailable_reason(provider_id, label) do
-    case ProviderRegistry.cached_lookup(provider_id) do
-      {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
-        "#{label} cannot send: #{bound_remedy(remedy)}"
+  defp format_extension_lookup_unavailable({:error, :disabled}, _model_id, label),
+    do: "#{label} is disabled."
 
-      {:error, :disabled} ->
-        "#{label} is disabled."
-
-      {:error, :not_found} ->
-        "#{label} is no longer available."
-    end
-  end
+  defp format_extension_lookup_unavailable({:error, :not_found}, _model_id, label),
+    do: "#{label} is no longer available."
 
   @spec bound_remedy(String.t()) :: String.t()
   defp bound_remedy(remedy), do: Minga.Frontend.Protocol.Encoding.utf8_prefix_bytes(remedy, 200)
@@ -775,7 +812,8 @@ defmodule MingaEditor.State.Launchpad do
   defp default_unavailable_reason(state, options_server, provider_opts) do
     case configured_agent_provider(options_server) do
       provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
-        extension_unavailable_reason(provider_id, provider_id)
+        lookup = cached_extension_lookup(state.workspace.launchpad, provider_id)
+        format_extension_lookup_unavailable(lookup, nil, provider_id)
 
       _native_or_auto ->
         native_default_unavailable_reason(state, options_server, provider_opts)
@@ -1825,20 +1863,35 @@ defmodule MingaEditor.State.Launchpad do
   @spec compute_extension_choice_ready?(model_choice() | nil, String.t(), map(), keyword()) ::
           boolean()
   defp compute_extension_choice_ready?(choice, provider_id, state, provider_opts) do
-    case ProviderRegistry.cached_lookup(provider_id) do
-      {:ok, %{spec: %{module: Native}}} ->
-        compute_native_ready?(state, nil, provider_opts)
-
-      {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}} ->
-        false
-
-      {:ok, %ProviderRegistry.Entry{} = entry} ->
-        extension_choice_model_offered?(choice, entry)
-
-      {:error, _reason} ->
-        false
-    end
+    extension_lookup_ready?(
+      choice,
+      ProviderRegistry.cached_lookup(provider_id),
+      state,
+      provider_opts
+    )
   end
+
+  @spec extension_lookup_ready?(
+          model_choice() | nil,
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()} | nil,
+          map(),
+          keyword()
+        ) :: boolean()
+  defp extension_lookup_ready?(_choice, {:ok, %{spec: %{module: Native}}}, state, provider_opts),
+    do: compute_native_ready?(state, nil, provider_opts)
+
+  defp extension_lookup_ready?(
+         _choice,
+         {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}},
+         _state,
+         _provider_opts
+       ),
+       do: false
+
+  defp extension_lookup_ready?(choice, {:ok, %ProviderRegistry.Entry{} = entry}, _state, _opts),
+    do: extension_choice_model_offered?(choice, entry)
+
+  defp extension_lookup_ready?(_choice, _error_or_nil, _state, _provider_opts), do: false
 
   @spec extension_choice_model_offered?(model_choice() | nil, ProviderRegistry.Entry.t()) ::
           boolean()
@@ -1857,7 +1910,8 @@ defmodule MingaEditor.State.Launchpad do
           String.t() | nil,
           configured_resolution(),
           Minga.Config.Options.server(),
-          keyword()
+          keyword(),
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()} | nil
         ) :: model_choice() | nil
   defp compute_resolved_choice(
          state,
@@ -1865,7 +1919,8 @@ defmodule MingaEditor.State.Launchpad do
          configured_model,
          configured_resolution,
          options_server,
-         provider_opts
+         provider_opts,
+         extension_lookup \\ nil
        ) do
     case home_model_choice(home) do
       nil ->
@@ -1875,7 +1930,8 @@ defmodule MingaEditor.State.Launchpad do
           configured_model,
           configured_resolution,
           options_server,
-          provider_opts
+          provider_opts,
+          extension_lookup
         )
 
       choice ->
@@ -1889,7 +1945,8 @@ defmodule MingaEditor.State.Launchpad do
           String.t() | nil,
           configured_resolution(),
           Minga.Config.Options.server(),
-          keyword()
+          keyword(),
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()} | nil
         ) :: model_choice() | nil
   defp resolve_default_home_choice(
          state,
@@ -1897,7 +1954,8 @@ defmodule MingaEditor.State.Launchpad do
          configured_model,
          configured_resolution,
          options_server,
-         provider_opts
+         provider_opts,
+         extension_lookup
        ) do
     if effective_native_provider?(state, home, options_server) do
       native_resolved_choice(
@@ -1912,7 +1970,14 @@ defmodule MingaEditor.State.Launchpad do
           nil
 
         provider_id ->
-          default_extension_choice(provider_id, configured_model, state, home, provider_opts)
+          default_extension_choice(
+            provider_id,
+            configured_model,
+            state,
+            home,
+            provider_opts,
+            extension_lookup
+          )
       end
     end
   end
@@ -1937,17 +2002,27 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec default_extension_choice(String.t(), String.t() | nil, map(), t() | nil, keyword()) ::
-          model_choice() | nil
-  defp default_extension_choice(provider_id, configured_model, state, home, provider_opts) do
-    case ProviderRegistry.cached_lookup(provider_id) do
+  @spec default_extension_choice(
+          String.t(),
+          String.t() | nil,
+          map(),
+          t() | nil,
+          keyword(),
+          {:ok, ProviderRegistry.Entry.t()} | {:error, term()} | nil
+        ) :: model_choice() | nil
+  defp default_extension_choice(
+         provider_id,
+         configured_model,
+         state,
+         home,
+         provider_opts,
+         extension_lookup
+       ) do
+    lookup = extension_lookup || ProviderRegistry.cached_lookup(provider_id)
+
+    case lookup do
       {:ok, %ProviderRegistry.Entry{spec: spec} = entry} ->
-        if compute_extension_choice_ready?(
-             home_model_choice(home),
-             provider_id,
-             state,
-             provider_opts
-           ) do
+        if extension_lookup_ready?(home_model_choice(home), lookup, state, provider_opts) do
           configured_extension_choice(provider_id, spec.display_name, entry, configured_model)
         else
           nil

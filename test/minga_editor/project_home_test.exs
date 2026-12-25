@@ -2895,6 +2895,11 @@ defmodule MingaEditor.ProjectHomeTest do
 
   defp reject_loop(test_pid) do
     receive do
+      {:"$gen_call", from, {:composer_send, :prompt, text, _authored}} ->
+        send(test_pid, {:rejected_send_prompt, text})
+        GenServer.reply(from, {:error, :provider_not_ready})
+        reject_loop(test_pid)
+
       {:"$gen_call", from, {:send_prompt, text}} ->
         send(test_pid, {:rejected_send_prompt, text})
         GenServer.reply(from, {:error, :provider_not_ready})

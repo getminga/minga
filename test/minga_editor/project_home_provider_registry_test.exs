@@ -4381,6 +4381,288 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
              )
   end
 
+  test "stream-boundary contributed validation rejects a route replaced during prompt preparation and recovers the Home draft",
+       ctx do
+    events = :"route_stream_events_#{System.unique_integer([:positive])}"
+    registry = :"route_stream_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    original_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "stream-model",
+        display_name: "Stream Boundary Model",
+        context_window: 128_000,
+        reasoning_levels: ["off"]
+      )
+
+    changed_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "stream-model",
+        display_name: "Stream Boundary Model",
+        context_window: 16_000,
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_stream},
+          id: "route_stream",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Stream"
+        ],
+        config: [models: [original_model]]
+      )
+
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(
+        registry,
+        reporter,
+        {:ready, "fixture@example.com"}
+      )
+
+    editor =
+      open_home(ctx,
+        events_registry: events,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: registry,
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Stream Boundary Model"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
+    )
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Stream boundary draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert_receive {:"$gen_call", from, {:start_session, session_opts}}
+
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         session_opts
+         |> Keyword.delete(:start_token)
+         |> Keyword.merge(persist?: false, hooks_enabled?: false)},
+        id: :stream_boundary_session
+      )
+
+    provider = MingaAgent.Session.get_provider(session)
+    assert is_pid(provider)
+    :ok = :sys.suspend(provider)
+    :erlang.trace(session, true, [:send])
+
+    try do
+      GenServer.reply(from, {:ok, Keyword.fetch!(session_opts, :session_id), session})
+
+      # Confirm Session passed initial validation and reached prefix preparation on Native before mutating the route.
+      assert_receive {:trace, ^session, :send, {:"$gen_call", _, {:preview_prefix, _, _}},
+                      ^provider}
+
+      {:ok, reporter_2} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_stream},
+            id: "route_stream",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route Stream"
+          ],
+          config: [models: [changed_model]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(
+          registry,
+          reporter_2,
+          {:ready, "fixture@example.com"}
+        )
+    after
+      :erlang.trace(session, false, [:send])
+      :ok = :sys.resume(provider)
+    end
+
+    wait_until(editor, fn st ->
+      agent_error = st.shell_runtime.state.agent_surfaces.presentation.error
+
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Stream boundary draft" and
+        is_binary(agent_error) and
+        agent_error =~ "declaration changed"
+    end)
+
+    refute_receive {:fixture_route_request, _, _}, 100
+  end
+
+  test "cold Home with agent_catalog_preload: false and stored Native credentials triggers discovery on demand from selector and Send",
+       ctx do
+    assert Application.get_env(:minga, :agent_catalog_preload, true) == false
+    {credentials_path, cleanup} = setup_clean_shared_discovery()
+    prev_provider = Options.get(:agent_provider)
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_provider, prev_provider)
+      cleanup.()
+    end)
+
+    {:ok, _} = Options.set(:agent_provider, :auto)
+    {:ok, _} = Options.set(:agent_model, nil)
+    drain_shared_discovery_events()
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    File.mkdir_p!(Path.dirname(credentials_path))
+    File.write!(credentials_path, JSON.encode!(%{"openai" => "fixture-openai-key"}))
+    assert Process.whereis(MingaAgent.ModelDiscovery) == nil
+
+    picker_editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(picker_editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+             editor_state(picker_editor).shell_runtime.state.modal
+
+    await_picker_fetch(picker_editor)
+    {:picker, %{picker_ui: pui}} = editor_state(picker_editor).shell_runtime.state.modal
+
+    assert Enum.any?(pui.activation_offer.items, fn {_i, _id, item} ->
+             item.label != "Connect another provider…"
+           end)
+
+    # Reset ModelDiscovery so Send also tests cold on-demand discovery with agent_catalog_preload: false.
+    if pid = Process.whereis(MingaAgent.ModelDiscovery) do
+      _ = DynamicSupervisor.terminate_child(MingaAgent.ModelDiscovery.Supervisor, pid)
+    end
+
+    assert Process.whereis(MingaAgent.ModelDiscovery) == nil
+
+    send_editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: []
+      )
+
+    send(
+      send_editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold preload false send"}}}
+    )
+
+    send(send_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    pending = editor_state(send_editor)
+    assert pending.workspace.launchpad.pending_submit? == true
+    assert pending.workspace.launchpad.composer_text == "Cold preload false send"
+    assert pending.shell_runtime.state.notice.message == "Checking available models…"
+
+    assert_receive {:"$gen_call", from, {:start_session, start_opts}}
+
+    assert %MingaAgent.ModelSelection{
+             credential: %MingaAgent.ModelSelection.Credential.ApiKey{provider: "openai"}
+           } =
+             Keyword.fetch!(start_opts, :initial_model_selection)
+
+    GenServer.reply(from, {:error, :shutdown})
+
+    wait_until(send_editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Cold preload false send"
+    end)
+  end
+
+  test "extension becoming ready or unknown between readiness check and unavailable formatting never raises CaseClauseError",
+       ctx do
+    ext_id = "ext-race-format-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    assert {:ok, reporter} =
+             MingaAgent.ProviderRegistry.register_with_reporter(
+               id: ext_id,
+               source: ext_source,
+               module: ProviderOnlyRejectsModel,
+               display_name: "Race Format Ext"
+             )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_status(
+        reporter,
+        {:unavailable, :not_signed_in, "Sign in first."}
+      )
+
+    editor =
+      open_home(ctx,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [models: [], providers: []]
+        ]
+      )
+
+    :sys.replace_state(editor.editor, fn st ->
+      home =
+        Launchpad.select_model(st.workspace.launchpad, {:provider, ext_id, "Race Format Ext"})
+
+      %{st | workspace: MingaEditor.Session.State.set_launchpad(st.workspace, home)}
+      |> Launchpad.refresh_readiness()
+    end)
+
+    cached_st = editor_state(editor)
+    refute Launchpad.send_ready?(cached_st)
+
+    # Flip the registry to :ready before formatting the unavailable reason without refreshing readiness.
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    assert Launchpad.unavailable_reason(cached_st) ==
+             "Race Format Ext cannot send: Sign in first."
+
+    # Also format uncached :ready and :unknown entries directly without raising CaseClauseError.
+    uncached =
+      put_in(cached_st.workspace.launchpad.readiness_cache, nil)
+
+    assert Launchpad.unavailable_reason(uncached) == "Race Format Ext is unavailable."
+
+    assert {:ok, _reporter_2} =
+             MingaAgent.ProviderRegistry.register_with_reporter(
+               id: ext_id,
+               source: ext_source,
+               module: ProviderOnlyRejectsModel,
+               display_name: "Race Format Ext"
+             )
+
+    assert Launchpad.unavailable_reason(uncached) == "Race Format Ext is unavailable."
+  end
+
   defp drain_shared_discovery_events do
     receive do
       {:minga_event, :agent_shared_model_discovery_changed, %{}} ->
