@@ -22,7 +22,9 @@ use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
 use minga_wire::Command;
-use minga_wire::hand::gui_empty_state::{EmptyStateHome, GuiEmptyState};
+use minga_wire::hand::gui_empty_state::{
+    EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
+};
 use minga_wire::outbound::{GuiAction, Outbound};
 
 const CHILD: &str = "MINGA_HOME_TEST_CHILD";
@@ -55,12 +57,21 @@ fn main() {
 }
 
 fn find_descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
-    if let Ok(typed) = root.clone().downcast::<T>() {
+    find_descendant_matching(root, &|_| true)
+}
+
+fn find_descendant_matching<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    pred: &impl Fn(&T) -> bool,
+) -> Option<T> {
+    if let Ok(typed) = root.clone().downcast::<T>()
+        && pred(&typed)
+    {
         return Some(typed);
     }
     let mut child = root.first_child();
     while let Some(c) = child {
-        if let Some(found) = find_descendant::<T>(&c) {
+        if let Some(found) = find_descendant_matching::<T>(&c, pred) {
             return Some(found);
         }
         child = c.next_sibling();
@@ -228,5 +239,52 @@ fn child() {
     assert_eq!(
         buf.text(&buf.start_iter(), &buf.end_iter(), false).as_str(),
         "alpha delta gamma"
+    );
+
+    // 3. Focusing All sessions in list mode applies the active footer CSS class and clears it when composer regains focus.
+    let footer_id = b"action-agent_session_history".to_vec();
+    let mut footer_focused_home = home_payload(b"");
+    footer_focused_home.composer_focused = 0;
+    footer_focused_home.focused_id = footer_id.clone();
+    footer_focused_home.sections = vec![EmptyStateSection {
+        section_id: SectionId::RecentChats,
+        title: b"Recent chats".to_vec(),
+        empty: b"No conversations in this folder yet.".to_vec(),
+        active_count: 0,
+        items: vec![EmptyStateItem {
+            kind: ItemKind::Action,
+            id: footer_id,
+            label: b"All sessions".to_vec(),
+            chord: b"Ctrl+'".to_vec(),
+            ..EmptyStateItem::default()
+        }],
+    }];
+    let chrome = stage_home(&mut model, &chrome, 4, footer_focused_home.clone());
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let footer_btn = find_descendant_matching::<gtk::Button>(&root, &|b| {
+        b.has_css_class("minga-home-footer-btn")
+    })
+    .expect("HomeSurface contains All sessions footer button");
+    assert!(
+        footer_btn.has_css_class("minga-home-footer-btn-focused"),
+        "All sessions footer must carry focused class when focused_id matches in list mode"
+    );
+
+    footer_focused_home.composer_focused = 1;
+    let chrome = stage_home(&mut model, &chrome, 5, footer_focused_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    let footer_btn_after = find_descendant_matching::<gtk::Button>(&root, &|b| {
+        b.has_css_class("minga-home-footer-btn")
+    })
+    .expect("HomeSurface contains All sessions footer button");
+    assert!(
+        !footer_btn_after.has_css_class("minga-home-footer-btn-focused"),
+        "All sessions footer must clear focused class when composer holds focus"
     );
 }

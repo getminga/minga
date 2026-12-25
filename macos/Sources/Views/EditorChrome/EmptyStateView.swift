@@ -32,6 +32,7 @@ public struct EmptyStateView: View {
     @Environment(\.themeColors) private var theme
     @State private var hoverId: String?
     @State private var composerContentHeight: CGFloat = 0
+    @State private var chatsContentHeight: CGFloat = 0
 
     private let nerdFont = "Symbols Nerd Font Mono"
 
@@ -76,7 +77,12 @@ public struct EmptyStateView: View {
         let leftWidth = floor(usable * (HomeMetrics.columnLeadingRatio / ratioSum))
         let rightWidth = max(0, usable - leftWidth)
 
-        return HStack(alignment: .top, spacing: HomeMetrics.columnGap) {
+        return HomeColumnsLayout(
+            leftWidth: leftWidth,
+            rightWidth: rightWidth,
+            columnGap: HomeMetrics.columnGap,
+            chatsMinHeight: HomeMetrics.chatsMinHeight
+        ) {
             VStack(alignment: .leading, spacing: HomeMetrics.leftColumnGap) {
                 composerSection
                 if let nextSection, !nextSection.items.isEmpty {
@@ -93,7 +99,6 @@ public struct EmptyStateView: View {
                     .frame(width: rightWidth, alignment: .topLeading)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var stackedBody: some View {
@@ -369,13 +374,28 @@ public struct EmptyStateView: View {
         let clampedHeight = min(max(composerContentHeight, composerTextMinHeight), composerTextMaxHeight)
 
         return HStack(alignment: .top, spacing: HomeMetrics.rowPaddingH) {
-            ScrollView(.vertical) {
-                composerDraftContent
-                    .frame(maxWidth: .infinity, minHeight: composerTextMinHeight, alignment: .topLeading)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerContentHeight = $0 }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    composerDraftContent
+                        .frame(maxWidth: .infinity, minHeight: composerTextMinHeight, alignment: .topLeading)
+                        .id("composerTail")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerContentHeight = $0 }
+                }
+                .scrollIndicators(.never)
+                .defaultScrollAnchor(.bottom)
+                .frame(height: clampedHeight, alignment: .topLeading)
+                .onChange(of: state.composerText, initial: true) { _, _ in
+                    proxy.scrollTo("composerTail", anchor: .bottom)
+                }
+                .onChange(of: composerContentHeight) { _, _ in
+                    proxy.scrollTo("composerTail", anchor: .bottom)
+                }
+                .onChange(of: state.composerFocused) { _, focused in
+                    if focused {
+                        proxy.scrollTo("composerTail", anchor: .bottom)
+                    }
+                }
             }
-            .scrollIndicators(.never)
-            .frame(height: clampedHeight, alignment: .topLeading)
 
             if !state.composerFocused && !state.composerFocusHint.isEmpty {
                 HStack(spacing: Spacing.xs) {
@@ -925,26 +945,13 @@ public struct EmptyStateView: View {
                 emptyCardBody(section.empty)
                     .frame(maxWidth: .infinity, maxHeight: stretchToFill ? .infinity : nil)
             } else {
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        if !activeRows.isEmpty {
-                            chatGroupHeader(title: "Active", count: activeRows.count, first: true)
-                            ForEach(activeRows) { item in
-                                chatRow(item)
-                            }
-                        }
-
-                        if !earlierRows.isEmpty {
-                            chatGroupHeader(title: "Earlier", count: earlierRows.count, first: activeRows.isEmpty)
-                            ForEach(earlierRows) { item in
-                                chatRow(item)
-                            }
-                        }
-                    }
-                    .padding(HomeMetrics.cardInnerPadding)
-                }
-                .scrollIndicators(.automatic)
-                .frame(maxWidth: .infinity, maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
+                chatsScroll(
+                    chatRows: chatRows,
+                    activeRows: activeRows,
+                    earlierRows: earlierRows,
+                    allSessionsItem: allSessionsItem,
+                    stretchToFill: stretchToFill
+                )
             }
 
             if let allSessionsItem {
@@ -959,6 +966,58 @@ public struct EmptyStateView: View {
                 .stroke(theme.roleColor(.border).opacity(HomeMetrics.borderOpacity), lineWidth: Spacing.pixel)
         )
         .anatomyPart("home.chatsCard")
+    }
+
+    private func chatsScroll(
+        chatRows: [EmptyStateItemModel],
+        activeRows: [EmptyStateItemModel],
+        earlierRows: [EmptyStateItemModel],
+        allSessionsItem: EmptyStateItemModel?,
+        stretchToFill: Bool
+    ) -> some View {
+        let maxStackedScrollHeight = max(
+            0,
+            HomeMetrics.chatsMinHeight
+                - HomeMetrics.cardHeaderHeight
+                - (allSessionsItem == nil ? 0 : HomeMetrics.cardFooterHeight)
+        )
+        let stackedHeight: CGFloat? = stretchToFill
+            ? nil
+            : (chatsContentHeight > 0 ? min(chatsContentHeight, maxStackedScrollHeight) : maxStackedScrollHeight)
+
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: Spacing.hairline) {
+                    if !activeRows.isEmpty {
+                        chatGroupHeader(title: "Active", count: activeRows.count, first: true)
+                        ForEach(activeRows) { item in
+                            chatRow(item)
+                                .id(item.itemId)
+                        }
+                    }
+
+                    if !earlierRows.isEmpty {
+                        chatGroupHeader(title: "Earlier", count: earlierRows.count, first: activeRows.isEmpty)
+                        ForEach(earlierRows) { item in
+                            chatRow(item)
+                                .id(item.itemId)
+                        }
+                    }
+                }
+                .padding(HomeMetrics.cardInnerPadding)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatsContentHeight = $0 }
+            }
+            .scrollIndicators(.automatic)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: stackedHeight, alignment: .topLeading)
+            .frame(maxHeight: stretchToFill ? .infinity : nil, alignment: .topLeading)
+            .onChange(of: state.focusedId, initial: true) { _, newFocusedId in
+                guard !state.composerFocused,
+                      !newFocusedId.isEmpty,
+                      chatRows.contains(where: { $0.itemId == newFocusedId }) else { return }
+                proxy.scrollTo(newFocusedId)
+            }
+        }
     }
 
     private func chatGroupHeader(title: String, count: Int, first: Bool) -> some View {
@@ -1091,7 +1150,13 @@ public struct EmptyStateView: View {
     }
 
     private func chatsFooter(_ item: EmptyStateItemModel) -> some View {
+        let focused = !state.composerFocused && state.isFocused(item.itemId)
         let hovered = hoverId == item.itemId
+        let fill: Color = {
+            if focused { return theme.roleColor(.focus).opacity(HomeMetrics.focusRowFillOpacity) }
+            if hovered { return theme.roleColor(.text).opacity(HomeMetrics.washOpacity) }
+            return Color.clear
+        }()
 
         return HStack {
             Button {
@@ -1100,19 +1165,33 @@ public struct EmptyStateView: View {
                 HStack(spacing: Spacing.md) {
                     Text(item.label)
                         .font(Typography.font(.body, weight: .medium))
-                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .foregroundStyle(focused ? theme.roleColor(.text) : theme.roleColor(.textMuted))
                     Spacer(minLength: Spacing.md)
                     if !item.chord.isEmpty {
-                        HomeShortcutLabel(chord: item.chord, color: theme.roleColor(.textMuted))
+                        HomeShortcutLabel(
+                            chord: item.chord,
+                            color: focused ? theme.roleColor(.focus) : theme.roleColor(.textMuted)
+                        )
                     }
                 }
                 .padding(.horizontal, Spacing.md)
                 .frame(maxWidth: .infinity)
                 .frame(height: HomeMetrics.targetBadgeHeight)
-                .background(
-                    hovered ? theme.roleColor(.text).opacity(HomeMetrics.washOpacity) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: Radius.md)
-                )
+                .background(fill, in: RoundedRectangle(cornerRadius: Radius.md))
+                .overlay {
+                    if focused {
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .stroke(theme.roleColor(.focus).opacity(HomeMetrics.focusRowBorderOpacity), lineWidth: Spacing.pixel)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if focused {
+                        Rectangle()
+                            .fill(theme.roleColor(.focus))
+                            .frame(width: HomeMetrics.leadingBarWidth)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md))
                 .contentShape(RoundedRectangle(cornerRadius: Radius.md))
             }
             .buttonStyle(.plain)
@@ -1124,6 +1203,7 @@ public struct EmptyStateView: View {
                 }
             }
             .pointingHandCursor(isEnabled: true)
+            .accessibilityAddTraits(focused ? .isSelected : [])
             .anatomyPart("home.allSessions", text: item.label, font: .body)
         }
         .padding(.horizontal, HomeMetrics.cardFooterPaddingH)
@@ -1364,6 +1444,41 @@ private struct HomeGlyph: View {
             Image(systemName: "arrow.triangle.branch")
                 .font(Typography.relative(to: size, weight: .regular))
                 .foregroundStyle(color)
+        }
+    }
+}
+
+/// Two-column 7:5 layout that gives the right-hand `Recent chats` card a finite height matching `max(chatsMinHeight, leftColumnHeight)`.
+private struct HomeColumnsLayout: Layout {
+    let leftWidth: CGFloat
+    let rightWidth: CGFloat
+    let columnGap: CGFloat
+    let chatsMinHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let left = subviews.first else { return .zero }
+        let leftSize = left.sizeThatFits(ProposedViewSize(width: leftWidth, height: nil))
+        guard subviews.count > 1 else {
+            return CGSize(width: leftWidth, height: leftSize.height)
+        }
+        let rowHeight = max(chatsMinHeight, leftSize.height)
+        _ = subviews[1].sizeThatFits(ProposedViewSize(width: rightWidth, height: rowHeight))
+        return CGSize(width: leftWidth + columnGap + rightWidth, height: rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let left = subviews.first else { return }
+        let leftSize = left.sizeThatFits(ProposedViewSize(width: leftWidth, height: nil))
+        left.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            proposal: ProposedViewSize(width: leftWidth, height: leftSize.height)
+        )
+        if subviews.count > 1 {
+            let rowHeight = max(chatsMinHeight, leftSize.height)
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + leftWidth + columnGap, y: bounds.minY),
+                proposal: ProposedViewSize(width: rightWidth, height: rowHeight)
+            )
         }
     }
 }

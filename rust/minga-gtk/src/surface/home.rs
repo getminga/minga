@@ -338,6 +338,13 @@ pub fn is_primary_action(home: &EmptyStateHome, item: &EmptyStateItem) -> bool {
         || (home.place == PLACE_FOLDER && id == ADD_PROJECT_ITEM_ID.as_bytes())
 }
 
+/// Returns whether the pinned `All sessions` footer action owns list focus.
+pub fn is_footer_focused(home: &EmptyStateHome, footer_id: &[u8]) -> bool {
+    home.composer_focused == 0
+        && !home.focused_id.is_empty()
+        && home.focused_id.as_slice() == footer_id
+}
+
 /// Returns the outbound `GuiAction` for activating an item row or button.
 pub fn activate_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
     GuiAction::EmptyStateActivate {
@@ -1778,10 +1785,16 @@ impl HomeInner {
         };
 
         // Pinned 36 px footer kept visible at all widths.
+        let footer_focused = is_footer_focused(home, &footer_id);
         let footer_btn = gtk::Button::builder()
             .hexpand(true)
-            .css_classes(["minga-home-footer-btn"])
+            .css_classes(if footer_focused {
+                vec!["minga-home-footer-btn", "minga-home-footer-btn-focused"]
+            } else {
+                vec!["minga-home-footer-btn"]
+            })
             .build();
+        footer_btn.update_state(&[gtk::accessible::State::Selected(Some(footer_focused))]);
         let footer_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::MD as i32)
@@ -2592,6 +2605,26 @@ mod tests {
         assert_eq!(composer_height_for_lines(3), 79);
         assert_eq!(composer_height_for_lines(6), 142);
         assert_eq!(composer_height_for_lines(12), 142);
+    }
+
+    #[test]
+    fn footer_focus_requires_list_focus_matching_footer_id() {
+        let mut home = EmptyStateHome {
+            composer_focused: 0,
+            focused_id: ALL_SESSIONS_ITEM_ID.as_bytes().to_vec(),
+            ..EmptyStateHome::default()
+        };
+        assert!(is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.composer_focused = 1;
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.composer_focused = 0;
+        home.focused_id = b"recent-1".to_vec();
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.focused_id.clear();
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
     }
 
     #[test]
