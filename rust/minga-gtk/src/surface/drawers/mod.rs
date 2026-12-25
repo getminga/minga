@@ -1022,6 +1022,8 @@ pub struct StructuredListDrawer {
     query_wrap: gtk::Box,
     query_entry: gtk::Entry,
     suppress_query: Rc<Cell<bool>>,
+    pending_query: Rc<RefCell<Option<String>>>,
+    last_sent_query_offer: Rc<Cell<u64>>,
     banner_btn: gtk::Button,
     banner_label: gtk::Label,
     banner_action: gtk::Label,
@@ -1377,6 +1379,8 @@ impl StructuredListDrawer {
         footer_row.append(&footer_controls);
 
         let suppress_query = Rc::new(Cell::new(false));
+        let pending_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let last_sent_query_offer = Rc::new(Cell::new(0));
         let query_entry = gtk::Entry::builder()
             .hexpand(true)
             .placeholder_text("Filter...")
@@ -1385,16 +1389,22 @@ impl StructuredListDrawer {
         {
             let actions_send = Rc::clone(&actions);
             let suppress = Rc::clone(&suppress_query);
+            let pending = Rc::clone(&pending_query);
+            let last_offer = Rc::clone(&last_sent_query_offer);
             query_entry.connect_changed(move |entry| {
                 if suppress.get() {
                     return;
                 }
+                let text = entry.text().to_string();
+                let offer = actions_send.offer.get();
+                *pending.borrow_mut() = Some(text.clone());
+                last_offer.set(offer);
                 actions_send.send_payload_for_offer(
-                    actions_send.offer.get(),
+                    offer,
                     b"set_query".to_vec(),
                     0,
                     0,
-                    entry.text().as_bytes().to_vec(),
+                    text.into_bytes(),
                 );
             });
         }
@@ -1406,8 +1416,15 @@ impl StructuredListDrawer {
         {
             let actions_send = Rc::clone(&actions);
             let entry = query_entry.clone();
+            let suppress = Rc::clone(&suppress_query);
+            let pending = Rc::clone(&pending_query);
+            let last_offer = Rc::clone(&last_sent_query_offer);
             query_clear.connect_clicked(move |_| {
+                *pending.borrow_mut() = None;
+                last_offer.set(0);
+                suppress.set(true);
                 entry.set_text("");
+                suppress.set(false);
                 actions_send.send_for_offer(actions_send.offer.get(), b"clear_filter".to_vec(), 0);
             });
         }
@@ -1558,6 +1575,8 @@ impl StructuredListDrawer {
             query_wrap,
             query_entry,
             suppress_query,
+            pending_query,
+            last_sent_query_offer,
             banner_btn,
             banner_label,
             banner_action,
@@ -1729,6 +1748,8 @@ impl StructuredListDrawer {
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
             self.query_wrap.set_visible(false);
+            *self.pending_query.borrow_mut() = None;
+            self.last_sent_query_offer.set(0);
             self.banner_btn.set_visible(false);
             self.banner_id.set(0);
             self.banner_action_id.borrow_mut().clear();
@@ -2182,14 +2203,49 @@ impl StructuredListDrawer {
         if let Some(qc) = query_ctrl {
             let show = (qc.flags & CONTROL_ACTIVE != 0) || !qc.value.is_empty();
             self.query_wrap.set_visible(show);
-            let next_val = safe_text(&qc.value);
-            if self.query_entry.text().as_str() != next_val.as_ref() {
-                self.suppress_query.set(true);
-                self.query_entry.set_text(next_val.as_ref());
-                self.suppress_query.set(false);
+            if !show {
+                *self.pending_query.borrow_mut() = None;
+                self.last_sent_query_offer.set(0);
+            } else {
+                let next_val = safe_text(&qc.value);
+                let resend_draft = {
+                    let mut pending = self.pending_query.borrow_mut();
+                    if let Some(draft) = pending.as_deref() {
+                        if draft == next_val.as_ref() {
+                            *pending = None;
+                            self.last_sent_query_offer.set(0);
+                            None
+                        } else if drawer.offer != 0
+                            && drawer.offer != self.last_sent_query_offer.get()
+                        {
+                            self.last_sent_query_offer.set(drawer.offer);
+                            Some(draft.to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        if self.query_entry.text().as_str() != next_val.as_ref() {
+                            self.suppress_query.set(true);
+                            self.query_entry.set_text(next_val.as_ref());
+                            self.suppress_query.set(false);
+                        }
+                        None
+                    }
+                };
+                if let Some(draft) = resend_draft {
+                    self.actions.send_payload_for_offer(
+                        drawer.offer,
+                        b"set_query".to_vec(),
+                        0,
+                        0,
+                        draft.into_bytes(),
+                    );
+                }
             }
         } else {
             self.query_wrap.set_visible(false);
+            *self.pending_query.borrow_mut() = None;
+            self.last_sent_query_offer.set(0);
         }
         self.present_banner(&drawer.banner);
     }

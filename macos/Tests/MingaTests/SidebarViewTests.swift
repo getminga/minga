@@ -186,6 +186,61 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("Keyboard activation of extension sidebar set_query focuses the filter field instead of sending a bare action")
+    @MainActor func extensionSidebarSetQueryKeyboardFocusesField() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let queryControl = Wire.StructuredListControl(
+            kind: .filter, label: "Filter...", value: "", actionID: "set_query",
+            accessibilityLabel: "Filter sessions", tone: .none, flags: [.active]
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 21,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [queryControl],
+            empty: nil,
+            rows: []
+        ))
+
+        var received: [StructuredListView.Action] = []
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let textField = NSTextField(string: "")
+        textField.isEditable = true
+        textField.frame = NSRect(x: 0, y: 180, width: 280, height: 24)
+        let responder = StructuredListKeyboardResponder()
+        responder.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: { received.append($0) })
+        container.addSubview(textField)
+        container.addSubview(responder)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        responder.enterPanelFocus(fromEnd: false)
+
+        let beforeCount = state.filterFocusRequestCount
+        #expect(state.focusedKeyboardTarget?.actionID == "set_query")
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+
+        #expect(state.filterFocusRequestCount == beforeCount + 1)
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
+        #expect(received.isEmpty)
+    }
+
     @Test("Disabled extension toolbar and row actions are disabled and emit nothing")
     @MainActor func disabledExtensionControlsEmitNoActions() throws {
         let state = StructuredListState(surface: .extensionSidebar)
