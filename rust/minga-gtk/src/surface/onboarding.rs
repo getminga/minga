@@ -3315,7 +3315,15 @@ mod tests {
             id: b"appearance".to_vec(),
             ..OnboardingStep::default()
         });
-        assert_eq!(primary_action(&payload), GuiAction::OnboardingFinish);
+        assert_eq!(
+            primary_action(&payload),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_ONBOARDING,
+                offer: SINGLETON_OFFER,
+                action_id: b"finish".to_vec(),
+                row_id: 0,
+            }
+        );
 
         payload.finish.phase = OnboardingFinishPhase::Failed;
         payload.finish.can_retry = 1;
