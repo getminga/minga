@@ -2013,6 +2013,118 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_tool_moves(final_state) == %{}
     end
 
+    test "queues concurrent tool move hitting scratch confirmation while prompt Scratch move is executing, then shows an answerable confirmation once the first settles",
+         %{tmp_dir: dir} do
+      for action <- [:confirm_yes, :cancel] do
+        session_id =
+          "session-concurrent-scratch-confirm-#{action}-#{System.unique_integer([:positive])}"
+
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        File.mkdir_p!(scratch_dir)
+        scratch_file = Path.join(scratch_dir, "notes.ex")
+        File.write!(scratch_file, "from scratch\n")
+
+        proj_a = Path.join(dir, "concurrent-confirm-a-#{action}")
+        proj_b = Path.join(dir, "concurrent-confirm-b-#{action}")
+        File.mkdir_p!(Path.join(proj_a, ".git"))
+        File.mkdir_p!(Path.join(proj_b, ".git"))
+        {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+        {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+        parent = self()
+        session = spawn(fn -> deferred_cwf_session_loop(parent, scratch, 0, nil) end)
+        on_exit(fn -> send(session, :stop) end)
+
+        state_0 =
+          make_state(dir)
+          |> attach_session(session_id, session)
+          |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+
+        # Submit Move 1 (:prompt Scratch move) and hold it executing before commit.
+        prompted_1 =
+          state_0
+          |> ProjectMove.submit_target(canon_a)
+          |> await_event()
+
+        assert {:prompt,
+                %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_1}}}} =
+                 prompted_1.shell_runtime.state.modal
+
+        send(session, :hold_next_cwf)
+
+        executing_1 =
+          MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), %{
+            pending: pending_1
+          })
+
+        assert_receive {:cwf_held, {:project, ^canon_a}}
+
+        # Submit approved tool Move 2 while Move 1 is still executing in scratch:
+        # Move 2 hits {:prompt_scratch_confirm, ...} while idle, must queue rather than
+        # presenting an unanswerable modal under Move 1's request_id.
+        after_prepared_2 =
+          executing_1
+          |> ProjectMove.handle_tool_request(session_id, canon_b, false)
+          |> await_event()
+
+        assert after_prepared_2.shell_runtime.state.modal == :none
+        assert ProjectMove.pending_tool_moves(after_prepared_2) == %{session_id => canon_b}
+
+        # Move 1 fails/settles without committing (staying in scratch) -> Move 2 drains,
+        # registers its own request_id in project_move_requests, and shows its own confirmation.
+        send(session, {:fail_held_cwf, {:error, :session_busy}})
+
+        prompted_2 =
+          after_prepared_2
+          |> await_event()
+          |> await_event()
+
+        assert {:prompt,
+                %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_2}}}} =
+                 prompted_2.shell_runtime.state.modal
+
+        assert is_reference(pending_2.request_id)
+        expected_req_id = pending_2.request_id
+
+        assert {^expected_req_id, _epoch} =
+                 prompted_2.agent_connection.project_move_requests[session_id]
+
+        assert EditorState.current_project_move?(prompted_2, session_id, pending_2.request_id)
+        assert ProjectMove.pending_tool_moves(prompted_2) == %{}
+
+        case action do
+          :confirm_yes ->
+            final_state =
+              MoveToProjectConfirm.on_submit(
+                "y",
+                ModalWorkflow.close(prompted_2),
+                %{pending: pending_2}
+              )
+              |> await_event()
+
+            assert GenServer.call(session, :working_folder) == {:project, canon_b}
+            assert final_state.workspace.file_tree.project_root == canon_b
+            assert File.read!(Path.join(canon_b, "notes.ex")) == "from scratch\n"
+            refute File.exists?(scratch_dir)
+
+          :cancel ->
+            cancelled =
+              MoveToProjectConfirm.on_cancel(ModalWorkflow.close(prompted_2), %{
+                pending: pending_2
+              })
+
+            assert cancelled.shell_runtime.state.modal == :none
+            assert cancelled.shell_runtime.state.notice.message == "Move to project cancelled."
+            assert cancelled.agent_connection.project_move_requests == %{}
+            assert GenServer.call(session, :working_folder) == scratch
+            assert File.read!(scratch_file) == "from scratch\n"
+            refute File.exists?(Path.join(canon_b, "notes.ex"))
+        end
+      end
+    end
+
     defp deferred_cwf_session_loop(owner, folder, seq, hold) do
       receive do
         :hold_next_cwf ->
@@ -2025,6 +2137,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               reply = if receipt?, do: {:ok, {:committed, next_seq}}, else: :ok
               GenServer.reply(from, reply)
               deferred_cwf_session_loop(owner, new_folder, next_seq, nil)
+
+            _other ->
+              deferred_cwf_session_loop(owner, folder, seq, nil)
+          end
+
+        {:fail_held_cwf, error_reply} ->
+          case hold do
+            {from, _new_folder, _receipt?} ->
+              GenServer.reply(from, error_reply)
+              deferred_cwf_session_loop(owner, folder, seq, nil)
 
             _other ->
               deferred_cwf_session_loop(owner, folder, seq, nil)

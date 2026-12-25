@@ -1890,7 +1890,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     cond do
       conversation_busy?(state, session_id) ->
-        queue_concurrent_prompt_busy_move(state, attempt, session_id, elem(target, 1))
+        queue_concurrent_prompt_move(state, attempt, session_id, elem(target, 1))
 
       unreviewed_edits?(state, session_id, canon_prefixes || source) ->
         state
@@ -1928,15 +1928,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _origin,
          {:prompt_scratch_confirm, pending}
        ) do
-    pending = Map.put_new(pending, :request_id, attempt.ref)
-
-    if conversation_busy?(state, session_id) do
-      queue_concurrent_prompt_busy_move(state, attempt, session_id, elem(pending.target, 1))
-    else
-      state
-      |> present_or_retain_confirm(pending, notify_if_blocked?: true)
-      |> MingaEditor.schedule_render(16)
-    end
+    queue_concurrent_prompt_move(state, attempt, session_id, elem(pending.target, 1))
   end
 
   defp handle_prompt_in_flight_concurrent_prepared(
@@ -1947,7 +1939,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _origin,
          {:error, :session_busy}
        ) do
-    queue_concurrent_prompt_busy_move(state, attempt, session_id, input)
+    queue_concurrent_prompt_move(state, attempt, session_id, input)
   end
 
   defp handle_prompt_in_flight_concurrent_prepared(
@@ -1963,13 +1955,13 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  @spec queue_concurrent_prompt_busy_move(
+  @spec queue_concurrent_prompt_move(
           EditorState.t(),
           move_attempt(),
           String.t(),
           String.t()
         ) :: EditorState.t()
-  defp queue_concurrent_prompt_busy_move(state, attempt, session_id, target_path) do
+  defp queue_concurrent_prompt_move(state, attempt, session_id, target_path) do
     if Map.has_key?(pending_tool_moves(state), session_id) do
       state
     else
@@ -9491,6 +9483,21 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp present_or_retain_confirm(state, %{session_id: session_id} = pending, opts) do
     request_id = Map.get(pending, :request_id)
 
+    if is_reference(request_id) and
+         not EditorState.current_project_move?(state, session_id, request_id) do
+      state
+    else
+      do_present_or_retain_confirm(state, pending, request_id, opts)
+    end
+  end
+
+  @spec do_present_or_retain_confirm(
+          EditorState.t(),
+          pending_target(),
+          reference() | nil,
+          keyword()
+        ) :: EditorState.t()
+  defp do_present_or_retain_confirm(state, %{session_id: session_id} = pending, request_id, opts) do
     case resolve_local_session(state, session_id) do
       live_session when is_pid(live_session) ->
         pending = %{pending | session: live_session}
