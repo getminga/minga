@@ -99,9 +99,40 @@ defmodule Minga.Keymap.ShortcutDisplay do
     |> Enum.find(&reachable_vim_sequence?(leader_trie, &1, command))
     |> case do
       nil -> ""
-      keys -> Bindings.format_sequence([Defaults.leader_key() | keys])
+      keys -> Enum.map_join([Defaults.leader_key() | keys], " ", &format_vim_key/1)
     end
   end
+
+  # `Bindings.format_key/1` omits `@shift` (`0x01`) for existing WhichKey / Help contracts; preserve
+  # it here so shifted leader bindings like `SPC C-S-k` do not collapse into `SPC C-k`.
+  @spec format_vim_key(Bindings.key()) :: String.t()
+  defp format_vim_key({cp, mods}) when band(mods, @shift) != 0 do
+    vim_modifier_prefix(mods) <> vim_key_base(cp)
+  end
+
+  defp format_vim_key(key), do: Bindings.format_key(key)
+
+  @spec vim_modifier_prefix(non_neg_integer()) :: String.t()
+  defp vim_modifier_prefix(modifiers) do
+    for {bit, prefix} <- [{@ctrl, "C-"}, {@alt, "M-"}, {@super, "D-"}, {@shift, "S-"}],
+        band(modifiers, bit) != 0,
+        into: "",
+        do: prefix
+  end
+
+  @spec vim_key_base(non_neg_integer()) :: String.t()
+  defp vim_key_base(9), do: "TAB"
+  defp vim_key_base(13), do: "RET"
+  defp vim_key_base(27), do: "ESC"
+  defp vim_key_base(127), do: "DEL"
+  defp vim_key_base(32), do: "SPC"
+  defp vim_key_base(cp) when cp in [57_352, 0xF700], do: "↑"
+  defp vim_key_base(cp) when cp in [57_353, 0xF701], do: "↓"
+  defp vim_key_base(cp) when cp in [57_350, 0xF702], do: "←"
+  defp vim_key_base(cp) when cp in [57_351, 0xF703], do: "→"
+  defp vim_key_base(57_362), do: "PgUp"
+  defp vim_key_base(57_363), do: "PgDn"
+  defp vim_key_base(cp), do: <<cp::utf8>>
 
   # Live dispatch fires the command on the first intermediate node that carries one (Bindings.lookup/2),
   # shadowing deeper sequences underneath it, and Input.Interrupt consumes C-g before which-key/mode.
@@ -183,6 +214,8 @@ defmodule Minga.Keymap.ShortcutDisplay do
     is_integer(mods)
   end
 
+  defp reachable_cua_key?({cp, 0}, :macos), do: cp >= 32
+
   defp reachable_cua_key?({cp, mods}, :macos) do
     cond do
       band(mods, @super) != 0 and cp in @macos_any_mod_cmd_chars ->
@@ -203,6 +236,8 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp reachable_cua_key?({cp, mods}, _non_macos) when is_named_cua_key(cp) do
     band(mods, @super) == 0
   end
+
+  defp reachable_cua_key?({cp, 0}, _non_macos), do: cp >= 32
 
   defp reachable_cua_key?({cp, mods}, _non_macos) do
     band(mods, @super) == 0 and

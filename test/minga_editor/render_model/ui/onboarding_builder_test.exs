@@ -95,7 +95,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                {"Pause to open which-key with live counts", "SPC"},
                {"Focus Home composer or enter Insert in a file", "i"},
                {"Create a new project with git init", "SPC n p"},
-               {"Open Minga review beside your code", "SPC v r"}
+               {"Open Minga review beside your code", "SPC v r"},
+               {"Keep or reject Minga's edit at cursor", "y / n"}
              ]
 
       assert palette_keys(model) == [
@@ -120,7 +121,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                {"Pause to open which-key with live counts", "SPC"},
                {"Focus Home composer or enter Insert in a file", "i"},
                {"Create a new project with git init", ""},
-               {"Open Minga review beside your code", ""}
+               {"Open Minga review beside your code", ""},
+               {"Keep or reject Minga's edit at cursor", "y / n"}
              ]
 
       assert palette_keys(model) == [
@@ -146,7 +148,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                %PreviewRow{key: "SPC"},
                %PreviewRow{key: "i"},
                %PreviewRow{description: "Create a new project with git init", key: ""},
-               %PreviewRow{description: "Open Minga review beside your code", key: "SPC v r"}
+               %PreviewRow{description: "Open Minga review beside your code", key: "SPC v r"},
+               %PreviewRow{description: "Keep or reject Minga's edit at cursor", key: "y / n"}
              ] = model.keys.preview_rows
 
       assert [
@@ -342,6 +345,31 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
 
       assert {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"} in preview_keys(cua_macos)
     end
+
+    test "preserves Shift in Vim SPC C-S-k and accepts plain x in {:editor, :cua} on :gtk4" do
+      keymap = start_keymap()
+      :ok = Active.unbind(keymap, :normal, "SPC p n")
+      :ok = Active.bind(keymap, :normal, "SPC C-S-k", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "x", :project_new, "New project")
+
+      vim_model =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :vim), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", "SPC C-S-k"} in preview_keys(vim_model)
+      assert {"New project", "C-S-k"} in palette_keys(vim_model)
+      assert {"new project", "x"} in option_hints(vim_model, :cua)
+
+      cua_gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", "x"} in preview_keys(cua_gtk4)
+      assert {"New project", "x"} in palette_keys(cua_gtk4)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do
@@ -358,7 +386,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                  {"Pause to open which-key with live counts", "SPC"},
                  {"Focus Home composer or enter Insert in a file", "i"},
                  {"Create a new project with git init", "SPC p n"},
-                 {"Open Minga review beside your code", "SPC a r"}
+                 {"Open Minga review beside your code", "SPC a r"},
+                 {"Keep or reject Minga's edit at cursor", "y / n"}
                ]
 
         assert palette_keys(model) == [
@@ -471,7 +500,8 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
                  {"Pause to open which-key with live counts", "SPC"},
                  {"Focus Home composer or enter Insert in a file", "i"},
                  {"Create a new project with git init", ""},
-                 {"Open Minga review beside your code", ""}
+                 {"Open Minga review beside your code", ""},
+                 {"Keep or reject Minga's edit at cursor", "y / n"}
                ]
 
         assert palette_keys(model) == [

@@ -50,6 +50,18 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
 
       assert ShortcutDisplay.format(with_fallback, :project_new, :vim, :macos) == "SPC n p"
     end
+
+    test "preserves Shift modifier in Vim shifted leader shortcuts like SPC C-S-k" do
+      {:ok, keys} = Minga.Keymap.KeyParser.parse("C-S-k")
+
+      remapped =
+        Defaults.leader_trie()
+        |> Bindings.unbind([{?p, 0}, {?n, 0}])
+        |> Bindings.bind(keys, :project_new, "New project")
+
+      assert ShortcutDisplay.format(remapped, :project_new, :vim, :macos) == "SPC C-S-k"
+      assert ShortcutDisplay.format(remapped, :project_new, :vim, :gtk4) == "SPC C-S-k"
+    end
   end
 
   describe "cua editing model" do
@@ -286,6 +298,31 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
                  cua_overrides: displaced_overrides
                ) == ""
       end
+    end
+
+    test "accepts unmodified printable keys like x in {:editor, :cua} when the default is displaced" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "x", :project_new, "New project")
+
+      opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == "x"
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "⇧⌘N"
+
+      # Unmodified printable keys work for editor-handled review chords on both platforms too
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "k", :keep_minga_change, "Keep")
+
+      updated_opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :gtk4, updated_opts) == "k"
+      assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos, updated_opts) == "k"
     end
 
     test "ignores unreachable multi-key bindings in {:editor, :cua} when the default is displaced" do
