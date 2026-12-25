@@ -808,23 +808,39 @@ impl HomeInner {
             }
         });
 
-        for adj in [self.scroller.vadjustment(), self.chats_scroll.vadjustment()] {
-            for prop in ["upper", "page-size"] {
-                let weak = Rc::downgrade(self);
-                adj.connect_notify_local(Some(prop), move |_, _| {
-                    let Some(inner) = weak.upgrade() else {
-                        return;
-                    };
-                    if inner.pending_outer_scroll.get() || inner.pending_chat_scroll.get() {
-                        let weak = Rc::downgrade(&inner);
-                        glib::idle_add_local_once(move || {
-                            if let Some(inner) = weak.upgrade() {
-                                inner.try_reveal_focused();
-                            }
-                        });
+        for prop in ["upper", "page-size"] {
+            let weak = Rc::downgrade(self);
+            self.chats_scroll
+                .vadjustment()
+                .connect_notify_local(Some(prop), move |_, _| {
+                    if let Some(inner) = weak.upgrade()
+                        && inner.root.is_visible()
+                        && !inner.composer_focused.get()
+                        && inner.focused_chat_target.borrow().is_some()
+                    {
+                        inner.pending_chat_scroll.set(true);
+                        if inner.focused_outer_target.borrow().is_some() {
+                            inner.pending_outer_scroll.set(true);
+                        }
+                        inner.ensure_reveal_scheduled();
                     }
                 });
-            }
+        }
+
+        for prop in ["upper", "page-size"] {
+            let weak = Rc::downgrade(self);
+            self.scroller
+                .vadjustment()
+                .connect_notify_local(Some(prop), move |_, _| {
+                    if let Some(inner) = weak.upgrade()
+                        && inner.root.is_visible()
+                        && !inner.composer_focused.get()
+                        && inner.focused_outer_target.borrow().is_some()
+                    {
+                        inner.pending_outer_scroll.set(true);
+                        inner.ensure_reveal_scheduled();
+                    }
+                });
         }
 
         // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
@@ -1045,10 +1061,6 @@ impl HomeInner {
     }
 
     fn ensure_reveal_scheduled(self: &Rc<Self>) {
-        if !self.pending_outer_scroll.get() && !self.pending_chat_scroll.get() {
-            return;
-        }
-        self.try_reveal_focused();
         if !self.pending_outer_scroll.get() && !self.pending_chat_scroll.get() {
             return;
         }
@@ -2174,6 +2186,8 @@ impl Surface for HomeSurface {
             self.inner.composer_focused.set(false);
             self.inner.pending_outer_scroll.set(false);
             self.inner.pending_chat_scroll.set(false);
+            self.inner.focused_outer_target.borrow_mut().take();
+            self.inner.focused_chat_target.borrow_mut().take();
             self.inner.last_focus_key.borrow_mut().take();
             self.inner.last_home.borrow_mut().take();
             return;
@@ -2185,6 +2199,8 @@ impl Surface for HomeSurface {
             self.inner.composer_focused.set(false);
             self.inner.pending_outer_scroll.set(false);
             self.inner.pending_chat_scroll.set(false);
+            self.inner.focused_outer_target.borrow_mut().take();
+            self.inner.focused_chat_target.borrow_mut().take();
             self.inner.last_focus_key.borrow_mut().take();
             return;
         }

@@ -573,7 +573,7 @@ fn child() {
 
     // Focus-only frame to Chat 20 continues scrolling monotonically downward and keeps Chat 20 inside [0, 320].
     long_chats_home.focused_id = b"task-20".to_vec();
-    let short_chrome = stage_home(&mut short_model, &short_chrome, 3, long_chats_home);
+    let short_chrome = stage_home(&mut short_model, &short_chrome, 3, long_chats_home.clone());
     short_surface.present(Presented {
         committed: short_model.committed(),
         chrome: &short_chrome,
@@ -590,4 +590,39 @@ fn child() {
     });
     let end_scroll_y = chats_scroller.vadjustment().value();
     assert!(end_scroll_y > mid_scroll_y);
+
+    // Content-height change (prepending extra chats) combined with shrinking the viewport to 1160x240
+    // while Chat 20 remains focused triggers both inner and outer scrolls cleanly in frame order.
+    let mut prepended_items: Vec<EmptyStateItem> = (1..=5)
+        .map(|i| EmptyStateItem {
+            kind: ItemKind::RecentChat,
+            id: format!("task-new-{i}").into_bytes(),
+            label: format!("New chat {i}").into_bytes(),
+            detail: b"Done".to_vec(),
+            group: 2,
+            ..EmptyStateItem::default()
+        })
+        .collect();
+    prepended_items.extend(long_chats_home.sections[0].items.clone());
+    long_chats_home.sections[0].items = prepended_items;
+    let short_chrome = stage_home(&mut short_model, &short_chrome, 4, long_chats_home);
+    short_surface.present(Presented {
+        committed: short_model.committed(),
+        chrome: &short_chrome,
+    });
+    short_window.set_default_size(1160, 240);
+    pump_until(
+        "Chat 20 revealed after content-height change and resize",
+        || {
+            short_outer_scroller.vadjustment().page_size() <= 245.0
+                && chats_scroller.vadjustment().value() > end_scroll_y
+                && find_descendant_matching::<gtk::Button>(&short_root, &|b| {
+                    b.has_css_class("minga-home-row-focused")
+                })
+                .and_then(|b| b.compute_bounds(&short_root))
+                .is_some_and(|bounds| {
+                    bounds.y() >= -0.5 && f64::from(bounds.y() + bounds.height()) <= 240.5
+                })
+        },
+    );
 }
