@@ -2400,8 +2400,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @spec notify_sidebar_closed(state(), Sidebar.entry()) :: state()
   defp notify_sidebar_closed(state, %{action_handler: nil}), do: state
 
-  defp notify_sidebar_closed(state, entry),
+  defp notify_sidebar_closed(state, %{notify_on_close?: true} = entry),
     do: Sidebar.dispatch_action_for_entry(state, entry, "close", %{row_id: 0})
+
+  defp notify_sidebar_closed(state, _entry), do: state
 
   @spec put_extension_sidebar_row_key(
           map(),

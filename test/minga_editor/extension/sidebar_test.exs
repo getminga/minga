@@ -3,9 +3,41 @@ defmodule MingaEditor.Extension.SidebarTest do
 
   alias Minga.Extension.CodeLease
   alias Minga.Extension.InvocationContext
+  alias MingaEditor.EffectScheduler
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Extension.Sidebar.Snapshot
   alias MingaEditor.Test.SidebarActionProbe
+
+  defmodule ScheduleWorker do
+    @behaviour MingaEditor.Extension.AsyncJob.Handler
+
+    @impl true
+    def run(%{notify: bin, tag: tag}) do
+      send(:erlang.binary_to_term(bin), {:sidebar_async_job_ran, tag, self()})
+      {:ok, tag}
+    end
+
+    @impl true
+    def on_result(state, _outcome, _args), do: state
+  end
+
+  defmodule ScheduleHandler do
+    @spec schedule(MingaEditor.State.t(), String.t(), map()) ::
+            {:schedule, MingaEditor.State.t(), AsyncJob.t()}
+    def schedule(state, "run_job", %{notify: notify, tag: tag}) do
+      {:ok, job} =
+        AsyncJob.propose(state, ScheduleWorker, %{notify: notify, tag: tag}, scope: :none)
+
+      {:schedule, state, job}
+    end
+
+    @spec invalid_schedule(MingaEditor.State.t(), String.t(), map()) ::
+            {:schedule, MingaEditor.State.t(), :not_a_job}
+    def invalid_schedule(state, "run_job", _context) do
+      {:schedule, state, :not_a_job}
+    end
+  end
 
   setup do
     table = Module.concat(__MODULE__, "Table#{System.unique_integer([:positive])}")
@@ -697,9 +729,42 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert Sidebar.get(table, "badged").offer == offer
   end
 
-  test "GuiActionHandler close closes the active offer and notifies its action handler", %{
+  test "GuiActionHandler close skips action handler unless notify_on_close? is true", %{
     table: table
   } do
+    test_pid = self()
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_default",
+               display_name: "Close Default",
+               visible?: true,
+               focused?: true,
+               action_handler: fn editor_state, action, context ->
+                 send(test_pid, {:sidebar_default_closed, action, context})
+                 editor_state
+               end
+             })
+
+    offer = Sidebar.get(table, "close_default").offer
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, offer, "close", 0}
+           ) == state
+
+    refute Sidebar.get(table, "close_default").visible?
+    refute Sidebar.get(table, "close_default").focused?
+    refute_receive {:sidebar_default_closed, _, _}
+  end
+
+  test "GuiActionHandler close closes the active offer and notifies handlers opted into notify_on_close?",
+       %{table: table} do
     test_pid = self()
 
     assert :ok =
@@ -708,6 +773,7 @@ defmodule MingaEditor.Extension.SidebarTest do
                display_name: "Close Notify",
                visible?: true,
                focused?: true,
+               notify_on_close?: true,
                action_handler: fn editor_state, action, context ->
                  send(
                    test_pid,
@@ -746,7 +812,8 @@ defmodule MingaEditor.Extension.SidebarTest do
                id: "close_no_handler",
                display_name: "Close No Handler",
                visible?: true,
-               focused?: true
+               focused?: true,
+               notify_on_close?: true
              })
 
     offer = Sidebar.get(table, "close_no_handler").offer
@@ -764,9 +831,73 @@ defmodule MingaEditor.Extension.SidebarTest do
     refute Sidebar.get(table, "close_no_handler").visible?
   end
 
-  defp activate_source(module) do
+  test "extension sidebar action returning {:schedule, state, job} submits the AsyncJob", %{
+    table: table
+  } do
+    task_supervisor =
+      start_supervised!(Supervisor.child_spec({Task.Supervisor, []}, id: make_ref()))
+
+    scheduler =
+      start_supervised!(
+        Supervisor.child_spec(
+          {EffectScheduler, task_supervisor: task_supervisor, observer: self()},
+          id: make_ref()
+        )
+      )
+
+    :ok = EffectScheduler.attach(scheduler, self())
+    source = activate_source([ScheduleHandler, ScheduleWorker])
+    state = %{base_state() | effect_scheduler: scheduler}
+
+    assert :ok =
+             Sidebar.register(table, source, %{
+               id: "sched_ext",
+               display_name: "Sched",
+               action_handler: {ScheduleHandler, :schedule}
+             })
+
+    notify = :erlang.term_to_binary(self())
+
+    assert Sidebar.dispatch_action(table, state, "sched_ext", "run_job", %{
+             notify: notify,
+             tag: :from_sidebar
+           }) == state
+
+    assert_receive {:sidebar_async_job_ran, :from_sidebar, worker}
+    refute worker == self()
+  end
+
+  test "invalid {:schedule, state, proposal} returns preserve state for extensions and raise for core handlers",
+       %{table: table} do
+    source = activate_source([ScheduleHandler, ScheduleWorker])
+    state = base_state()
+
+    assert :ok =
+             Sidebar.register(table, source, %{
+               id: "bad_sched_ext",
+               display_name: "Bad Sched Ext",
+               action_handler: {ScheduleHandler, :invalid_schedule}
+             })
+
+    assert Sidebar.dispatch_action(table, state, "bad_sched_ext", "run_job", %{}) == state
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "bad_sched_core",
+               display_name: "Bad Sched Core",
+               action_handler: fn current_state, _action, _context ->
+                 {:schedule, current_state, :not_a_job}
+               end
+             })
+
+    assert_raise ArgumentError, ~r/sidebar action returned invalid state/, fn ->
+      Sidebar.dispatch_action(table, state, "bad_sched_core", "run_job", %{})
+    end
+  end
+
+  defp activate_source(modules) do
     source = {:extension, unique_name(:sidebar_source)}
-    :ok = CodeLease.activate_source(source, [module])
+    :ok = CodeLease.activate_source(source, List.wrap(modules))
 
     on_exit(fn ->
       case CodeLease.quiesce_source(source) do

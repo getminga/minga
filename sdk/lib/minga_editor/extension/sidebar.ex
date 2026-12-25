@@ -13,6 +13,16 @@ defmodule MingaEditor.Extension.Sidebar do
           focused?: boolean(),
           badge_count: non_neg_integer() | nil
         }
+  @typedoc """
+  Registration attributes for `register/2`.
+
+  Action handlers return `state` or `{:schedule, state, async_job}` to run work
+  off the editor process via `MingaEditor.Extension.AsyncJob`.
+
+  Optional `:notify_on_close?` (boolean, default `false`) opts an entry with an
+  `:action_handler` into receiving `"close"` with `%{row_id: 0}` after the host
+  closes the sidebar via `close_by_offer`.
+  """
   @type register_attrs :: map() | keyword()
 
   @spec register(source(), register_attrs()) :: :ok | {:error, term()}

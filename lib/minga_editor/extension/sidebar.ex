@@ -10,6 +10,7 @@ defmodule MingaEditor.Extension.Sidebar do
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.ContributionCleanup
   alias Minga.Extension.InvocationContext
+  alias MingaEditor.Extension.AsyncJob
   alias MingaEditor.Extension.Sidebar.Entry
   alias MingaEditor.Extension.Sidebar.Snapshot
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -59,6 +60,7 @@ defmodule MingaEditor.Extension.Sidebar do
           optional(:icon) => String.t(),
           optional(:input_handler) => module() | nil,
           optional(:action_handler) => action_handler(),
+          optional(:notify_on_close?) => boolean(),
           optional(:badge_count) => non_neg_integer() | nil,
           optional(:snapshot) => Snapshot.t()
         }
@@ -558,6 +560,7 @@ defmodule MingaEditor.Extension.Sidebar do
          icon: Map.get(attrs, :icon, "sidebar.left"),
          input_handler: Map.get(attrs, :input_handler),
          action_handler: Map.get(attrs, :action_handler),
+         notify_on_close?: Map.get(attrs, :notify_on_close?, false),
          badge_count: Map.get(attrs, :badge_count),
          offer: System.unique_integer([:monotonic, :positive]),
          snapshot: normalize_snapshot(Map.get(attrs, :snapshot, Snapshot.new()))
@@ -839,7 +842,7 @@ defmodule MingaEditor.Extension.Sidebar do
           {:ok, MingaEditor.State.t()} | :unavailable
   defp run_action_handler(fun, source, state, action, context) when is_function(fun, 3) do
     returned = InvocationContext.with_source(source, fn -> fun.(state, action, context) end)
-    {:ok, validate_core_action_result(returned)}
+    {:ok, validate_core_action_result(returned, source)}
   end
 
   defp run_action_handler({module, function}, source, state, action, context) do
@@ -857,6 +860,17 @@ defmodule MingaEditor.Extension.Sidebar do
       {:ok, %MingaEditor.State{} = updated_state} ->
         {:ok, updated_state}
 
+      {:ok, {:schedule, %MingaEditor.State{} = updated_state, proposal} = returned} ->
+        schedule_extension_action_job(
+          source,
+          module,
+          function,
+          original_state,
+          updated_state,
+          proposal,
+          returned
+        )
+
       {:ok, returned} ->
         _failure = CallbackInvoker.invalid_return(source, module, function, returned)
         {:ok, original_state}
@@ -871,13 +885,55 @@ defmodule MingaEditor.Extension.Sidebar do
 
   defp invoke_action_mfa(source, module, function, args, _original_state) do
     result = InvocationContext.with_source(source, fn -> apply(module, function, args) end)
-    {:ok, validate_core_action_result(result)}
+    {:ok, validate_core_action_result(result, source)}
   end
 
-  @spec validate_core_action_result(term()) :: MingaEditor.State.t()
-  defp validate_core_action_result(%MingaEditor.State{} = updated_state), do: updated_state
+  @spec schedule_extension_action_job(
+          source(),
+          module(),
+          atom(),
+          MingaEditor.State.t(),
+          MingaEditor.State.t(),
+          term(),
+          term()
+        ) :: {:ok, MingaEditor.State.t()}
+  defp schedule_extension_action_job(
+         source,
+         module,
+         function,
+         original_state,
+         updated_state,
+         proposal,
+         returned
+       ) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} ->
+        {:ok, AsyncJob.submit(updated_state, source, job)}
 
-  defp validate_core_action_result(returned) do
+      :error ->
+        _failure = CallbackInvoker.invalid_return(source, module, function, returned)
+        {:ok, original_state}
+    end
+  end
+
+  @spec validate_core_action_result(term(), source()) :: MingaEditor.State.t()
+  defp validate_core_action_result(%MingaEditor.State{} = updated_state, _source),
+    do: updated_state
+
+  defp validate_core_action_result(
+         {:schedule, %MingaEditor.State{} = updated_state, proposal} = returned,
+         source
+       ) do
+    case AsyncJob.cast(proposal) do
+      {:ok, job} ->
+        AsyncJob.submit(updated_state, source, job)
+
+      :error ->
+        raise ArgumentError, "sidebar action returned invalid state: #{inspect(returned)}"
+    end
+  end
+
+  defp validate_core_action_result(returned, _source) do
     raise ArgumentError, "sidebar action returned invalid state: #{inspect(returned)}"
   end
 
