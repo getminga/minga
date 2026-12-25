@@ -3760,6 +3760,191 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute_receive {:fixture_route_stream_request, _, _}, 100
   end
 
+  test "removing base-high while retaining base with thinking level high drops Home readiness and refuses startup",
+       ctx do
+    ext_id = "ext-suffix-removed-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ExplicitModelScriptedProvider,
+        display_name: "Suffix Catalog"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "base-high", name: "Base High"},
+        %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
+      ])
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [owner: self()]
+      )
+
+    Call.replace_state(editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(
+        st,
+        {:provider_model, ext_id, "base-high", "Base High"}
+      )
+    end)
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    # Removing base-high while keeping base (with thinking level high) must not treat base-high as offered.
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
+      ])
+
+    wait_until(editor, fn st ->
+      home_empty_state(st).provider_status == :none and not Launchpad.send_ready?(st)
+    end)
+
+    assert Launchpad.unavailable_reason(editor_state(editor)) =~ "Base High was removed"
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep base-high draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+    settled = editor_state(editor)
+    assert settled.workspace.launchpad.composer_text == "Keep base-high draft"
+    assert settled.shell_runtime.state.notice.message =~ "Base High was removed"
+
+    # Also verify startup refusal when base-high is removed between Submit and Session startup.
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "base-high", name: "Base High"},
+        %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
+      ])
+
+    wait_until(editor, fn st -> Launchpad.send_ready?(st) end)
+
+    race_editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [owner: self()]
+      )
+
+    Call.replace_state(race_editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(
+        st,
+        {:provider_model, ext_id, "base-high", "Base High"}
+      )
+    end)
+
+    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+    :sys.suspend(manager_pid)
+
+    try do
+      send(
+        race_editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Race base-high draft"}}}
+      )
+
+      send(race_editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(race_editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st))
+      end)
+
+      :ok =
+        MingaAgent.ProviderRegistry.report_models(reporter, [
+          %{id: "base", name: "Base", thinking_levels: ["low", "high"]}
+        ])
+    after
+      :sys.resume(manager_pid)
+    end
+
+    wait_until(race_editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Race base-high draft" and
+        is_binary(st.shell_runtime.state.notice.message) and
+        st.shell_runtime.state.notice.message =~ "base-high was removed from Suffix Catalog"
+    end)
+  end
+
+  test "extension configured as default :agent_provider with unrelated Native :agent_model set omits :model on Home Send",
+       ctx do
+    ext_id = "ext-default-native-model-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "Default Extension"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "ext-model-1", name: "Ext Model 1"}
+      ])
+
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
+
+    {:ok, _} =
+      Minga.Config.Options.set(options, :agent_model, "anthropic:claude-sonnet-4-20250514")
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        options_server: options,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          owner: self(),
+          script: [
+            {:event, %MingaAgent.Event.AgentStart{}},
+            {:event, %MingaAgent.Event.TextDelta{delta: "Extension default reply"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ]
+        ]
+      )
+
+    state = editor_state(editor)
+
+    assert {:connected, "Default Extension", ""} =
+             Launchpad.home_summary(state, state.workspace.launchpad)
+
+    assert [provider_id: ^ext_id, provider_label: "Default Extension"] =
+             MingaEditor.Commands.Launchpad.selected_model_opts(state)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Send extension default"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    assert_receive {:provider_only_started_with_opts, started_opts}
+    refute Keyword.has_key?(started_opts, :model)
+    assert_receive {:scripted_provider_prompt, _provider, "Send extension default"}
+
+    wait_until(editor, fn st ->
+      st.workspace.launchpad.composer_text == ""
+    end)
+  end
+
   defp drain_shared_discovery_events do
     receive do
       {:minga_event, :agent_shared_model_discovery_changed, %{}} ->

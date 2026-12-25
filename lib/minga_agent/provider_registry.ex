@@ -371,13 +371,7 @@ defmodule MingaAgent.ProviderRegistry do
   def model_offered?(%Entry{models_reported?: false}, _model_id), do: true
 
   def model_offered?(%Entry{models: models}, model_id) when is_binary(model_id) do
-    Enum.any?(models, &model_entry_matches?(&1, model_id))
-  end
-
-  @spec model_entry_matches?(model_entry(), String.t()) :: boolean()
-  defp model_entry_matches?(%{id: id} = model, model_id) do
-    id == model_id or
-      Enum.any?(Map.get(model, :thinking_levels, []), &(id <> "-" <> &1 == model_id))
+    Enum.any?(models, &(&1.id == model_id))
   end
 
   @spec sync_entries(state()) :: true

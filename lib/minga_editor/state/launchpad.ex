@@ -934,7 +934,7 @@ defmodule MingaEditor.State.Launchpad do
           else: :none
 
       provider_module == Native ->
-        if native_ready?(state, home, provider_opts), do: :connected, else: :none
+        configured_provider_option_status(state, home, provider_opts)
 
       true ->
         resolved_default_provider_status(state, home, provider_opts)
@@ -1869,19 +1869,86 @@ defmodule MingaEditor.State.Launchpad do
        ) do
     case home_model_choice(home) do
       nil ->
-        if effective_native_provider?(state, home, options_server) do
-          native_resolved_choice(
-            configured_model,
-            configured_resolution,
-            options_server,
-            provider_opts
-          )
-        else
-          nil
-        end
+        resolve_default_home_choice(
+          state,
+          home,
+          configured_model,
+          configured_resolution,
+          options_server,
+          provider_opts
+        )
 
       choice ->
         choice
+    end
+  end
+
+  @spec resolve_default_home_choice(
+          map(),
+          t() | nil,
+          String.t() | nil,
+          configured_resolution(),
+          Minga.Config.Options.server(),
+          keyword()
+        ) :: model_choice() | nil
+  defp resolve_default_home_choice(
+         state,
+         home,
+         configured_model,
+         configured_resolution,
+         options_server,
+         provider_opts
+       ) do
+    if effective_native_provider?(state, home, options_server) do
+      native_resolved_choice(
+        configured_model,
+        configured_resolution,
+        options_server,
+        provider_opts
+      )
+    else
+      case default_extension_provider_id(state, options_server) do
+        nil -> nil
+        provider_id -> default_extension_choice(provider_id, state, home, provider_opts)
+      end
+    end
+  end
+
+  @spec default_extension_provider_id(map(), Minga.Config.Options.server()) :: String.t() | nil
+  defp default_extension_provider_id(state, options_server) do
+    provider_module = state.agent_connection.agent_provider_module
+    test_provider = Application.get_env(:minga, :test_provider_module)
+
+    override_allows? =
+      provider_module == Native or
+        (is_nil(provider_module) and (is_nil(test_provider) or test_provider == Native))
+
+    if override_allows? do
+      case configured_agent_provider(options_server) do
+        provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+          provider_id
+
+        _other ->
+          nil
+      end
+    end
+  end
+
+  @spec default_extension_choice(String.t(), map(), t() | nil, keyword()) :: model_choice() | nil
+  defp default_extension_choice(provider_id, state, home, provider_opts) do
+    case ProviderRegistry.cached_lookup(provider_id) do
+      {:ok, %ProviderRegistry.Entry{spec: spec}} ->
+        if compute_extension_choice_ready?(
+             home_model_choice(home),
+             provider_id,
+             state,
+             provider_opts
+           ),
+           do: {:provider, provider_id, spec.display_name},
+           else: nil
+
+      _unavailable ->
+        nil
     end
   end
 
@@ -1924,7 +1991,7 @@ defmodule MingaEditor.State.Launchpad do
   defp effective_native_provider?(state, _home, options_server) do
     case state.agent_connection.agent_provider_module do
       Native ->
-        true
+        configured_agent_provider(options_server) in [:auto, :native, "native"]
 
       nil ->
         test_provider = Application.get_env(:minga, :test_provider_module)

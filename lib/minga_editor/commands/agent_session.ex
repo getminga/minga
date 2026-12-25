@@ -472,12 +472,19 @@ defmodule MingaEditor.Commands.AgentSession do
     view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
+      effective_provider_id =
+        resolve_effective_provider_id(
+          provider_id,
+          state.interaction.options_server,
+          state.agent_connection.agent_provider_module
+        )
+
       panel =
         resolve_start_panel(
           ui.panel,
           state.interaction.options_server,
           request.follow_up,
-          provider_id
+          effective_provider_id
         )
 
       state = update_workspace_ui(state, id, &UIState.replace_panel(&1, panel))
@@ -490,7 +497,7 @@ defmodule MingaEditor.Commands.AgentSession do
           folder,
           request.hooks?,
           request.recover?,
-          provider_id
+          effective_provider_id
         )
         |> Keyword.put(:session_id, id)
         |> Keyword.put(:launch_folder, selection)
