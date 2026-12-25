@@ -1278,10 +1278,156 @@ fn child() {
         &chrome.borrow(),
         22,
         &frappe.roles,
-        GuiEmptyState::Visible(home),
+        GuiEmptyState::Visible(home.clone()),
         stale_error,
     );
     present_frame(stale_error_frame);
     flush_events();
     assert_eq!(modal.entry().text().as_str(), "/srv/fail2");
+
+    // Empty Return must not arm submitted_path, so a delayed Error("~") after typing never clobbers "~/code/app".
+    let empty_modal = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 0,
+        path_text: Vec::new(),
+        resolved_path: Vec::new(),
+        error: Vec::new(),
+        ..reopen_modal.clone()
+    };
+    let close_for_empty = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        23,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(close_for_empty);
+    flush_events();
+    let reopen_empty = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        24,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        empty_modal.clone(),
+    );
+    present_frame(reopen_empty);
+    flush_events();
+    assert!(modal.entry_has_focus());
+    assert!(emit_key(
+        &window_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::empty()
+    ));
+    delegate.emit_insert_at_cursor("~");
+    delegate.emit_insert_at_cursor("/code/app");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "~/code/app");
+    let delayed_tilde_error = GuiNewProjectModal {
+        path_text: b"~".to_vec(),
+        error: b"Pick a dedicated subfolder instead of ~.".to_vec(),
+        ..empty_modal.clone()
+    };
+    let tilde_error_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        25,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        delayed_tilde_error,
+    );
+    present_frame(tilde_error_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "~/code/app",
+        "empty Return must not cause a delayed validation error to clobber subsequent typing"
+    );
+
+    // Stale Error("/") racing after submitting "/srv/app" must not clobber "/srv/app" or disarm the real failure.
+    let reset_for_stale = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        26,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        GuiNewProjectModal::default(),
+    );
+    present_frame(reset_for_stale);
+    flush_events();
+    let reopen_slash = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        27,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        empty_modal,
+    );
+    present_frame(reopen_slash);
+    flush_events();
+    assert!(modal.entry_has_focus());
+    delegate.emit_insert_at_cursor("/");
+    delegate.emit_insert_at_cursor("srv/app");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/app");
+    assert!(emit_key(
+        &window_keys,
+        gdk::Key::Return,
+        0,
+        gdk::ModifierType::empty()
+    ));
+    modal.entry().set_position(8);
+    delegate.emit_insert_at_cursor("x");
+    flush_events();
+    assert_eq!(modal.entry().text().as_str(), "/srv/appx");
+
+    let stale_slash_error = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 0,
+        path_text: b"/".to_vec(),
+        resolved_path: Vec::new(),
+        error: b"Pick a dedicated subfolder instead of /.".to_vec(),
+        ..reopen_modal.clone()
+    };
+    let stale_slash_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        28,
+        &frappe.roles,
+        GuiEmptyState::Visible(home.clone()),
+        stale_slash_error,
+    );
+    present_frame(stale_slash_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "/srv/appx",
+        "stale Error(\"/\") for another path must not clobber newer edits or consume submitted_path"
+    );
+
+    let real_submit_error = GuiNewProjectModal {
+        submitting: 0,
+        can_submit: 0,
+        path_text: b"/srv/app".to_vec(),
+        resolved_path: Vec::new(),
+        error: b"Could not create /srv/app.".to_vec(),
+        ..reopen_modal
+    };
+    let real_submit_error_frame = stage_frame(
+        &mut model.borrow_mut(),
+        &chrome.borrow(),
+        29,
+        &frappe.roles,
+        GuiEmptyState::Visible(home),
+        real_submit_error,
+    );
+    present_frame(real_submit_error_frame);
+    flush_events();
+    assert_eq!(
+        modal.entry().text().as_str(),
+        "/srv/app",
+        "matching fast-fail Error(\"/srv/app\") must still adopt the submitted path after an earlier stale Error(\"/\")"
+    );
 }

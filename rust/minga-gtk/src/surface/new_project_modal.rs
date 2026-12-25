@@ -98,7 +98,7 @@ struct ModalInner {
     path_reconciler: RefCell<EchoTextReconciler>,
     composing: Cell<bool>,
     submitting: Cell<bool>,
-    awaiting_submit_result: Cell<bool>,
+    submitted_path: RefCell<Option<String>>,
     can_submit: Cell<bool>,
     last_modal: RefCell<Option<GuiNewProjectModal>>,
 }
@@ -235,7 +235,7 @@ impl NewProjectModal {
             path_reconciler: RefCell::new(EchoTextReconciler::new()),
             composing: Cell::new(false),
             submitting: Cell::new(false),
-            awaiting_submit_result: Cell::new(false),
+            submitted_path: RefCell::new(None),
             can_submit: Cell::new(false),
             last_modal: RefCell::new(None),
         });
@@ -330,7 +330,7 @@ impl NewProjectModal {
             }
             self.inner.composing.set(false);
             self.inner.submitting.set(false);
-            self.inner.awaiting_submit_result.set(false);
+            self.inner.submitted_path.borrow_mut().take();
             self.inner.can_submit.set(false);
             self.inner.path_reconciler.borrow_mut().reset();
             self.inner.last_modal.borrow_mut().take();
@@ -528,12 +528,17 @@ impl ModalInner {
     }
 
     fn submit(&self) {
+        let current = self.entry.text();
+        let current_str = current.as_str();
         let already_error_for_current = self.last_modal.borrow().as_ref().is_some_and(|modal| {
             modal_visual_state(Some(modal)) == ModalVisualState::Error
-                && decode_utf8(&modal.path_text) == self.entry.text().as_str()
+                && decode_utf8(&modal.path_text) == current_str
         });
-        if self.sink.action(submit_action()) && !already_error_for_current {
-            self.awaiting_submit_result.set(true);
+        if self.sink.action(submit_action())
+            && !current_str.trim().is_empty()
+            && !already_error_for_current
+        {
+            *self.submitted_path.borrow_mut() = Some(current_str.to_string());
         }
     }
 
@@ -605,10 +610,15 @@ impl ModalInner {
         let path_text = decode_utf8(&modal.path_text);
         let is_submitting = state == ModalVisualState::Submitting;
         let force_authoritative = if is_submitting {
-            self.awaiting_submit_result.set(false);
+            self.submitted_path.borrow_mut().take();
             true
         } else if state == ModalVisualState::Error {
-            self.awaiting_submit_result.replace(false)
+            let matches_submitted =
+                self.submitted_path.borrow().as_deref() == Some(path_text.as_str());
+            if matches_submitted {
+                self.submitted_path.borrow_mut().take();
+            }
+            matches_submitted
         } else {
             false
         };
