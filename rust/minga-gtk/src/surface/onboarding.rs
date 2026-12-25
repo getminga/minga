@@ -24,7 +24,6 @@ use minga_wire::generated::messages::{
     OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
     OnboardingGatewayModel, OnboardingHeader, OnboardingKeyHint, OnboardingKeysSection,
     OnboardingNav, OnboardingOauthState, OnboardingSavedApiKey, OnboardingStep,
-    OnboardingThemeOption,
 };
 use minga_wire::outbound::{
     GuiAction, OnboardingGatewayUpdate, SINGLETON_OFFER, SURFACE_ONBOARDING,
