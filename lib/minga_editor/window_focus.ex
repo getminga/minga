@@ -239,6 +239,12 @@ defmodule MingaEditor.WindowFocus do
 
   @spec install_focused_workspace(state(), SessionState.t()) :: state()
   defp install_focused_workspace(state, workspace) do
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     state =
       if workspace.windows.active != state.workspace.windows.active,
         do: MingaEditor.Shell.Traditional.WhichKeyWorkflow.leave_pane(state),
@@ -515,5 +521,6 @@ defmodule MingaEditor.WindowFocus do
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
     |> MingaEditor.UI.Picker.AgentRetainedOutputSource.dismiss_if_stale()
     |> MingaEditor.UI.Picker.AgentHistorySource.dismiss_if_stale()
+    |> MingaEditor.UI.Picker.DirectorySource.dismiss_if_stale()
   end
 end

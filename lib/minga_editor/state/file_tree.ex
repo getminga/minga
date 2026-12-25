@@ -70,11 +70,16 @@ defmodule MingaEditor.State.FileTree do
           interaction: interaction(),
           project_root: String.t() | nil,
           original_root: String.t() | nil,
+          browsing_only?: boolean(),
+          workspace_activated?: boolean(),
           tree_width: pos_integer(),
           refresh: Refresh.t(),
           clipboard_mark: clipboard_mark() | nil,
           filter_request: filter_request() | nil,
           watchers: Watchers.t(),
+          git_watch_ref: reference() | nil,
+          git_status_version: non_neg_integer(),
+          admitted_git_status_version: non_neg_integer() | nil,
           presentation_generation: non_neg_integer(),
           empty_selected: non_neg_integer()
         }
@@ -85,11 +90,16 @@ defmodule MingaEditor.State.FileTree do
             interaction: :browse,
             project_root: nil,
             original_root: nil,
+            browsing_only?: false,
+            workspace_activated?: true,
             tree_width: 30,
             refresh: %Refresh{},
             clipboard_mark: nil,
             filter_request: nil,
             watchers: %Watchers{},
+            git_watch_ref: nil,
+            git_status_version: 0,
+            admitted_git_status_version: nil,
             presentation_generation: 0,
             empty_selected: 0
 
@@ -204,8 +214,16 @@ defmodule MingaEditor.State.FileTree do
     end
   end
 
-  @spec open(t(), FileTree.t(), pid() | nil) :: t()
-  def open(%__MODULE__{} = ft, tree, buffer) do
+  @doc "Returns the activated directory workspace root, or nil when absent, unactivated, or browsing-only."
+  @spec workspace_root(t()) :: String.t() | nil
+  def workspace_root(%__MODULE__{browsing_only?: true}), do: nil
+  def workspace_root(%__MODULE__{workspace_activated?: false}), do: nil
+  def workspace_root(%__MODULE__{original_root: root}) when is_binary(root), do: root
+  def workspace_root(%__MODULE__{project_root: root}) when is_binary(root), do: root
+  def workspace_root(%__MODULE__{}), do: nil
+
+  @spec open(t(), FileTree.t(), pid() | nil, keyword()) :: t()
+  def open(%__MODULE__{} = ft, tree, buffer, opts \\ []) when is_list(opts) do
     watchers = Watchers.retarget(ft.watchers, current_tree_roots(ft), tree)
     presentation_generation = generation_for_root(ft, tree.root)
 
@@ -217,11 +235,15 @@ defmodule MingaEditor.State.FileTree do
         interaction: :browse,
         project_root: tree.root,
         original_root: ft.original_root || tree.root,
+        browsing_only?: Keyword.get(opts, :browsing_only?, ft.browsing_only?),
+        workspace_activated?: Keyword.get(opts, :workspace_activated?, ft.workspace_activated?),
         empty_selected: 0,
         tree_width: tree.width,
         refresh: refresh_for_tree(ft, tree.root),
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: make_ref(),
+        admitted_git_status_version: nil,
         presentation_generation: presentation_generation
     }
   end
@@ -288,6 +310,7 @@ defmodule MingaEditor.State.FileTree do
         refresh: refresh,
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: git_watch_ref_for_root(ft, tree.root),
         presentation_generation: presentation_generation
     }
   end
@@ -296,6 +319,12 @@ defmodule MingaEditor.State.FileTree do
   @spec replace_tree_metadata(t(), FileTree.t()) :: t()
   def replace_tree_metadata(%__MODULE__{} = ft, %FileTree{} = tree),
     do: put_content_tree(ft, tree)
+
+  @doc "Replaces tree git metadata and bumps the live git-status version."
+  @spec replace_git_status_metadata(t(), FileTree.t()) :: t()
+  def replace_git_status_metadata(%__MODULE__{} = ft, %FileTree{} = tree) do
+    %{replace_tree_metadata(ft, tree) | git_status_version: ft.git_status_version + 1}
+  end
 
   @doc "Marks the sidebar as loading."
   @spec loading(t()) :: t()
@@ -312,7 +341,13 @@ defmodule MingaEditor.State.FileTree do
   @doc "Updates the project root associated with the file tree."
   @spec set_project_root(t(), String.t() | nil) :: t()
   def set_project_root(%__MODULE__{} = ft, nil),
-    do: %{ft | project_root: nil, original_root: nil}
+    do: %{
+      ft
+      | project_root: nil,
+        original_root: nil,
+        browsing_only?: false,
+        workspace_activated?: false
+    }
 
   def set_project_root(%__MODULE__{} = ft, root) when is_binary(root) do
     expanded = Path.expand(root)
@@ -321,6 +356,8 @@ defmodule MingaEditor.State.FileTree do
       ft
       | project_root: expanded,
         original_root: expanded,
+        browsing_only?: false,
+        workspace_activated?: true,
         presentation_generation: generation_for_root(ft, expanded)
     }
   end
@@ -331,6 +368,8 @@ defmodule MingaEditor.State.FileTree do
       when kind in [:project, :reroot] do
     expanded_root = Path.expand(tree.root)
     original_root = if kind == :project, do: expanded_root, else: ft.original_root
+    browsing_only? = if kind == :project, do: false, else: ft.browsing_only?
+    workspace_activated? = if kind == :project, do: true, else: ft.workspace_activated?
     roots = current_tree_roots(ft)
     watchers = Watchers.retarget(ft.watchers, roots, tree)
     presentation_generation = generation_for_root(ft, expanded_root)
@@ -340,15 +379,37 @@ defmodule MingaEditor.State.FileTree do
       | content: loading_content(tree),
         project_root: expanded_root,
         original_root: original_root,
+        browsing_only?: browsing_only?,
+        workspace_activated?: workspace_activated?,
         empty_selected: 0,
         tree_width: tree.width,
         interaction: :browse,
         filter_request: nil,
         refresh: Refresh.prepare_root_scan(ft.refresh, List.first(roots)),
         watchers: watchers,
+        git_watch_ref: make_ref(),
+        admitted_git_status_version: nil,
         presentation_generation: presentation_generation
     }
   end
+
+  @doc "Returns the current git watch generation reference for the active tree root."
+  @spec git_watch_ref(t()) :: reference() | nil
+  def git_watch_ref(%__MODULE__{git_watch_ref: ref}), do: ref
+
+  @doc "Returns the current git watch reference, minting one if unset."
+  @spec ensure_git_watch_ref(t()) :: {reference(), t()}
+  def ensure_git_watch_ref(%__MODULE__{git_watch_ref: ref} = ft) when is_reference(ref),
+    do: {ref, ft}
+
+  def ensure_git_watch_ref(%__MODULE__{} = ft) do
+    ref = make_ref()
+    {ref, %{ft | git_watch_ref: ref}}
+  end
+
+  @doc "Clears the active git watch reference."
+  @spec clear_git_watch_ref(t()) :: t()
+  def clear_git_watch_ref(%__MODULE__{} = ft), do: %{ft | git_watch_ref: nil}
 
   @doc "Returns the immutable watcher intent owned by this file tree."
   @spec watcher_intent(t()) :: Watchers.t()
@@ -458,7 +519,11 @@ defmodule MingaEditor.State.FileTree do
   @spec track_refresh_request(t(), String.t(), Refresh.request_token()) :: t()
   def track_refresh_request(%__MODULE__{} = ft, root, token)
       when is_binary(root) and is_reference(token) do
-    %{ft | refresh: Refresh.request_admitted(ft.refresh, root, token)}
+    %{
+      ft
+      | refresh: Refresh.request_admitted(ft.refresh, root, token),
+        admitted_git_status_version: ft.git_status_version
+    }
   end
 
   @doc "Re-arms one pending refresh intent after scheduler admission pressure."
@@ -490,14 +555,22 @@ defmodule MingaEditor.State.FileTree do
         selection_path \\ nil
       )
       when is_binary(root) and is_reference(token) do
+    preserve_git_status? =
+      is_integer(ft.admitted_git_status_version) and
+        ft.git_status_version != ft.admitted_git_status_version
+
     case finish_refresh_for_tree(ft, root, token) do
       {:current, live_tree, ft} ->
         if is_nil(ft.filter_request) and Path.expand(refreshed_tree.root) == root do
-          tree = FileTree.reconcile_scan(live_tree, refreshed_tree, selection_path)
+          tree =
+            FileTree.reconcile_scan(live_tree, refreshed_tree, selection_path,
+              preserve_git_status?: preserve_git_status?
+            )
+
           ft = cancel_creation_for_missing_parent(ft, tree)
-          {:accepted, replace_tree(ft, tree)}
+          {:accepted, replace_tree(%{ft | admitted_git_status_version: nil}, tree)}
         else
-          {:stale, ft}
+          {:stale, %{ft | admitted_git_status_version: nil}}
         end
 
       {reason, ft} ->
@@ -511,7 +584,7 @@ defmodule MingaEditor.State.FileTree do
   def finish_refresh(%__MODULE__{} = ft, root, token)
       when is_binary(root) and is_reference(token) do
     case finish_refresh_for_tree(ft, root, token) do
-      {:current, _live_tree, ft} -> {:current, ft}
+      {:current, _live_tree, ft} -> {:current, %{ft | admitted_git_status_version: nil}}
       {reason, ft} -> {reason, ft}
     end
   end
@@ -559,6 +632,8 @@ defmodule MingaEditor.State.FileTree do
         clipboard_mark: nil,
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: nil,
+        admitted_git_status_version: nil,
         refresh: Refresh.invalidate(ft.refresh)
     }
   end
@@ -1029,6 +1104,17 @@ defmodule MingaEditor.State.FileTree do
   @spec next_presentation_generation(non_neg_integer()) :: pos_integer()
   defp next_presentation_generation(4_294_967_295), do: 1
   defp next_presentation_generation(generation), do: generation + 1
+
+  @spec git_watch_ref_for_root(t(), String.t()) :: reference()
+  defp git_watch_ref_for_root(
+         %__MODULE__{content: content, project_root: current_root, git_watch_ref: ref},
+         root
+       )
+       when content != :closed and is_binary(current_root) and is_reference(ref) do
+    if Path.expand(current_root) == Path.expand(root), do: ref, else: make_ref()
+  end
+
+  defp git_watch_ref_for_root(%__MODULE__{}, _root), do: make_ref()
 
   @spec format_error_reason(term()) :: String.t()
   defp format_error_reason(reason) when is_atom(reason),

@@ -179,7 +179,7 @@ defmodule MingaEditor.OnboardingTest do
       assert current_onboarding(st).font_size == 15
       config_path = current_onboarding(st).config_path
       _st = OnboardingCommands.finish(st, writer_server: writer)
-      assert File.read!(config_path) =~ "set :font_size, 15"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       st = OnboardingCommands.set_custom_font_change(st, "sf mono")
       assert current_onboarding(st).custom_font_status == :found
@@ -274,7 +274,9 @@ defmodule MingaEditor.OnboardingTest do
 
       st = OnboardingCommands.finish(st, writer_server: writer)
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ ~s(set :font_family, "DejaVu Sans Mono")
+
+      assert File.read!(config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "DejaVu Sans Mono")|
     end
 
     test "first-run with pre-populated available_fonts and zero-font fallback both match preview and saved setting" do
@@ -347,7 +349,10 @@ defmodule MingaEditor.OnboardingTest do
 
       st_empty = OnboardingCommands.finish(st_empty, writer_server: empty_writer)
       assert current_onboarding(st_empty) == nil
-      assert File.read!(empty_config_path) =~ ~s(set :font_family, "monospace")
+
+      assert File.read!(empty_config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "monospace")|
+
       assert Options.get(opts, :font_family) == "monospace"
 
       # Reopening :setup with saved "monospace" keeps it selected without flagging :not_found.
@@ -441,7 +446,10 @@ defmodule MingaEditor.OnboardingTest do
 
       st = OnboardingCommands.finish(st, writer_server: writer)
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ ~s(set :font_family, "My Missing Mono")
+
+      assert File.read!(config_path) =~
+               ~s|Elixir.Minga.Config.set(:font_family, "My Missing Mono")|
+
       assert Options.get(opts, :font_family) == "My Missing Mono"
 
       reopened =
@@ -588,9 +596,9 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.finish(writer_server: writer)
 
       assert current_onboarding(st) == nil
-      assert File.read!(config_path) =~ "set :editing_model, :cua"
-      assert File.read!(config_path) =~ "set :theme, :astrodark"
-      assert File.read!(config_path) =~ "set :font_size, 15"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
       gui_content = File.read!(gui_path)
       refute gui_content =~ "set :theme"
@@ -656,6 +664,122 @@ defmodule MingaEditor.OnboardingTest do
       st = OnboardingCommands.cancel(st)
       assert current_onboarding(st) == nil
       refute File.exists?(config_path)
+    end
+
+    test "Finish keeps comments-only and non-DSL config.exs valid across repeated :setup runs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      initial = """
+      # Hand-written config without use Minga.Config
+      custom_width = 4
+      Minga.Config.set(:tab_width, custom_width)
+      """
+
+      File.write!(config_path, initial)
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(16)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      after_first = File.read!(config_path)
+      assert after_first =~ "# Hand-written config without use Minga.Config"
+      assert after_first =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_first =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert after_first =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert after_first =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      st =
+        OnboardingCommands.open(st,
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> OnboardingCommands.set_theme(:catppuccin_latte)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      after_second = File.read!(config_path)
+      assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, after_second)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, after_second)
+      assert after_second =~ "Minga.Config.set(:tab_width, custom_width)"
+      assert after_second =~ "Elixir.Minga.Config.set(:editing_model, :vim)"
+      assert after_second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+      refute after_second =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      refute after_second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+    end
+
+    test "Finish reports an inline error and preserves bytes when config.exs is invalid UTF-8" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original = <<0x23, 0x20, 0xFF, 0xFE, 0x0A>>
+      File.write!(config_path, original)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "not valid UTF-8"
+      assert File.read!(config_path) == original
+    end
+
+    test "Finish reports an inline error and preserves heredoc bytes when config.exs has a syntax error" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      File.write!(config_path, original)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "syntax error"
+      assert File.read!(config_path) == original
     end
   end
 

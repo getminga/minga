@@ -6,7 +6,9 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   """
 
   alias Minga.Config.OnboardingWriter
+  alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
+  alias Minga.Keymap.Scope.Editor, as: EditorScope
   alias Minga.Keymap.ShortcutDisplay
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias Minga.RenderModel.UI.Onboarding, as: OnboardingModel
@@ -44,26 +46,42 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
           }
         } = ctx
       ) do
-    trie = EmptyStateBuilder.leader_trie(EmptyStateBuilder.keymap_server(ctx))
+    keymap_server = EmptyStateBuilder.keymap_server(ctx)
+    trie = EmptyStateBuilder.leader_trie(keymap_server)
     plat = EmptyStateBuilder.platform(ctx)
-    build_model(onboarding, trie, plat)
+    {cua_trie, cua_overrides} = editor_cua_bindings(keymap_server)
+
+    build_model(onboarding, trie, plat,
+      cua_trie: cua_trie,
+      cua_overrides: cua_overrides
+    )
   end
 
   def build(%Context{}), do: OnboardingModel.hidden()
 
-  @doc "Builds a visible `Minga.RenderModel.UI.Onboarding` from onboarding state, live leader trie, and platform."
-  @spec build_model(Onboarding.t(), Bindings.node_t() | nil, ShortcutDisplay.platform()) ::
+  @doc "Builds a visible `Minga.RenderModel.UI.Onboarding` from onboarding state, live leader trie, platform, and optional effective CUA bindings."
+  @spec build_model(
+          Onboarding.t(),
+          Bindings.node_t() | nil,
+          ShortcutDisplay.platform(),
+          keyword()
+        ) ::
           OnboardingModel.t()
-  def build_model(%Onboarding{} = onboarding, trie, platform) do
+  def build_model(%Onboarding{} = onboarding, trie, platform, opts \\ []) do
     step_index = Onboarding.active_step_index(onboarding)
     total_steps = length(onboarding.steps)
+
+    cua_opts = [
+      cua_trie: Keyword.get_lazy(opts, :cua_trie, fn -> EditorScope.keymap(:cua, []) end),
+      cua_overrides: Keyword.get(opts, :cua_overrides)
+    ]
 
     %OnboardingModel{
       visible?: true,
       step_index: step_index,
       steps: build_steps(onboarding),
       header: build_header(onboarding, step_index, total_steps),
-      keys: build_keys(onboarding, trie, platform),
+      keys: build_keys(onboarding, trie, platform, cua_opts),
       appearance: build_appearance(onboarding, platform),
       config_preview_lines:
         OnboardingWriter.preview_lines(
@@ -140,19 +158,24 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
     }
   end
 
-  @spec build_keys(Onboarding.t(), Bindings.node_t() | nil, ShortcutDisplay.platform()) ::
+  @spec build_keys(
+          Onboarding.t(),
+          Bindings.node_t() | nil,
+          ShortcutDisplay.platform(),
+          [ShortcutDisplay.format_opt()]
+        ) ::
           KeysSection.t()
-  defp build_keys(%Onboarding{editing_model: model}, trie, platform) do
+  defp build_keys(%Onboarding{editing_model: model}, trie, platform, cua_opts) do
     vim_selected? = model == :vim
     cua_selected? = model == :cua
 
-    find_file_cua = ShortcutDisplay.format(trie, :project_find_file, :cua, platform)
-    palette_cua = ShortcutDisplay.format(trie, :command_palette, :cua, platform)
-    new_project_cua = ShortcutDisplay.format(trie, :project_new, :cua, platform)
-    keep_cua = ShortcutDisplay.format(trie, :keep_minga_change, :cua, platform)
-    reject_cua = ShortcutDisplay.format(trie, :reject_minga_change, :cua, platform)
-    review_cua = ShortcutDisplay.format(trie, :task_review, :cua, platform)
-    tree_cua = ShortcutDisplay.format(trie, :toggle_file_tree, :cua, platform)
+    find_file_cua = ShortcutDisplay.format(trie, :project_find_file, :cua, platform, cua_opts)
+    palette_cua = ShortcutDisplay.format(trie, :command_palette, :cua, platform, cua_opts)
+    new_project_cua = ShortcutDisplay.format(trie, :project_new, :cua, platform, cua_opts)
+    keep_cua = ShortcutDisplay.format(trie, :keep_minga_change, :cua, platform, cua_opts)
+    reject_cua = ShortcutDisplay.format(trie, :reject_minga_change, :cua, platform, cua_opts)
+    review_cua = ShortcutDisplay.format(trie, :task_review, :cua, platform, cua_opts)
+    tree_cua = ShortcutDisplay.format(trie, :toggle_file_tree, :cua, platform, cua_opts)
 
     new_project_vim = ShortcutDisplay.format(trie, :project_new, :vim, platform)
     review_vim = ShortcutDisplay.format(trie, :task_review, :vim, platform)
@@ -233,10 +256,10 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
             %PreviewRow{description: "Create a new project with git init", key: new_project_cua},
             %PreviewRow{
               description: "Keep or reject Minga's edit at cursor",
-              key: "#{keep_cua} / #{reject_cua}"
+              key: join_pair_keys(keep_cua, reject_cua)
             }
           ],
-          palette_title: "Command palette (#{palette_cua})",
+          palette_title: cua_palette_title(palette_cua),
           palette_crumb: "Agent actions ›",
           palette_items: [
             %PaletteItem{label: "Find a file", key: find_file_cua, muted?: false},
@@ -317,4 +340,29 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   @spec strip_leader(String.t()) :: String.t()
   defp strip_leader("SPC " <> rest), do: rest
   defp strip_leader(other), do: other
+
+  @spec join_pair_keys(String.t(), String.t()) :: String.t()
+  defp join_pair_keys("", ""), do: ""
+  defp join_pair_keys(first, ""), do: first
+  defp join_pair_keys("", second), do: second
+  defp join_pair_keys(first, second), do: "#{first} / #{second}"
+
+  @spec cua_palette_title(String.t()) :: String.t()
+  defp cua_palette_title(""), do: "Command palette"
+  defp cua_palette_title(chord), do: "Command palette (#{chord})"
+
+  @spec editor_cua_bindings(GenServer.server()) :: {Bindings.node_t(), Bindings.node_t()}
+  defp editor_cua_bindings(keymap_server) do
+    overrides =
+      try do
+        Active.scope_trie(keymap_server, :editor, :cua)
+      rescue
+        ArgumentError -> Bindings.new()
+      catch
+        :exit, _ -> Bindings.new()
+      end
+
+    base = Bindings.overlay(EditorScope.keymap(:cua, []), EditorScope.shared_keymap())
+    {Bindings.overlay(overrides, base), overrides}
+  end
 end

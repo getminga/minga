@@ -23,6 +23,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversations
+  alias MingaEditor.State.Pins
   alias MingaEditor.State.Windows
   alias MingaEditor.Viewport
   alias MingaEditor.Window
@@ -169,11 +170,16 @@ defmodule MingaEditor.Handlers.SessionRestore do
   defp restore_snapshot(state, %Snapshot{} = session, conversations) do
     pre_restore_buffers = state.workspace.buffers.list
 
+    state =
+      state
+      |> maybe_install_snapshot_pins(session)
+
     state = Enum.reduce(session.buffers, state, &restore_session_buffer/2)
     restored = length(state.workspace.buffers.list) - length(pre_restore_buffers)
 
     # Resolve every reopened file before showing the focused one.
     opened = opened_buffers(state)
+    state = record_snapshot_cursors(state, session, opened)
     {layout, focus, indices} = surviving_layout(session, opened, conversations)
 
     state =
@@ -188,6 +194,39 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
     {state, restored}
   end
+
+  @spec record_snapshot_cursors(state(), Snapshot.t(), %{String.t() => pid()}) :: state()
+  defp record_snapshot_cursors(state, %Snapshot{} = session, opened) do
+    buffer_entries =
+      for %{file: file, cursor_line: line} <- session.buffers,
+          Map.has_key?(opened, file) and is_integer(line) and line >= 0,
+          do: {file, line}
+
+    pane_entries =
+      case session.layout do
+        nil ->
+          []
+
+        layout ->
+          for %Pane{file: file, cursor_line: line} <- Layout.panes(layout),
+              is_binary(file) and Map.has_key?(opened, file) and is_integer(line) and line >= 0,
+              do: {file, line}
+      end
+
+    EditorState.record_recent_cursors(state, buffer_entries ++ pane_entries)
+  end
+
+  @spec maybe_install_snapshot_pins(state(), Snapshot.t()) :: state()
+  defp maybe_install_snapshot_pins(state, %Snapshot{project_root: root, pins: [_ | _] = pins})
+       when is_binary(root) and root != "" do
+    if state.pins.root != root do
+      EditorState.put_pins(state, Pins.restore(root, pins))
+    else
+      state
+    end
+  end
+
+  defp maybe_install_snapshot_pins(state, _session), do: state
 
   @spec restore_conversation_presentation(state(), Layout.t() | nil, %{
           ConversationRestore.reference_key() => ConversationRestore.attachment()

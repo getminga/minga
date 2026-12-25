@@ -238,6 +238,26 @@ defmodule MingaEditor.UI.Picker.DirectorySourceTest do
     assert message == "Directory is not readable: #{unreadable}"
   end
 
+  test "open/2 fails closed when no FilesystemContext is active in modal state", %{
+    tmp_dir: tmp_dir
+  } do
+    path = Path.join(tmp_dir, "secret.txt")
+    File.write!(path, "do not open")
+    query = query_for_directory(tmp_dir)
+    {items, _context} = fetch(query)
+    item = Enum.find(items, &match?(%FilesystemCandidate{path: ^path}, &1.id))
+
+    state = MingaEditor.RenderPipeline.TestHelpers.base_state(content: "initial")
+
+    assert {:error, refused, "Filesystem finder context is unavailable"} =
+             DirectorySource.open(item, state)
+
+    assert refused.shell_runtime.state.notice.message ==
+             "Filesystem finder context is unavailable"
+
+    assert refused.workspace.buffers.active == state.workspace.buffers.active
+  end
+
   @spec query_for_directory(String.t()) :: FilesystemQuery.t()
   defp query_for_directory(directory) do
     session = FindFileSession.new(directory, directory, nil)

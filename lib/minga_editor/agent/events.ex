@@ -33,6 +33,9 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(%EditorState{} = state, session_pid, {:continue_target_changed, target}),
     do: StatusEventWorkflow.continue_target_changed(state, session_pid, target)
 
+  def dispatch(%EditorState{} = state, session_pid, :compaction_settled),
+    do: MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session_pid, :idle)
+
   def dispatch(%EditorState{} = state, _session_pid, {:text_delta, _delta} = event),
     do: StreamEventWorkflow.delta(state, event)
 
@@ -206,6 +209,43 @@ defmodule MingaEditor.Agent.Events do
 
       _other ->
         state
+    end
+  end
+
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
+        {:thinking_level_result, payload}
+      ) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Commands.Agent.apply_thinking_level_result(session_pid, payload)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(%EditorState{} = state, session_pid, {:compact_error, reason}) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      message = if is_binary(reason), do: reason, else: inspect(reason)
+
+      state
+      |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(%EditorState{} = state, session_pid, {:context_usage_report, usage})
+      when is_map(usage) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Agent.SlashCommand.apply_context_usage(session_pid, usage)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
     end
   end
 

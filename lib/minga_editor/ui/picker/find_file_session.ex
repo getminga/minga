@@ -11,26 +11,34 @@ defmodule MingaEditor.UI.Picker.FindFileSession do
   alias Minga.Project.WorkspaceSnapshot
 
   @enforce_keys [:launch_directory, :home_directory]
-  defstruct [:launch_directory, :home_directory, :project_root, :project_activation_id]
+  defstruct [
+    :launch_directory,
+    :home_directory,
+    :project_root,
+    :project_activation_id,
+    :conversation_origin
+  ]
 
   @type t :: %__MODULE__{
           launch_directory: String.t(),
           home_directory: String.t(),
           project_root: Root.t() | nil,
-          project_activation_id: WorkspaceSnapshot.activation_id() | nil
+          project_activation_id: WorkspaceSnapshot.activation_id() | nil,
+          conversation_origin: String.t() | nil
         }
 
   @doc "Builds one finder session from captured absolute directory anchors."
-  @spec new(String.t(), String.t(), WorkspaceSnapshot.t() | nil) :: t()
-  def new(launch_directory, home_directory, workspace)
-      when is_binary(launch_directory) and is_binary(home_directory) do
+  @spec new(String.t(), String.t(), WorkspaceSnapshot.t() | nil, keyword()) :: t()
+  def new(launch_directory, home_directory, workspace, opts \\ [])
+      when is_binary(launch_directory) and is_binary(home_directory) and is_list(opts) do
     {project_root, project_activation_id} = project_identity(workspace)
 
     %__MODULE__{
       launch_directory: Path.expand(launch_directory),
       home_directory: Path.expand(home_directory),
       project_root: project_root,
-      project_activation_id: project_activation_id
+      project_activation_id: project_activation_id,
+      conversation_origin: Keyword.get(opts, :conversation_origin)
     }
   end
 

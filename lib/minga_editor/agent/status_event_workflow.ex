@@ -100,7 +100,13 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
         end
 
       # The target is for input routing, not a fence for transcript content. Ask the Session for its atomic view.
-      if target == nil, do: AgentLifecycle.sync_transcript(state), else: state
+      if target == nil do
+        state
+        |> AgentLifecycle.sync_transcript()
+        |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session, :idle)
+      else
+        state
+      end
     else
       state
     end
