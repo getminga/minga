@@ -38,7 +38,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @pending_key :pending_project_moves
   @idle_gen_key :project_move_idle_gen
   @active_attempt_key :project_move_active_attempt
-  @before_commit_timeout_ms 2_500
+  @before_commit_timeout_ms 10_000
 
   @typedoc "Where a move request originated."
   @type origin :: :prompt | :tool
@@ -1017,7 +1017,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp reverify_open_buffers(session_id, source, review_context, opts) do
     current_buffers =
       if Map.get(review_context, :merge_live_buffers?, false) do
-        Enum.uniq(review_context.buffers ++ live_registered_buffers_in(source))
+        known = MapSet.new(review_context.buffers)
+        review_context.buffers ++ live_registered_buffers_in(source, known)
       else
         review_context.buffers
       end
@@ -1817,9 +1818,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp merge_live_registered_buffers(opts, source) do
     case Keyword.get(opts, :review_context) do
       %{} = context ->
+        known = MapSet.new(context.buffers)
+
         updated =
           context
-          |> Map.put(:buffers, Enum.uniq(context.buffers ++ live_registered_buffers_in(source)))
+          |> Map.put(:buffers, context.buffers ++ live_registered_buffers_in(source, known))
           |> Map.put(:merge_live_buffers?, true)
 
         Keyword.put(opts, :review_context, updated)
@@ -1829,22 +1832,46 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec live_registered_buffers_in(WorkingFolder.t()) :: [pid()]
-  defp live_registered_buffers_in(source) do
+  @spec live_registered_buffers_in(WorkingFolder.t(), MapSet.t(pid())) :: [pid()]
+  defp live_registered_buffers_in(source, known_pids) do
     with [_ | _] = roots <- source_roots(source),
          pid when is_pid(pid) <- Process.whereis(Minga.Buffer.Registry) do
+      canon_prefixes =
+        roots
+        |> Enum.map(&(String.trim_trailing(canonical_scope_path(&1), "/") <> "/"))
+        |> Enum.uniq()
+
       entries =
         Registry.select(Minga.Buffer.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
 
       for {path, buf_pid} <- entries,
           is_binary(path),
           is_pid(buf_pid),
-          Enum.any?(roots, &Recovery.in_project?(path, &1)),
+          not MapSet.member?(known_pids, buf_pid),
+          Process.alive?(buf_pid),
+          canon_path = canonical_scope_path(path),
+          Enum.any?(canon_prefixes, &String.starts_with?(canon_path, &1)),
           do: buf_pid
     else
       _none -> []
     end
   end
+
+  @spec canonical_scope_path(String.t()) :: String.t()
+  defp canonical_scope_path(path) do
+    expanded = Path.expand(path)
+
+    case Root.canonical_path(expanded) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> canonical_missing_scope_path(expanded, Path.dirname(expanded))
+    end
+  end
+
+  @spec canonical_missing_scope_path(String.t(), String.t()) :: String.t()
+  defp canonical_missing_scope_path(path, path), do: path
+
+  defp canonical_missing_scope_path(path, parent),
+    do: Path.join(canonical_scope_path(parent), Path.basename(path))
 
   @spec create_missing_dirs(String.t()) :: {:ok, [created_dir()]} | {:error, move_error()}
   defp create_missing_dirs(path) do

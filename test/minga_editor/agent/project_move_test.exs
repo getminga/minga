@@ -171,6 +171,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     ProjectMove.receive_event(state, event)
   end
 
+  defp await_move_ok(state, session_id) do
+    assert_receive {:project_move_event,
+                    {:prepared, _, ^session_id, _, :tool, {:ready, _, _}} = prepared}
+
+    state = ProjectMove.receive_event(state, prepared)
+
+    assert_receive {:project_move_event,
+                    {:moved, _, ^session_id, _, :tool, {:ok, _, _, _}} = moved}
+
+    ProjectMove.receive_event(state, moved)
+  end
+
   describe "create_project/2 and :project_new" do
     test "creates a new directory, initializes git, registers it, and activates it", %{
       tmp_dir: dir
@@ -1519,8 +1531,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         state
         |> Conversations.update(id_a, &Conversation.set_status(&1, :idle))
         |> ProjectMove.run_pending_if_idle(session_a, :idle)
-        |> await_event()
-        |> await_event()
+        |> await_move_ok(id_a)
 
       {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
       assert Session.working_folder(session_a) == {:project, canon_a}
@@ -1563,8 +1574,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> Conversations.update(id_b, &Conversation.attach(&1, session_b))
         |> Conversations.update(id_b, &Conversation.set_status(&1, :error))
         |> ProjectMove.run_pending_if_idle(session_b, :error)
-        |> await_event()
-        |> await_event()
+        |> await_move_ok(id_b)
 
       {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
       assert Session.working_folder(session_b) == {:project, canon_b}
@@ -1655,8 +1665,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       final_state =
         state_after_idle
         |> ProjectMove.receive_event(busy_prepared_event)
-        |> await_event()
-        |> await_event()
+        |> await_move_ok(second_id)
 
       {:ok, canon_second} = Minga.Project.Root.canonical_path(second_target)
       assert Session.working_folder(busy_session) == {:project, canon_second}
@@ -1722,8 +1731,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       final_state =
         state_after_idle
         |> ProjectMove.receive_event(busy_moved_event)
-        |> await_event()
-        |> await_event()
+        |> await_move_ok(session_id)
 
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
       assert Session.working_folder(session) == {:project, canon_target}
