@@ -1488,4 +1488,306 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     assert SessionsSidebar.set_filter_open(s, false).offer == s.offer
   end
+
+  @tag :tmp_dir
+  test "live cross-project peek blocks prompt send, queue, and continue until switching projects",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+    id = "live-cross-peek-1"
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_other.path},
+                 messages: [{:user, "Live writable cross-project"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    # Start a real writable Session under project B (dfiles).
+    {:ok, ^id, live_pid} =
+      MingaAgent.SessionManager.start_or_get_session(
+        editor_state(ctx).agent_connection.session_manager,
+        id,
+        provider: Minga.Test.SessionMockProvider,
+        provider_opts: [
+          working_folder: {:folder, canonical_other.path},
+          project_root: canonical_other.path
+        ]
+      )
+
+    on_exit(fn ->
+      if Process.alive?(live_pid) do
+        _ = MingaAgent.SessionManager.stop_session(MingaAgent.SessionManager, id)
+      end
+    end)
+
+    refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(live_pid))
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: current_project}
+
+    # Pre-attach the live writable conversation in state.conversations as well.
+    conv =
+      id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(live_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    state0 =
+      %{
+        base
+        | conversations: Map.put(base.conversations, id, conv),
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        live_pid => %Entry{
+          pid: live_pid,
+          seq: 1,
+          task_id: id,
+          title: "Live writable cross-project",
+          started_at: now - 1_000,
+          changed_at: now - 500,
+          status: :idle
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+      |> SessionsSidebarWorkflow.run(:sessions_toggle_projects, now: now, saved_sessions: [])
+
+    list = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    row = Enum.find(list.rows, &(&1.title == "Live writable cross-project"))
+    assert row != nil
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list.offer,
+        "visit",
+        row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert {:read_only, notice} = SessionsSidebarWorkflow.read_only_peek_notice(peeked)
+    assert notice =~ "Read-only peek"
+
+    # Populate composer text and attempt all prompt/queue/continue entry points.
+    {:ok, prompt_buf} = Minga.Buffer.Process.start_link(content: "should not send")
+    on_exit(fn -> if Process.alive?(prompt_buf), do: Process.exit(prompt_buf, :normal) end)
+
+    panel = %{peeked.workspace.agent_ui.panel | prompt_buffer: prompt_buf}
+    ui = %{peeked.workspace.agent_ui | panel: panel}
+    peeked_with_draft = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(peeked, ui)
+
+    history_before = MingaAgent.Session.messages(live_pid)
+
+    after_submit = MingaEditor.Commands.Agent.submit_prompt(peeked_with_draft)
+    assert after_submit.shell_runtime.state.notice.message =~ "Read-only peek"
+    after_send_or_queue = MingaEditor.Commands.Agent.scope_send_or_queue(peeked_with_draft)
+    assert after_send_or_queue.shell_runtime.state.notice.message =~ "Read-only peek"
+    after_queue = MingaEditor.Commands.Agent.scope_queue_follow_up(peeked_with_draft)
+    assert after_queue.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    # Live session remained untouched and writable.
+    assert Process.alive?(live_pid)
+    refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(live_pid))
+    assert MingaAgent.Session.messages(live_pid) == history_before
+
+    # Switching project clears the read-only peek guard.
+    switched =
+      SessionsSidebarWorkflow.handle_surface_action(
+        peeked,
+        SessionsSidebarBuilder.build_for_editor(peeked, true, now: now, saved_sessions: []).offer,
+        "switch_project",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert SessionsSidebarWorkflow.read_only_peek_notice(switched) == :writable
+  end
+
+  test "rapid set_query followed immediately by finish_filter or clear_filter on the same offer succeeds while stale row actions fail",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    p_needs =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    put_fake_entry(ctx, p_needs, %Entry{
+      pid: p_needs,
+      seq: 1,
+      task_id: "t-rapid-filter",
+      title: "Rapid filter target",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: fake_approval(p_needs, "mix test --only rapid")
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
+    pre_edit_offer = SessionsSidebarWorkflow.state(filtering).offer
+
+    # Client sends set_query and immediately finish_filter on the same offer without waiting for a new frame.
+    after_query =
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        filtering,
+        pre_edit_offer,
+        "set_query",
+        0,
+        0,
+        "rapid",
+        now: now,
+        saved_sessions: []
+      )
+
+    assert SessionsSidebarWorkflow.state(after_query).offer > pre_edit_offer
+
+    # A stale approval click on pre_edit_offer is STILL rejected.
+    row_id =
+      SessionsSidebarBuilder.build_for_editor(after_query, true, now: now, saved_sessions: []).rows
+      |> Enum.find(&(&1.title == "Rapid filter target"))
+      |> Map.fetch!(:id)
+
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_query,
+        pre_edit_offer,
+        "approve_once",
+        row_id,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute_receive {:approval_decision, _, _}, 50
+
+    # Immediate finish_filter on pre_edit_offer succeeds and retains the query.
+    finished =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_query,
+        pre_edit_offer,
+        "finish_filter",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(finished)
+    assert SessionsSidebarWorkflow.state(finished).query == "rapid"
+
+    # A stale finish_filter after the filter session closed is rejected.
+    {:handled, refiltering} = MingaEditor.Input.SessionsSidebar.handle_key(finished, ?/, 0)
+
+    still_open =
+      SessionsSidebarWorkflow.handle_surface_action(
+        refiltering,
+        pre_edit_offer,
+        "finish_filter",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert SessionsSidebarWorkflow.filter_open?(still_open)
+
+    # Rapid set_query + clear_filter on the same offer clears both filter_open? and query.
+    offer2 = SessionsSidebarWorkflow.state(refiltering).offer
+
+    after_query2 =
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        refiltering,
+        offer2,
+        "set_query",
+        0,
+        0,
+        "drop",
+        now: now,
+        saved_sessions: []
+      )
+
+    cleared =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_query2,
+        offer2,
+        "clear_filter",
+        0,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute SessionsSidebarWorkflow.filter_open?(cleared)
+    assert SessionsSidebarWorkflow.state(cleared).query == ""
+  end
+
+  test "switching from Sessions to File Tree releases Sessions focus so j/k route to File Tree",
+       ctx do
+    now = System.os_time(:millisecond)
+
+    p_one = spawn_link(fn -> Process.sleep(:infinity) end)
+    p_two = spawn_link(fn -> Process.sleep(:infinity) end)
+
+    put_fake_entry(ctx, p_one, %Entry{
+      pid: p_one,
+      seq: 1,
+      task_id: "t-switch-1",
+      title: "First session",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :thinking
+    })
+
+    put_fake_entry(ctx, p_two, %Entry{
+      pid: p_two,
+      seq: 2,
+      task_id: "t-switch-2",
+      title: "Second session",
+      started_at: now - 6_000,
+      changed_at: now - 2_000,
+      status: :thinking
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    assert SessionsSidebarWorkflow.focused?(state0)
+    selected_before = SessionsSidebarWorkflow.state(state0).selected_key
+
+    # Switch to File Tree through SidebarWorkflow.select/2 (the same call used by the File Tree selector).
+    ft =
+      %{state0.workspace.file_tree | visibility: :visible}
+      |> MingaEditor.State.FileTree.focus()
+
+    workspace =
+      state0.workspace
+      |> Map.put(:file_tree, ft)
+      |> MingaEditor.Session.State.set_keymap_scope(:file_tree)
+
+    switched =
+      %{state0 | workspace: workspace}
+      |> MingaEditor.Shell.Traditional.SidebarWorkflow.select("file_tree")
+
+    refute SessionsSidebarWorkflow.focused?(switched)
+    assert FocusOwner.derive(switched).surface == :file_tree
+    assert Sidebar.get(Sidebar.table_for(switched), "sessions").focused? == false
+
+    # Input.SessionsSidebar yields j/k when File Tree owns focus, so Sessions selection does not move.
+    assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(switched, ?j, 0)
+    assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(switched, ?k, 0)
+    assert SessionsSidebarWorkflow.state(switched).selected_key == selected_before
+  end
 end

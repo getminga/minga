@@ -294,6 +294,53 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @doc "Returns `{:read_only, notice}` when the active Chat is a cross-project read-only peek."
+  @spec read_only_peek_notice(EditorState.t()) :: {:read_only, String.t()} | :writable
+  def read_only_peek_notice(%EditorState{} = editor) do
+    sidebar = state(editor)
+    id = Conversations.focused_id(editor) || editor.last_conversation
+
+    if is_binary(id) and sidebar.peeking_key == "session:#{id}" and
+         cross_project_conversation?(editor, id) do
+      message =
+        case sidebar.peeking_project do
+          project when is_binary(project) and project != "" ->
+            "Read-only peek · switch to #{project} to send prompts"
+
+          _other ->
+            "Read-only peek · switch projects to send prompts"
+        end
+
+      {:read_only, message}
+    else
+      :writable
+    end
+  end
+
+  @spec cross_project_conversation?(EditorState.t(), String.t()) :: boolean()
+  defp cross_project_conversation?(editor, id) do
+    active_root = canonical_root(editor.workspace.file_tree.project_root)
+
+    case Conversations.fetch(editor, id) do
+      {:ok, %Conversation{project_root: conv_root}} ->
+        conv_canonical = canonical_root(conv_root)
+        is_nil(conv_canonical) or is_nil(active_root) or conv_canonical != active_root
+
+      :error ->
+        true
+    end
+  end
+
+  @spec canonical_root(String.t() | nil) :: String.t() | nil
+  defp canonical_root(root) when is_binary(root) and root != "" do
+    case Root.canonical_path(root) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp canonical_root(_root), do: nil
+
   @doc "Handles a generic `surface_action` (`0x89`) targeting the Sessions sidebar."
   @spec handle_surface_action(
           EditorState.t(),
@@ -306,17 +353,22 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def handle_surface_action(%EditorState{} = editor, offer, action_id, row_id, opts \\ []) do
     sidebar = state(editor)
 
-    if sidebar.visible? and offer == sidebar.offer and offer > 0 do
-      idx = current_index(editor, opts)
-      entry = resolve_offered_entry(sidebar, idx, row_id)
+    cond do
+      filter_exit_action?(action_id, row_id) and filter_offer_matches?(sidebar, offer) ->
+        dispatch_surface_action(editor, sidebar, action_id, nil, %{}, opts)
 
-      if approval_action?(action_id) and not offered_approval_matches?(sidebar, row_id, entry) do
+      sidebar.visible? and offer == sidebar.offer and offer > 0 ->
+        idx = current_index(editor, opts)
+        entry = resolve_offered_entry(sidebar, idx, row_id)
+
+        if approval_action?(action_id) and not offered_approval_matches?(sidebar, row_id, entry) do
+          editor
+        else
+          dispatch_surface_action(editor, sidebar, action_id, entry, idx, opts)
+        end
+
+      true ->
         editor
-      else
-        dispatch_surface_action(editor, sidebar, action_id, entry, idx, opts)
-      end
-    else
-      editor
     end
   end
 
@@ -341,13 +393,26 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       ) do
     sidebar = state(editor)
 
-    if sidebar.visible? and offer == sidebar.offer and offer > 0 and action_id == "set_query" do
+    if filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
       editor
       |> update(&SessionsSidebar.set_query(&1, payload))
       |> sync_registry()
     else
       editor
     end
+  end
+
+  @spec filter_exit_action?(String.t(), non_neg_integer()) :: boolean()
+  defp filter_exit_action?(action_id, 0) when action_id in ["finish_filter", "clear_filter"],
+    do: true
+
+  defp filter_exit_action?(_action_id, _row_id), do: false
+
+  @spec filter_offer_matches?(SessionsSidebar.t(), non_neg_integer()) :: boolean()
+  defp filter_offer_matches?(%SessionsSidebar{} = sidebar, offer) do
+    sidebar.visible? and offer > 0 and
+      (offer == sidebar.offer or
+         (is_integer(sidebar.filter_offer) and offer == sidebar.filter_offer))
   end
 
   @doc "Opens the neutral `gui_act_menu` (`0xB1`) for the given row key (or selected row)."
@@ -653,7 +718,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> update(fn sidebar ->
       sidebar
       |> SessionsSidebar.set_pending_review(nil)
-      |> SessionsSidebar.set_peeking(entry.key)
+      |> SessionsSidebar.set_peeking(entry.key, entry.project)
     end)
     |> AgentCommands.open_session(id)
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")

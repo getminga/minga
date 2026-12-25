@@ -211,6 +211,11 @@ public struct StructuredListView: View {
                 .onChange(of: queryControl.value) { _, _ in
                     reconcileQueryDraft(control: queryControl, offer: list.offer, list: list)
                 }
+                .onChange(of: state.clearPendingQueryCount) { _, _ in
+                    pendingQueryDraft = nil
+                    lastSentQueryOffer = 0
+                    setQueryDraftSilently("")
+                }
             }
 
             if !filters.isEmpty {
@@ -2012,6 +2017,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         if event.keyCode == 53, mods.isEmpty {
             let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
             if queryControl?.flags.contains(.active) == true, state.list.offer != 0 {
+                state.requestClearPendingQuery()
                 sendAction?(.trigger(
                     surface: state.list.surface,
                     offer: state.list.offer,
@@ -2087,6 +2093,9 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         releaseRegisteredFilterField()
 
         guard wasActive, offer != 0, let surface else { return }
+        if movement == .cancel {
+            activeState?.requestClearPendingQuery()
+        }
         let actionID = (movement == .cancel) ? "clear_filter" : "finish_filter"
         sendAction?(.trigger(surface: surface, offer: offer, actionID: actionID, rowID: 0))
     }

@@ -346,7 +346,8 @@ struct SidebarContainerViewTests {
         #expect(recordedActions[0].actionID == "finish_filter")
         #expect(recordedActions[0].offer == 21)
 
-        // Ending editing with Escape (cancel) emits clear_filter.
+        // Ending editing with Escape (cancel) emits clear_filter and clears pending query draft.
+        let clearCountBefore = state.clearPendingQueryCount
         recordedActions.removeAll()
         responder.enterPanelFocus(fromEnd: false)
         responder.keyDown(with: ret)
@@ -359,6 +360,7 @@ struct SidebarContainerViewTests {
         #expect(recordedActions.count == 1)
         #expect(recordedActions[0].actionID == "clear_filter")
         #expect(recordedActions[0].offer == 21)
+        #expect(state.clearPendingQueryCount == clearCountBefore + 1)
 
         // Refocusing and then deactivating set_query from the BEAM unregisters cleanly without a duplicate finish_filter.
         recordedActions.removeAll()

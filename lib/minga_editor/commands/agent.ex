@@ -214,7 +214,10 @@ defmodule MingaEditor.Commands.Agent do
   While the active tab's start has failed, a prompt cannot be sent, so submit runs the failure's remedy instead and leaves the draft as it is. A known slash command such as `/login` or `/new` still runs, because it does not need the session. The draft is not sent after a retry; the user submits again once the session is ready.
   """
   @spec submit_prompt(state()) :: state()
-  def submit_prompt(state) do
+  def submit_prompt(state), do: guard_read_only_peek(state, &do_submit_prompt/1)
+
+  @spec do_submit_prompt(state()) :: state()
+  defp do_submit_prompt(state) do
     case foreground_continue_target(state) do
       {session, target} ->
         TurnRequest.continue(state, session, target)
@@ -229,12 +232,27 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Continues the exact stopped turn shown by the frontend, never a replacement."
   @spec continue_displayed_turn(state(), {String.t(), String.t()}) :: state()
   def continue_displayed_turn(state, target) do
-    case foreground_continue_target(state) do
-      {session, ^target} ->
-        TurnRequest.continue(state, session, target)
+    guard_read_only_peek(state, fn state ->
+      case foreground_continue_target(state) do
+        {session, ^target} ->
+          TurnRequest.continue(state, session, target)
 
-      _stale ->
-        NoticeWorkflow.publish(state, "That stopped turn is no longer available.")
+        _stale ->
+          NoticeWorkflow.publish(state, "That stopped turn is no longer available.")
+      end
+    end)
+  end
+
+  @spec guard_read_only_peek(state(), (state() -> state())) :: state()
+  defp guard_read_only_peek(state, fun) do
+    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
+      {:read_only, message} ->
+        state
+        |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
+        |> NoticeWorkflow.publish(message)
+
+      :writable ->
+        fun.(state)
     end
   end
 
@@ -1448,9 +1466,11 @@ defmodule MingaEditor.Commands.Agent do
   """
   @spec scope_send_or_queue(state()) :: state()
   def scope_send_or_queue(state) do
-    if working?(state),
-      do: queue_or_send_queued(state),
-      else: submit_prompt(state)
+    guard_read_only_peek(state, fn state ->
+      if working?(state),
+        do: queue_or_send_queued(state),
+        else: submit_prompt(state)
+    end)
   end
 
   # While Minga works, ↩ queues the draft; a second ↩, on the emptied composer, sends the first queued message now.
@@ -1466,7 +1486,10 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Queues the current input as a follow-up; submits normally when agent is idle."
   @spec scope_queue_follow_up(state()) :: state()
-  def scope_queue_follow_up(state) do
+  def scope_queue_follow_up(state), do: guard_read_only_peek(state, &do_scope_queue_follow_up/1)
+
+  @spec do_scope_queue_follow_up(state()) :: state()
+  defp do_scope_queue_follow_up(state) do
     text = pressed_text(state)
 
     cond do

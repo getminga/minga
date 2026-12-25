@@ -33,8 +33,14 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
 
   @doc "Selects a visible sidebar, or clears selection with nil."
   @spec select(t(), String.t() | nil) :: t()
-  def select(%__MODULE__{} = sidebars, id) when is_binary(id) or is_nil(id),
-    do: %{sidebars | active_id: id}
+  def select(%__MODULE__{} = sidebars, id) when is_binary(id) or is_nil(id) do
+    sessions =
+      if id != "sessions" and sidebars.sessions_sidebar.focused?,
+        do: SessionsSidebar.release_focus(sidebars.sessions_sidebar),
+        else: sidebars.sessions_sidebar
+
+    %{sidebars | active_id: id, sessions_sidebar: sessions}
+  end
 
   @doc "Returns the Git status panel."
   @spec git_status_panel(t()) :: GitStatusPanel.t() | nil
@@ -91,10 +97,16 @@ defmodule MingaEditor.Shell.Traditional.Sidebars do
   @doc "Opens and selects the Observatory surface."
   @spec open_observatory(t(), Observatory.timer() | nil) :: t()
   def open_observatory(%__MODULE__{} = sidebars, timer) do
+    sessions =
+      if sidebars.sessions_sidebar.focused?,
+        do: SessionsSidebar.release_focus(sidebars.sessions_sidebar),
+        else: sidebars.sessions_sidebar
+
     %{
       sidebars
       | active_id: "observatory",
-        observatory: Observatory.open(sidebars.observatory, timer)
+        observatory: Observatory.open(sidebars.observatory, timer),
+        sessions_sidebar: sessions
     }
   end
 

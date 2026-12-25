@@ -20,9 +20,11 @@ defmodule MingaEditor.State.SessionsSidebar do
           scope: scope(),
           project_scope: project_scope(),
           filter_open?: boolean(),
+          filter_offer: non_neg_integer() | nil,
           query: String.t(),
           selected_key: String.t() | nil,
           peeking_key: String.t() | nil,
+          peeking_project: String.t() | nil,
           row_ids: %{String.t() => pos_integer()},
           next_row_id: pos_integer(),
           offered_rows: %{pos_integer() => String.t()},
@@ -43,9 +45,11 @@ defmodule MingaEditor.State.SessionsSidebar do
             scope: :all,
             project_scope: :current,
             filter_open?: false,
+            filter_offer: nil,
             query: "",
             selected_key: nil,
             peeking_key: nil,
+            peeking_project: nil,
             row_ids: %{},
             next_row_id: 1,
             offered_rows: %{},
@@ -70,6 +74,7 @@ defmodule MingaEditor.State.SessionsSidebar do
       | visible?: true,
         focused?: true,
         offer: next_offer(state.offer),
+        filter_offer: nil,
         selected_key: selected_key,
         pending_review_session_id: nil,
         awaited_key: nil,
@@ -89,11 +94,13 @@ defmodule MingaEditor.State.SessionsSidebar do
       state
       | focused?: false,
         filter_open?: false,
+        filter_offer: nil,
         awaited_key: nil,
         offer: bump_if_visible(state)
     }
 
-  def release_focus(%__MODULE__{} = state), do: %{state | focused?: false, awaited_key: nil}
+  def release_focus(%__MODULE__{} = state),
+    do: %{state | focused?: false, filter_offer: nil, awaited_key: nil}
 
   @doc "Hides and unfocuses the sidebar and resets its active offer to 0."
   @spec close(t()) :: t()
@@ -104,6 +111,7 @@ defmodule MingaEditor.State.SessionsSidebar do
         focused?: false,
         offer: 0,
         filter_open?: false,
+        filter_offer: nil,
         renaming_key: nil,
         pending_review_session_id: nil,
         awaited_key: nil,
@@ -118,7 +126,7 @@ defmodule MingaEditor.State.SessionsSidebar do
   def set_scope(%__MODULE__{scope: scope} = state, scope), do: state
 
   def set_scope(%__MODULE__{} = state, scope) when scope in @scopes do
-    %{state | scope: scope, offer: bump_if_visible(state)}
+    %{state | scope: scope, filter_offer: nil, offer: bump_if_visible(state)}
   end
 
   @doc "Cycles the scope tab forward (`1`) or backward (`-1`)."
@@ -132,30 +140,39 @@ defmodule MingaEditor.State.SessionsSidebar do
   @doc "Toggles between current-project and all-projects scope."
   @spec toggle_project_scope(t()) :: t()
   def toggle_project_scope(%__MODULE__{project_scope: :current} = state),
-    do: %{state | project_scope: :all, offer: bump_if_visible(state)}
+    do: %{state | project_scope: :all, filter_offer: nil, offer: bump_if_visible(state)}
 
   def toggle_project_scope(%__MODULE__{project_scope: :all} = state),
-    do: %{state | project_scope: :current, offer: bump_if_visible(state)}
+    do: %{state | project_scope: :current, filter_offer: nil, offer: bump_if_visible(state)}
 
   @doc "Sets whether the inline filter query field is shown."
   @spec set_filter_open(t(), boolean()) :: t()
   def set_filter_open(%__MODULE__{filter_open?: open?} = state, open?), do: state
 
-  def set_filter_open(%__MODULE__{} = state, open?) when is_boolean(open?),
-    do: %{state | filter_open?: open?, offer: bump_if_visible(state)}
+  def set_filter_open(%__MODULE__{} = state, true) do
+    next = bump_if_visible(state)
+    %{state | filter_open?: true, filter_offer: if(next > 0, do: next, else: nil), offer: next}
+  end
+
+  def set_filter_open(%__MODULE__{} = state, false) do
+    %{state | filter_open?: false, filter_offer: nil, offer: bump_if_visible(state)}
+  end
 
   @doc "Updates the live filter query string."
   @spec set_query(t(), String.t()) :: t()
   def set_query(%__MODULE__{query: query} = state, query), do: state
 
   def set_query(%__MODULE__{} = state, query) when is_binary(query) do
-    %{state | query: query, offer: bump_if_visible(state)}
+    filter_offer =
+      state.filter_offer || if(state.visible? and state.offer > 0, do: state.offer, else: nil)
+
+    %{state | query: query, filter_offer: filter_offer, offer: bump_if_visible(state)}
   end
 
   @doc "Clears the filter query and closes the filter bar."
   @spec clear_filter(t()) :: t()
   def clear_filter(%__MODULE__{} = state) do
-    %{state | filter_open?: false, query: "", offer: bump_if_visible(state)}
+    %{state | filter_open?: false, filter_offer: nil, query: "", offer: bump_if_visible(state)}
   end
 
   @doc "Moves cursor selection to a logical row key."
@@ -166,11 +183,18 @@ defmodule MingaEditor.State.SessionsSidebar do
     do: %{state | selected_key: key}
 
   @doc "Records which session key is currently being peeked (read-only cross-project indicator)."
-  @spec set_peeking(t(), String.t() | nil) :: t()
-  def set_peeking(%__MODULE__{peeking_key: key} = state, key), do: state
+  @spec set_peeking(t(), String.t() | nil, String.t() | nil) :: t()
+  def set_peeking(state, key, project \\ nil)
 
-  def set_peeking(%__MODULE__{} = state, key) when is_binary(key) or is_nil(key),
-    do: %{state | peeking_key: key}
+  def set_peeking(%__MODULE__{} = state, nil, _project),
+    do: %{state | peeking_key: nil, peeking_project: nil}
+
+  def set_peeking(%__MODULE__{peeking_key: key, peeking_project: project} = state, key, project),
+    do: state
+
+  def set_peeking(%__MODULE__{} = state, key, project)
+      when is_binary(key) and (is_binary(project) or is_nil(project)),
+      do: %{state | peeking_key: key, peeking_project: project}
 
   @doc "Toggles expanded state for a parent session's subagents."
   @spec toggle_subagents(t(), String.t()) :: t()

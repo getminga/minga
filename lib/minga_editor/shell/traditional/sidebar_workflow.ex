@@ -116,6 +116,12 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @doc "Selects a native sidebar and synchronizes registry focus."
   @spec select(state(), String.t() | nil) :: state()
   def select(%EditorState{} = state, id) when is_binary(id) or is_nil(id) do
+    was_sessions_focused? =
+      match?(
+        %Runtime{state: %TraditionalState{}},
+        state.shell_runtime
+      ) and TraditionalState.sessions_sidebar_focused?(state.shell_runtime.state)
+
     state =
       if id == "observatory" and active_id(state) != "observatory" and observatory_visible?(state) do
         refresh_observatory_offer(state)
@@ -124,8 +130,23 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
       end
 
     sync_file_tree_sidebar(state)
-    sync_active_sidebar(state, id)
-    update(state, &TraditionalState.select_sidebar(&1, id))
+    updated = update(state, &TraditionalState.select_sidebar(&1, id))
+
+    if was_sessions_focused? and id != "sessions" do
+      sessions = TraditionalState.sessions_sidebar(updated.shell_runtime.state)
+      badge = MingaEditor.RenderModel.UI.SessionsSidebarBuilder.needs_you_count(updated)
+
+      _ =
+        BuiltinSurfaces.sync_sessions(
+          sessions.visible?,
+          sessions.focused?,
+          badge,
+          Sidebar.table_for(updated)
+        )
+    end
+
+    sync_active_sidebar(updated, id)
+    updated
   end
 
   @doc "Issues a fresh offer identity for an already-visible Observatory sidebar."
