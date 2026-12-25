@@ -153,6 +153,18 @@ defmodule Minga.Project.MoveCoordinatorTest do
                server_2
              )
 
+    assert :retained ==
+             MoveCoordinator.rollback_if_unadopted(
+               target,
+               elem(claim_a, 1),
+               identity,
+               fn ->
+                 send(test_pid, :rollback_ran)
+                 :ok
+               end,
+               server_2
+             )
+
     refute_received :rollback_ran
     assert File.dir?(target)
     assert :ok = MoveCoordinator.mark_adopted(target, nil, :missing_move_coordinator_server)

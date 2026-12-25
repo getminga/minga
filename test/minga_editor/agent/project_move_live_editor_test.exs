@@ -108,7 +108,10 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       )
 
     # Record a collapsed tool call in the session before moving so toggling and pinning mutate it.
+    :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "run tool")
+    provider_pid = ProviderLifecycle.pid(Call.state(session).provider)
+    _ = Call.state(provider_pid)
 
     SessionCase.send_provider_event(
       session,
@@ -120,8 +123,9 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       %Event.ToolEnd{tool_call_id: "tc-live", name: "bash", outcome: :complete, result: "ok"}
     )
 
-    SessionSlowMockProvider.proceed(ProviderLifecycle.pid(Call.state(session).provider))
-    _ = Call.state(session)
+    SessionSlowMockProvider.proceed(provider_pid)
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    :ok = Session.unsubscribe(session)
 
     {tool_id, {:tool_call, tc_before}} =
       session
@@ -208,7 +212,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(shim_buf, :proceed_scan)
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, ^session_id, _, _, _}}}
+                      {:project_move_event, {:moved, _, ^session_id, _, _, _}}}
 
       assert_receive {:trace, ^editor, :receive,
                       {:agent_event, ^session, {:thinking_level_result, {:set, "high", :ok}}}}
@@ -312,7 +316,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(editor, {:agent_event, session_bg, {:display_status_changed, :idle}})
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, ^id_bg, _, :tool, {:ok, _, true, false}}}}
+                      {:project_move_event, {:moved, _, ^id_bg, _, :tool, {:ok, _, true, false}}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -334,7 +338,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(editor, {:agent_event, session_bg, {:stop_target_changed, nil}})
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:moved, ^id_bg, _, :tool, {:ok, _, true, false}}}}
+                      {:project_move_event, {:moved, _, ^id_bg, _, :tool, {:ok, _, true, false}}}}
     after
       :erlang.trace(editor, false, [:receive])
     end

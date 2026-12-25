@@ -277,7 +277,7 @@ defmodule Minga.Buffer.Process do
   The whole string is inserted in one buffer operation, advancing the cursor to the end.
   """
   @spec insert_text(GenServer.server(), String.t(), EditSource.t()) ::
-          :ok | {:error, :read_only}
+          :ok | {:error, :read_only | :stopped}
   def insert_text(server, text, source \\ EditSource.user()) do
     GenServer.call(server, {:insert_text, text, source})
   end
@@ -394,7 +394,7 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           String.t(),
           EditSource.t()
-        ) :: :ok | {:error, :read_only | Operation.edit_error()}
+        ) :: :ok | {:error, :read_only | :stopped | Operation.edit_error()}
   def apply_edit(
         server,
         start_line,
@@ -417,7 +417,7 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           String.t(),
           EditSource.t()
-        ) :: :ok | {:error, :read_only}
+        ) :: :ok | {:error, :read_only | :stopped}
   def replace_lines(server, start_line, end_line, new_text, source \\ EditSource.user())
       when start_line >= 0 and end_line >= 0 and is_binary(new_text) do
     GenServer.call(server, {:replace_lines, start_line, end_line, new_text, source})
@@ -431,7 +431,8 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           String.t(),
           EditSource.t()
-        ) :: {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :stale | :read_only}
+        ) ::
+          {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :stale | :read_only | :stopped}
   def replace_lines_if_snapshot(
         server,
         {_, version, sequence} = identity,
@@ -511,7 +512,7 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           String.t(),
           EditSource.t()
-        ) :: {:ok, non_neg_integer()} | {:error, :invalid_range | :read_only | :stale}
+        ) :: {:ok, non_neg_integer()} | {:error, :invalid_range | :read_only | :stale | :stopped}
   def replace_byte_range_if_version(
         server,
         expected_version,
@@ -539,7 +540,7 @@ defmodule Minga.Buffer.Process do
           EditSource.t()
         ) ::
           {:ok, Minga.Buffer.TextSnapshot.identity()}
-          | {:error, :invalid_range | :read_only | :stale}
+          | {:error, :invalid_range | :read_only | :stale | :stopped}
   def replace_byte_range_if_snapshot(
         server,
         {_, version, sequence} = identity,
@@ -586,7 +587,7 @@ defmodule Minga.Buffer.Process do
   are typically LSP code actions or agent tool calls, not interactive typing.
   """
   @spec apply_edits(GenServer.server(), [text_edit()], EditSource.t()) ::
-          :ok | {:error, :read_only | Operation.batch_error()}
+          :ok | {:error, :read_only | :stopped | Operation.batch_error()}
   def apply_edits(server, edits, source \\ EditSource.lsp(:unknown)) when is_list(edits) do
     GenServer.call(server, {:apply_edits, edits, source})
   end
@@ -602,7 +603,7 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           Operation.line_shift(),
           EditSource.t()
-        ) :: :ok | {:error, :read_only}
+        ) :: :ok | {:error, :read_only | :stopped}
   def shift_lines(server, start_line, end_line, shift, source \\ EditSource.user())
       when is_integer(start_line) and start_line >= 0 and is_integer(end_line) and
              end_line >= start_line do
@@ -627,7 +628,7 @@ defmodule Minga.Buffer.Process do
           String.t(),
           BufState.edit_source(),
           boundary()
-        ) :: {:ok, String.t()} | {:error, String.t()}
+        ) :: {:ok, String.t()} | {:error, String.t() | :stopped}
   def find_and_replace(server, old_text, new_text, source, boundary \\ nil)
       when is_undo_source(source) do
     GenServer.call(server, {:find_and_replace, old_text, new_text, boundary, source})
@@ -1199,7 +1200,7 @@ defmodule Minga.Buffer.Process do
           non_neg_integer(),
           String.t(),
           BufState.edit_source()
-        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale}
+        ) :: {:ok, non_neg_integer()} | {:error, :read_only | :stale | :stopped}
   def replace_content_if_version(server, expected_version, new_content, source \\ :user)
       when is_integer(expected_version) and expected_version >= 0 and is_binary(new_content) and
              is_undo_source(source) do
@@ -1212,7 +1213,8 @@ defmodule Minga.Buffer.Process do
           Minga.Buffer.TextSnapshot.identity(),
           String.t(),
           BufState.edit_source()
-        ) :: {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :read_only | :stale}
+        ) ::
+          {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :read_only | :stale | :stopped}
   def replace_content_if_snapshot(server, {path, version, sequence} = identity, content, source)
       when (is_nil(path) or is_binary(path)) and is_integer(version) and version >= 0 and
              is_integer(sequence) and sequence >= 0 and is_binary(content) and
@@ -2928,8 +2930,10 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:insert_text, text, source}, _from, state) do
-    result = Operation.insert_at_cursor(state.document, text)
-    {:reply, :ok, record_operation(state, result, source)}
+    task_fenced_reply(state, source, fn ->
+      result = Operation.insert_at_cursor(state.document, text)
+      {:reply, :ok, record_operation(state, result, source)}
+    end)
   end
 
   def handle_call(
@@ -3018,10 +3022,12 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:apply_edit, from_pos, to_pos, new_text, source}, _from, state) do
-    case Operation.replace_range(state.document, from_pos, to_pos, new_text) do
-      {:error, _reason} = error -> {:reply, error, state}
-      result -> {:reply, :ok, record_operation(state, result, source)}
-    end
+    task_fenced_reply(state, source, fn ->
+      case Operation.replace_range(state.document, from_pos, to_pos, new_text) do
+        {:error, _reason} = error -> {:reply, error, state}
+        result -> {:reply, :ok, record_operation(state, result, source)}
+      end
+    end)
   end
 
   def handle_call({:overwrite_at_cursor, _text}, _from, %{read_only: true} = state),
@@ -3094,8 +3100,10 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:replace_lines, start_line, end_line, new_text, source}, _from, state) do
-    result = Operation.replace_lines(state.document, start_line, end_line, new_text)
-    {:reply, :ok, record_operation(state, result, source)}
+    task_fenced_reply(state, source, fn ->
+      result = Operation.replace_lines(state.document, start_line, end_line, new_text)
+      {:reply, :ok, record_operation(state, result, source)}
+    end)
   end
 
   def handle_call(
@@ -3111,13 +3119,15 @@ defmodule Minga.Buffer.Process do
         _from,
         state
       ) do
-    if file_snapshot_identity(state) == identity do
-      result = Operation.replace_lines(state.document, start_line, end_line, new_text)
-      new_state = record_operation(state, result, source)
-      {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
-    else
-      {:reply, {:error, :stale}, state}
-    end
+    task_fenced_reply(state, source, fn ->
+      if file_snapshot_identity(state) == identity do
+        result = Operation.replace_lines(state.document, start_line, end_line, new_text)
+        new_state = record_operation(state, result, source)
+        {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
+      else
+        {:reply, {:error, :stale}, state}
+      end
+    end)
   end
 
   def handle_call({:replace_selection, _, _, _, _}, _from, %{read_only: true} = state),
@@ -3212,11 +3222,13 @@ defmodule Minga.Buffer.Process do
         _from,
         state
       ) do
-    if BufState.version(state) == expected_version do
-      apply_byte_range_replacement(state, position, length, text, source, &BufState.version/1)
-    else
-      {:reply, {:error, :stale}, state}
-    end
+    task_fenced_reply(state, source, fn ->
+      if BufState.version(state) == expected_version do
+        apply_byte_range_replacement(state, position, length, text, source, &BufState.version/1)
+      else
+        {:reply, {:error, :stale}, state}
+      end
+    end)
   end
 
   def handle_call(
@@ -3232,18 +3244,20 @@ defmodule Minga.Buffer.Process do
         _from,
         state
       ) do
-    if file_snapshot_identity(state) == identity do
-      apply_byte_range_replacement(
-        state,
-        position,
-        length,
-        text,
-        source,
-        &file_snapshot_identity/1
-      )
-    else
-      {:reply, {:error, :stale}, state}
-    end
+    task_fenced_reply(state, source, fn ->
+      if file_snapshot_identity(state) == identity do
+        apply_byte_range_replacement(
+          state,
+          position,
+          length,
+          text,
+          source,
+          &file_snapshot_identity/1
+        )
+      else
+        {:reply, {:error, :stale}, state}
+      end
+    end)
   end
 
   def handle_call({:apply_edits, _edits, _source}, _from, %{read_only: true} = state) do
@@ -3255,18 +3269,20 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:apply_edits, edits, source}, _from, state) do
-    case Operation.replace_ranges_with_patches(state.document, edits) do
-      {:ok, doc, patches} ->
-        undo_source = EditSource.to_undo_source(source)
+    task_fenced_reply(state, source, fn ->
+      case Operation.replace_ranges_with_patches(state.document, edits) do
+        {:ok, doc, patches} ->
+          undo_source = EditSource.to_undo_source(source)
 
-        state =
-          apply_operation(state, {:batch, doc, patches}, source, {:batch, undo_source, :clear})
+          state =
+            apply_operation(state, {:batch, doc, patches}, source, {:batch, undo_source, :clear})
 
-        {:reply, :ok, state}
+          {:reply, :ok, state}
 
-      {:error, _reason} = error ->
-        {:reply, error, state}
-    end
+        {:error, _reason} = error ->
+          {:reply, error, state}
+      end
+    end)
   end
 
   def handle_call(
@@ -3277,8 +3293,11 @@ defmodule Minga.Buffer.Process do
     {:reply, {:error, :read_only}, state}
   end
 
-  def handle_call({:shift_lines, start_line, end_line, shift, source}, _from, state),
-    do: {:reply, :ok, shift_current_lines(state, start_line, end_line, shift, source)}
+  def handle_call({:shift_lines, start_line, end_line, shift, source}, _from, state) do
+    task_fenced_reply(state, source, fn ->
+      {:reply, :ok, shift_current_lines(state, start_line, end_line, shift, source)}
+    end)
+  end
 
   def handle_call({:shift_lines_at_marker, _, _, _, _}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
@@ -3303,23 +3322,25 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:find_and_replace, old_text, new_text, boundary, source}, _from, state) do
-    case Replace.apply_with_delta(state.document, old_text, new_text, boundary) do
-      {:ok, new_doc, delta, msg} ->
-        event_source = EditSource.from_undo_source(source)
+    task_fenced_reply(state, source, fn ->
+      case Replace.apply_with_delta(state.document, old_text, new_text, boundary) do
+        {:ok, new_doc, delta, msg} ->
+          event_source = EditSource.from_undo_source(source)
 
-        state =
-          apply_operation(
-            state,
-            {:delta, new_doc, delta},
-            event_source,
-            {:force_delta, source, :clear}
-          )
+          state =
+            apply_operation(
+              state,
+              {:delta, new_doc, delta},
+              event_source,
+              {:force_delta, source, :clear}
+            )
 
-        {:reply, {:ok, msg}, state}
+          {:reply, {:ok, msg}, state}
 
-      {:error, _} = err ->
-        {:reply, err, state}
-    end
+        {:error, _} = err ->
+          {:reply, err, state}
+      end
+    end)
   end
 
   def handle_call({:preflight_mutation, request, target}, _from, state) do
@@ -3376,14 +3397,18 @@ defmodule Minga.Buffer.Process do
         _from,
         state
       ) do
-    with :ok <- CancellationGate.check_mutation(self(), source, nil),
-         {:ok, read, new_content, geometry, _lineage} when is_binary(new_content) <-
-           prepare_minga_mutation(state, {expected, operation, identity}, target) do
-      receipt = FileMutation.Receipt.committed(read, new_content)
-      {:reply, {:ok, receipt}, replace_content_by_changes(state, new_content, source, geometry)}
-    else
-      {:error, _} = error -> {:reply, error, state}
-    end
+    task_fenced_reply(state, source, fn ->
+      case prepare_minga_mutation(state, {expected, operation, identity}, target) do
+        {:ok, read, new_content, geometry, _lineage} when is_binary(new_content) ->
+          receipt = FileMutation.Receipt.committed(read, new_content)
+
+          {:reply, {:ok, receipt},
+           replace_content_by_changes(state, new_content, source, geometry)}
+
+        {:error, _} = error ->
+          {:reply, error, state}
+      end
+    end)
   end
 
   def handle_call({:drop_minga_waits, task_id}, _from, state) do
@@ -3879,14 +3904,16 @@ defmodule Minga.Buffer.Process do
         _from,
         state
       ) do
-    case BufState.version(state) do
-      ^expected_version ->
-        new_state = replace_content_at_version(state, new_content, source)
-        {:reply, {:ok, BufState.version(new_state)}, new_state}
+    task_fenced_reply(state, source, fn ->
+      case BufState.version(state) do
+        ^expected_version ->
+          new_state = replace_content_at_version(state, new_content, source)
+          {:reply, {:ok, BufState.version(new_state)}, new_state}
 
-      _other_version ->
-        {:reply, {:error, :stale}, state}
-    end
+        _other_version ->
+          {:reply, {:error, :stale}, state}
+      end
+    end)
   end
 
   def handle_call(
@@ -3898,12 +3925,14 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:replace_content_if_snapshot, identity, content, source}, _from, state) do
-    if file_snapshot_identity(state) == identity do
-      new_state = replace_content_at_version(state, content, source)
-      {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
-    else
-      {:reply, {:error, :stale}, state}
-    end
+    task_fenced_reply(state, source, fn ->
+      if file_snapshot_identity(state) == identity do
+        new_state = replace_content_at_version(state, content, source)
+        {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
+      else
+        {:reply, {:error, :stale}, state}
+      end
+    end)
   end
 
   # Force replace bypasses read_only. Used by panel buffers (file tree, agent)
@@ -9337,6 +9366,27 @@ defmodule Minga.Buffer.Process do
       {:force_delta, EditSource.to_undo_source(source), :record_delta}
     )
   end
+
+  @spec task_fenced_reply(
+          state(),
+          BufState.edit_source() | EditSource.t(),
+          (-> {:reply, reply, state()})
+        ) :: {:reply, reply | {:error, :stopped}, state()}
+        when reply: var
+  defp task_fenced_reply(state, source, fun) when Author.is_key(source) do
+    commit = CancellationGate.begin_file_commit(source, nil)
+
+    try do
+      case CancellationGate.check_mutation(self(), source, nil) do
+        :ok -> fun.()
+        {:error, :stopped} = error -> {:reply, error, state}
+      end
+    after
+      CancellationGate.end_file_commit(commit)
+    end
+  end
+
+  defp task_fenced_reply(_state, _source, fun), do: fun.()
 
   @spec record_operation(state(), Operation.result(), EditSource.t()) :: state()
   defp record_operation(state, :unchanged, _event_source), do: state

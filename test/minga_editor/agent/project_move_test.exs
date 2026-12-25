@@ -1251,17 +1251,39 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_tool_moves(after_a) == %{id_b => target_b}
 
       # Stale-busy race on a tool request re-queues for that exact session_id.
-      requeued =
-        ProjectMove.receive_event(
-          after_a,
-          {:prepared, id_b, session_b, target_b, :tool, {:error, :session_busy}}
+      busy_id_b_session =
+        start_supervised!(
+          {Session,
+           session_id: "busy-race-" <> id_b,
+           provider: Minga.Test.SessionSlowMockProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [working_folder: scratch_b, project_root: dir_b]},
+          id: {:stale_busy_race_b, System.unique_integer([:positive])}
         )
+
+      assert :ok = Session.send_prompt(busy_id_b_session, "busy work")
+
+      preparing_b =
+        after_a
+        |> Conversations.update(id_b, &Conversation.attach(&1, busy_id_b_session))
+        |> Conversations.update(id_b, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.handle_tool_request(id_b, target_b, true)
+        |> Conversations.update(id_b, &Conversation.set_status(&1, :thinking))
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^id_b, ^target_b, :tool, {:error, :session_busy}} =
+                        stale_busy_event}
+
+      requeued = ProjectMove.receive_event(preparing_b, stale_busy_event)
 
       assert ProjectMove.pending_tool_moves(requeued) == %{id_b => target_b}
 
       # Session B ends in :error and still drains its own pending move cleanly.
       after_b =
         requeued
+        |> Conversations.update(id_b, &Conversation.attach(&1, session_b))
         |> Conversations.update(id_b, &Conversation.set_status(&1, :error))
         |> ProjectMove.run_pending_if_idle(session_b, :error)
         |> await_event()
@@ -1324,7 +1346,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           id: {:idle_race_busy, System.unique_integer([:positive])}
         )
 
+      :ok = Session.subscribe(busy_session)
       assert :ok = Session.send_prompt(busy_session, "busy work")
+      busy_provider = MingaAgent.Session.ProviderLifecycle.pid(Call.state(busy_session).provider)
+      _ = Call.state(busy_provider)
 
       state_during_prep =
         make_state(dir)
@@ -1335,15 +1360,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Wait for the in-flight prepare task to finish with {:error, :session_busy}, before feeding it to receive_event.
       assert_receive {:project_move_event,
-                      {:prepared, ^second_id, ^busy_session, ^second_target, :tool,
-                       {:error, :session_busy}} = busy_prepared_event}
+                      {:prepared, _, ^second_id, ^second_target, :tool, {:error, :session_busy}} =
+                        busy_prepared_event}
 
       # Finish the turn so busy_session is now idle, and deliver the idle transition BEFORE busy_prepared_event.
-      Minga.Test.SessionSlowMockProvider.proceed(
-        MingaAgent.Session.ProviderLifecycle.pid(Call.state(busy_session).provider)
-      )
-
-      _ = Call.state(busy_session)
+      Minga.Test.SessionSlowMockProvider.proceed(busy_provider)
+      assert_receive {:agent_event, ^busy_session, {:status_changed, :idle}}
 
       state_after_idle =
         state_during_prep
@@ -1361,6 +1383,73 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:ok, canon_second} = Minga.Project.Root.canonical_path(second_target)
       assert Session.working_folder(busy_session) == {:project, canon_second}
+      assert ProjectMove.pending_tool_moves(final_state) == %{}
+    end
+
+    test "retries a queued tool-requested move immediately when an idle transition arrived while execution returned :session_busy",
+         %{tmp_dir: dir} do
+      session_id = "session-exec-idle-race-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "exec-idle-source")
+      target = Path.join(dir, "exec-idle-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: Minga.Test.SessionSlowMockProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: {:project, canon_source},
+             project_root: canon_source
+           ]},
+          id: {:exec_idle_race, System.unique_integer([:positive])}
+        )
+
+      state_ready =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.handle_tool_request(session_id, target, true)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^session_id, ^target, :tool, {:ready, _, _}} = ready_event}
+
+      # A turn starts on session right as execution begins, so execute_move_io returns :session_busy.
+      :ok = Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "busy work")
+      provider_pid = MingaAgent.Session.ProviderLifecycle.pid(Call.state(session).provider)
+      _ = Call.state(provider_pid)
+
+      state_executing = ProjectMove.receive_event(state_ready, ready_event)
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, _, :tool, {:error, :session_busy}} =
+                        busy_moved_event}
+
+      # Turn completes and idle transition arrives on editor BEFORE busy_moved_event is processed.
+      Minga.Test.SessionSlowMockProvider.proceed(provider_pid)
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      state_after_idle =
+        state_executing
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+
+      assert ProjectMove.pending_tool_moves(state_after_idle) == %{}
+
+      # Deliver the late busy_moved_event -> retries immediately with carried attempt & idle_gen.
+      final_state =
+        state_after_idle
+        |> ProjectMove.receive_event(busy_moved_event)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert Session.working_folder(session) == {:project, canon_target}
       assert ProjectMove.pending_tool_moves(final_state) == %{}
     end
   end
@@ -1825,17 +1914,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> attach_session(session_id, session)
 
       # Case 1: prepared {:ready, ...} event arrives after a closed-file edit lands in ReviewIndex.
+      state_preparing = ProjectMove.submit_target(state, canon_target)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^session_id, ^canon_target, :prompt, {:ready, _, _}} =
+                        prepared_ready_event}
+
       closed_path = Path.join(canon_source, "late_closed.ex")
       save_closed_minga_edit(closed_path, session_id, swap_dir, events)
       _ = Call.state(index)
       assert closed_path in ReviewIndex.files(canon_source)
 
       refused_before_execute =
-        state
-        |> ProjectMove.receive_event(
-          {:prepared, session_id, session, canon_target, :prompt,
-           {:ready, {:project, canon_source}, {:existing, canon_target}}}
-        )
+        state_preparing
+        |> ProjectMove.receive_event(prepared_ready_event)
         |> await_event()
 
       assert refused_before_execute.shell_runtime.state.notice.message ==
@@ -2079,6 +2171,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> attach_session(id_a, session_a)
         |> attach_session(id_b, session_b)
 
+      stale_attempt_a = %{ref: make_ref(), session: session_a, idle_gen: 0}
+
       assert switched_state ==
                ProjectMove.receive_event(
                  switched_state,
@@ -2088,7 +2182,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert switched_state ==
                ProjectMove.receive_event(
                  switched_state,
-                 {:prepared, id_a, session_a, canon_dest, :prompt,
+                 {:prepared, stale_attempt_a, id_a, canon_dest, :prompt,
                   {:ready, scratch_a, {:existing, canon_dest}}}
                )
 
@@ -2114,7 +2208,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert replaced_state ==
                ProjectMove.receive_event(
                  replaced_state,
-                 {:prepared, id_a, session_a, canon_dest, :tool,
+                 {:prepared, stale_attempt_a, id_a, canon_dest, :tool,
                   {:ready, scratch_a, {:existing, canon_dest}}}
                )
 
@@ -2122,8 +2216,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(replacement) == scratch_a
 
       # 3. Open modal: do not open MovePrompt or MoveToProjectConfirm over an active modal.
-      with_modal =
-        ProjectCommands.execute(attach_session(make_state(dir), id_a, session_a), :project_new)
+      preparing_modal_state =
+        make_state(dir)
+        |> attach_session(id_a, session_a)
+        |> ProjectMove.handle_tool_request(id_a, canon_dest, false)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^id_a, ^canon_dest, :tool, {:prompt_scratch_confirm, _}} =
+                        confirm_event}
+
+      with_modal = ProjectCommands.execute(preparing_modal_state, :project_new)
 
       assert {:new_project, _} = with_modal.shell_runtime.state.modal
 
@@ -2132,20 +2234,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert {:new_project, _} = after_open_checked.shell_runtime.state.modal
 
-      pending = %{
-        session: session_a,
-        session_id: id_a,
-        source: scratch_a,
-        target: {:existing, canon_dest},
-        scratch_entries: ["proto.ex"],
-        origin: :tool
-      }
-
-      after_confirm =
-        ProjectMove.receive_event(
-          with_modal,
-          {:prepared, id_a, session_a, canon_dest, :tool, {:prompt_scratch_confirm, pending}}
-        )
+      after_confirm = ProjectMove.receive_event(with_modal, confirm_event)
 
       assert {:new_project, _} = after_confirm.shell_runtime.state.modal
     end
@@ -3062,12 +3151,51 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(busy_file, "initial\n")
       busy_buf = start_supervised!({BufferProcess, file_path: busy_file}, id: :busy_move_buf)
 
+      clean_state = attach_session(make_state(dir), session_id, session)
+
+      empty_scratch_dir = Path.join(dir, "nonblocking-empty-scratch")
+      File.mkdir_p!(empty_scratch_dir)
+      {:ok, canon_empty_scratch} = Minga.Project.Root.canonical_path(empty_scratch_dir)
+      empty_session_id = "session-nonblocking-empty-#{System.unique_integer([:positive])}"
+
+      empty_session =
+        start_session(
+          session_id: empty_session_id,
+          provider_opts: [
+            working_folder: {:scratch, canon_empty_scratch},
+            project_root: canon_empty_scratch
+          ]
+        )
+
+      prep_confirm_state = ProjectMove.submit_target(clean_state, canon_target)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^session_id, ^canon_target, :prompt,
+                       {:prompt_scratch_confirm, pending}} = confirm_event}
+
+      prep_ready_state =
+        make_state(dir)
+        |> attach_session(empty_session_id, empty_session)
+        |> ProjectMove.handle_tool_request(empty_session_id, canon_target, false)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^empty_session_id, ^canon_target, :tool, {:ready, _, _}} =
+                        ready_event}
+
       :ok = :sys.suspend(busy_buf)
 
       try do
-        state = attach_session(make_state(dir), session_id, session)
         buffers = %Buffers{active: nil, list: [busy_buf], active_index: nil}
-        state = %{state | workspace: SessionState.activate_buffer(state.workspace, buffers)}
+
+        state = %{
+          prep_confirm_state
+          | workspace: SessionState.activate_buffer(prep_confirm_state.workspace, buffers)
+        }
+
+        ready_state = %{
+          prep_ready_state
+          | workspace: SessionState.activate_buffer(prep_ready_state.workspace, buffers)
+        }
 
         refute ProjectMove.unreviewed_edits?(state, session_id)
 
@@ -3082,21 +3210,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  after_open.shell_runtime.state.modal
 
         # :prepared (:prompt_scratch_confirm) opens the y/n prompt without touching busy_buf.
-        pending = %{
-          session: session,
-          session_id: session_id,
-          source: scratch,
-          target: {:existing, canon_target},
-          scratch_entries: ["proto.ex"],
-          origin: :prompt
-        }
-
-        after_prepared_confirm =
-          ProjectMove.receive_event(
-            state,
-            {:prepared, session_id, session, canon_target, :prompt,
-             {:prompt_scratch_confirm, pending}}
-          )
+        after_prepared_confirm = ProjectMove.receive_event(state, confirm_event)
 
         assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
                  after_prepared_confirm.shell_runtime.state.modal
@@ -3105,18 +3219,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         assert %MingaEditor.State{} = ProjectMove.confirm_scratch_move(state, pending, true)
 
         # :prepared (:ready) starts the async execute task without blocking on busy_buf.
-        assert %MingaEditor.State{} =
-                 ProjectMove.receive_event(
-                   state,
-                   {:prepared, session_id, session, canon_target, :tool,
-                    {:ready, scratch, {:existing, canon_target}}}
-                 )
+        assert %MingaEditor.State{} = ProjectMove.receive_event(ready_state, ready_event)
       after
         :ok = :sys.resume(busy_buf)
       end
 
-      assert_receive {:project_move_event, {:moved, ^session_id, _, _, _}}
-      assert_receive {:project_move_event, {:moved, ^session_id, _, _, _}}
+      assert_receive {:project_move_event, {:moved, _, ^session_id, _, _, _}}
+      assert_receive {:project_move_event, {:moved, _, ^empty_session_id, _, _, _}}
     end
 
     test "surfaces git publication failures instead of committing an uninitialized target as created",
@@ -3220,8 +3329,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       late_file = Path.join(canon_source, "rename_race.ex")
-      File.write!(late_file, "initial\n")
-      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :rename_race_buf)
+      staged_swap_dir = Path.join(dir, "rename-race-staged-swap")
+      swap_dir = Path.join(dir, "rename-race-swap")
+      File.mkdir_p!(staged_swap_dir)
+      File.mkdir_p!(swap_dir)
+
+      save_closed_minga_edit(
+        late_file,
+        session_id,
+        staged_swap_dir,
+        Minga.Events.default_registry()
+      )
+
+      [swap_filename] = File.ls!(staged_swap_dir)
 
       new_target = Path.join(dir, "rename-race-target")
       tmp_path = Path.join(SessionStore.sessions_dir(store_dir), "#{session_id}.json.tmp")
@@ -3231,16 +3351,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         :before_session_snapshot_rename ->
           if :atomics.get(armed, 1) == 1 and File.exists?(tmp_path) and
                File.read!(tmp_path) =~ Path.basename(new_target) do
-            :ok =
-              BufferProcess.apply_edit(
-                late_buf,
-                0,
-                0,
-                0,
-                0,
-                "pending ",
-                EditSource.minga(session_id, "rename-race-call")
-              )
+            File.cp!(
+              Path.join(staged_swap_dir, swap_filename),
+              Path.join(swap_dir, swap_filename)
+            )
           end
 
           :ok
@@ -3265,7 +3379,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         displayed_pending?: false,
         buffers: [],
         events_registry: Minga.Events.default_registry(),
-        acquire_opts: [swap_dir: nil]
+        acquire_opts: [swap_dir: swap_dir]
       }
 
       assert {:error, {:unreviewed_edits, "rename-race-source"}} =
@@ -3741,6 +3855,280 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert {:error, {:unreviewed_edits, "mid-scan-source"}} = Task.await(task)
       assert Session.working_folder(session) == {:project, canon_source}
+    end
+
+    test "refuses existing-destination move when MoveCoordinator cannot issue a claim", %{
+      tmp_dir: dir
+    } do
+      session_id = "session-coord-unavail-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "coord-unavail-source")
+      target = Path.join(dir, "coord-unavail-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      assert {:error, {:coordinator_unavailable, ^canon_target}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 move_coordinator: :missing_move_coordinator_for_test,
+                 review_context: %{
+                   displayed_pending?: false,
+                   buffers: [],
+                   events_registry: Minga.Events.default_registry(),
+                   acquire_opts: [swap_dir: nil]
+                 }
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+    end
+
+    test "pins created claim to granting coordinator instance and retains destination on restart between publication and registration",
+         %{tmp_dir: dir} do
+      coord_name = :"move_coord_restart_#{System.unique_integer([:positive])}"
+      {:ok, coord_1} = Minga.Project.MoveCoordinator.start_link(name: coord_name)
+
+      id_a = "session-coord-restart-a-#{System.unique_integer([:positive])}"
+      id_b = "session-coord-restart-b-#{System.unique_integer([:positive])}"
+      source_a = Path.join(dir, "coord-restart-src-a")
+      source_b = Path.join(dir, "coord-restart-src-b")
+      target = Path.join(dir, "coord-restart-dest")
+      File.mkdir_p!(Path.join(source_a, ".git"))
+      File.mkdir_p!(Path.join(source_b, ".git"))
+      {:ok, canon_source_a} = Minga.Project.Root.canonical_path(source_a)
+      {:ok, canon_source_b} = Minga.Project.Root.canonical_path(source_b)
+
+      session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [
+            working_folder: {:project, canon_source_a},
+            project_root: canon_source_a
+          ]
+        )
+
+      session_b =
+        start_session(
+          session_id: id_b,
+          provider_opts: [
+            working_folder: {:project, canon_source_b},
+            project_root: canon_source_b
+          ]
+        )
+
+      edited_a = Path.join(canon_source_a, "pending_after_restart.ex")
+      File.write!(edited_a, "defmodule PendingRestart do end\n")
+
+      {:ok, buf_a} =
+        start_supervised({BufferProcess, file_path: edited_a, swap_dir: Path.join(dir, "swap-r")})
+
+      test_pid = self()
+
+      ref_fn = fn staged_git, dest_git ->
+        :ok = File.rename(staged_git, dest_git)
+        # Simulate MoveCoordinator restarting between publication and record_created_claim.
+        :ok = GenServer.stop(coord_1, :normal)
+        {:ok, coord_2} = Minga.Project.MoveCoordinator.start_link(name: coord_name)
+        send(test_pid, {:restarted_coordinator, coord_2})
+
+        receive do
+          :proceed_after_restart -> :ok
+        end
+      end
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      move_a_task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session_a,
+            {:project, canon_source_a},
+            {:create, target},
+            false,
+            session_id: id_a,
+            move_coordinator: coord_name,
+            git_rename: ref_fn,
+            refresh_review_context: fn ->
+              {:ok, %{clean_context | buffers: [buf_a]}}
+            end,
+            review_context: clean_context
+          )
+        end)
+
+      assert_receive {:restarted_coordinator, coord_2}
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      # Second chat adopts the published target on replacement coordinator coord_2.
+      assert {:ok, ^canon_target, false, false} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 {:project, canon_source_b},
+                 {:existing, canon_target},
+                 false,
+                 session_id: id_b,
+                 move_coordinator: coord_name,
+                 review_context: clean_context
+               )
+
+      assert Session.working_folder(session_b) == {:project, canon_target}
+
+      # Now add a pending edit for session_a and let move A try to register its claim and validate.
+      assert :ok =
+               BufferProcess.apply_edit(
+                 buf_a,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# unreviewed\n",
+                 EditSource.minga(id_a, "step-1")
+               )
+
+      send(move_a_task.pid, :proceed_after_restart)
+
+      assert {:error, {:unreviewed_edits, "coord-restart-src-a"}} = Task.await(move_a_task)
+      assert Session.working_folder(session_a) == {:project, canon_source_a}
+      assert Session.working_folder(session_b) == {:project, canon_target}
+      assert File.dir?(canon_target)
+      assert File.dir?(Path.join(canon_target, ".git"))
+
+      if Process.alive?(coord_2), do: GenServer.stop(coord_2)
+    end
+
+    test "blocks concurrent task-attributed public buffer edits during the final before_rename scan immediately before saving",
+         %{tmp_dir: dir} do
+      session_id = "session-final-pass-fence-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "final-pass-source")
+      target = Path.join(dir, "final-pass-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      store_dir = Path.join(dir, "final-pass-store")
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: true,
+           session_store_dir: store_dir,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
+          id: {:final_pass_session, System.unique_integer([:positive])}
+        )
+
+      first_path = Path.join(canon_source, "first_final.ex")
+      second_path = Path.join(canon_source, "second_final.ex")
+      File.write!(first_path, "defmodule FirstFinal do end\n")
+
+      {:ok, buf_1} =
+        start_supervised(
+          {BufferProcess, file_path: first_path, swap_dir: Path.join(dir, "final-swap")}
+        )
+
+      test_pid = self()
+      armed = :atomics.new(1, [])
+
+      buf_2 =
+        start_supervised!(
+          {Task,
+           fn ->
+             {:ok, _} = Registry.register(Minga.Buffer.Registry, second_path, nil)
+             send(test_pid, {:final_buf2_ready, self()})
+             mid_scan_shim_loop(armed, test_pid)
+           end},
+          id: {:final_buf2, System.unique_integer([:positive])}
+        )
+
+      assert_receive {:final_buf2_ready, ^buf_2}
+
+      final_context = %{
+        displayed_pending?: false,
+        buffers: [buf_1, buf_2],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            {:project, canon_source},
+            {:existing, canon_target},
+            false,
+            session_id: session_id,
+            refresh_review_context: fn ->
+              tmp_written? =
+                case File.ls(SessionStore.sessions_dir(store_dir)) do
+                  {:ok, entries} -> Enum.any?(entries, &String.ends_with?(&1, ".tmp"))
+                  _ -> false
+                end
+
+              if tmp_written?, do: :atomics.put(armed, 1, 1)
+              {:ok, final_context}
+            end,
+            review_context: final_context,
+            session_call_opts: [
+              before_commit_timeout: 5_000,
+              timeout: 5_000
+            ]
+          )
+        end)
+
+      assert_receive {:scanning_second_buffer, ^buf_2}
+
+      # While the final before_rename pass already scanned buf_1 as clean and is waiting on buf_2,
+      # a concurrent task-attributed public edit on buf_1 is blocked by CancellationGate's task halt.
+      assert {:error, :stopped} =
+               BufferProcess.apply_edit(
+                 buf_1,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# late final edit\n",
+                 EditSource.minga(session_id, "step-1")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.replace_lines(
+                 buf_1,
+                 0,
+                 0,
+                 "# line edit\n",
+                 EditSource.minga(session_id, "step-2")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.find_and_replace(
+                 buf_1,
+                 "FirstFinal",
+                 "Blocked",
+                 EditSource.minga(session_id, "step-3")
+               )
+
+      send(buf_2, :proceed_second_buffer)
+
+      assert {:ok, ^canon_target, false, false} = Task.await(task)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
     end
   end
 

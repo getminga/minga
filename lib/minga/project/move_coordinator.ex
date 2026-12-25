@@ -9,6 +9,9 @@ defmodule Minga.Project.MoveCoordinator do
 
   alias Minga.Core.FileIdentity
 
+  @typedoc "A claim token tied to the coordinator instance that granted the lock."
+  @type claim :: {pid(), reference()}
+
   @typep lock_waiter :: {GenServer.from(), reference(), pid(), reference()}
 
   @typep entry :: %{
@@ -38,138 +41,144 @@ defmodule Minga.Project.MoveCoordinator do
   end
 
   @doc "Runs `fun` while holding the per-destination serialization lock for `canonical`."
-  @spec with_lock(String.t(), (-> result), GenServer.server(), timeout()) :: result
+  @spec with_lock(
+          String.t(),
+          (-> result) | (pid() | nil -> result),
+          GenServer.server(),
+          timeout()
+        ) ::
+          result
         when result: var
   def with_lock(canonical, fun, server \\ __MODULE__, timeout \\ 30_000)
-      when is_binary(canonical) and is_function(fun, 0) do
-    if server_available?(server) do
-      lock_ref = make_ref()
+      when is_binary(canonical) and (is_function(fun, 0) or is_function(fun, 1)) do
+    case resolve_server(server) do
+      coord_pid when is_pid(coord_pid) ->
+        lock_ref = make_ref()
 
-      try do
-        :ok = GenServer.call(server, {:acquire_lock, canonical, lock_ref, self()}, timeout)
-      catch
-        :exit, reason ->
-          GenServer.cast(server, {:cancel_lock, canonical, lock_ref})
-          :erlang.raise(:exit, reason, __STACKTRACE__)
-      end
+        try do
+          :ok = GenServer.call(coord_pid, {:acquire_lock, canonical, lock_ref, self()}, timeout)
+        catch
+          :exit, reason ->
+            GenServer.cast(coord_pid, {:cancel_lock, canonical, lock_ref})
+            :erlang.raise(:exit, reason, __STACKTRACE__)
+        end
 
-      try do
-        fun.()
-      after
-        release_lock(server, canonical, lock_ref)
-      end
-    else
-      fun.()
+        try do
+          invoke_locked(fun, coord_pid)
+        after
+          release_lock(coord_pid, canonical, lock_ref)
+        end
+
+      nil ->
+        invoke_locked(fun, nil)
     end
   end
 
-  @doc "Records a claim on a newly published destination while already holding its lock."
-  @spec record_created_claim(String.t(), FileIdentity.t() | nil, pid(), GenServer.server()) ::
-          reference() | nil
+  @doc "Records a claim on a newly published destination on the exact granting coordinator."
+  @spec record_created_claim(String.t(), FileIdentity.t() | nil, pid(), GenServer.server() | nil) ::
+          claim() | nil
   def record_created_claim(canonical, identity, pid \\ self(), server \\ __MODULE__)
+
+  def record_created_claim(_canonical, _identity, _pid, nil), do: nil
+
+  def record_created_claim(canonical, identity, pid, server)
       when is_binary(canonical) and is_pid(pid) do
-    if server_available?(server) do
-      GenServer.call(server, {:claim, canonical, identity, pid})
+    with coord_pid when is_pid(coord_pid) <- resolve_server(server),
+         claim_ref when is_reference(claim_ref) <-
+           safe_claim_call(coord_pid, canonical, identity, pid) do
+      {coord_pid, claim_ref}
     else
-      nil
+      _unavailable -> nil
     end
   end
 
   @doc "Marks `canonical` as adopted while already holding its lock."
-  @spec record_adopted(String.t(), reference() | nil, GenServer.server()) :: :ok
-  def record_adopted(canonical, claim_ref \\ nil, server \\ __MODULE__)
+  @spec record_adopted(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
+  def record_adopted(canonical, claim \\ nil, server \\ __MODULE__)
       when is_binary(canonical) do
-    if server_available?(server) do
-      GenServer.call(server, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
-    else
-      :ok
-    end
+    do_record_adopted(canonical, claim, server)
   end
 
   @doc "Claims an existing destination path under its per-destination lock."
-  @spec claim_existing(String.t(), pid(), GenServer.server()) :: reference() | nil
+  @spec claim_existing(String.t(), pid(), GenServer.server()) :: claim() | nil
   def claim_existing(canonical, pid \\ self(), server \\ __MODULE__)
       when is_binary(canonical) and is_pid(pid) do
     with_lock(
       canonical,
-      fn ->
-        if server_available?(server) do
-          GenServer.call(server, {:claim, canonical, dir_identity(canonical), pid})
+      fn coord_pid ->
+        if is_pid(coord_pid) do
+          record_created_claim(canonical, dir_identity(canonical), pid, coord_pid)
         else
           nil
         end
       end,
       server
     )
+  catch
+    :exit, _reason -> nil
   end
 
-  @doc "Marks `canonical` as adopted and releases `claim_ref` if provided."
-  @spec mark_adopted(String.t(), reference() | nil, GenServer.server()) :: :ok
-  def mark_adopted(canonical, claim_ref \\ nil, server \\ __MODULE__)
-      when is_binary(canonical) do
-    with_lock(
-      canonical,
-      fn ->
-        if server_available?(server) do
-          GenServer.call(server, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
-        else
-          :ok
-        end
-      end,
-      server
-    )
-  catch
-    :exit, _reason -> :ok
+  @doc "Marks `canonical` as adopted and releases `claim` if provided."
+  @spec mark_adopted(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
+  def mark_adopted(canonical, claim \\ nil, server \\ __MODULE__)
+
+  def mark_adopted(canonical, {coord_pid, claim_ref}, server)
+      when is_binary(canonical) and is_pid(coord_pid) and is_reference(claim_ref) do
+    _ = mark_adopted_on(coord_pid, canonical, claim_ref)
+
+    case resolve_server(server) do
+      current_pid when is_pid(current_pid) and current_pid != coord_pid ->
+        _ = mark_adopted_on(current_pid, canonical, nil)
+
+      _same_or_unavailable ->
+        :ok
+    end
+
+    :ok
+  end
+
+  def mark_adopted(canonical, claim_ref, server) when is_binary(canonical) do
+    case resolve_server(server) do
+      coord_pid when is_pid(coord_pid) -> mark_adopted_on(coord_pid, canonical, claim_ref)
+      nil -> :ok
+    end
   end
 
   @doc "Releases an active destination claim without removing anything on disk."
-  @spec release_claim(String.t(), reference() | nil, GenServer.server()) :: :ok
-  def release_claim(canonical, claim_ref, server \\ __MODULE__)
+  @spec release_claim(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
+  def release_claim(canonical, claim, server \\ __MODULE__)
   def release_claim(_canonical, nil, _server), do: :ok
+
+  def release_claim(canonical, {coord_pid, claim_ref}, _server)
+      when is_binary(canonical) and is_pid(coord_pid) and is_reference(claim_ref) do
+    do_release_claim(canonical, claim_ref, coord_pid)
+  end
 
   def release_claim(canonical, claim_ref, server)
       when is_binary(canonical) and is_reference(claim_ref) do
-    with_lock(
-      canonical,
-      fn ->
-        if server_available?(server) do
-          GenServer.call(server, {:release_claim, canonical, claim_ref})
-        else
-          :ok
-        end
-      end,
-      server
-    )
+    do_release_claim(canonical, claim_ref, server)
   end
 
-  @doc "Runs `rollback_fn` inside the coordinator under `canonical`'s lock only if `claim_ref` is live and unadopted."
+  @doc "Runs `rollback_fn` inside the granting coordinator under `canonical`'s lock only if `claim` is live and unadopted."
   @spec rollback_if_unadopted(
           String.t(),
-          reference() | nil,
+          claim() | reference() | nil,
           FileIdentity.t() | nil,
           (-> term()),
           GenServer.server()
         ) :: :rolled_back | :retained
-  def rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, server \\ __MODULE__)
-      when is_binary(canonical) and is_function(rollback_fn, 0) do
-    with_lock(
-      canonical,
-      fn ->
-        if server_available?(server) do
-          GenServer.call(
-            server,
-            {:execute_rollback, canonical, claim_ref, dir_identity(canonical), identity,
-             rollback_fn},
-            30_000
-          )
-        else
-          :retained
-        end
-      end,
-      server
-    )
-  catch
-    :exit, _reason -> :retained
+  def rollback_if_unadopted(canonical, claim, identity, rollback_fn, server \\ __MODULE__)
+  def rollback_if_unadopted(_canonical, nil, _identity, _rollback_fn, _server), do: :retained
+
+  def rollback_if_unadopted(canonical, {coord_pid, claim_ref}, identity, rollback_fn, _server)
+      when is_binary(canonical) and is_pid(coord_pid) and is_reference(claim_ref) and
+             is_function(rollback_fn, 0) do
+    do_rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, coord_pid)
+  end
+
+  def rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, server)
+      when is_binary(canonical) and is_reference(claim_ref) and is_function(rollback_fn, 0) do
+    do_rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, server)
   end
 
   @impl true
@@ -490,8 +499,107 @@ defmodule Minga.Project.MoveCoordinator do
     end
   end
 
-  @spec server_available?(GenServer.server()) :: boolean()
-  defp server_available?(server) when is_pid(server), do: true
-  defp server_available?(server) when is_atom(server), do: Process.whereis(server) != nil
-  defp server_available?(_server), do: true
+  @spec invoke_locked((-> result) | (pid() | nil -> result), pid() | nil) :: result
+        when result: var
+  defp invoke_locked(fun, coord_pid) when is_function(fun, 1), do: fun.(coord_pid)
+  defp invoke_locked(fun, _coord_pid) when is_function(fun, 0), do: fun.()
+
+  @spec safe_claim_call(pid(), String.t(), FileIdentity.t() | nil, pid()) :: reference() | nil
+  defp safe_claim_call(coord_pid, canonical, identity, pid) do
+    GenServer.call(coord_pid, {:claim, canonical, identity, pid})
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec do_record_adopted(String.t(), claim() | reference() | nil, GenServer.server()) :: :ok
+  defp do_record_adopted(canonical, {coord_pid, claim_ref}, _server)
+       when is_pid(coord_pid) and is_reference(claim_ref) do
+    GenServer.call(coord_pid, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp do_record_adopted(canonical, claim_ref, server) do
+    case resolve_server(server) do
+      coord_pid when is_pid(coord_pid) ->
+        GenServer.call(coord_pid, {:mark_adopted, canonical, dir_identity(canonical), claim_ref})
+
+      nil ->
+        :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec mark_adopted_on(pid(), String.t(), reference() | nil) :: :ok
+  defp mark_adopted_on(coord_pid, canonical, claim_ref) do
+    with_lock(
+      canonical,
+      fn locked_pid ->
+        if is_pid(locked_pid) do
+          GenServer.call(
+            locked_pid,
+            {:mark_adopted, canonical, dir_identity(canonical), claim_ref}
+          )
+        else
+          :ok
+        end
+      end,
+      coord_pid
+    )
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec do_release_claim(String.t(), reference(), GenServer.server()) :: :ok
+  defp do_release_claim(canonical, claim_ref, server) do
+    with_lock(
+      canonical,
+      fn coord_pid ->
+        if is_pid(coord_pid) do
+          GenServer.call(coord_pid, {:release_claim, canonical, claim_ref})
+        else
+          :ok
+        end
+      end,
+      server
+    )
+  catch
+    :exit, _reason -> :ok
+  end
+
+  @spec do_rollback_if_unadopted(
+          String.t(),
+          reference(),
+          FileIdentity.t() | nil,
+          (-> term()),
+          GenServer.server()
+        ) :: :rolled_back | :retained
+  defp do_rollback_if_unadopted(canonical, claim_ref, identity, rollback_fn, server) do
+    with_lock(
+      canonical,
+      fn coord_pid ->
+        if is_pid(coord_pid) do
+          GenServer.call(
+            coord_pid,
+            {:execute_rollback, canonical, claim_ref, dir_identity(canonical), identity,
+             rollback_fn},
+            30_000
+          )
+        else
+          :retained
+        end
+      end,
+      server
+    )
+  catch
+    :exit, _reason -> :retained
+  end
+
+  @spec resolve_server(GenServer.server()) :: pid() | nil
+  defp resolve_server(server) when is_pid(server) do
+    if node(server) == node() and not Process.alive?(server), do: nil, else: server
+  end
+
+  defp resolve_server(server), do: GenServer.whereis(server)
 end

@@ -37,7 +37,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @busy_message "Stop the current turn before moving this chat."
   @pending_key :pending_project_moves
   @idle_gen_key :project_move_idle_gen
-  @prep_gen_key :project_move_prep_gen
+  @active_attempt_key :project_move_active_attempt
   @before_commit_timeout_ms 2_500
 
   @typedoc "Where a move request originated."
@@ -56,6 +56,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:snapshot_commit_reverted, term()}
           | {:unreviewed_edits, String.t()}
           | {:review_unavailable, String.t()}
+          | {:coordinator_unavailable, String.t()}
           | {:before_commit_failed, term()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -100,11 +101,18 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typedoc "Identity of a project-creation request."
   @type create_attempt :: {:modal, reference()} | :prompt
 
+  @typedoc "Identity and idle-generation snapshot of one preparation or execution attempt."
+  @type move_attempt :: %{
+          ref: reference(),
+          session: pid(),
+          idle_gen: non_neg_integer()
+        }
+
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
           {:open_checked, String.t(), pid(), {:ok, WorkingFolder.t()} | {:error, move_error()}}
-          | {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
-          | {:moved, String.t(), String.t(), origin(), execute_result()}
+          | {:prepared, move_attempt(), String.t(), String.t(), origin(), prepare_result()}
+          | {:moved, move_attempt(), String.t(), String.t(), origin(), execute_result()}
           | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -170,7 +178,14 @@ defmodule MingaEditor.Agent.ProjectMove do
         state
 
       conversation_busy?(state, pending.session_id) ->
-        handle_busy_move(state, pending.session_id, elem(pending.target, 1), pending.origin)
+        handle_busy_move(
+          state,
+          pending.session_id,
+          pending.session,
+          elem(pending.target, 1),
+          pending.origin,
+          nil
+        )
 
       unreviewed_edits?(state, pending.session_id) ->
         NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
@@ -248,38 +263,55 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
-    {prep_gen, state} = pop_prep_generation(state, session_id)
-
-    if prepared_origin_current?(state, session_id, session, origin) do
-      apply_prepared_result(state, session_id, session, input, origin, result, prep_gen)
+  def receive_event(state, {:prepared, attempt, session_id, input, origin, result}) do
+    if matching_active_attempt?(state, session_id, attempt.ref) and
+         prepared_origin_current?(state, session_id, attempt.session, origin) do
+      state
+      |> pop_matching_attempt(session_id, attempt.ref)
+      |> apply_prepared_result(
+        session_id,
+        attempt.session,
+        input,
+        origin,
+        result,
+        attempt.idle_gen
+      )
     else
       state
     end
   end
 
-  def receive_event(state, {:moved, session_id, target_path, origin, result}) do
+  def receive_event(state, {:moved, attempt, session_id, target_path, origin, result}) do
+    local_session = resolve_local_session(state, session_id)
+    current_attempt? = matching_active_attempt?(state, session_id, attempt.ref)
+
     case result do
-      {:ok, canonical, created?, move_files?} ->
+      {:ok, canonical, created?, move_files?} when local_session == attempt.session ->
         state
+        |> pop_matching_attempt(session_id, attempt.ref)
         |> register_and_activate_project(canonical)
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
         |> MingaEditor.schedule_render(16)
 
-      {:error, :session_busy} ->
-        handle_busy_move(
-          state,
+      {:error, :session_busy} when current_attempt? and local_session == attempt.session ->
+        state
+        |> pop_matching_attempt(session_id, attempt.ref)
+        |> handle_busy_move(
           session_id,
-          resolve_local_session(state, session_id),
+          attempt.session,
           target_path,
           origin,
-          nil
+          attempt.idle_gen
         )
 
-      {:error, reason} ->
+      {:error, reason} when current_attempt? and local_session == attempt.session ->
         state
+        |> pop_matching_attempt(session_id, attempt.ref)
         |> NoticeWorkflow.publish(format_error(reason))
         |> MingaEditor.schedule_render(16)
+
+      _stale ->
+        state
     end
   end
 
@@ -662,6 +694,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     do:
       "Could not check pending changes in #{label} because persisted review state is unreadable."
 
+  def format_error({:coordinator_unavailable, path}),
+    do: "Could not coordinate moving chat to #{Project.collapse_home(path)}. Try again."
+
   def format_error({:before_commit_failed, reason}),
     do: "Could not validate pending changes before moving chat (#{inspect(reason)})."
 
@@ -698,11 +733,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp start_prepare(state, session_id, session, input, origin) do
     editor = self()
     review_context = capture_review_context(state, session_id)
-    state = put_prep_generation(state, session_id, idle_generation(state, session_id))
+    attempt = new_move_attempt(state, session_id, session)
+    state = put_active_attempt(state, session_id, attempt.ref)
 
     work = fn ->
       result = prepare_move(session_id, session, input, origin, review_context)
-      send(editor, {:project_move_event, {:prepared, session_id, session, input, origin, result}})
+
+      send(
+        editor,
+        {:project_move_event, {:prepared, attempt, session_id, input, origin, result}}
+      )
     end
 
     start_task(state, work, "Could not start move-to-project check.")
@@ -721,6 +761,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     editor = self()
     target_path = elem(target, 1)
     review_context = capture_review_context(state, session_id)
+    attempt = new_move_attempt(state, session_id, session)
+    state = put_active_attempt(state, session_id, attempt.ref)
 
     work = fn ->
       result =
@@ -729,7 +771,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           review_context: review_context
         )
 
-      send(editor, {:project_move_event, {:moved, session_id, target_path, origin, result}})
+      send(
+        editor,
+        {:project_move_event, {:moved, attempt, session_id, target_path, origin, result}}
+      )
     end
 
     start_task(state, work, "Could not start move to project.")
@@ -1035,9 +1080,9 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep published_git :: {:published, String.t(), owned_tree()} | :not_published
 
   @typep rollback_target ::
-           {:existing, String.t(), reference() | nil}
-           | {:created, published_git(), [created_dir()], String.t(), reference() | nil,
-              FileIdentity.t() | nil}
+           {:existing, String.t(), MoveCoordinator.claim(), GenServer.server()}
+           | {:created, published_git(), [created_dir()], String.t(),
+              MoveCoordinator.claim() | nil, FileIdentity.t() | nil, GenServer.server()}
 
   @spec prepare_target_and_commit(
           pid(),
@@ -1048,34 +1093,41 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
   defp prepare_target_and_commit(session, source, fence, {:existing, canonical}, opts) do
     canonical = resolve_canonical_dir(canonical)
-    claim_ref = MoveCoordinator.claim_existing(canonical)
-    rollback_info = {:existing, canonical, claim_ref}
+    coord = move_coordinator(opts)
 
-    try do
-      new_folder = WorkingFolder.at(canonical)
+    case MoveCoordinator.claim_existing(canonical, self(), coord) do
+      nil ->
+        {:error, {:coordinator_unavailable, canonical}}
 
-      with :ok <- ensure_movable_destination(new_folder),
-           {:ok, refreshed_opts} <- refresh_opts(opts, source),
-           :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
-        commit_move_to_session(
-          session,
-          source,
-          new_folder,
-          fence,
-          canonical,
-          false,
-          rollback_info,
-          opts
-        )
-      else
-        {:error, :stale_move} ->
-          {:error, reconcile_stale_after_refresh(source, opts)}
+      claim ->
+        rollback_info = {:existing, canonical, claim, coord}
 
-        {:error, _reason} = error ->
-          error
-      end
-    after
-      MoveCoordinator.release_claim(canonical, claim_ref)
+        try do
+          new_folder = WorkingFolder.at(canonical)
+
+          with :ok <- ensure_movable_destination(new_folder),
+               {:ok, refreshed_opts} <- refresh_opts(opts, source),
+               :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+            commit_move_to_session(
+              session,
+              source,
+              new_folder,
+              fence,
+              canonical,
+              false,
+              rollback_info,
+              opts
+            )
+          else
+            {:error, :stale_move} ->
+              {:error, reconcile_stale_after_refresh(source, opts)}
+
+            {:error, _reason} = error ->
+              error
+          end
+        after
+          MoveCoordinator.release_claim(canonical, claim, coord)
+        end
     end
   end
 
@@ -1213,25 +1265,39 @@ defmodule MingaEditor.Agent.ProjectMove do
          {stage_dir, stage_identity, owned_git},
          opts
        ) do
+    coord = move_coordinator(opts)
+
     claim_result =
-      MoveCoordinator.with_lock(canonical_target_key(path), fn ->
-        claim_and_publish_under_lock(
-          path,
-          created_parents,
-          {stage_dir, stage_identity, owned_git},
-          opts
+      try do
+        MoveCoordinator.with_lock(
+          canonical_target_key(path),
+          fn coord_pid ->
+            claim_and_publish_under_lock(
+              coord_pid,
+              path,
+              created_parents,
+              {stage_dir, stage_identity, owned_git},
+              opts
+            )
+          end,
+          coord
         )
-      end)
+      catch
+        :exit, _reason ->
+          cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+          cleanup_created_dirs(created_parents)
+          {:error, {:coordinator_unavailable, path}}
+      end
 
     case claim_result do
-      {:ok, canonical, created_dirs, published_git, identity, claim_ref} ->
+      {:ok, canonical, created_dirs, published_git, identity, claim} ->
         rollback_info =
-          {:created, published_git, created_dirs, canonical, claim_ref, identity}
+          {:created, published_git, created_dirs, canonical, claim, identity, coord}
 
         try do
           commit_created_target(session, source, fence, canonical, rollback_info, opts)
         after
-          MoveCoordinator.release_claim(canonical, claim_ref)
+          MoveCoordinator.release_claim(canonical, claim, coord)
         end
 
       {:error, _reason} = error ->
@@ -1240,23 +1306,39 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec claim_and_publish_under_lock(
+          pid() | nil,
           String.t(),
           [created_dir()],
           {String.t(), FileIdentity.t() | nil, owned_tree()},
           keyword()
         ) ::
           {:ok, String.t(), [created_dir()], published_git(), FileIdentity.t() | nil,
-           reference() | nil}
+           MoveCoordinator.claim() | nil}
           | {:error, move_error()}
   defp claim_and_publish_under_lock(
+         nil,
+         path,
+         created_parents,
+         {stage_dir, stage_identity, owned_git},
+         _opts
+       ) do
+    cleanup_stage_dir(stage_dir, stage_identity, owned_git)
+    cleanup_created_dirs(created_parents)
+    {:error, {:coordinator_unavailable, path}}
+  end
+
+  defp claim_and_publish_under_lock(
+         coord_pid,
          path,
          created_parents,
          {stage_dir, stage_identity, owned_git},
          opts
-       ) do
+       )
+       when is_pid(coord_pid) do
     case claim_target_dir(path, created_parents) do
       {:ok, created_dirs} ->
         publish_claimed_dir(
+          coord_pid,
           path,
           created_dirs,
           stage_dir,
@@ -1273,6 +1355,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec publish_claimed_dir(
+          pid(),
           String.t(),
           [created_dir()],
           String.t(),
@@ -1281,15 +1364,23 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) ::
           {:ok, String.t(), [created_dir()], published_git(), FileIdentity.t() | nil,
-           reference() | nil}
+           MoveCoordinator.claim() | nil}
           | {:error, move_error()}
-  defp publish_claimed_dir(path, created_dirs, stage_dir, stage_identity, owned_git, opts) do
+  defp publish_claimed_dir(
+         coord_pid,
+         path,
+         created_dirs,
+         stage_dir,
+         stage_identity,
+         owned_git,
+         opts
+       ) do
     case publish_staged_git(stage_dir, stage_identity, owned_git, path, opts) do
       {:ok, published_git} ->
         canonical = resolve_canonical_dir(path)
         identity = dir_identity(canonical)
-        claim_ref = MoveCoordinator.record_created_claim(canonical, identity)
-        {:ok, canonical, created_dirs, published_git, identity, claim_ref}
+        claim = MoveCoordinator.record_created_claim(canonical, identity, self(), coord_pid)
+        {:ok, canonical, created_dirs, published_git, identity, claim}
 
       {:error, _reason} = error ->
         cleanup_created_dirs(created_dirs)
@@ -1417,7 +1508,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
   defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
-    {:created, _published_git, created_dirs, _canon, _claim_ref, _identity} = rollback_info
+    {:created, _published_git, created_dirs, _canon, _claim, _identity, _coord} = rollback_info
 
     with :ok <- ensure_created_project_destination(new_folder, canonical),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
@@ -1601,22 +1692,31 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec adopt_claim(rollback_target()) :: :ok
-  defp adopt_claim({:existing, canonical, claim_ref}),
-    do: MoveCoordinator.mark_adopted(canonical, claim_ref)
+  @spec move_coordinator(keyword()) :: GenServer.server()
+  defp move_coordinator(opts), do: Keyword.get(opts, :move_coordinator, MoveCoordinator)
 
-  defp adopt_claim({:created, _published_git, _created_dirs, canonical, claim_ref, _identity}),
-    do: MoveCoordinator.mark_adopted(canonical, claim_ref)
+  @spec adopt_claim(rollback_target()) :: :ok
+  defp adopt_claim({:existing, canonical, claim, coord}),
+    do: MoveCoordinator.mark_adopted(canonical, claim, coord)
+
+  defp adopt_claim({:created, _published_git, _created_dirs, canonical, claim, _identity, coord}),
+    do: MoveCoordinator.mark_adopted(canonical, claim, coord)
 
   @spec rollback_target(rollback_target()) :: :ok
-  defp rollback_target({:existing, canonical, claim_ref}),
-    do: MoveCoordinator.release_claim(canonical, claim_ref)
+  defp rollback_target({:existing, canonical, claim, coord}),
+    do: MoveCoordinator.release_claim(canonical, claim, coord)
 
-  defp rollback_target({:created, published_git, created_dirs, canonical, claim_ref, identity}) do
+  defp rollback_target({:created, published_git, created_dirs, canonical, claim, identity, coord}) do
     _ =
-      MoveCoordinator.rollback_if_unadopted(canonical, claim_ref, identity, fn ->
-        rollback_published_target(published_git, created_dirs)
-      end)
+      MoveCoordinator.rollback_if_unadopted(
+        canonical,
+        claim,
+        identity,
+        fn ->
+          rollback_published_target(published_git, created_dirs)
+        end,
+        coord
+      )
 
     :ok
   end
@@ -2085,13 +2185,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp handle_busy_move(state, _session_id, _session, _target_path, :prompt, _prep_gen),
     do: NoticeWorkflow.publish(state, @busy_message)
 
-  @spec handle_busy_move(EditorState.t(), String.t(), String.t(), origin()) :: EditorState.t()
-  defp handle_busy_move(state, session_id, target_path, :tool),
-    do: put_pending_tool_move(state, session_id, target_path)
-
-  defp handle_busy_move(state, _session_id, _target_path, :prompt),
-    do: NoticeWorkflow.publish(state, @busy_message)
-
   @spec run_pending_for_session(EditorState.t(), String.t(), pid()) :: EditorState.t()
   defp run_pending_for_session(state, session_id, session_pid) do
     case pop_pending_tool_move(state, session_id) do
@@ -2270,25 +2363,41 @@ defmodule MingaEditor.Agent.ProjectMove do
     put_feature_map(state, @idle_gen_key, updated)
   end
 
-  @spec put_prep_generation(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
-  defp put_prep_generation(state, session_id, gen) do
-    updated =
-      state
-      |> feature_map(@prep_gen_key)
-      |> Map.put(session_id, gen)
-
-    put_feature_map(state, @prep_gen_key, updated)
+  @spec new_move_attempt(EditorState.t(), String.t(), pid()) :: move_attempt()
+  defp new_move_attempt(state, session_id, session) do
+    %{
+      ref: make_ref(),
+      session: session,
+      idle_gen: idle_generation(state, session_id)
+    }
   end
 
-  @spec pop_prep_generation(EditorState.t(), String.t()) ::
-          {non_neg_integer() | nil, EditorState.t()}
-  defp pop_prep_generation(state, session_id) do
-    {gen, remaining} =
+  @spec put_active_attempt(EditorState.t(), String.t(), reference()) :: EditorState.t()
+  defp put_active_attempt(state, session_id, ref) do
+    updated =
       state
-      |> feature_map(@prep_gen_key)
-      |> Map.pop(session_id)
+      |> feature_map(@active_attempt_key)
+      |> Map.put(session_id, ref)
 
-    {gen, put_feature_map(state, @prep_gen_key, remaining)}
+    put_feature_map(state, @active_attempt_key, updated)
+  end
+
+  @spec matching_active_attempt?(EditorState.t(), String.t(), reference()) :: boolean()
+  defp matching_active_attempt?(state, session_id, ref) do
+    state
+    |> feature_map(@active_attempt_key)
+    |> Map.get(session_id) == ref
+  end
+
+  @spec pop_matching_attempt(EditorState.t(), String.t(), reference()) :: EditorState.t()
+  defp pop_matching_attempt(state, session_id, ref) do
+    attempts = feature_map(state, @active_attempt_key)
+
+    if Map.get(attempts, session_id) == ref do
+      put_feature_map(state, @active_attempt_key, Map.delete(attempts, session_id))
+    else
+      state
+    end
   end
 
   @spec feature_map(EditorState.t(), atom()) :: map()
