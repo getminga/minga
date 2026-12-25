@@ -18,7 +18,9 @@ defmodule Minga.Keymap.ShortcutDisplay do
   @alt 0x04
   @super 0x08
 
-  @named_cua_codepoints [13, 9, 127, 27]
+  @backspace 127
+
+  @named_cua_codepoints [13, 9, @backspace, 27]
   # Kitty named key ranges emitted by KeyPressIdentity.swift and rust/minga-gtk/src/shell/keys.rs
   # (arrows 57_350..57_353, Home/End/PgUp/PgDn/F1-F12/Delete 57_360..57_376).
   defguardp is_named_cua_key(cp)
@@ -79,7 +81,7 @@ defmodule Minga.Keymap.ShortcutDisplay do
       when is_atom(command) and editing_model in [:vim, :cua] and
              platform in [:macos, :gtk4, :tui, :web, :headless] and is_list(opts) do
     case editing_model do
-      :vim -> format_vim(leader_trie, command)
+      :vim -> format_vim(leader_trie, command, platform)
       :cua -> format_cua(command, platform, opts)
     end
   end
@@ -90,13 +92,13 @@ defmodule Minga.Keymap.ShortcutDisplay do
   @spec cua_desktop_shortcuts() :: %{command() => {String.t(), String.t()}}
   def cua_desktop_shortcuts, do: @cua_desktop_shortcuts
 
-  @spec format_vim(Bindings.node_t() | nil, command()) :: String.t()
-  defp format_vim(nil, _command), do: ""
+  @spec format_vim(Bindings.node_t() | nil, command(), platform()) :: String.t()
+  defp format_vim(nil, _command, _platform), do: ""
 
-  defp format_vim(%Bindings.Node{} = leader_trie, command) do
+  defp format_vim(%Bindings.Node{} = leader_trie, command, platform) do
     leader_trie
     |> Bindings.sequences_for_command(command)
-    |> Enum.find(&reachable_vim_sequence?(leader_trie, &1, command))
+    |> Enum.find(&reachable_vim_sequence?(leader_trie, &1, command, platform))
     |> case do
       nil -> ""
       keys -> Enum.map_join([Defaults.leader_key() | keys], " ", &format_vim_key/1)
@@ -135,36 +137,53 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp vim_key_base(cp), do: <<cp::utf8>>
 
   # Live dispatch fires the command on the first intermediate node that carries one (Bindings.lookup/2),
-  # shadowing deeper sequences underneath it, and Input.Interrupt consumes C-g before which-key/mode.
-  @spec reachable_vim_sequence?(Bindings.node_t(), [Bindings.key()], command()) :: boolean()
-  defp reachable_vim_sequence?(node, [key], command) do
-    not is_interrupt_key(key) and Bindings.lookup(node, key) == {:command, command}
+  # shadowing deeper sequences underneath it. Input.Interrupt consumes C-g before which-key/mode,
+  # Mode.Normal consumes unmodified Backspace before leader trie lookup, and the frontend must
+  # actually emit each step key (e.g. GTK4 intercepts C-S-c / C-S-v before sending key_press).
+  @spec reachable_vim_sequence?(Bindings.node_t(), [Bindings.key()], command(), platform()) ::
+          boolean()
+  defp reachable_vim_sequence?(node, [key], command, platform) do
+    reachable_vim_key?(key, platform) and Bindings.lookup(node, key) == {:command, command}
   end
 
-  defp reachable_vim_sequence?(node, [key | rest], command) do
-    if is_interrupt_key(key) do
-      false
-    else
+  defp reachable_vim_sequence?(node, [key | rest], command, platform) do
+    if reachable_vim_key?(key, platform) do
       case Bindings.lookup(node, key) do
-        {:prefix, child} -> reachable_vim_sequence?(child, rest, command)
+        {:prefix, child} -> reachable_vim_sequence?(child, rest, command, platform)
         _other -> false
       end
+    else
+      false
     end
   end
 
-  defp reachable_vim_sequence?(_node, [], _command), do: false
+  defp reachable_vim_sequence?(_node, [], _command, _platform), do: false
+
+  @spec reachable_vim_key?(Bindings.key(), platform()) :: boolean()
+  defp reachable_vim_key?(key, _platform) when is_interrupt_key(key), do: false
+  defp reachable_vim_key?({@backspace, 0}, _platform), do: false
+  defp reachable_vim_key?(key, platform), do: frontend_dispatches_key?(key, platform)
 
   @spec format_cua(command(), platform(), [format_opt()]) :: String.t()
-  defp format_cua(command, :macos, _opts) when is_map_key(@cua_desktop_shortcuts, command) do
-    {macos_key, _linux_key} = Map.fetch!(@cua_desktop_shortcuts, command)
-    macos_key
+  defp format_cua(command, :macos, opts) when is_map_key(@cua_desktop_shortcuts, command) do
+    cua_trie = Keyword.get(opts, :cua_trie)
+    cua_overrides = Keyword.get(opts, :cua_overrides)
+
+    case best_cua_key(cua_trie, cua_overrides, command, :macos, overrides_only: true) do
+      nil -> format_static_cua(command, :macos)
+      key -> PromptKeys.format_chord(key)
+    end
   end
 
   defp format_cua(command, platform, opts) do
     case Keyword.get(opts, :cua_trie) do
       %Bindings.Node{} = cua_trie ->
         cua_overrides = Keyword.get(opts, :cua_overrides)
-        format_cua_from_trie(cua_trie, cua_overrides, command, platform)
+
+        case best_cua_key(cua_trie, cua_overrides, command, platform, overrides_only: false) do
+          nil -> ""
+          key -> PromptKeys.format_chord(key)
+        end
 
       nil ->
         format_static_cua(command, platform)
@@ -180,43 +199,54 @@ defmodule Minga.Keymap.ShortcutDisplay do
     end
   end
 
-  @spec format_cua_from_trie(Bindings.node_t(), Bindings.node_t() | nil, command(), platform()) ::
-          String.t()
-  defp format_cua_from_trie(cua_trie, cua_overrides, command, platform) do
-    cua_trie
+  @spec best_cua_key(
+          Bindings.node_t() | nil,
+          Bindings.node_t() | nil,
+          command(),
+          platform(),
+          keyword()
+        ) :: Bindings.key() | nil
+  defp best_cua_key(nil, nil, _command, _platform, _opts), do: nil
+
+  defp best_cua_key(cua_trie, cua_overrides, command, platform, opts) do
+    trie = cua_trie || cua_overrides
+    overrides_only? = Keyword.fetch!(opts, :overrides_only)
+
+    trie
     |> Bindings.commands()
     |> Enum.flat_map(fn
       # Input.Scoped.resolve_editor_key/3 only dispatches single-key bindings in {:editor, :cua};
       # multi-key sequences return {:prefix, _} without storing a pending prefix.
       {[key], ^command} ->
-        if reachable_cua_key?(key, platform), do: [key], else: []
+        if reachable_cua_key?(key, platform) and
+             (not overrides_only? or override_matches?(cua_overrides, key, command)),
+           do: [key],
+           else: []
 
       _other ->
         []
     end)
     |> Enum.min_by(&cua_key_rank(&1, cua_overrides, command), fn -> nil end)
-    |> case do
-      nil -> ""
-      key -> PromptKeys.format_chord(key)
-    end
   end
 
-  # Matches what each frontend actually sends to Input.Scoped.resolve_editor_key/3:
+  @spec reachable_cua_key?(Bindings.key(), platform()) :: boolean()
+  defp reachable_cua_key?(key, _platform) when is_interrupt_key(key), do: false
+  defp reachable_cua_key?(key, platform), do: frontend_dispatches_key?(key, platform)
+
+  # Matches what each frontend actually sends to the BEAM:
   # - GTK4 (`rust/minga-gtk/src/shell/keys.rs`) lowercases modified letters, intercepts ⌃⇧C / ⌃⇧V
   #   for clipboard Copy / Paste before the keymap, and never dispatches ⌘ chords.
   # - macOS (`EditorNSView+Keyboard.swift`, `KeyPressIdentity.swift`, `EditorFocusPolicy.swift`)
   #   routes Option+printable through AppKit IME, lowercases shifted Control letters, strips Shift
   #   on Command+printable chords, and yields system/menu Command chords before dispatch.
-  @spec reachable_cua_key?(Bindings.key(), platform()) :: boolean()
-  defp reachable_cua_key?(key, _platform) when is_interrupt_key(key), do: false
-
-  defp reachable_cua_key?({cp, mods}, :macos) when is_named_cua_key(cp) do
+  @spec frontend_dispatches_key?(Bindings.key(), platform()) :: boolean()
+  defp frontend_dispatches_key?({cp, mods}, :macos) when is_named_cua_key(cp) do
     is_integer(mods)
   end
 
-  defp reachable_cua_key?({cp, 0}, :macos), do: cp >= 32
+  defp frontend_dispatches_key?({cp, 0}, :macos), do: cp >= 32
 
-  defp reachable_cua_key?({cp, mods}, :macos) do
+  defp frontend_dispatches_key?({cp, mods}, :macos) do
     cond do
       band(mods, @super) != 0 and cp in @macos_any_mod_cmd_chars ->
         false
@@ -233,13 +263,13 @@ defmodule Minga.Keymap.ShortcutDisplay do
     end
   end
 
-  defp reachable_cua_key?({cp, mods}, _non_macos) when is_named_cua_key(cp) do
+  defp frontend_dispatches_key?({cp, mods}, _non_macos) when is_named_cua_key(cp) do
     band(mods, @super) == 0
   end
 
-  defp reachable_cua_key?({cp, 0}, _non_macos), do: cp >= 32
+  defp frontend_dispatches_key?({cp, 0}, _non_macos), do: cp >= 32
 
-  defp reachable_cua_key?({cp, mods}, _non_macos) do
+  defp frontend_dispatches_key?({cp, mods}, _non_macos) do
     band(mods, @super) == 0 and
       band(mods, @ctrl ||| @alt) != 0 and
       cp not in ?A..?Z and

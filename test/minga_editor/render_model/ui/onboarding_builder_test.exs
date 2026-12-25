@@ -370,6 +370,34 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"Create a new project with git init", "x"} in preview_keys(cua_gtk4)
       assert {"New project", "x"} in palette_keys(cua_gtk4)
     end
+
+    test "prefers reachable CUA overrides on :macos and filters Vim clipboard/Backspace interceptions" do
+      keymap = start_keymap()
+      :ok = Active.unbind(keymap, :normal, "SPC p n")
+      :ok = Active.bind(keymap, :normal, "SPC C-S-c", :project_new, "New project")
+      :ok = Active.unbind(keymap, :normal, "SPC a r")
+      :ok = Active.bind(keymap, :normal, "SPC DEL", :task_review, "Review edits")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
+
+      vim_gtk4 =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :vim), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(vim_gtk4)
+      assert {"Open Minga review beside your code", ""} in preview_keys(vim_gtk4)
+      assert {"New project", ""} in palette_keys(vim_gtk4)
+      assert {"Review", ""} in palette_keys(vim_gtk4)
+
+      cua_macos =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :macos)
+        )
+
+      assert {"Create a new project with git init", "⌃⇧K"} in preview_keys(cua_macos)
+      assert {"New project", "⌃⇧K"} in palette_keys(cua_macos)
+      assert {"new project", "⌃⇧K"} in option_hints(cua_macos, :cua)
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do

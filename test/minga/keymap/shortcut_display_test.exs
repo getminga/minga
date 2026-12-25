@@ -62,6 +62,41 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       assert ShortcutDisplay.format(remapped, :project_new, :vim, :macos) == "SPC C-S-k"
       assert ShortcutDisplay.format(remapped, :project_new, :vim, :gtk4) == "SPC C-S-k"
     end
+
+    test "skips Vim leader sequences with GTK clipboard chords (C-S-c, C-S-v) or unmodified Backspace" do
+      {:ok, copy_keys} = Minga.Keymap.KeyParser.parse("C-S-c")
+      {:ok, paste_keys} = Minga.Keymap.KeyParser.parse("C-S-v")
+
+      clipboard_trie =
+        Defaults.leader_trie()
+        |> Bindings.unbind([{?p, 0}, {?n, 0}])
+        |> Bindings.bind(copy_keys, :project_new, "New project")
+        |> Bindings.unbind([{?a, 0}, {?r, 0}])
+        |> Bindings.bind(paste_keys, :task_review, "Review")
+
+      # GTK4 intercepts C-S-c and C-S-v as clipboard Copy/Paste even after SPC
+      assert ShortcutDisplay.format(clipboard_trie, :project_new, :vim, :gtk4) == ""
+      assert ShortcutDisplay.format(clipboard_trie, :task_review, :vim, :gtk4) == ""
+      # macOS does not intercept C-S-c / C-S-v, so they stay reachable there
+      assert ShortcutDisplay.format(clipboard_trie, :project_new, :vim, :macos) == "SPC C-S-c"
+      assert ShortcutDisplay.format(clipboard_trie, :task_review, :vim, :macos) == "SPC C-S-v"
+
+      # Mode.Normal consumes unmodified Backspace ({127, 0}) before leader trie lookup
+      backspace_trie =
+        Defaults.leader_trie()
+        |> Bindings.unbind([{?p, 0}, {?n, 0}])
+        |> Bindings.bind([{127, 0}], :project_new, "New project")
+        |> Bindings.bind([{?n, 0}, {127, 0}], :task_review, "Review")
+
+      for platform <- [:macos, :gtk4] do
+        assert ShortcutDisplay.format(backspace_trie, :project_new, :vim, platform) == ""
+        assert ShortcutDisplay.format(backspace_trie, :task_review, :vim, platform) == "SPC a r"
+      end
+
+      # With SPC a r unbound and only SPC n DEL bound, :task_review stays blank
+      only_del_review = Bindings.unbind(backspace_trie, [{?a, 0}, {?r, 0}])
+      assert ShortcutDisplay.format(only_del_review, :task_review, :vim, :macos) == ""
+    end
   end
 
   describe "cua editing model" do
@@ -152,10 +187,11 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       # Live Control replacement in {:editor, :cua} takes precedence on both platforms
       assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :gtk4, opts) == "⌃K"
       assert ShortcutDisplay.format(nil, :keep_minga_change, :cua, :macos, opts) == "⌃K"
-      # Native macOS menu shortcuts are preserved on :macos
+
+      # Native macOS menu shortcut remains as fallback on :macos when no override exists for :project_new
       assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "⇧⌘N"
 
-      # Adding a live replacement for the displaced :project_new surfaces it on :gtk4
+      # Adding a reachable live override for :project_new takes precedence over the macOS menu fallback
       :ok =
         Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
 
@@ -165,6 +201,7 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       ]
 
       assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, updated_opts) == "⌃⇧K"
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, updated_opts) == "⌃⇧K"
     end
 
     test "ignores GTK clipboard chords (C-S-c, C-S-v) and uppercase modified letters (C-K) on non-macOS" do
@@ -311,7 +348,7 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       ]
 
       assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == "x"
-      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "⇧⌘N"
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "x"
 
       # Unmodified printable keys work for editor-handled review chords on both platforms too
       :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "k", :keep_minga_change, "Keep")

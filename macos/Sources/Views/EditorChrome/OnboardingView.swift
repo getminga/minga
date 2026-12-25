@@ -56,6 +56,16 @@ public struct OnboardingView: View {
         self.sendAction = sendAction
     }
 
+    /// Uppercases the section heading while preserving the exact case of any trailing ` (<shortcut>)` suffix.
+    package static func formattedPaletteTitle(_ title: String) -> String {
+        if title.hasSuffix(")"), let open = title.range(of: " (", options: .backwards) {
+            let heading = title[..<open.lowerBound].uppercased()
+            let shortcut = title[open.lowerBound...]
+            return "\(heading)\(shortcut)"
+        }
+        return title.uppercased()
+    }
+
     /// Builds a VoiceOver summary containing the Setup step count and all active persistent
     /// status segments (`needs_you`, `problem`, `mcp`) regardless of whether they fit or overflow.
     public static func accessibleStatusSummary(header: OnboardingHeader, statusBarState: StatusBarState?) -> String {
@@ -1256,7 +1266,7 @@ private struct OnboardingKeysStepView: View {
     private var palettePreviewBox: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
             HStack(spacing: Spacing.md) {
-                Text(keys.paletteTitle.uppercased())
+                Text(OnboardingView.formattedPaletteTitle(keys.paletteTitle))
                     .font(Typography.font(.small, weight: .bold))
                     .foregroundStyle(theme.roleColor(.textMuted))
                     .lineLimit(1)
