@@ -646,6 +646,39 @@ defmodule MingaEditor.State do
   def restart_pending_for_request?(%__MODULE__{} = state, session_id, ref),
     do: AgentConnection.restart_pending_for_request?(state.agent_connection, session_id, ref)
 
+  @doc "Sets the remaining restart-reconcile retry budget for `session_id`."
+  @spec put_restart_reconcile_retries(t(), String.t(), non_neg_integer()) :: t()
+  def put_restart_reconcile_retries(%__MODULE__{} = state, session_id, retries) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_restart_reconcile_retries(
+            state.agent_connection,
+            session_id,
+            retries
+          )
+    }
+  end
+
+  @doc "Consumes one restart-reconcile retry for `session_id` when remaining retries are positive."
+  @spec consume_restart_reconcile_retry(t(), String.t()) :: {:retry | :exhausted, t()}
+  def consume_restart_reconcile_retry(%__MODULE__{} = state, session_id) do
+    {outcome, connection} =
+      AgentConnection.consume_restart_reconcile_retry(state.agent_connection, session_id)
+
+    {outcome, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any restart-reconcile retry budget tracked for `session_id`."
+  @spec clear_restart_reconcile_retries(t(), String.t()) :: t()
+  def clear_restart_reconcile_retries(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_restart_reconcile_retries(state.agent_connection, session_id)
+    }
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

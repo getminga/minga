@@ -78,6 +78,7 @@ defmodule MingaEditor.State.AgentConnection do
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           },
           unattached_restart_pids: %{optional(String.t()) => [pid()]},
+          restart_reconcile_retries: %{optional(String.t()) => non_neg_integer()},
           early_exit_scratch_checks: %{
             optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
           }
@@ -110,6 +111,7 @@ defmodule MingaEditor.State.AgentConnection do
             scratch_transfer_watches: %{},
             conversation_event_generations: %{},
             unattached_restart_pids: %{},
+            restart_reconcile_retries: %{},
             early_exit_scratch_checks: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
@@ -553,6 +555,45 @@ defmodule MingaEditor.State.AgentConnection do
     end
   end
 
+  @doc "Sets the remaining restart-reconcile retry budget for `session_id`."
+  @spec put_restart_reconcile_retries(t(), String.t(), non_neg_integer()) :: t()
+  def put_restart_reconcile_retries(%__MODULE__{} = connection, session_id, retries)
+      when is_binary(session_id) and is_integer(retries) and retries >= 0 do
+    %{
+      connection
+      | restart_reconcile_retries:
+          Map.put(connection.restart_reconcile_retries, session_id, retries)
+    }
+  end
+
+  @doc "Consumes one restart-reconcile retry for `session_id` when remaining retries are positive."
+  @spec consume_restart_reconcile_retry(t(), String.t()) :: {:retry | :exhausted, t()}
+  def consume_restart_reconcile_retry(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    case Map.get(connection.restart_reconcile_retries, session_id, 0) do
+      n when is_integer(n) and n > 0 ->
+        {:retry,
+         %{
+           connection
+           | restart_reconcile_retries:
+               Map.put(connection.restart_reconcile_retries, session_id, n - 1)
+         }}
+
+      _other ->
+        {:exhausted, clear_restart_reconcile_retries(connection, session_id)}
+    end
+  end
+
+  @doc "Clears any restart-reconcile retry budget tracked for `session_id`."
+  @spec clear_restart_reconcile_retries(t(), String.t()) :: t()
+  def clear_restart_reconcile_retries(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | restart_reconcile_retries: Map.delete(connection.restart_reconcile_retries, session_id)
+    }
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
@@ -896,6 +937,7 @@ defmodule MingaEditor.State.AgentConnection do
     remaining_in_flight = Map.delete(connection.in_flight_project_moves, session_id)
     remaining_preparing = Map.delete(connection.preparing_project_moves, session_id)
     remaining_restart = Map.delete(connection.restart_pending_project_moves, session_id)
+    remaining_retries = Map.delete(connection.restart_reconcile_retries, session_id)
 
     {{move, confirm},
      %{
@@ -905,7 +947,8 @@ defmodule MingaEditor.State.AgentConnection do
          project_move_requests: remaining_requests,
          in_flight_project_moves: remaining_in_flight,
          preparing_project_moves: remaining_preparing,
-         restart_pending_project_moves: remaining_restart
+         restart_pending_project_moves: remaining_restart,
+         restart_reconcile_retries: remaining_retries
      }}
   end
 
