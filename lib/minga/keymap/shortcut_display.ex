@@ -19,8 +19,9 @@ defmodule Minga.Keymap.ShortcutDisplay do
   @super 0x08
 
   @backspace 127
+  @escape 27
 
-  @named_cua_codepoints [13, 9, @backspace, 27]
+  @named_cua_codepoints [13, 9, @backspace, @escape]
   # Kitty named key ranges emitted by KeyPressIdentity.swift and rust/minga-gtk/src/shell/keys.rs
   # (arrows 57_350..57_353, Home/End/PgUp/PgDn/F1-F12/Delete 57_360..57_376).
   defguardp is_named_cua_key(cp)
@@ -28,6 +29,11 @@ defmodule Minga.Keymap.ShortcutDisplay do
 
   # MingaEditor.Input.Interrupt consumes {?g, @ctrl} and {7, 0} in overlay_handlers before scoped dispatch.
   defguardp is_interrupt_key(key) when key == {?g, @ctrl} or key == {7, 0}
+
+  # MingaEditor.Input.GlobalBindings intercepts Ctrl+S, Cmd+S, and Ctrl+Q after WhichKey yields in Vim.
+  defguardp is_global_save_or_quit(cp, mods)
+            when (cp == ?s and (band(mods, @ctrl) != 0 or mods == @super)) or
+                   (cp == ?q and band(mods, @ctrl) != 0)
 
   # Cmd+key chords intercepted by macOS menus (EditorFocusPolicy.shouldYieldSystemCommandShortcut)
   # or by EditorNSView+Keyboard.swift (Cmd+V paste, Cmd+G Find Pasteboard) before key dispatch.
@@ -138,8 +144,9 @@ defmodule Minga.Keymap.ShortcutDisplay do
 
   # Live dispatch fires the command on the first intermediate node that carries one (Bindings.lookup/2),
   # shadowing deeper sequences underneath it. Input.Interrupt consumes C-g before which-key/mode,
-  # Mode.Normal consumes unmodified Backspace before leader trie lookup, and the frontend must
-  # actually emit each step key (e.g. GTK4 intercepts C-S-c / C-S-v before sending key_press).
+  # Input.WhichKey abandons on Escape, Mode.Normal consumes unmodified Backspace before leader lookup,
+  # Input.GlobalBindings handles Ctrl+S / Cmd+S / Ctrl+Q in Vim, and the frontend must actually
+  # emit each step key (e.g. GTK4 intercepts C-S-c / C-S-v and IM C-S-u / C-S-e before key_press).
   @spec reachable_vim_sequence?(Bindings.node_t(), [Bindings.key()], command(), platform()) ::
           boolean()
   defp reachable_vim_sequence?(node, [key], command, platform) do
@@ -162,6 +169,8 @@ defmodule Minga.Keymap.ShortcutDisplay do
   @spec reachable_vim_key?(Bindings.key(), platform()) :: boolean()
   defp reachable_vim_key?(key, _platform) when is_interrupt_key(key), do: false
   defp reachable_vim_key?({@backspace, 0}, _platform), do: false
+  defp reachable_vim_key?({@escape, _mods}, _platform), do: false
+  defp reachable_vim_key?({cp, mods}, _platform) when is_global_save_or_quit(cp, mods), do: false
   defp reachable_vim_key?(key, platform), do: frontend_dispatches_key?(key, platform)
 
   @spec format_cua(command(), platform(), [format_opt()]) :: String.t()
@@ -234,8 +243,9 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp reachable_cua_key?(key, platform), do: frontend_dispatches_key?(key, platform)
 
   # Matches what each frontend actually sends to the BEAM:
-  # - GTK4 (`rust/minga-gtk/src/shell/keys.rs`) lowercases modified letters, intercepts ⌃⇧C / ⌃⇧V
-  #   for clipboard Copy / Paste before the keymap, and never dispatches ⌘ chords.
+  # - GTK4 (`rust/minga-gtk/src/shell/keys.rs`, `app.rs`) lowercases modified Unicode letters,
+  #   gives the input method first refusal on ⌃⇧U / ⌃⇧E, intercepts ⌃⇧C / ⌃⇧V for clipboard
+  #   Copy / Paste before the keymap, and never dispatches ⌘ chords.
   # - macOS (`EditorNSView+Keyboard.swift`, `KeyPressIdentity.swift`, `EditorFocusPolicy.swift`)
   #   routes Option+printable through AppKit IME, lowercases shifted Control letters, strips Shift
   #   on Command+printable chords, and yields system/menu Command chords before dispatch.
@@ -272,8 +282,14 @@ defmodule Minga.Keymap.ShortcutDisplay do
   defp frontend_dispatches_key?({cp, mods}, _non_macos) do
     band(mods, @super) == 0 and
       band(mods, @ctrl ||| @alt) != 0 and
-      cp not in ?A..?Z and
-      not (mods == (@ctrl ||| @shift) and cp in [?c, ?v])
+      lowercase_codepoint?(cp) and
+      not (mods == (@ctrl ||| @shift) and cp in [?c, ?v, ?u, ?e])
+  end
+
+  @spec lowercase_codepoint?(non_neg_integer()) :: boolean()
+  defp lowercase_codepoint?(cp) do
+    char = <<cp::utf8>>
+    String.downcase(char) == char
   end
 
   @spec cua_key_rank(Bindings.key(), Bindings.node_t() | nil, command()) ::

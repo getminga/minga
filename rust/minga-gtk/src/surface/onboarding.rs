@@ -2756,6 +2756,14 @@ impl OnboardingInner {
     }
 }
 
+fn format_palette_title(title: &str) -> String {
+    if let Some(idx) = title.strip_suffix(')').and_then(|s| s.rfind(" (")) {
+        let (heading, suffix) = title.split_at(idx);
+        return format!("{}{}", heading.to_ascii_uppercase(), suffix);
+    }
+    title.to_ascii_uppercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3113,14 +3121,4 @@ mod tests {
             "DOCKED WHICH-KEY (C-S-k)"
         );
     }
-}
-
-fn format_palette_title(title: &str) -> String {
-    if title.ends_with(')') {
-        if let Some(idx) = title.rfind(" (") {
-            let (heading, suffix) = title.split_at(idx);
-            return format!("{}{}", heading.to_ascii_uppercase(), suffix);
-        }
-    }
-    title.to_ascii_uppercase()
 }

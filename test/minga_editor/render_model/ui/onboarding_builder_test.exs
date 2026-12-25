@@ -371,12 +371,37 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"New project", "x"} in palette_keys(cua_gtk4)
     end
 
-    test "prefers reachable CUA overrides on :macos and filters Vim clipboard/Backspace interceptions" do
+    test "prefers reachable CUA overrides on :macos and filters Vim clipboard/Backspace/global/Escape and GTK IM/Unicode interceptions" do
       keymap = start_keymap()
       :ok = Active.unbind(keymap, :normal, "SPC p n")
       :ok = Active.bind(keymap, :normal, "SPC C-S-c", :project_new, "New project")
+      :ok = Active.bind(keymap, :normal, "SPC C-s", :project_new, "New project")
+      :ok = Active.bind(keymap, :normal, "SPC C-q", :project_new, "New project")
+      :ok = Active.bind(keymap, :normal, "SPC ESC", :project_new, "New project")
       :ok = Active.unbind(keymap, :normal, "SPC a r")
       :ok = Active.bind(keymap, :normal, "SPC DEL", :task_review, "Review edits")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-u", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-e", :task_review, "Review edits")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-É", :task_review, "Review edits")
+
+      vim_gtk4_blocked =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :vim), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(vim_gtk4_blocked)
+      assert {"Open Minga review beside your code", ""} in preview_keys(vim_gtk4_blocked)
+
+      cua_gtk4_blocked =
+        OnboardingBuilder.build(
+          ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: :gtk4)
+        )
+
+      assert {"Create a new project with git init", ""} in preview_keys(cua_gtk4_blocked)
+      assert {"New project", ""} in palette_keys(cua_gtk4_blocked)
+      assert {"Review edits", "⌃⇧R"} in palette_keys(cua_gtk4_blocked)
+
       :ok = Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
 
       vim_gtk4 =

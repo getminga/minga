@@ -97,6 +97,27 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       only_del_review = Bindings.unbind(backspace_trie, [{?a, 0}, {?r, 0}])
       assert ShortcutDisplay.format(only_del_review, :task_review, :vim, :macos) == ""
     end
+
+    test "skips Vim leader sequences intercepted by GlobalBindings (C-s, C-q) or WhichKey Escape" do
+      intercepted_trie =
+        Defaults.leader_trie()
+        |> Bindings.unbind([{?p, 0}, {?n, 0}])
+        |> Bindings.bind([{?s, 0x02}], :project_new, "New project")
+        |> Bindings.bind([{?q, 0x02}], :project_new, "New project")
+        |> Bindings.bind([{27, 0}], :project_new, "New project")
+        |> Bindings.bind([{?n, 0}, {27, 0}], :project_new, "New project")
+
+      for platform <- [:macos, :gtk4] do
+        assert ShortcutDisplay.format(intercepted_trie, :project_new, :vim, platform) == ""
+      end
+
+      # Adding a non-intercepted fallback reveals it cleanly while keeping intercepted chords hidden
+      with_fallback =
+        Bindings.bind(intercepted_trie, [{?n, 0}, {?p, 0}], :project_new, "New project")
+
+      assert ShortcutDisplay.format(with_fallback, :project_new, :vim, :macos) == "SPC n p"
+      assert ShortcutDisplay.format(with_fallback, :project_new, :vim, :gtk4) == "SPC n p"
+    end
   end
 
   describe "cua editing model" do
@@ -204,7 +225,7 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, updated_opts) == "⌃⇧K"
     end
 
-    test "ignores GTK clipboard chords (C-S-c, C-S-v) and uppercase modified letters (C-K) on non-macOS" do
+    test "ignores GTK clipboard/IM chords (C-S-c, C-S-v, C-S-u, C-S-e) and uppercase modified letters (C-K, C-É) on non-macOS" do
       keymap = start_supervised!({Minga.Keymap.Active, name: nil})
       :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
 
@@ -212,6 +233,13 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
         Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-c", :project_new, "New project")
 
       :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-K", :project_new, "New project")
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-É", :project_new, "New project")
+
+      :ok =
+        Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-u", :project_new, "New project")
+
+      :ok =
+        Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-e", :project_new, "New project")
 
       :ok =
         Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-v", :task_review, "Review edits")
@@ -221,10 +249,20 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
         cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
       ]
 
-      # Neither C-S-c nor C-K can dispatch :project_new on GTK4, so it stays blank
+      # Neither C-S-c, C-K, C-É, C-S-u, nor C-S-e can dispatch :project_new on GTK4, so it stays blank
       assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == ""
       # C-S-v is intercepted by GTK4 Paste, so :task_review keeps its reachable default ⌃⇧R
       assert ShortcutDisplay.format(nil, :task_review, :cua, :gtk4, opts) == "⌃⇧R"
+
+      # Lowercase C-é IS dispatched by GTK4 (keys.rs sends lowercase Unicode base)
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-é", :project_new, "New project")
+
+      updated_opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, updated_opts) == "⌃É"
     end
 
     test "ignores macOS Option+printable chords (M-k) and preserves reachable fallbacks or blank when displaced" do
