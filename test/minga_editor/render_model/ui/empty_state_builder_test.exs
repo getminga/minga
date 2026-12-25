@@ -959,6 +959,33 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert len <= EmptyState.max_payload_bytes()
   end
 
+  test "preserves known branch while omitting changed count when changed is nil" do
+    project_home =
+      home(
+        place: :project,
+        root: "/work/minga",
+        git: %{branch: "feature/incomplete", changed: nil}
+      )
+
+    header_model = EmptyStateBuilder.build(ctx(project_home))
+    assert header_model.git_branch == "feature/incomplete"
+    assert header_model.git_changed_count == 0
+    assert header_model.status == "feature/incomplete"
+
+    outside_home =
+      home(
+        place: :outside,
+        root: nil,
+        projects: ["/work/minga"],
+        project_git: %{"/work/minga" => %{branch: "feature/incomplete", changed: nil}}
+      )
+
+    row_model = EmptyStateBuilder.build(ctx(outside_home))
+
+    assert [%{branch: "feature/incomplete", changed_count: 0}] =
+             section(row_model, :projects).items
+  end
+
   test "clamps diagnostic and open-file counts above 65,535 so Home frames encode without rejecting" do
     file_a = "/work/minga/lib/a.ex"
     proj_a = "/work/minga"

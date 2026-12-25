@@ -986,7 +986,7 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
                       repos: [{^canonical_root, _}]
                     }}
 
-    _ = :sys.get_state(tracker)
+    await_tracker_watch(tracker, ctx.editor, :home, home_ref, canonical_root)
 
     repo_pid = Minga.Git.Repo.lookup(canonical_root)
     assert is_pid(repo_pid)
@@ -1187,7 +1187,28 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
         events_registry: events_registry
       )
 
-    assert home.project_git[canonical_root] == nil
+    assert home.project_git[canonical_root] == %{branch: "feature/incomplete", changed: nil}
+
+    base = MingaEditor.RenderPipeline.TestHelpers.base_state()
+    base = %{base | workspace: MingaEditor.Session.State.set_launchpad(base.workspace, home)}
+    input = Input.from_editor_state(base)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: %MingaEditor.State.Windows{
+        active: 1,
+        map: %{1 => MingaEditor.Window.new_empty_state(1, 24, 80)},
+        tree: {:leaf, 1}
+      },
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    incomplete_model = EmptyStateBuilder.build(build_ctx)
+    projects_section = Enum.find(incomplete_model.sections, &(&1.id == :projects))
+    assert [%{branch: "feature/incomplete", changed_count: 0}] = projects_section.items
 
     assert_receive {:minga_event, :home_git_watched,
                     %Minga.Events.HomeGitWatchedEvent{mode: :add, repos: [{^canonical_root, _}]}}
@@ -1320,6 +1341,19 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     updated = home |> Launchpad.accept_git(parent_event) |> Launchpad.accept_git(nested_event)
     assert updated.git_statuses[canonical_doc_file] == "M"
     assert updated.git_statuses[canonical_nested_file] == "M"
+  end
+
+  defp await_tracker_watch(tracker, owner, source, ref, git_root) do
+    Minga.Test.HandledObserver.await(
+      tracker,
+      fn tracker_state ->
+        case Map.get(tracker_state.home_watches, {owner, source}) do
+          %{ref: ^ref, repos: %{^git_root => _}} -> true
+          _other -> nil
+        end
+      end,
+      message: "expected Tracker to hold watch #{inspect(ref)} for #{git_root}"
+    )
   end
 
   defp initial_state(buffer, tmp) do

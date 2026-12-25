@@ -493,11 +493,11 @@ defmodule Minga.Git.BackendOperationsTest do
             events_registry: events_registry
           )
 
-        assert home.git == nil
+        assert home.git == %{branch: "main", changed: nil}
         assert home.git_statuses == %{}
 
         after_event = MingaEditor.State.Launchpad.accept_git(home, event)
-        assert after_event.git == nil
+        assert after_event.git == %{branch: "main", changed: nil}
         assert after_event.git_statuses == %{}
       after
         if previous_backend,
@@ -589,8 +589,8 @@ defmodule Minga.Git.BackendOperationsTest do
                         } = failed_event}
 
         cleared = MingaEditor.State.Launchpad.accept_git(home, failed_event)
-        assert cleared.git == nil
-        assert Map.get(cleared.project_git, dir) == nil
+        assert cleared.git == %{branch: "main", changed: nil}
+        assert cleared.project_git[dir] == %{branch: "main", changed: nil}
 
         :persistent_term.put({CleanThenFailExpandStub, dir}, :ok)
         Minga.Git.Repo.refresh(repo_pid)

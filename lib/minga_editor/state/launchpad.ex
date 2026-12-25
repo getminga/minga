@@ -25,7 +25,7 @@ defmodule MingaEditor.State.Launchpad do
   @type git :: %{
           optional(:last_commit_at) => integer(),
           branch: String.t(),
-          changed: non_neg_integer()
+          changed: non_neg_integer() | nil
         }
 
   @typedoc "Optional override for a recent chat row (used by tests and Storyboard fixtures)."
@@ -621,7 +621,7 @@ defmodule MingaEditor.State.Launchpad do
     {git, root_git_root} =
       case header_git_update(home, event, scope_root, scope_canonical, git_canonical) do
         {:ok, updated_git} -> {updated_git, event.git_root}
-        :clear -> {nil, event.git_root}
+        {:incomplete, updated_git} -> {updated_git, event.git_root}
         :ignore -> {home.git, home.root_git_root}
       end
 
@@ -688,8 +688,8 @@ defmodule MingaEditor.State.Launchpad do
       {:ok, facts} ->
         {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, event.git_root)}
 
-      :clear ->
-        {Map.delete(git_acc, proj_root), Map.put(roots_acc, proj_root, event.git_root)}
+      {:incomplete, facts} ->
+        {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, event.git_root)}
 
       :ignore ->
         {git_acc, roots_acc}
@@ -697,7 +697,7 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec header_git_update(t(), map(), String.t(), String.t(), String.t()) ::
-          {:ok, git()} | :clear | :ignore
+          {:ok, git()} | {:incomplete, git()} | :ignore
   defp header_git_update(
          %__MODULE__{
            place: :project,
@@ -956,7 +956,7 @@ defmodule MingaEditor.State.Launchpad do
     if owns_git_target?(root, canonical_root, nil, snapshot.git_root, git_canonical) do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
         {:ok, git} -> {git, snapshot.git_root, []}
-        :clear -> {nil, snapshot.git_root, [{:refresh, root}]}
+        {:incomplete, git} -> {git, snapshot.git_root, [{:refresh, root}]}
         :ignore -> {nil, nil, [root]}
       end
     else
@@ -1602,8 +1602,8 @@ defmodule MingaEditor.State.Launchpad do
         {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, git_root),
          MapSet.put(watched_acc, {git_root, proj_root}), request_acc}
 
-      :clear ->
-        {git_acc, Map.put(roots_acc, proj_root, git_root),
+      {:incomplete, facts} ->
+        {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, git_root),
          MapSet.put(watched_acc, {git_root, proj_root}), [{:refresh, proj_root} | request_acc]}
 
       :ignore ->
@@ -1623,7 +1623,7 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec owned_project_git_facts(String.t(), String.t() | nil, map(), String.t(), String.t()) ::
-          {:ok, git()} | :clear | :ignore
+          {:ok, git()} | {:incomplete, git()} | :ignore
   defp owned_project_git_facts(proj_root, proj_canonical, snapshot, scope_root, git_root) do
     if owns_git_target?(proj_root, proj_canonical, nil, git_root, canonical(git_root)) do
       project_git_facts(proj_root, proj_canonical, snapshot, scope_root, canonical(scope_root))
@@ -1734,7 +1734,7 @@ defmodule MingaEditor.State.Launchpad do
           map(),
           String.t(),
           String.t()
-        ) :: {:ok, git()} | :clear | :ignore
+        ) :: {:ok, git()} | {:incomplete, git()} | :ignore
   defp project_git_facts(
          proj_root,
          proj_canonical,
@@ -1748,7 +1748,7 @@ defmodule MingaEditor.State.Launchpad do
         :ignore
 
       not Map.get(snapshot, :entries_complete?, true) ->
-        :clear
+        {:incomplete, build_git_facts(branch, nil, Map.get(snapshot, :last_commit_at))}
 
       true ->
         changed =
@@ -2098,7 +2098,7 @@ defmodule MingaEditor.State.Launchpad do
     )
   end
 
-  @spec build_git_facts(String.t(), non_neg_integer(), integer() | nil) :: git()
+  @spec build_git_facts(String.t(), non_neg_integer() | nil, integer() | nil) :: git()
   defp build_git_facts(branch, changed, at) do
     facts = %{branch: branch, changed: changed}
     if is_integer(at), do: Map.put(facts, :last_commit_at, at), else: facts

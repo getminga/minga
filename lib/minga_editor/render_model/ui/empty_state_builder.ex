@@ -272,7 +272,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp header_lines(%Launchpad{place: :project, git: nil}), do: {"", "", ""}
 
   defp header_lines(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
-    change = if changed > 0, do: "#{changed} changed", else: ""
+    change = if is_integer(changed) and changed > 0, do: "#{changed} changed", else: ""
     age = visit_age(Map.get(git, :last_commit_at))
     commit = if age != "", do: "last commit " <> age, else: ""
     {join_meta([branch, change, commit]), "", ""}
@@ -280,7 +280,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   @spec git_header(Launchpad.t()) :: {String.t(), non_neg_integer(), String.t()}
   defp git_header(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
-    {branch, changed, visit_age(Map.get(git, :last_commit_at))}
+    {branch, changed || 0, visit_age(Map.get(git, :last_commit_at))}
   end
 
   defp git_header(%Launchpad{}), do: {"", 0, ""}
@@ -458,7 +458,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         extra = Map.get(project_meta, root, %{})
         git = Map.get(home.project_git, root)
         live_branch = if git, do: git.branch, else: ""
-        live_changed = if git, do: git.changed, else: 0
+        live_changed = if git, do: Map.get(git, :changed) || 0, else: 0
         live_open_files = Map.get(open_files, root, 0)
 
         %Item{

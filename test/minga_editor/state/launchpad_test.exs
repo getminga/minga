@@ -1424,7 +1424,7 @@ defmodule MingaEditor.State.LaunchpadTest do
     }
 
     cleared = Launchpad.accept_git(lp, incomplete_event)
-    assert cleared.git == nil
+    assert cleared.git == %{branch: "main", changed: nil}
     assert cleared.git_statuses == %{"/work/minga/nested/lib/b.ex" => "M"}
     assert cleared.git_status_roots == %{"/work/minga/nested/lib/b.ex" => "/work/minga/nested"}
 
