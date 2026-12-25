@@ -542,6 +542,17 @@ defmodule MingaEditor.State.AgentConnection do
       when is_binary(session_id),
       do: Map.has_key?(connection.restart_pending_project_moves, session_id)
 
+  @doc "Returns true when `session_id` has a pending restart recovery entry belonging to `ref`."
+  @spec restart_pending_for_request?(t(), String.t(), reference()) :: boolean()
+  def restart_pending_for_request?(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    case Map.get(connection.restart_pending_project_moves, session_id) do
+      {:retired_executing, ^ref, _source, _target, _move_files?} -> true
+      {:interrupted_prepare, ^ref, _target} -> true
+      _other -> false
+    end
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

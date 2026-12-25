@@ -641,6 +641,11 @@ defmodule MingaEditor.State do
   def has_restart_pending_project_move?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_restart_pending_project_move?(state.agent_connection, session_id)
 
+  @doc "Returns true when `session_id` has a pending restart recovery entry belonging to `ref`."
+  @spec restart_pending_for_request?(t(), String.t(), reference()) :: boolean()
+  def restart_pending_for_request?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.restart_pending_for_request?(state.agent_connection, session_id, ref)
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

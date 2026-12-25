@@ -153,9 +153,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             ref = make_ref()
 
             state
-            |> flush_resolved_scratch_watches(session_id)
-            |> EditorState.begin_project_move(session_id, ref)
-            |> dismiss_open_confirm()
+            |> supersede_pending_move(session_id, ref)
             |> start_prepare(session_id, session, input, :prompt, ref, 0)
         end
     end
@@ -214,14 +212,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   def handle_tool_request(state, session_id, canonical_path, _create?)
       when is_binary(session_id) and is_binary(canonical_path) do
     ref = make_ref()
-    {dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
-    {retained_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
-
-    state =
-      state
-      |> maybe_publish_superseded_confirm(dismissed_pending || retained_confirm)
-      |> flush_resolved_scratch_watches(session_id)
-      |> EditorState.begin_project_move(session_id, ref)
+    state = supersede_pending_move(state, session_id, ref)
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
@@ -235,6 +226,17 @@ defmodule MingaEditor.Agent.ProjectMove do
       nil ->
         put_pending_tool_move(state, session_id, canonical_path)
     end
+  end
+
+  @spec supersede_pending_move(EditorState.t(), String.t(), reference()) :: EditorState.t()
+  defp supersede_pending_move(state, session_id, ref) do
+    {dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
+    {retained_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
+
+    state
+    |> maybe_publish_superseded_confirm(dismissed_pending || retained_confirm)
+    |> flush_resolved_scratch_watches(session_id)
+    |> EditorState.begin_project_move(session_id, ref)
   end
 
   @spec maybe_publish_superseded_confirm(EditorState.t(), pending_target() | nil) ::
@@ -519,9 +521,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @doc "Updates the live session pid, reconciles committed folder and turn status, and resumes or reports affected moves after a restart."
-  @spec session_restarted(EditorState.t(), String.t(), pid(), pid()) :: EditorState.t()
-  def session_restarted(state, session_id, old_pid, new_pid)
-      when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
+  @spec session_restarted(EditorState.t(), String.t(), pid(), pid(), keyword()) ::
+          EditorState.t()
+  def session_restarted(state, session_id, old_pid, new_pid, opts \\ [])
+      when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) and is_list(opts) do
     {demonitor_ref, state} =
       EditorState.reconcile_project_move_session(state, session_id, old_pid, new_pid)
 
@@ -531,7 +534,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     if EditorState.has_restart_pending_project_move?(state, session_id) or
          EditorState.has_early_exit_scratch_check?(state, session_id) or
          Map.has_key?(pending_tool_moves(state), session_id) do
-      start_restart_reconcile(state, session_id, new_pid)
+      task_supervisor = Keyword.get(opts, :task_supervisor, Minga.Eval.TaskSupervisor)
+      start_restart_reconcile(state, session_id, new_pid, task_supervisor)
     else
       state
     end
@@ -1073,7 +1077,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           safe_execute_result()
         ) :: EditorState.t()
   defp handle_watched_scratch_result(state, session_id, ref, target_path, result) do
-    if EditorState.has_restart_pending_project_move?(state, session_id) do
+    if EditorState.restart_pending_for_request?(state, session_id, ref) do
       {published?, state} = maybe_publish_watched_failure_early(state, target_path, result)
       EditorState.resolve_scratch_transfer_watch(state, ref, result, published?)
     else
@@ -1452,8 +1456,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec start_restart_reconcile(EditorState.t(), String.t(), pid()) :: EditorState.t()
-  defp start_restart_reconcile(state, session_id, new_pid) do
+  @spec start_restart_reconcile(EditorState.t(), String.t(), pid(), Supervisor.supervisor()) ::
+          EditorState.t()
+  defp start_restart_reconcile(state, session_id, new_pid, task_supervisor) do
     editor = self()
 
     {captured_status_gen, captured_folder_gen} =
@@ -1471,13 +1476,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     end
 
-    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+    case Task.Supervisor.start_child(task_supervisor, work) do
       {:ok, _worker} ->
         state
 
       {:error, _reason} ->
         {_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
-        {_early, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
         state
     end
   end
@@ -1507,8 +1511,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     folder_fresh? = cur_folder_gen == captured_folder_gen
 
     state = reconcile_restarted_status(state, session_id, live_status, status_fresh?)
-    {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
-    {state, early_reported?} = maybe_reconcile_early_exit_scratch(state, early_entry, committed)
+
+    {state, early_reported?} =
+      reconcile_or_retain_early_exit_scratch(state, session_id, committed)
+
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
 
     case restart_entry do
@@ -1852,6 +1858,19 @@ defmodule MingaEditor.Agent.ProjectMove do
       _other ->
         false
     end
+  end
+
+  @spec reconcile_or_retain_early_exit_scratch(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil
+        ) ::
+          {EditorState.t(), boolean()}
+  defp reconcile_or_retain_early_exit_scratch(state, _session_id, nil), do: {state, false}
+
+  defp reconcile_or_retain_early_exit_scratch(state, session_id, committed) do
+    {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+    maybe_reconcile_early_exit_scratch(state, early_entry, committed)
   end
 
   @spec maybe_reconcile_early_exit_scratch(
@@ -2258,18 +2277,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp clear_request_state(state, session_id, nil) do
     {_popped, next} = EditorState.pop_pending_project_move_confirm(state, session_id)
     next
-  end
-
-  @spec dismiss_open_confirm(EditorState.t()) :: EditorState.t()
-  defp dismiss_open_confirm(state) do
-    case active_local_session(state) do
-      {session_id, _session} ->
-        {_pending, next} = dismiss_open_confirm_for_session(state, session_id)
-        next
-
-      nil ->
-        state
-    end
   end
 
   @spec start_prepare(
