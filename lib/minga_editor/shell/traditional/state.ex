@@ -705,6 +705,20 @@ defmodule MingaEditor.Shell.Traditional.State do
   def inspect_observatory(%__MODULE__{} = state, inspection),
     do: %{state | sidebars: Sidebars.inspect_observatory(state.sidebars, inspection)}
 
+  @doc "Toggles expansion for an Observatory supervisor node."
+  @spec toggle_observatory_node(t(), pid()) :: t()
+  def toggle_observatory_node(%__MODULE__{} = state, pid) when is_pid(pid),
+    do: %{state | sidebars: Sidebars.toggle_observatory_node(state.sidebars, pid)}
+
+  @doc "Selects an Observatory process node without changing its offer."
+  @spec select_observatory_node(t(), pid()) :: t()
+  def select_observatory_node(%__MODULE__{} = state, pid) when is_pid(pid),
+    do: %{state | sidebars: Sidebars.select_observatory_node(state.sidebars, pid)}
+
+  @spec refresh_observatory_offer(t()) :: t()
+  def refresh_observatory_offer(%__MODULE__{} = state),
+    do: %{state | sidebars: Sidebars.refresh_observatory_offer(state.sidebars)}
+
   # ── Tab bar ────────────────────────────────────────────────────────────────
 
   @doc "Returns the tab bar state, or nil."

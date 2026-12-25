@@ -32,6 +32,7 @@ pub mod which_key;
 
 use gtk4 as gtk;
 use minga_model::Committed;
+use minga_wire::generated::enums::StructuredListSurface;
 
 pub use fallback::Fallback;
 pub use minga_frontend_core::surface::SurfaceKind;
@@ -58,13 +59,74 @@ pub trait Surface {
     fn present(&self, model: Presented<'_>);
 }
 
+/// Which surface currently owns the shared leading sidebar slot beside the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeadingSidebarSlot {
+    FileTree,
+    ExtensionSidebar(u64),
+    Observatory,
+    LegacyGitStatus,
+}
+
+/// Resolves the single visible leading sidebar using the shared priority order:
+/// focused extension sidebar, focused Observatory, focused FileTree, focused legacy Git Status,
+/// then first visible extension sidebar, Observatory, legacy Git Status, or FileTree.
+pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
+    if let Some(ext) = chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| list.visible() && list.drawer.focused != 0)
+    {
+        return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
+    }
+    if chrome
+        .structured_list(StructuredListSurface::Observatory)
+        .is_some_and(|list| list.visible() && list.drawer.focused != 0)
+    {
+        return Some(LeadingSidebarSlot::Observatory);
+    }
+    let file_tree_open = chrome.is_open(SurfaceKind::FileTree);
+    let file_tree_focused = file_tree_open
+        && (chrome.file_tree().is_some_and(|tree| tree.focused)
+            || chrome.focus().is_some_and(|f| f.surface == 1));
+    if file_tree_focused {
+        return Some(LeadingSidebarSlot::FileTree);
+    }
+    let legacy_git_open = chrome.git_status().is_some_and(|status| status.visible());
+    if legacy_git_open && chrome.focus().is_some_and(|f| f.surface == 3) {
+        return Some(LeadingSidebarSlot::LegacyGitStatus);
+    }
+    if let Some(ext) = chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| list.visible())
+    {
+        return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
+    }
+    if chrome
+        .structured_list(StructuredListSurface::Observatory)
+        .is_some_and(|list| list.visible())
+    {
+        return Some(LeadingSidebarSlot::Observatory);
+    }
+    if legacy_git_open {
+        return Some(LeadingSidebarSlot::LegacyGitStatus);
+    }
+    if file_tree_open {
+        return Some(LeadingSidebarSlot::FileTree);
+    }
+    None
+}
+
 /// Where the shell puts a surface's widget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
     /// The editor panes, filling the area between the window's top and the modeline.
     Editor,
+    /// A leading sidebar placed beside the editor panes.
+    Sidebar,
     /// A bottom drawer split between the editor panes and the modeline.
     Drawer,
+    /// A compact horizontal strip placed above bottom drawers.
+    Strip,
     /// The bar along the bottom of the window.
     Bottom,
     /// Over the editor, anchored as given.
@@ -91,9 +153,11 @@ impl SurfacePlacement for SurfaceKind {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
             K::EmptyState => over(A::Fill, A::Fill),
-            K::Settings | K::EditTimeline => over(A::Center, A::Center),
+            K::Settings => over(A::Center, A::Center),
+            K::EditTimeline => Placement::Strip,
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
-            K::FileTree | K::Sidebar => over(A::Start, A::Fill),
+            K::FileTree => Placement::Sidebar,
+            K::Sidebar => Placement::Sidebar,
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue => over(A::End, A::Fill),
             // `ExtensionPanelCardsView` mounts its bottom, right, floating, and fallback boxes separately via `mount_on_overlay`.
@@ -142,6 +206,12 @@ mod tests {
         ] {
             assert_eq!(kind.placement(), Placement::Drawer, "{}", kind.name());
         }
+    }
+
+    #[test]
+    fn sidebar_reserves_leading_layout_space() {
+        assert_eq!(SurfaceKind::Sidebar.placement(), Placement::Sidebar);
+        assert_eq!(SurfaceKind::EditTimeline.placement(), Placement::Strip);
     }
 
     #[test]

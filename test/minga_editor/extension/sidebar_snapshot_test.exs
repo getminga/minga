@@ -28,4 +28,21 @@ defmodule MingaEditor.Extension.Sidebar.SnapshotTest do
 
     assert first.structural_fingerprint != second.structural_fingerprint
   end
+
+  test "section headers, row actions, and toolbar controls update the structural fingerprint" do
+    alias Minga.RenderModel.UI.StructuredList.Control
+
+    base = Snapshot.new(rows: [%{id: "a", text: "alpha"}])
+    section = Snapshot.new(rows: [%{id: "a", text: "alpha", section_header?: true}])
+
+    row_action = %Control{kind: :row_action, label: "Pin", action_id: "pin"}
+    with_row_action = Snapshot.new(rows: [%{id: "a", text: "alpha", actions: [row_action]}])
+
+    toolbar = %Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}
+    with_toolbar = Snapshot.new(rows: [%{id: "a", text: "alpha"}], controls: [toolbar])
+
+    assert base.structural_fingerprint != section.structural_fingerprint
+    assert base.structural_fingerprint != with_row_action.structural_fingerprint
+    assert base.structural_fingerprint != with_toolbar.structural_fingerprint
+  end
 end

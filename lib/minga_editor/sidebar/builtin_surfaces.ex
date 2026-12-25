@@ -73,9 +73,18 @@ defmodule MingaEditor.Sidebar.BuiltinSurfaces do
 
   @spec focus_observatory(EditorState.t()) :: EditorState.t()
   defp focus_observatory(state) do
+    was_active? = SidebarWorkflow.active_id(state) == @observatory_id
+    file_tree_focused? = FileTreeState.focused?(state.workspace.file_tree)
     file_tree = FileTreeState.unfocus(state.workspace.file_tree)
     workspace = State.set_file_tree(state.workspace, file_tree)
     state = %{state | workspace: State.set_keymap_scope(workspace, :editor)}
+
+    state =
+      if was_active? and file_tree_focused? do
+        SidebarWorkflow.refresh_observatory_offer(state)
+      else
+        state
+      end
 
     state
     |> SidebarWorkflow.select(@observatory_id)

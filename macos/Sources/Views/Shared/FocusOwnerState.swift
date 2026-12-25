@@ -24,6 +24,20 @@ public final class FocusOwnerState {
     }
 }
 
+/// Native panel slots reachable via `F6` / `Shift+F6` keyboard cycling from the editor.
+public enum NativePanelFocusKind: Equatable, Sendable {
+    case sidebar
+    case editTimeline
+}
+
+/// AppKit responder representing a mounted native sidebar or strip panel that handles its own keyboard traversal and activation.
+@MainActor
+public protocol NativePanelFocusResponder: NSResponder {
+    var hasFocusableControls: Bool { get }
+    func enterPanelFocus(fromEnd: Bool)
+    func exitPanelFocus()
+}
+
 /// Narrow focus-policy access shared by native fields and SwiftUI chrome leaves.
 public protocol EditorFocusControlling: AnyObject, Sendable {
     var focusOwnerState: FocusOwnerState { get }
@@ -38,6 +52,17 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
     func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool)
     func unregisterModalKeyHandler(_ id: UUID)
     func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool
+    func registerNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind)
+    func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind)
+    func cycleNativePanelFocus(reverse: Bool) -> Bool
+    func returnFocusFromNativePanel()
+}
+
+public extension EditorFocusControlling {
+    func registerNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {}
+    func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {}
+    func cycleNativePanelFocus(reverse: Bool) -> Bool { false }
+    func returnFocusFromNativePanel() {}
 }
 
 /// Native fields may initialize their field editor after policy focus succeeds.

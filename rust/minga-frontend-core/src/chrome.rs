@@ -479,6 +479,71 @@ impl Chrome {
         }
     }
 
+    /// Whether `self` and `other` hold the exact same set of structured list instances for `surface` (by `Arc::ptr_eq`).
+    pub fn same_structured_lists_surface(
+        &self,
+        other: &Chrome,
+        surface: StructuredListSurface,
+    ) -> bool {
+        let wire = surface as u8;
+        let mut left = self.structured_lists.range((wire, 0)..=(wire, u64::MAX));
+        let mut right = other.structured_lists.range((wire, 0)..=(wire, u64::MAX));
+        loop {
+            match (left.next(), right.next()) {
+                (Some((lk, lv)), Some((rk, rv))) if lk == rk && Arc::ptr_eq(lv, rv) => continue,
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// All committed structured list instances for `surface`, ordered by ascending `instance_id`.
+    pub fn structured_lists_for(
+        &self,
+        surface: StructuredListSurface,
+    ) -> impl Iterator<Item = &StructuredListChrome> {
+        let wire = surface as u8;
+        self.structured_lists
+            .range((wire, 0)..=(wire, u64::MAX))
+            .map(|(_, value)| value.as_ref())
+    }
+
+    /// Number of committed structured list instances for `surface`.
+    pub fn structured_list_count(&self, surface: StructuredListSurface) -> usize {
+        let wire = surface as u8;
+        self.structured_lists
+            .range((wire, 0)..=(wire, u64::MAX))
+            .count()
+    }
+
+    /// Whether any sidebar other than the file tree is currently open across legacy and `StructuredList` sources.
+    pub fn sidebar_open(&self) -> bool {
+        let legacy_sidebars = self.sidebars.as_deref().is_some_and(|sidebars| {
+            sidebars
+                .sidebars
+                .iter()
+                .any(|s| s.flags & 0x01 != 0 && s.semantic_kind != b"file_tree")
+        });
+        let legacy_git_status = self.git_status.as_deref().is_some_and(|g| g.visible());
+        let legacy_observatory = self.observatory.is_some();
+        let structured_observatory = self
+            .structured_list(StructuredListSurface::Observatory)
+            .is_some_and(StructuredListChrome::visible);
+        let structured_git_status = self
+            .structured_list(StructuredListSurface::GitStatus)
+            .is_some_and(StructuredListChrome::visible);
+        let structured_extension = self
+            .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+            .any(StructuredListChrome::visible);
+
+        legacy_sidebars
+            || legacy_git_status
+            || legacy_observatory
+            || structured_observatory
+            || structured_git_status
+            || structured_extension
+    }
+
     /// The last structured list command that landed for singleton `(surface, 0)`.
     pub fn structured_list(&self, surface: StructuredListSurface) -> Option<&StructuredListChrome> {
         self.structured_list_instance(surface, 0)
@@ -1156,38 +1221,61 @@ impl Chrome {
                 }
                 Command::GuiGitStatus(status) => {
                     chrome.git_status = Some(Arc::new(GitStatusChrome::new(status)));
+                    let open = chrome.sidebar_open();
+                    chrome.open.insert(SurfaceKind::Sidebar, open);
                 }
                 Command::GuiSidebars(sidebars) => {
                     check_sidebars(sidebars)?;
-                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
-                        chrome.open.insert(kind, open);
-                    }
                     chrome.sidebars = Some(Arc::new(sidebars.clone()));
+                    let open = chrome.sidebar_open();
+                    chrome.open.insert(SurfaceKind::Sidebar, open);
                 }
                 Command::GuiObservatory(observatory) => {
                     check_observatory(observatory)?;
                     chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
+                    let open = chrome.sidebar_open();
+                    chrome.open.insert(SurfaceKind::Sidebar, open);
                 }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
                     let key = (list.surface_id as u8, list.instance_id);
-                    let next_list = stage_structured_list(chrome.structured_lists.get(&key), list)?;
-                    let open = next_list.visible();
-                    chrome.structured_lists.insert(key, next_list);
-                    let kind = match list.surface_id {
-                        StructuredListSurface::Diagnostics => Some(SurfaceKind::DiagnosticsDrawer),
-                        StructuredListSurface::Quickfix => Some(SurfaceKind::QuickfixDrawer),
-                        StructuredListSurface::Output => Some(SurfaceKind::OutputDrawer),
-                        StructuredListSurface::InstallOutput => {
-                            Some(SurfaceKind::InstallOutputDrawer)
+                    if list.offer == 0 && list.surface_id == StructuredListSurface::ExtensionSidebar
+                    {
+                        chrome.structured_lists.remove(&key);
+                    } else {
+                        let next_list =
+                            stage_structured_list(chrome.structured_lists.get(&key), list)?;
+                        let open = next_list.visible();
+                        chrome.structured_lists.insert(key, next_list);
+                        match list.surface_id {
+                            StructuredListSurface::Diagnostics => {
+                                chrome.open.insert(SurfaceKind::DiagnosticsDrawer, open);
+                            }
+                            StructuredListSurface::Quickfix => {
+                                chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
+                            }
+                            StructuredListSurface::Output => {
+                                chrome.open.insert(SurfaceKind::OutputDrawer, open);
+                            }
+                            StructuredListSurface::InstallOutput => {
+                                chrome.open.insert(SurfaceKind::InstallOutputDrawer, open);
+                            }
+                            StructuredListSurface::EditTimeline => {
+                                chrome.open.insert(SurfaceKind::EditTimeline, open);
+                            }
+                            StructuredListSurface::Observatory
+                            | StructuredListSurface::GitStatus
+                            | StructuredListSurface::ExtensionSidebar => {}
                         }
+                    }
+                    if matches!(
+                        list.surface_id,
                         StructuredListSurface::Observatory
-                        | StructuredListSurface::EditTimeline
-                        | StructuredListSurface::GitStatus
-                        | StructuredListSurface::ExtensionSidebar => None,
-                    };
-                    if let Some(kind) = kind {
-                        chrome.open.insert(kind, open);
+                            | StructuredListSurface::GitStatus
+                            | StructuredListSurface::ExtensionSidebar
+                    ) {
+                        let open = chrome.sidebar_open();
+                        chrome.open.insert(SurfaceKind::Sidebar, open);
                     }
                 }
                 Command::GuiPopoverCard(card) => {

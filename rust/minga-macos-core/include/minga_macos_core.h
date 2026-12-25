@@ -1402,15 +1402,22 @@ typedef struct MingaStructuredListBanner {
 /** One row of a structured list surface, in strictly ascending non-zero id order. */
 typedef struct MingaStructuredListRow {
     uint64_t id;
+    uint64_t parent_id;
+    uint8_t depth;
     uint8_t glyph;
     uint8_t tone;
     uint8_t flags;
+    MingaBytes icon;
     MingaBytes title;
     MingaBytes subtitle;
     MingaBytes badge;
     MingaBytes meta;
+    size_t sample_count;
+    size_t action_count;
 } MingaStructuredListRow;
 
+size_t minga_chrome_snapshot_structured_list_count(const MingaChromeSnapshot *snapshot, uint8_t surface_id);
+bool minga_chrome_snapshot_structured_list_at(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list_instance(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredList *out);
 bool minga_chrome_snapshot_structured_list_instance_hint(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListHint *out);
@@ -1419,16 +1426,21 @@ bool minga_chrome_snapshot_structured_list_instance_control(const MingaChromeSna
 bool minga_chrome_snapshot_structured_list_control(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListControl *out);
 bool minga_chrome_snapshot_structured_list_instance_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, MingaStructuredListBanner *out);
 bool minga_chrome_snapshot_structured_list_banner(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaStructuredListBanner *out);
+bool minga_chrome_snapshot_structured_list_instance_row_id(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, uint64_t *out);
 bool minga_chrome_snapshot_structured_list_row_id(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, uint64_t *out);
 bool minga_chrome_snapshot_structured_list_instance_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t index, MingaStructuredListRow *out);
 bool minga_chrome_snapshot_structured_list_row(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaStructuredListRow *out);
-size_t minga_chrome_snapshot_structured_list_row_action_count(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index);
-bool minga_chrome_snapshot_structured_list_row_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index, size_t action_index, MingaStructuredListControl *out);
+bool minga_chrome_snapshot_structured_list_instance_row_sample(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index, size_t sample_index, uint16_t *out);
+bool minga_chrome_snapshot_structured_list_instance_row_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, uint64_t instance_id, size_t row_index, size_t action_index, MingaStructuredListControl *out);
 bool minga_chrome_snapshot_structured_list_empty(const MingaChromeSnapshot *snapshot, uint8_t surface_id, MingaEmptyList *out);
 bool minga_chrome_snapshot_structured_list_empty_action(const MingaChromeSnapshot *snapshot, uint8_t surface_id, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_structured_list_instance(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 bool minga_chrome_snapshot_same_structured_list(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_lists(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_list_instance_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 /** Whether both hold the very structured list rows one replacement sent for `surface_id`; a metadata update since keeps them. */
 bool minga_chrome_snapshot_same_structured_list_rows(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
+bool minga_chrome_snapshot_same_structured_list_instance_row_generation(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id, uint64_t instance_id);
 /** Whether both derive from the same replacement for `surface_id`, including after an append or prune. */
 bool minga_chrome_snapshot_same_structured_list_row_generation(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous, uint8_t surface_id);
 

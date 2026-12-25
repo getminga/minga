@@ -440,20 +440,37 @@ extension PreviewRegistry {
     // MARK: - ObservatoryView
 
     static func observatoryPreview() -> some View {
-        let state = ObservatoryState()
+        let state = StructuredListState(surface: .observatory)
         let theme = PreviewFixtures.theme()
-        state.update(visible: true, rawNodes: [
-            Wire.ObservatoryNode(pid: "<0.100.0>", parentPid: "", name: "Elixir.Minga.Application", processClass: 0, depth: 0, memory: 184_320, messageQueueLen: 0, reductions: 91_204, sparkline: [0.12, 0.18, 0.13, 0.22, 0.19, 0.24]),
-            Wire.ObservatoryNode(pid: "<0.101.0>", parentPid: "<0.100.0>", name: "Elixir.Minga.Foundation.Supervisor", processClass: 0, depth: 1, memory: 96_448, messageQueueLen: 0, reductions: 40_112, sparkline: [0.10, 0.12, 0.09, 0.11, 0.10, 0.13]),
-            Wire.ObservatoryNode(pid: "<0.102.0>", parentPid: "<0.101.0>", name: "Elixir.Minga.Events", processClass: 4, depth: 2, memory: 58_912, messageQueueLen: 1, reductions: 18_901, sparkline: [0.08, 0.20, 0.12, 0.18, 0.16, 0.19]),
-            Wire.ObservatoryNode(pid: "<0.120.0>", parentPid: "<0.100.0>", name: "Elixir.Minga.Editor.Supervisor", processClass: 0, depth: 1, memory: 122_880, messageQueueLen: 0, reductions: 52_772, sparkline: [0.18, 0.16, 0.20, 0.21, 0.19, 0.24]),
-            Wire.ObservatoryNode(pid: "<0.121.0>", parentPid: "<0.120.0>", name: "Elixir.MingaEditor", processClass: 5, depth: 2, memory: 214_016, messageQueueLen: 7, reductions: 182_394, sparkline: [0.24, 0.42, 0.32, 0.54, 0.37, 0.49]),
-            Wire.ObservatoryNode(pid: "<0.122.0>", parentPid: "<0.120.0>", name: "Elixir.Minga.Buffer.Process", processClass: 1, depth: 2, memory: 73_728, messageQueueLen: 0, reductions: 22_140, sparkline: [0.10, 0.14, 0.11, 0.15, 0.12, 0.16]),
-            Wire.ObservatoryNode(pid: "<0.130.0>", parentPid: "<0.100.0>", name: "Elixir.MingaAgent.SessionManager", processClass: 2, depth: 1, memory: 308_224, messageQueueLen: 14, reductions: 241_006, sparkline: [0.38, 0.48, 0.62, 0.57, 0.72, 0.66]),
-            Wire.ObservatoryNode(pid: "<0.140.0>", parentPid: "<0.100.0>", name: "Elixir.Minga.LSP.Client", processClass: 3, depth: 1, memory: 155_648, messageQueueLen: 2, reductions: 88_440, sparkline: [0.16, 0.18, 0.26, 0.22, 0.28, 0.24]),
-        ])
+        let inspectAction = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        let rows: [Wire.StructuredListRow] = [
+            Wire.StructuredListRow(id: 1, parentID: 0, depth: 0, glyph: .supervisor, tone: .success, flags: [.actionable, .expandable, .expanded], title: "Minga.Application", subtitle: "Supervisor · <0.100.0>", badge: "180.0 KB", samples: [0.12, 0.18, 0.13, 0.22, 0.19, 0.24], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 2, parentID: 1, depth: 1, glyph: .supervisor, tone: .success, flags: [.actionable, .expandable, .expanded], title: "Minga.Foundation.Supervisor", subtitle: "Supervisor · <0.101.0>", badge: "94.2 KB", samples: [0.10, 0.12, 0.09, 0.11, 0.10, 0.13], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 3, parentID: 2, depth: 2, glyph: .service, tone: .warning, flags: [.actionable], title: "Minga.Events", subtitle: "Service · <0.102.0>", badge: "57.5 KB", samples: [0.08, 0.20, 0.12, 0.18, 0.16, 0.19], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 4, parentID: 1, depth: 1, glyph: .supervisor, tone: .success, flags: [.actionable, .expandable, .expanded], title: "Minga.Editor.Supervisor", subtitle: "Supervisor · <0.120.0>", badge: "120.0 KB", samples: [0.18, 0.16, 0.20, 0.21, 0.19, 0.24], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 5, parentID: 4, depth: 2, glyph: .worker, tone: .warning, flags: [.actionable], title: "MingaEditor", subtitle: "Worker · <0.121.0>", badge: "209.0 KB", samples: [0.24, 0.42, 0.32, 0.54, 0.37, 0.49], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 6, parentID: 4, depth: 2, glyph: .buffer, tone: .success, flags: [.actionable], title: "Minga.Buffer.Process", subtitle: "Buffer · <0.122.0>", badge: "72.0 KB", samples: [0.10, 0.14, 0.11, 0.15, 0.12, 0.16], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 7, parentID: 1, depth: 1, glyph: .agentSession, tone: .error, flags: [.actionable], title: "MingaAgent.SessionManager", subtitle: "Agent · <0.130.0>", badge: "301.0 KB", samples: [0.38, 0.48, 0.62, 0.57, 0.72, 0.66], actions: [inspectAction]),
+            Wire.StructuredListRow(id: 8, parentID: 1, depth: 1, glyph: .lsp, tone: .warning, flags: [.actionable], title: "Minga.LSP.Client", subtitle: "LSP · <0.140.0>", badge: "152.0 KB", samples: [0.16, 0.18, 0.26, 0.22, 0.28, 0.24], actions: [inspectAction]),
+        ]
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1,
+            focused: true,
+            flags: [],
+            status: .ready,
+            statusLabel: "8",
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            subtitle: "1.2 MB",
+            hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+            empty: nil,
+            rows: rows
+        ))
 
-        return ObservatoryView(state: state, sendAction: { _ in })
+        return StructuredListView(state: state, sendAction: { _ in }, availableHeight: 640)
             .frame(width: 320, height: 640)
             .background(theme.treeBg)
             .environment(theme)

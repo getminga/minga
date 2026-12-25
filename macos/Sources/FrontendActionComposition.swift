@@ -83,14 +83,6 @@ nonisolated public enum FrontendActionComposition {
         }
     }
 
-    public static func outbound(_ action: EditTimelineView.Action) -> OutboundAction {
-        switch action {
-        case .navigate(let generation, let entryID): .semanticItemActivate(surface: .timeline, intent: 1, generation: generation, itemID: Data(entryID.utf8))
-        case .reviewFile(let generation, let path): .semanticItemActivate(surface: .timeline, intent: 2, generation: generation, itemID: Data(path.utf8))
-        case .browseFiles: .executeCommand(name: "timeline_browse_files")
-        }
-    }
-
     public static func outbound(_ action: TasksDrawerView.Action) -> OutboundAction {
         switch action {
         case .rowAction(let rowID, let action, let offer, let targetVisible):
@@ -239,7 +231,7 @@ nonisolated public enum FrontendActionComposition {
         case .fileTreeHeader(let action): outbound(action)
         case .fileTree(let action): outbound(action)
         case .gitStatus(let action): outbound(action)
-        case .observatory(let action): outbound(action)
+        case .structuredList(let action): outbound(action)
         }
     }
 
@@ -282,12 +274,6 @@ nonisolated public enum FrontendActionComposition {
         case .amend(let panelID, let message): .gitCommitAmend(panelID: panelID, message: message)
         case .pullAndRetry(let toastID): .gitPullAndRetry(toastID: toastID)
         case .executeCommand(let name): .executeCommand(name: name)
-        }
-    }
-
-    public static func outbound(_ action: ObservatoryView.Action) -> OutboundAction {
-        switch action {
-        case .inspect(let pid): .observatoryInspect(pid: pid)
         }
     }
 

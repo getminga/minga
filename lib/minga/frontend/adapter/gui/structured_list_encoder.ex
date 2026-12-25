@@ -13,8 +13,11 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
   @spec encode([StructuredList.t()] | StructuredList.t(), Caches.t()) ::
           {[binary()] | binary() | nil, Caches.t()}
   def encode(models, %Caches{} = caches) when is_list(models) do
+    current_keys = MapSet.new(models, &{&1.surface_id, &1.instance_id})
+    {hide_cmds, caches} = hide_removed_extension_sidebars(current_keys, caches)
+
     {cmds, caches} =
-      Enum.reduce(models, {[], caches}, fn model, {acc, cache_acc} ->
+      Enum.reduce(models, {hide_cmds, caches}, fn model, {acc, cache_acc} ->
         case encode_one(model, cache_acc) do
           {nil, next_caches} -> {acc, next_caches}
           {cmd, next_caches} -> {[cmd | acc], next_caches}
@@ -29,6 +32,26 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
 
   def encode(%StructuredList{} = model, %Caches{} = caches), do: encode_one(model, caches)
 
+  @spec hide_removed_extension_sidebars(
+          MapSet.t({StructuredList.surface_id(), non_neg_integer()}),
+          Caches.t()
+        ) :: {[binary()], Caches.t()}
+  defp hide_removed_extension_sidebars(current_keys, %Caches{} = caches) do
+    removed =
+      caches.last_structured_lists
+      |> Map.keys()
+      |> Enum.filter(fn {surface_id, _instance_id} = key ->
+        surface_id == :extension_sidebar and not MapSet.member?(current_keys, key)
+      end)
+      |> Enum.sort()
+
+    Enum.reduce(removed, {[], caches}, fn {surface_id, instance_id} = key, {acc, cache_acc} ->
+      cmd = encode_command(StructuredList.hidden(surface_id, :sidebar, instance_id), 1, [])
+      next_cache = Map.delete(cache_acc.last_structured_lists, key)
+      {[cmd | acc], %{cache_acc | last_structured_lists: next_cache}}
+    end)
+  end
+
   @spec encode_one(StructuredList.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   defp encode_one(%StructuredList{} = model, %Caches{} = caches) do
     key = {model.surface_id, model.instance_id}
@@ -41,6 +64,11 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoder do
       {:noop, next_cursor} ->
         next_cache = Map.put(caches.last_structured_lists, key, next_cursor)
         {nil, %{caches | last_structured_lists: next_cache}}
+
+      {replace_mode, rows, {:hidden}} when model.surface_id == :extension_sidebar ->
+        next_cache = Map.delete(caches.last_structured_lists, key)
+
+        {encode_command(model, replace_mode, rows), %{caches | last_structured_lists: next_cache}}
 
       {replace_mode, rows, next_cursor} ->
         next_cache = Map.put(caches.last_structured_lists, key, next_cursor)

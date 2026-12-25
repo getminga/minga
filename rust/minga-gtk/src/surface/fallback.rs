@@ -122,6 +122,10 @@ impl Placeholder {
     pub fn is_open(&self) -> bool {
         self.fallback.is_open()
     }
+
+    pub fn set_open(&self, open: bool) {
+        self.fallback.set_open(open);
+    }
 }
 
 impl Surface for Placeholder {

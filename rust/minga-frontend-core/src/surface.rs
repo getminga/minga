@@ -151,10 +151,12 @@ impl SurfaceKind {
                         K::InstallOutputDrawer
                     }
                     minga_wire::generated::enums::StructuredListSurface::Observatory
-                    | minga_wire::generated::enums::StructuredListSurface::EditTimeline
                     | minga_wire::generated::enums::StructuredListSurface::GitStatus
                     | minga_wire::generated::enums::StructuredListSurface::ExtensionSidebar => {
-                        return None;
+                        return Some((K::Sidebar, None));
+                    }
+                    minga_wire::generated::enums::StructuredListSurface::EditTimeline => {
+                        K::EditTimeline
                     }
                 };
                 (kind, Some(d.offer != 0))

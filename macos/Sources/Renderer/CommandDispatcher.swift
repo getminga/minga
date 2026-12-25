@@ -1268,14 +1268,14 @@ struct PreparedChrome: Sendable {
     var fileTree: FileTreeProjection?
     var fileTreeSelection: FileTreeSelectionProjection?
     var gitStatus: GitStatusProjection?
-    var sidebarHost: SidebarHostProjection?
-    var observatory: [Wire.ObservatoryNode]??
     var diagnosticsDrawer: StructuredListProjection??
     var quickfixDrawer: StructuredListProjection??
     var outputDrawer: StructuredListProjection??
     var installOutputDrawer: StructuredListProjection??
+    var observatoryList: StructuredListProjection??
+    var editTimelineList: StructuredListProjection??
+    var extensionSidebars: [StructuredListProjection]?
     var notifications: [Wire.EditorNotification]?
-    var editTimeline: EditTimelineProjection?
     var emptyState: EmptyStateProjection??
     var newProjectModal: NewProjectModalSnapshot??
     var onboarding: OnboardingSnapshot??
@@ -1324,9 +1324,7 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameFileTree(as: previous) { out.fileTree = FileTreeProjection.projected(from: chrome) }
         if !chrome.hasSameFileTreeSelection(as: previous) { out.fileTreeSelection = FileTreeSelectionProjection.projected(from: chrome) }
         if !chrome.hasSameGitStatus(as: previous) { out.gitStatus = GitStatusProjection.projected(from: chrome) }
-        if !chrome.hasSameSidebars(as: previous) { out.sidebarHost = SidebarHostProjection.projected(from: chrome) }
-        if !chrome.hasSameObservatory(as: previous) { out.observatory = .some(Wire.ObservatoryNode.projected(from: chrome)) }
-        // List drawers: rows are read lazily only when a frame changed them.
+        // List drawers, sidebars, and strips: rows are read lazily only when a frame changed them.
         if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.diagnostics.rawValue, as: previous) {
             out.diagnosticsDrawer = .some(StructuredListProjection.projected(surface: .diagnostics, from: chrome, previous: previous))
         }
@@ -1339,9 +1337,17 @@ struct PreparedChrome: Sendable {
         if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.installOutput.rawValue, as: previous) {
             out.installOutputDrawer = .some(StructuredListProjection.projected(surface: .installOutput, from: chrome, previous: previous))
         }
+        if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.observatory.rawValue, as: previous) {
+            out.observatoryList = .some(StructuredListProjection.projected(surface: .observatory, from: chrome, previous: previous))
+        }
+        if !chrome.hasSameStructuredList(for: Wire.StructuredListSurface.editTimeline.rawValue, as: previous) {
+            out.editTimelineList = .some(StructuredListProjection.projected(surface: .editTimeline, from: chrome, previous: previous))
+        }
+        if !chrome.hasSameStructuredLists(for: Wire.StructuredListSurface.extensionSidebar.rawValue, as: previous) {
+            out.extensionSidebars = StructuredListProjection.projectedAll(surface: .extensionSidebar, from: chrome, previous: previous)
+        }
         // Shell chrome.
         if !chrome.hasSameNotifications(as: previous) { out.notifications = Wire.EditorNotification.projected(from: chrome) }
-        if !chrome.hasSameEditTimeline(as: previous) { out.editTimeline = EditTimelineProjection.projected(from: chrome) }
         if !chrome.hasSameEmptyState(as: previous) { out.emptyState = .some(EmptyStateProjection.projected(from: chrome)) }
         if !chrome.hasSameNewProjectModal(as: previous) {
             out.newProjectModal = .some(chrome.newProjectModal.map(NewProjectModalSnapshot.init))
@@ -2079,18 +2085,6 @@ extension CommandDispatcher {
             }
             impact.formUnion(.shell)
         }
-        if let host = chrome.sidebarHost {
-            guiState.sidebarHostState.update(activeId: host.activeID, sidebars: host.sidebars)
-            impact.formUnion(.shell)
-        }
-        if let nodes = chrome.observatory {
-            if let nodes {
-                guiState.observatoryState.update(visible: true, rawNodes: nodes)
-            } else {
-                guiState.observatoryState.hide()
-            }
-            impact.formUnion(.shell)
-        }
     }
 }
 
@@ -2298,13 +2292,6 @@ extension CommandDispatcher {
             guiState.notificationCenterState.update(rawNotifications: notifications)
             impact.formUnion(.windowOverlay)
         }
-        if let timeline = chrome.editTimeline {
-            guiState.editTimelineState.update(
-                visible: timeline.visible, viewingIndex: timeline.viewingIndex,
-                wireEntries: timeline.entries, wireFiles: timeline.files, generation: timeline.generation
-            )
-            impact.formUnion(.shell)
-        }
         if let home = chrome.emptyState {
             if let home {
                 guiState.emptyStateState.update(snapshot: home.snapshot)
@@ -2359,6 +2346,20 @@ extension CommandDispatcher {
             if let drawer { state.update(drawer.list, rows: drawer.rows) } else { state.hide() }
             impact.formUnion(.shell)
         }
+        if let list = chrome.observatoryList {
+            let state = guiState.observatoryListState
+            if let list { state.update(list.list, rows: list.rows) } else { state.hide() }
+            impact.formUnion(.shell)
+        }
+        if let list = chrome.editTimelineList {
+            let state = guiState.editTimelineListState
+            if let list { state.update(list.list, rows: list.rows) } else { state.hide() }
+            impact.formUnion(.shell)
+        }
+        if let sidebars = chrome.extensionSidebars {
+            guiState.extensionSidebarsState.update(sidebars.map { (list: $0.list, rows: $0.rows) })
+            impact.formUnion(.shell)
+        }
     }
 }
 
@@ -2371,6 +2372,7 @@ private struct SnapshotStructuredListRows: StructuredListRowBacking, Sendable {
     func isSameBacking(as other: any StructuredListRowBacking) -> Bool {
         guard let other = other as? SnapshotStructuredListRows else { return false }
         return rows.surfaceID == other.rows.surfaceID
+            && rows.instanceID == other.rows.instanceID
             && rows.count == other.rows.count
             && rows.snapshot === other.rows.snapshot
     }
@@ -2383,23 +2385,24 @@ private struct SnapshotStructuredListRows: StructuredListRowBacking, Sendable {
         let row = rows[index]
         return Wire.StructuredListRow(
             id: row.id,
+            parentID: row.parentID,
+            depth: row.depth,
             glyph: Wire.StructuredListGlyph(rawValue: row.glyph) ?? .none,
             tone: Wire.StructuredListTone(rawValue: row.tone) ?? .none,
             flags: Wire.StructuredListRowFlags(rawValue: row.flags),
+            icon: row.icon,
             title: row.title,
             subtitle: row.subtitle,
             badge: row.badge,
             meta: row.meta,
-            actions: row.actions.map { action in
+            samples: row.samples.map { Float($0) / 65_535.0 },
+            actions: row.actions.map {
                 Wire.StructuredListControl(
-                    kind: Wire.StructuredListControlKind(rawValue: action.kind) ?? .rowAction,
-                    key: action.key,
-                    label: action.label,
-                    value: action.value,
-                    actionID: action.actionID,
-                    accessibilityLabel: action.accessibilityLabel,
-                    tone: Wire.StructuredListTone(rawValue: action.tone) ?? .none,
-                    flags: Wire.StructuredListControlFlags(rawValue: action.flags)
+                    kind: Wire.StructuredListControlKind(rawValue: $0.kind) ?? .rowAction,
+                    key: $0.key, label: $0.label, value: $0.value, actionID: $0.actionID,
+                    accessibilityLabel: $0.accessibilityLabel,
+                    tone: Wire.StructuredListTone(rawValue: $0.tone) ?? .none,
+                    flags: Wire.StructuredListControlFlags(rawValue: $0.flags)
                 )
             }
         )
@@ -2412,13 +2415,31 @@ struct StructuredListProjection: Sendable {
     let rows: StructuredListState.Rows?
 
     nonisolated static func projected(
+        surface: Wire.StructuredListSurface, instanceID: UInt64 = 0,
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?
+    ) -> StructuredListProjection? {
+        guard let list = chrome.structuredList(for: surface.rawValue, instanceID: instanceID), list.offer != 0 else { return nil }
+        return project(surface: surface, list: list, from: chrome, previous: previous)
+    }
+
+    nonisolated static func projectedAll(
         surface: Wire.StructuredListSurface, from chrome: MingaChromeSnapshot,
         previous: MingaChromeSnapshot?
-    ) -> StructuredListProjection? {
-        guard let list = chrome.structuredList(for: surface.rawValue), list.offer != 0 else { return nil }
-        let rows = chrome.hasSameStructuredListRows(for: surface.rawValue, as: previous)
+    ) -> [StructuredListProjection] {
+        let count = chrome.structuredListCount(for: surface.rawValue)
+        return (0..<count).compactMap { index in
+            guard let list = chrome.structuredList(for: surface.rawValue, at: index), list.offer != 0 else { return nil }
+            return project(surface: surface, list: list, from: chrome, previous: previous)
+        }
+    }
+
+    nonisolated private static func project(
+        surface: Wire.StructuredListSurface, list: MingaStructuredList,
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?
+    ) -> StructuredListProjection {
+        let rows = chrome.hasSameStructuredListRows(for: surface.rawValue, instanceID: list.instanceID, as: previous)
             ? nil
-            : StructuredListState.Rows(SnapshotStructuredListRows(rows: chrome.structuredListLazyRows(for: surface.rawValue)))
+            : StructuredListState.Rows(SnapshotStructuredListRows(rows: chrome.structuredListLazyRows(for: surface.rawValue, instanceID: list.instanceID)))
         return StructuredListProjection(
             list: Wire.StructuredList(
                 surface: surface,

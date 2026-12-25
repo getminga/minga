@@ -56,6 +56,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State
+  alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Target
   alias MingaEditor.VimState
   alias MingaEditor.Window
@@ -378,6 +379,61 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           state
       end
     end
+  end
+
+  defp dispatch_action(state, {:surface_action, 4, offer, action_id, row_id}) do
+    MingaEditor.Input.Observatory.handle_surface_action(state, offer, action_id, row_id)
+  end
+
+  defp dispatch_action(state, {:surface_action, 5, offer, action_id, row_id}) do
+    timeline = state.workspace.agent_ui.edit_timeline
+
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) and timeline.generation == offer do
+      handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 5, offer, "navigate", _row_id, _aux_id, entry_id}
+       ) do
+    timeline = state.workspace.agent_ui.edit_timeline
+
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) do
+      with_target(state, {:timeline_entry, offer, entry_id}, fn {:timeline_entry, path, entry} ->
+        Commands.EditTimeline.navigate_to_entry(state, path, entry)
+      end)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 5, _offer, _action_id, _row_id, _aux_id, _payload}
+       ),
+       do: state
+
+  defp dispatch_action(state, {:surface_action, 7, offer, action_id, row_id}) do
+    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{})
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 7, offer, action_id, row_id, aux_id, payload}
+       ) do
+    dispatch_extension_sidebar_action(state, offer, action_id, row_id, %{
+      aux_id: aux_id,
+      payload: payload
+    })
   end
 
   defp dispatch_action(state, {:surface_action, 128, offer, action_id, row_id}) do
@@ -2224,4 +2280,67 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp output_surface_action("resize", percent) when percent in 10..60, do: {:resize, percent}
   defp output_surface_action(_action_id, _row_id), do: nil
+
+  @spec handle_edit_timeline_surface_action(
+          state(),
+          MingaEditor.Agent.EditTimeline.t(),
+          binary(),
+          non_neg_integer()
+        ) :: state()
+  defp handle_edit_timeline_surface_action(state, _timeline, "browse_files", 0),
+    do: Commands.EditTimeline.execute(state, :timeline_browse_files)
+
+  defp handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
+       when action_id in ["review_file", "visit"] and row_id > 0 do
+    case Enum.at(MingaEditor.Agent.EditTimeline.file_summaries(timeline), row_id - 1) do
+      %{path: path} -> Commands.EditTimeline.review_file(state, path)
+      nil -> state
+    end
+  end
+
+  defp handle_edit_timeline_surface_action(state, _timeline, _action_id, _row_id), do: state
+
+  @spec dispatch_extension_sidebar_action(
+          state(),
+          pos_integer(),
+          binary(),
+          non_neg_integer(),
+          map()
+        ) :: state()
+  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
+    table = Sidebar.table_for(state)
+    _ = Sidebar.close_by_offer(table, offer)
+    state
+  end
+
+  defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
+    table = Sidebar.table_for(state)
+
+    case Sidebar.find_by_offer(table, offer) do
+      nil ->
+        state
+
+      entry ->
+        context =
+          extra
+          |> Map.put(:row_id, row_id)
+          |> put_extension_sidebar_row_key(entry, row_id)
+
+        Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
+    end
+  end
+
+  @spec put_extension_sidebar_row_key(
+          map(),
+          Sidebar.entry(),
+          non_neg_integer()
+        ) :: map()
+  defp put_extension_sidebar_row_key(context, entry, row_id) when row_id > 0 do
+    case Enum.at(entry.snapshot.rows, row_id - 1) do
+      %{id: key} -> Map.put(context, :item_id, key)
+      _ -> context
+    end
+  end
+
+  defp put_extension_sidebar_row_key(context, _entry, _row_id), do: context
 end

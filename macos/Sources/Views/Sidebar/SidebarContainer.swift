@@ -19,6 +19,31 @@ public enum SidebarSizing {
         return max(defaultWidth, CGFloat(item.preferredWidth) * columnWidth)
     }
 
+    public static func preferredWidth(for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
+        guard let slot else { return defaultWidth }
+        return slot.preferredWidth(fileTreeColumns: fileTreeColumns)
+    }
+
+    public static func maxWidth(for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
+        let preferred = preferredWidth(for: slot, fileTreeColumns: fileTreeColumns)
+        guard preferred > defaultWidth else { return baseMaxWidth }
+        return min(max(baseMaxWidth, preferred + maxExtraWidth), hardMaxWidth)
+    }
+
+    public static func clamp(_ width: CGFloat, for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
+        min(max(width, minWidth), maxWidth(for: slot, fileTreeColumns: fileTreeColumns))
+    }
+
+    public static func widthByApplyingPreferred(for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30, currentWidth: CGFloat) -> CGFloat {
+        clamp(max(currentWidth, preferredWidth(for: slot, fileTreeColumns: fileTreeColumns)), for: slot, fileTreeColumns: fileTreeColumns)
+    }
+
+    public static func draggedWidth(start: CGFloat, preference: CGFloat, translation: CGFloat, for slot: ActiveSidebarSlot?, fileTreeColumns: Int = 30) -> CGFloat {
+        let proposed = clamp(start + translation, for: slot, fileTreeColumns: fileTreeColumns)
+        guard proposed >= start else { return proposed }
+        return max(proposed, preference)
+    }
+
     public static func maxWidth(for item: SidebarItem?) -> CGFloat {
         let preferred = preferredWidth(for: item)
         guard preferred > defaultWidth else { return baseMaxWidth }
@@ -69,27 +94,45 @@ public struct SidebarContainer: View {
         case fileTreeHeader(FileTreeHeaderView.Action)
         case fileTree(FileTreeView.Action)
         case gitStatus(GitStatusView.Action)
-        case observatory(ObservatoryView.Action)
+        case structuredList(StructuredListView.Action)
     }
 
-    public init(input: ShellHostInput, activeSidebar: SidebarItem, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>) {
+    public init(input: ShellHostInput, activeSlot: ActiveSidebarSlot, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>) {
         self.input = input
-        self.activeSidebar = activeSidebar
+        self.activeSlot = activeSlot
         self.sendAction = sendAction
         self._sidebarWidth = sidebarWidth
         frameProbe = nil
     }
 
-    init(input: ShellHostInput, activeSidebar: SidebarItem, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>, frameProbe: ContentViewFrameProbe?) {
+    init(input: ShellHostInput, activeSlot: ActiveSidebarSlot, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>, frameProbe: ContentViewFrameProbe?) {
         self.input = input
-        self.activeSidebar = activeSidebar
+        self.activeSlot = activeSlot
         self.sendAction = sendAction
         self._sidebarWidth = sidebarWidth
         self.frameProbe = frameProbe
     }
 
+    public init(input: ShellHostInput, activeSidebar: SidebarItem, sendAction: ViewActionHandler<Action>?, sidebarWidth: Binding<CGFloat>) {
+        self.input = input
+        self.activeSlot = Self.slot(for: activeSidebar, input: input)
+        self.sendAction = sendAction
+        self._sidebarWidth = sidebarWidth
+        frameProbe = nil
+    }
+
+    private static func slot(for item: SidebarItem, input: ShellHostInput) -> ActiveSidebarSlot {
+        switch item.semanticKind {
+        case .fileTree: .fileTree
+        case .gitStatus: .gitStatus
+        case .observatory: .structuredList(input.observatoryListState)
+        case .unsupported:
+            input.extensionSidebarsState.activeState.map(ActiveSidebarSlot.structuredList) ?? .fileTree
+        }
+    }
+
     public let input: ShellHostInput
-    public let activeSidebar: SidebarItem
+    public let activeSlot: ActiveSidebarSlot
     @Environment(\.themeColors) private var theme
 
     public let sendAction: ViewActionHandler<Action>?
@@ -106,7 +149,7 @@ public struct SidebarContainer: View {
         VStack(spacing: 0) {
             NativeSidebarHeader(
                 input: input,
-                item: activeSidebar,
+                slot: activeSlot,
                 sendAction: sendAction,
                 projectName: projectName,
                 gitBranch: input.statusBarState.gitBranch,
@@ -116,7 +159,7 @@ public struct SidebarContainer: View {
 
             NativeSidebarBody(
                 input: input,
-                item: activeSidebar,
+                slot: activeSlot,
                 sendAction: sendAction,
                 frameProbe: frameProbe
             )
@@ -168,7 +211,8 @@ public struct SidebarContainer: View {
                             start: dragStartWidth,
                             preference: dragStartPreference,
                             translation: value.translation.width,
-                            for: activeSidebar
+                            for: activeSlot,
+                            fileTreeColumns: input.fileTreeState.treeWidth
                         )
                     }
                     .onEnded { _ in
@@ -187,9 +231,9 @@ public struct SidebarContainer: View {
                 let step: CGFloat = 20
                 switch direction {
                 case .increment:
-                    sidebarWidth = SidebarSizing.clamp(sidebarWidth + step, for: activeSidebar)
+                    sidebarWidth = SidebarSizing.clamp(sidebarWidth + step, for: activeSlot, fileTreeColumns: input.fileTreeState.treeWidth)
                 case .decrement:
-                    sidebarWidth = SidebarSizing.clamp(sidebarWidth - step, for: activeSidebar)
+                    sidebarWidth = SidebarSizing.clamp(sidebarWidth - step, for: activeSlot, fileTreeColumns: input.fileTreeState.treeWidth)
                 @unknown default:
                     break
                 }

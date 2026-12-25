@@ -957,6 +957,173 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert new_state.workspace.keymap_scope == :editor
   end
 
+  test "routes extension sidebar toolbar and row actions through Sidebar.dispatch_action", %{
+    sidebar_registry: table
+  } do
+    alias Minga.RenderModel.UI.StructuredList.Control
+    alias MingaEditor.Extension.Sidebar.Snapshot
+
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn editor_state, action, context ->
+      send(test_pid, {:ext_sidebar_action, action, context})
+      editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "custom_outline",
+               display_name: "Outline",
+               visible?: true,
+               focused?: true,
+               action_handler: handler,
+               snapshot:
+                 Snapshot.new(
+                   controls: [%Control{kind: :toolbar, label: "Refresh", action_id: "refresh"}],
+                   rows: [
+                     %{
+                       id: "sym_1",
+                       text: "foo/1",
+                       actions: [%Control{kind: :row_action, label: "Pin", action_id: "pin"}]
+                     }
+                   ]
+                 )
+             })
+
+    offer = Sidebar.get(table, "custom_outline").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "refresh", 0}) == state
+    assert_receive {:ext_sidebar_action, "refresh", %{row_id: 0}}
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "pin", 1}) == state
+    assert_receive {:ext_sidebar_action, "pin", %{row_id: 1, item_id: "sym_1"}}
+  end
+
+  test "host close action hides an extension sidebar without invoking a custom action handler",
+       %{sidebar_registry: table} do
+    alias MingaEditor.Extension.Sidebar.Snapshot
+
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn
+      editor_state, action, context when action in ["visit", "refresh"] ->
+        send(test_pid, {:custom_sidebar_action, action, context})
+        editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "custom_close_test",
+               display_name: "Custom",
+               visible?: true,
+               focused?: true,
+               action_handler: handler,
+               snapshot:
+                 Snapshot.new(
+                   rows: [
+                     %{id: "item_1", text: "One"}
+                   ]
+                 )
+             })
+
+    offer = Sidebar.get(table, "custom_close_test").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "visit", 1}) == state
+    assert_receive {:custom_sidebar_action, "visit", %{row_id: 1, item_id: "item_1"}}
+    assert Sidebar.get(table, "custom_close_test").visible?
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "refresh", 0}) == state
+    assert_receive {:custom_sidebar_action, "refresh", %{row_id: 0}}
+    assert Sidebar.get(table, "custom_close_test").visible?
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, offer, "close", 0}) == state
+    refute_receive {:custom_sidebar_action, "close", _}
+    refute Sidebar.get(table, "custom_close_test").visible?
+  end
+
+  test "rejects extension sidebar actions for visible sidebars that did not win active_left", %{
+    sidebar_registry: table
+  } do
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn id ->
+      fn editor_state, action, context ->
+        send(test_pid, {:sidebar_action, id, action, context})
+        editor_state
+      end
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_loser",
+               display_name: "Loser",
+               priority: 50,
+               visible?: true,
+               focused?: false,
+               action_handler: handler.("ext_loser")
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_winner",
+               display_name: "Winner",
+               priority: 10,
+               visible?: true,
+               focused?: false,
+               action_handler: handler.("ext_winner")
+             })
+
+    loser_offer = Sidebar.get(table, "ext_loser").offer
+    winner_offer = Sidebar.get(table, "ext_winner").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, loser_offer, "refresh", 0}) ==
+             state
+
+    refute_receive {:sidebar_action, "ext_loser", _, _}
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, winner_offer, "refresh", 0}) ==
+             state
+
+    assert_receive {:sidebar_action, "ext_winner", "refresh", %{row_id: 0}}
+  end
+
+  test "ignores Edit Timeline surface actions when active window is not Agent Chat", %{
+    sidebar_registry: table
+  } do
+    alias MingaEditor.Agent.{EditTimeline, FileChange}
+
+    state = base_state(table)
+
+    timeline =
+      EditTimeline.new()
+      |> EditTimeline.record_edit(%FileChange{
+        path: "lib/a.ex",
+        before_content: "old",
+        after_content: "new",
+        tool_call_id: "1",
+        tool_name: :edit_file
+      })
+
+    offer = timeline.generation
+    agent_ui = %{state.workspace.agent_ui | edit_timeline: timeline}
+    state = %{state | workspace: %{state.workspace | agent_ui: agent_ui}}
+
+    # Base state's active window is a normal buffer window, not Agent Chat.
+    assert GuiActionHandler.dispatch(state, {:surface_action, 5, offer, "browse_files", 0}) ==
+             state
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 5, offer, "review_file", 1}) ==
+             state
+
+    assert GuiActionHandler.dispatch(
+             state,
+             {:surface_action_payload, 5, offer, "navigate", 0, 0, "1"}
+           ) == state
+  end
+
   test "observatory inspect is a no-op when the active shell has no observatory state", %{
     sidebar_registry: table
   } do

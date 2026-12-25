@@ -41,7 +41,7 @@ struct AgentWorkspaceNarrowLayoutTests {
         #expect(minimumWidth(SplitPaneHeaderView(kind: .agent(status: chat.status, title: chat.title), focused: chat.paneLabel == .focused)) <= pane)
         #expect(minimumWidth(AgentPromptView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
         #expect(minimumWidth(AgentChatView(state: chat, isInsertMode: true, sendAction: nil)) <= pane)
-        #expect(minimumWidth(EditTimelineView(state: gui.editTimelineState, sendAction: nil)) <= pane)
+        #expect(minimumWidth(StructuredListView(state: gui.editTimelineListState, sendAction: nil, availableHeight: 24)) <= pane)
     }
 
     @Test("Conversation uses the native viewport edge and leaves one device pixel for the split",
@@ -200,15 +200,26 @@ struct AgentWorkspaceNarrowLayoutTests {
         let gui = agentWorkspaceGUI()
         showFileTreeSidebar(gui)
         PreviewFixtures.populateGitStatus(gui.gitStatusState)
-        let item = SidebarItem(Wire.SidebarMetadata(
-            id: kind, displayName: "Sidebar", semanticKind: kind, icon: "folder",
-            order: 10, visible: true, focused: true, preferredWidth: 30, badgeCount: nil
-        ))
+        let slot: ActiveSidebarSlot = switch kind {
+        case "file_tree": .fileTree
+        case "git_status": .gitStatus
+        case "observatory": .structuredList(gui.observatoryListState)
+        default: {
+            let ext = StructuredListState(surface: .extensionSidebar)
+            ext.update(Wire.StructuredList(
+                surface: .extensionSidebar, instanceID: 1,
+                placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: 1, focused: true, flags: [], status: .ready,
+                selectedID: 0, currentID: 0, title: "Sidebar", hints: [], empty: nil
+            ))
+            return .structuredList(ext)
+        }()
+        }
         let header = minimumWidth(NativeSidebarHeader(
-            input: gui.shellInput, item: item, sendAction: nil,
+            input: gui.shellInput, slot: slot, sendAction: nil,
             projectName: "minga", gitBranch: "main", leadingPadding: SidebarSizing.headerLeadingInset
         ))
-        let body = minimumWidth(NativeSidebarBody(input: gui.shellInput, item: item, sendAction: nil, frameProbe: nil))
+        let body = minimumWidth(NativeSidebarBody(input: gui.shellInput, slot: slot, sendAction: nil, frameProbe: nil))
 
         #expect(header <= SidebarSizing.narrowMinWidth, "header minimum width \(header)")
         #expect(body <= SidebarSizing.narrowMinWidth, "body minimum width \(body)")

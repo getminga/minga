@@ -722,7 +722,7 @@ public struct ContentView<EditorSurface: View>: View {
                     SidebarHost(input: shellInput) { input in
                         sidebarBody(input)
                             .onAppear { applyActiveSidebarPreferredWidth(input) }
-                            .onChange(of: input.sidebarHostState.activeSidebar) { _, _ in
+                            .onChange(of: input.activeSidebarSlot) { _, _ in
                                 applyActiveSidebarPreferredWidth(input)
                             }
                     }
@@ -765,7 +765,8 @@ public struct ContentView<EditorSurface: View>: View {
 
     private func applyActiveSidebarPreferredWidth(_ input: ShellHostInput) {
         sidebarWidth = SidebarSizing.widthByApplyingPreferred(
-            for: input.sidebarHostState.activeSidebar,
+            for: input.activeSidebarSlot,
+            fileTreeColumns: input.fileTreeState.treeWidth,
             currentWidth: sidebarWidth
         )
     }
@@ -804,10 +805,10 @@ public struct ContentView<EditorSurface: View>: View {
     private func sidebarBody(_ input: ShellHostInput) -> some View {
         // Keep a leading layout subview even when its width is zero, so the editor keeps its identity.
         HStack(spacing: 0) {
-            if let activeSidebar = input.sidebarHostState.activeSidebar {
+            if let activeSlot = input.activeSidebarSlot {
                 SidebarContainer(
                     input: input,
-                    activeSidebar: activeSidebar,
+                    activeSlot: activeSlot,
                     sendAction: translatedAction(FrontendActionComposition.outbound),
                     sidebarWidth: $sidebarWidth,
                     frameProbe: frameProbe
@@ -857,10 +858,13 @@ public struct ContentView<EditorSurface: View>: View {
                 onAgentChatVisibleChange(visible)
             }
 
-            EditTimelineView(
-                state: input.editTimelineState,
-                sendAction: translatedAction(FrontendActionComposition.outbound)
-            )
+            if input.editTimelineListState.list.offer != 0 {
+                StructuredListView(
+                    state: input.editTimelineListState,
+                    sendAction: translatedAction(FrontendActionComposition.outbound),
+                    availableHeight: 24
+                )
+            }
 
             // The drawers and bottom panels as one measured stack, so notification cards can stand above it.
             VStack(spacing: 0) {
