@@ -19047,9 +19047,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         acquire_opts: [swap_dir: nil]
       }
 
-      assert {:error, {:collision, ^expected_git}} =
+      # prepare_move still prompts so users can move chat only (leaving the Scratch repo intact).
+      assert {:prompt_scratch_confirm, pending} =
                ProjectMove.prepare_move(session_id, session, new_target, :prompt)
 
+      assert pending.target == {:create, new_target}
       refute File.exists?(new_target)
 
       assert {:error, {:collision, ^expected_git}} =
@@ -19065,6 +19067,88 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == scratch
       assert File.read!(draft) == "keep-in-scratch"
       refute File.exists?(new_target)
+
+      # Choosing move_files?: false succeeds and leaves the Scratch repository in place.
+      assert {:ok, canon_new_target, true, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      assert Session.working_folder(session) == {:project, canon_new_target}
+      assert File.dir?(Path.join(scratch_dir, ".git"))
+      assert File.read!(draft) == "keep-in-scratch"
+    end
+
+    test "refuses read-only existing project before committing and retries cleanly after restoring write permission",
+         %{tmp_dir: dir} do
+      {uid_str, 0} = System.cmd("id", ["-u"])
+
+      if String.trim(uid_str) != "0" do
+        session_id = "session-ro-dest-#{System.unique_integer([:positive])}"
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        draft = Path.join(scratch_dir, "draft.txt")
+        File.write!(draft, "keep-until-writable")
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        target_dir = Path.join(dir, "ro-existing-target")
+        File.mkdir_p!(Path.join(target_dir, ".git"))
+        {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+        File.chmod!(canon_target, 0o555)
+
+        on_exit(fn ->
+          if File.exists?(canon_target), do: File.chmod(canon_target, 0o755)
+        end)
+
+        session =
+          start_session(
+            session_id: session_id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
+
+        clean_context = %{
+          displayed_pending?: false,
+          buffers: [],
+          events_registry: Minga.Events.default_registry(),
+          acquire_opts: [swap_dir: nil]
+        }
+
+        assert {:error, {:mkdir_failed, ^canon_target, :eacces}} =
+                 ProjectMove.execute_move_io(
+                   session,
+                   scratch,
+                   {:existing, canon_target},
+                   true,
+                   session_id: session_id,
+                   review_context: clean_context
+                 )
+
+        assert Session.working_folder(session) == scratch
+        assert File.read!(draft) == "keep-until-writable"
+
+        assert Enum.filter(File.ls!(canon_target), &String.starts_with?(&1, ".minga-stage-")) ==
+                 []
+
+        File.chmod!(canon_target, 0o755)
+
+        assert {:ok, ^canon_target, false, true} =
+                 ProjectMove.execute_move_io(
+                   session,
+                   scratch,
+                   {:existing, canon_target},
+                   true,
+                   session_id: session_id,
+                   review_context: clean_context
+                 )
+
+        assert Session.working_folder(session) == {:project, canon_target}
+        assert File.read!(Path.join(canon_target, "draft.txt")) == "keep-until-writable"
+        refute File.exists?(scratch_dir)
+      end
     end
   end
 end

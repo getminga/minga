@@ -144,11 +144,21 @@ defmodule MingaEditor.Agent.ProjectMove do
            | {:dir, String.t(), String.t(), entry_fingerprint(), entry_fingerprint(),
               non_neg_integer()}
 
+  @typep prestage :: %{
+           stage_dir: String.t(),
+           stage_dir_id: FileIdentity.t(),
+           payload_dir: String.t(),
+           payload_id: FileIdentity.t(),
+           items: [staged_item()]
+         }
+
+  @typep publish_state :: :not_published | :published | {:publish_error, move_error()}
+
   @typep task_attempt :: create_attempt() | nil
   @typep destination_check :: {String.t(), FileIdentity.t() | nil} | nil
   @typep commit_target_result ::
            {:ok, String.t(), boolean(), Session.move_commit_receipt(), destination_check(),
-            WorkingFolder.t() | nil}
+            WorkingFolder.t() | nil, publish_state()}
            | {:error, move_error()}
            | {:uncertain_settlement, move_error(), map()}
 
@@ -2487,21 +2497,33 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, fence} <- fetch_move_fence(session, source),
          :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
-         {:ok, canonical, created?, commit_receipt, dest_check, observed_folder} <-
+         {:ok, canonical, created?, commit_receipt, dest_check, observed_folder, publish_state} <-
            prepare_target_and_commit(session, source, fence, target, move_files?, opts) do
       new_folder = WorkingFolder.at(canonical)
       superseded? = superseded_observation?(observed_folder, new_folder)
 
-      {post_commit_finalize(
-         source,
-         canonical,
-         created?,
-         move_files?,
-         dest_check,
-         superseded?,
-         observed_folder,
-         opts
-       ),
+      result =
+        case publish_state do
+          :published ->
+            {:ok, canonical, created?, move_files?}
+
+          {:publish_error, err} ->
+            {:error, err}
+
+          :not_published ->
+            post_commit_finalize(
+              source,
+              canonical,
+              created?,
+              move_files?,
+              dest_check,
+              superseded?,
+              observed_folder,
+              opts
+            )
+        end
+
+      {result,
        %{
          commit_receipt: commit_receipt,
          committed_canonical: canonical,
@@ -7929,15 +7951,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           new_folder = WorkingFolder.at(canonical)
 
           with :ok <- ensure_movable_destination(new_folder),
-               {:ok, dest_identity} <- fetch_destination_identity(canonical),
-               {:ok, refreshed_opts} <- refresh_opts(opts, source),
-               :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
-            commit_opts =
-              opts
-              |> Keyword.put(:destination_check, {canonical, dest_identity})
-              |> Keyword.put(:move_files?, move_files?)
-
-            commit_move_to_session(
+               {:ok, dest_identity} <- fetch_destination_identity(canonical) do
+            commit_with_prestage(
               session,
               source,
               new_folder,
@@ -7945,14 +7960,11 @@ defmodule MingaEditor.Agent.ProjectMove do
               canonical,
               false,
               rollback_info,
-              commit_opts
+              Keyword.merge(opts,
+                destination_check: {canonical, dest_identity},
+                move_files?: move_files?
+              )
             )
-          else
-            {:error, :stale_move} ->
-              {:error, reconcile_stale_after_refresh(source, opts)}
-
-            {:error, _reason} = error ->
-              error
           end
         after
           MoveCoordinator.release_claim(canonical, claim, coord)
@@ -8346,10 +8358,8 @@ defmodule MingaEditor.Agent.ProjectMove do
              source,
              canonical,
              Keyword.get(opts, :move_files?, false)
-           ),
-         {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
-      commit_move_to_session(
+           ) do
+      commit_with_prestage(
         session,
         source,
         new_folder,
@@ -8360,10 +8370,6 @@ defmodule MingaEditor.Agent.ProjectMove do
         Keyword.put(opts, :destination_check, {canonical, dest_identity})
       )
     else
-      {:error, :stale_move} ->
-        rollback_target(rollback_info)
-        {:error, reconcile_stale_after_refresh(source, opts)}
-
       {:error, _reason} = error ->
         rollback_target(rollback_info)
         error
@@ -8403,7 +8409,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     case call_change_working_folder(session, source, new_folder, fence, opts) do
       {:ok, receipt} ->
         adopt_claim(rollback_info)
-        {:ok, canonical, created?, receipt, dest_check, nil}
+        {:ok, canonical, created?, receipt, dest_check, nil, :not_published}
 
       {:uncertain_commit, reason} ->
         adopt_claim(rollback_info)
@@ -8457,7 +8463,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            reason,
            opts
          ) do
-      {:ok, _canonical, _created?, _receipt, _dest_check, _observed} = ok ->
+      {:ok, _canonical, _created?, _receipt, _dest_check, _observed, _pub} = ok ->
         ok
 
       {:error, error_reason} ->
@@ -8513,7 +8519,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     case safe_working_folder_snapshot(session, opts, commit_token) do
       {:ok, {observed, _seq, {:committed, commit_seq}}}
       when is_integer(commit_seq) and commit_seq > 0 ->
-        {:ok, canonical, created?, {:committed, commit_seq}, dest_check, observed}
+        {:ok, canonical, created?, {:committed, commit_seq}, dest_check, observed, :not_published}
 
       _not_committed_or_unavailable ->
         {:error, uncertain_commit_error(reason)}
@@ -9101,8 +9107,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp maybe_check_existing_collisions(dir, {:existing, target_dir}),
     do: check_scratch_collisions(dir, target_dir)
 
-  defp maybe_check_existing_collisions(dir, {:create, target_dir}),
-    do: check_created_target_git_collision(dir, target_dir)
+  defp maybe_check_existing_collisions(_dir, {:create, _target_dir}), do: :ok
 
   @spec check_created_target_git_collision(String.t(), String.t()) :: :ok | {:error, move_error()}
   defp check_created_target_git_collision(scratch_dir, target_dir) do
@@ -10337,6 +10342,445 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp verify_scratch_before_commit(_source, _dest_check, _move_files?), do: :ok
+
+  @spec commit_with_prestage(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          keyword()
+        ) :: commit_target_result()
+  defp commit_with_prestage(
+         session,
+         source,
+         new_folder,
+         fence,
+         canonical,
+         created?,
+         rollback_info,
+         opts
+       ) do
+    move_files? = Keyword.get(opts, :move_files?, false)
+
+    if should_prestage?(source, canonical, move_files?) do
+      {:scratch, scratch_dir} = source
+
+      case prestage_scratch_tree(scratch_dir, canonical, opts) do
+        {:ok, prestage} ->
+          try do
+            run_commit_and_publish(
+              session,
+              source,
+              fence,
+              canonical,
+              created?,
+              rollback_info,
+              prestage,
+              opts
+            )
+          after
+            cleanup_prestage(prestage)
+          end
+
+        {:error, _reason} = error ->
+          rollback_target(rollback_info)
+          error
+      end
+    else
+      run_commit_without_prestage(
+        session,
+        source,
+        new_folder,
+        fence,
+        canonical,
+        created?,
+        rollback_info,
+        opts
+      )
+    end
+  end
+
+  @spec should_prestage?(WorkingFolder.t(), String.t(), boolean()) :: boolean()
+  defp should_prestage?({:scratch, scratch_dir}, canonical, true),
+    do: not same_directory?(scratch_dir, canonical)
+
+  defp should_prestage?(_source, _canonical, _move_files?), do: false
+
+  @spec run_commit_without_prestage(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          keyword()
+        ) :: commit_target_result()
+  defp run_commit_without_prestage(
+         session,
+         source,
+         new_folder,
+         fence,
+         canonical,
+         created?,
+         rollback_info,
+         opts
+       ) do
+    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
+      commit_move_to_session(
+        session,
+        source,
+        new_folder,
+        fence,
+        canonical,
+        created?,
+        rollback_info,
+        opts
+      )
+    else
+      {:error, :stale_move} ->
+        rollback_target(rollback_info)
+        {:error, reconcile_stale_after_refresh(source, opts)}
+
+      {:error, _reason} = error ->
+        rollback_target(rollback_info)
+        error
+    end
+  end
+
+  @spec run_commit_and_publish(
+          pid(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          String.t(),
+          boolean(),
+          rollback_target(),
+          prestage(),
+          keyword()
+        ) :: commit_target_result()
+  defp run_commit_and_publish(
+         session,
+         source,
+         fence,
+         canonical,
+         created?,
+         rollback_info,
+         prestage,
+         opts
+       ) do
+    new_folder = WorkingFolder.at(canonical)
+
+    case run_commit_without_prestage(
+           session,
+           source,
+           new_folder,
+           fence,
+           canonical,
+           created?,
+           rollback_info,
+           opts
+         ) do
+      {:ok, ^canonical, ^created?, receipt, dest_check, observed, :not_published} ->
+        if superseded_observation?(observed, new_folder) do
+          {:ok, canonical, created?, receipt, dest_check, observed, :not_published}
+        else
+          publish_result =
+            publish_after_commit(prestage, source, canonical, dest_check, opts)
+
+          {:ok, canonical, created?, receipt, dest_check, observed, publish_result}
+        end
+
+      other ->
+        other
+    end
+  end
+
+  @spec publish_after_commit(
+          prestage(),
+          WorkingFolder.t(),
+          String.t(),
+          destination_check(),
+          keyword()
+        ) :: publish_state()
+  defp publish_after_commit(
+         prestage,
+         {:scratch, scratch_dir} = scratch,
+         canonical,
+         dest_check,
+         opts
+       ) do
+    with :ok <- ensure_destination_intact(dest_check),
+         :ok <- publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
+      _ = WorkingFolder.cleanup_if_empty(scratch)
+      :published
+    else
+      {:error, reason} -> {:publish_error, reason}
+    end
+  end
+
+  @spec prestage_scratch_tree(String.t(), String.t(), keyword()) ::
+          {:ok, prestage()} | {:error, move_error()}
+  defp prestage_scratch_tree(scratch_dir, canonical, opts) do
+    link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
+    sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+
+    with {:ok, stage_dir, stage_dir_id} <-
+           map_mkdir_err(canonical, create_private_stage_dir(canonical, 5, sync_dir_fn)) do
+      payload_dir = Path.join(stage_dir, "payload")
+
+      case create_payload_dir(payload_dir, stage_dir, stage_dir_id) do
+        {:ok, payload_id} ->
+          stage_ctx = %{stage_dir: stage_dir, link_fn: link_fn, sync_dir_fn: sync_dir_fn}
+
+          finish_prestage(
+            scratch_dir,
+            canonical,
+            stage_dir,
+            stage_dir_id,
+            payload_dir,
+            payload_id,
+            stage_ctx
+          )
+
+        {:error, reason} ->
+          cleanup_private_stage_dir(stage_dir, stage_dir_id)
+          {:error, reason}
+      end
+    end
+  end
+
+  @spec create_payload_dir(String.t(), String.t(), FileIdentity.t()) ::
+          {:ok, FileIdentity.t()} | {:error, move_error()}
+  defp create_payload_dir(payload_dir, _stage_dir, _stage_dir_id) do
+    with :ok <- File.mkdir(payload_dir),
+         {:ok, %File.Stat{type: :directory} = stat} <- File.lstat(payload_dir),
+         payload_id = FileIdentity.from_stat(stat),
+         :ok <- restrict_new_dir(payload_dir, payload_id) do
+      {:ok, payload_id}
+    else
+      {:ok, _other} ->
+        {:error, {:mkdir_failed, payload_dir, {:destination_identity_mismatch, payload_dir}}}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, payload_dir, reason}}
+    end
+  end
+
+  @spec finish_prestage(
+          String.t(),
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t(),
+          stage_ctx()
+        ) :: {:ok, prestage()} | {:error, move_error()}
+  defp finish_prestage(
+         scratch_dir,
+         _canonical,
+         stage_dir,
+         stage_dir_id,
+         payload_dir,
+         payload_id,
+         stage_ctx
+       ) do
+    case stage_dir_contents(scratch_dir, payload_dir, [], stage_ctx) do
+      {:ok, items} ->
+        case finalize_existing_stage(payload_dir, items, stage_ctx.sync_dir_fn) do
+          {:ok, synced_items} ->
+            {:ok,
+             %{
+               stage_dir: stage_dir,
+               stage_dir_id: stage_dir_id,
+               payload_dir: payload_dir,
+               payload_id: payload_id,
+               items: synced_items
+             }}
+
+          {:error, reason} ->
+            rmdir_if_identity_matches(payload_dir, payload_id)
+            cleanup_private_stage_dir(stage_dir, stage_dir_id)
+            {:error, reason}
+        end
+
+      {:error, reason, partial} ->
+        rollback_staged(partial)
+        rmdir_if_identity_matches(payload_dir, payload_id)
+        cleanup_private_stage_dir(stage_dir, stage_dir_id)
+        {:error, reason}
+    end
+  end
+
+  @spec cleanup_prestage(prestage()) :: :ok
+  defp cleanup_prestage(prestage) do
+    rollback_staged(prestage.items)
+    rmdir_if_identity_matches(prestage.payload_dir, prestage.payload_id)
+    cleanup_private_stage_dir(prestage.stage_dir, prestage.stage_dir_id)
+    :ok
+  end
+
+  @spec publish_prestaged_scratch(prestage(), String.t(), String.t(), keyword()) ::
+          :ok | {:error, move_error()}
+  defp publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
+    link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
+    sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+
+    with :ok <- check_scratch_collisions(scratch_dir, canonical),
+         :ok <- verify_prestage_sources_unchanged(scratch_dir, canonical, prestage.items),
+         {:ok, published} <-
+           publish_prestaged_items(prestage.items, prestage.payload_dir, canonical, link_fn),
+         :ok <- finalize_published_dirs(published, canonical, sync_dir_fn) do
+      cleanup_moved_scratch(published, scratch_dir, canonical, opts)
+    end
+  end
+
+  @spec verify_prestage_sources_unchanged(String.t(), String.t(), [staged_item()]) ::
+          :ok | {:error, move_error()}
+  defp verify_prestage_sources_unchanged(scratch_dir, canonical, items) do
+    with :ok <- verify_all_staged_sources(items),
+         :ok <- verify_no_unlisted_source_entries(scratch_dir, items) do
+      :ok
+    else
+      {:error, _changed} ->
+        all_sources = items |> Enum.map(&staged_src/1) |> Enum.sort()
+        {:error, {:incomplete_transfer, canonical, all_sources}}
+    end
+  end
+
+  @spec publish_prestaged_items([staged_item()], String.t(), String.t(), link_fn()) ::
+          {:ok, [staged_item()]} | {:error, move_error()}
+  defp publish_prestaged_items(items, payload_dir, canonical, link_fn) do
+    items
+    |> Enum.reverse()
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, published} ->
+      case publish_one_prestaged_item(item, payload_dir, canonical, link_fn, published) do
+        {:ok, next} ->
+          {:cont, {:ok, next}}
+
+        {:error, reason, next} ->
+          rollback_staged(next)
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  @spec publish_one_prestaged_item(staged_item(), String.t(), String.t(), link_fn(), [
+          staged_item()
+        ]) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_one_prestaged_item(
+         {:dir, src, staged_dst, src_fp, _staged_fp, mode},
+         payload_dir,
+         canonical,
+         _link_fn,
+         published
+       ) do
+    final_dst = rebase_path(staged_dst, payload_dir, canonical)
+
+    with :ok <- File.mkdir(final_dst),
+         {:ok, %File.Stat{type: :directory} = stat} <- File.lstat(final_dst),
+         final_id = FileIdentity.from_stat(stat),
+         :ok <- restrict_new_dir(final_dst, final_id) do
+      dst_fp = {:dir, final_id, mode}
+      {:ok, [{:dir, src, final_dst, src_fp, dst_fp, mode} | published]}
+    else
+      {:ok, _other} ->
+        {:error, {:file_move_failed, src, {:destination_identity_mismatch, final_dst}}, published}
+
+      {:error, :eexist} ->
+        {:error, {:collision, final_dst}, published}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  defp publish_one_prestaged_item(
+         {:entry, src, staged_dst, {:regular, _src_id, size, sha} = src_fp,
+          {:regular, staged_id, _s_size, _s_sha}},
+         payload_dir,
+         canonical,
+         link_fn,
+         published
+       ) do
+    final_dst = rebase_path(staged_dst, payload_dir, canonical)
+
+    case publish_copied_file(staged_dst, final_dst, staged_id, sha, size, link_fn) do
+      {:ok, dst_fp} ->
+        {:ok, [{:entry, src, final_dst, src_fp, dst_fp} | published]}
+
+      {:error, :eexist} ->
+        {:error, {:collision, final_dst}, published}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  defp publish_one_prestaged_item(
+         {:entry, src, staged_dst, {:symlink, _src_id, target} = src_fp, _staged_fp},
+         payload_dir,
+         canonical,
+         _link_fn,
+         published
+       ) do
+    final_dst = rebase_path(staged_dst, payload_dir, canonical)
+
+    with :ok <- File.ln_s(target, final_dst),
+         {:ok, %File.Stat{type: :symlink} = stat} <- File.lstat(final_dst),
+         {:ok, ^target} <- File.read_link(final_dst) do
+      dst_fp = {:symlink, FileIdentity.from_stat(stat), target}
+      {:ok, [{:entry, src, final_dst, src_fp, dst_fp} | published]}
+    else
+      {:ok, _other_target} ->
+        {:error, {:file_move_failed, src, {:destination_identity_mismatch, final_dst}}, published}
+
+      {:error, :eexist} ->
+        {:error, {:collision, final_dst}, published}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  @spec finalize_published_dirs([staged_item()], String.t(), sync_dir_fn()) ::
+          :ok | {:error, move_error()}
+  defp finalize_published_dirs(published, canonical, sync_dir_fn) do
+    result =
+      Enum.reduce_while(published, :ok, fn
+        {:dir, src, final_dst, _src_fp, {:dir, final_id, _mode}, mode}, :ok ->
+          with :ok <- map_sync_err(src, final_dst, sync_dir_fn.(final_dst), published),
+               :ok <-
+                 map_mode_err(
+                   src,
+                   apply_mode_if_identity_matches(final_dst, final_id, mode),
+                   published
+                 ) do
+            {:cont, :ok}
+          else
+            {:error, reason, _staged} -> {:halt, {:error, reason}}
+          end
+
+        _entry, :ok ->
+          {:cont, :ok}
+      end)
+
+    case result do
+      :ok ->
+        case finalize_existing_stage(canonical, published, sync_dir_fn) do
+          {:ok, _synced} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        rollback_staged(published)
+        {:error, reason}
+    end
+  end
 
   @spec cleanup_moved_scratch([staged_item()], String.t(), String.t(), keyword()) ::
           :ok | {:error, move_error()}
