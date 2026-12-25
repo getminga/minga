@@ -2006,5 +2006,71 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(scratch_col, "README.md")) == "scratch readme"
       assert File.read!(colliding_file) == "dest readme"
     end
+
+    test "raising or throwing before_commit callback rolls back session folder, provider, and store without crashing Session",
+         %{tmp_dir: dir} do
+      session_id = "session-before-commit-raise-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-raise-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      target = Path.join(dir, "raise-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      assert {:error, {:before_commit_failed, %RuntimeError{message: "boom"}}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> raise "boom" end
+               )
+
+      assert {:error, {:before_commit_failed, {:throw, :aborted}}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> throw(:aborted) end
+               )
+
+      assert {:error, {:invalid_before_commit, :not_a_fun}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: :not_a_fun
+               )
+
+      assert {:error, {:before_commit_failed, {:unexpected_result, :wat}}} =
+               Session.change_working_folder(
+                 session,
+                 WorkingFolder.at(canon_target),
+                 before_commit: fn -> :wat end
+               )
+
+      assert Process.alive?(session)
+      assert Session.working_folder(session) == scratch
+      provider_after = Session.get_provider(session)
+      assert is_pid(provider_after) and Process.alive?(provider_after)
+      assert :sys.get_state(provider_after)[:project_root] == scratch_dir
+      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+    end
   end
 end

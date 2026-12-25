@@ -18584,9 +18584,7 @@ defmodule MingaAgent.Session do
           {:reply, :ok, final}
 
         {:error, reason} ->
-          restored = rollback_working_folder_change(restarted, previous, previous_running?)
-          _ = persist_session_transition(restored)
-          reply_folder_change_failure(restored, reason)
+          rollback_persisted_folder_change(restarted, previous, previous_running?, reason)
       end
     else
       {:error, reason} ->
@@ -18595,12 +18593,45 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec rollback_persisted_folder_change(state(), state(), boolean(), term()) ::
+          {:reply, {:error, term()}, state()}
+  defp rollback_persisted_folder_change(restarted, previous, previous_running?, reason) do
+    restored = rollback_working_folder_change(restarted, previous, previous_running?)
+
+    case persist_session_transition(restored) do
+      {:ok, saved} ->
+        reply_folder_change_failure(saved, reason)
+
+      {:error, persist_reason} ->
+        Minga.Log.error(
+          :agent,
+          "[Agent.Session] failed to roll back persisted working folder after #{inspect(reason)}: #{inspect(persist_reason)}"
+        )
+
+        reply_folder_change_failure(restored, reason)
+    end
+  end
+
   @spec run_before_commit(keyword()) :: :ok | {:error, term()}
   defp run_before_commit(opts) do
     case Keyword.get(opts, :before_commit) do
-      fun when is_function(fun, 0) -> fun.()
       nil -> :ok
+      fun when is_function(fun, 0) -> invoke_before_commit(fun)
+      other -> {:error, {:invalid_before_commit, other}}
     end
+  end
+
+  @spec invoke_before_commit((-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp invoke_before_commit(fun) do
+    case fun.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      unexpected -> {:error, {:before_commit_failed, {:unexpected_result, unexpected}}}
+    end
+  rescue
+    exception -> {:error, {:before_commit_failed, exception}}
+  catch
+    kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
   end
 
   @spec reply_folder_change_failure(state(), term()) :: {:reply, {:error, term()}, state()}
