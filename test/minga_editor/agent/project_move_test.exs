@@ -2262,6 +2262,41 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                []
 
       assert Session.working_folder(session) == scratch
+
+      # Case 3: target_dir is swapped during :exdev staging; cleanup must NOT call rm_rf in the swapped directory.
+      swapped_aside = Path.join(dir, "exdev-swapped-aside")
+      on_exit(fn -> File.rm_rf(swapped_aside) end)
+      test_pid = self()
+
+      swap_cp_r = fn _src, stage ->
+        File.rename!(canon_existing, swapped_aside)
+        File.mkdir_p!(Path.join(canon_existing, ".git"))
+        File.write!(stage, "in-replacement-dir")
+        {:ok, [stage]}
+      end
+
+      tracking_rm_rf = fn path ->
+        send(test_pid, {:rm_rf_called, path})
+        File.rm_rf(path)
+      end
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 existing_binding.target,
+                 true,
+                 move_binding: existing_binding,
+                 session_id: session_id,
+                 move_fn: exdev_move_fn,
+                 cp_r_fn: swap_cp_r,
+                 rm_rf_fn: tracking_rm_rf
+               )
+
+      refute_receive {:rm_rf_called, _}
+      assert File.read!(Path.join(scratch_dir, "a-first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
+      assert Session.working_folder(session) == scratch
     end
   end
 end

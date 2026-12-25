@@ -962,7 +962,11 @@ impl TasksDrawer {
         let Some(drawer) = state.drawer.as_ref() else {
             return false;
         };
-        if !drawer.prompt.is_empty() && drawer.focused != 0 && self.prompt_label.is_visible() {
+        if drawer.view == VIEW_LIST
+            && !drawer.prompt.is_empty()
+            && drawer.focused != 0
+            && self.prompt_label.is_visible()
+        {
             return drawer.key_offer == offer;
         }
         if drawer.view == VIEW_DIFF {

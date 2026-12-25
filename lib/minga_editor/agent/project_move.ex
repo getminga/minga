@@ -1138,8 +1138,16 @@ defmodule MingaEditor.Agent.ProjectMove do
         ".minga-move-stage-#{System.unique_integer([:positive, :monotonic])}"
       )
 
-    with :ok <- ensure_absent(stage, :eexist),
-         :ok <- normalize_file_result(ctx.ops.cp_r_fn.(src, stage)),
+    case ensure_absent(stage, :eexist) do
+      :ok -> copy_staged_entry(src, stage, dst, ctx)
+      {:error, _reason} = err -> err
+    end
+  end
+
+  @spec copy_staged_entry(String.t(), String.t(), String.t(), transfer_ctx()) ::
+          {:ok, moved_entry()} | {:error, term()}
+  defp copy_staged_entry(src, stage, dst, ctx) do
+    with :ok <- normalize_file_result(ctx.ops.cp_r_fn.(src, stage)),
          :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
          :ok <- ensure_absent(dst, {:collision, dst}),
@@ -1147,9 +1155,18 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, {:copied, src, dst}}
     else
       {:error, reason} ->
-        _ = normalize_file_result(ctx.ops.rm_rf_fn.(stage))
+        cleanup_staged_copy(stage, ctx)
         {:error, reason}
     end
+  end
+
+  @spec cleanup_staged_copy(String.t(), transfer_ctx()) :: :ok
+  defp cleanup_staged_copy(stage, ctx) do
+    if verify_optional_identity(ctx.target_dir, ctx.target_identity) == :ok do
+      _ = normalize_file_result(ctx.ops.rm_rf_fn.(stage))
+    end
+
+    :ok
   end
 
   @spec delete_exdev_sources([moved_entry()], transfer_ctx()) :: :ok | {:error, move_error()}

@@ -1286,6 +1286,98 @@ fn child() {
             },
         }))
     );
+
+    // VIEW_DIFF with a non-empty prompt must still check `diff_title_box` against the viewport.
+    short_drawer.set_drawer(Some(&diff_drawer()), Some(&frappe.roles));
+    short_drawer.set_available_height(720);
+    settle(&short_win);
+    assert!(
+        short_drawer.request_visible(81),
+        "tall VIEW_DIFF fits its full header and marks offer 81 visible"
+    );
+
+    let mut diff_title_labels = Vec::new();
+    collect_descendants(
+        &short_drawer.widget(),
+        &|l: &gtk::Label| {
+            l.has_css_class("minga-tasks-view-title-lead")
+                || l.has_css_class("minga-tasks-view-title")
+        },
+        &mut diff_title_labels,
+    );
+    assert!(diff_title_labels.len() >= 2);
+    let diff_body_scroll: gtk::ScrolledWindow =
+        find_descendant(&short_drawer.widget(), &|_: &gtk::ScrolledWindow| true)
+            .expect("diff body ScrolledWindow exists");
+    let diff_body_box: gtk::Box = find_descendant(&short_drawer.widget(), &|b: &gtk::Box| {
+        b.has_css_class("minga-tasks-body")
+    })
+    .expect("diff body box exists");
+    let diff_prompt: gtk::Label = find_descendant(&short_drawer.widget(), &|l: &gtk::Label| {
+        l.has_css_class("minga-tasks-prompt")
+    })
+    .expect("diff prompt label exists");
+    let diff_scroll_bounds = diff_body_scroll
+        .compute_bounds(&short_drawer.widget())
+        .expect("diff body_scroll has bounds");
+    let diff_prompt_bounds = diff_prompt
+        .compute_bounds(&short_drawer.widget())
+        .expect("diff prompt has bounds");
+    let diff_first = diff_title_labels[0]
+        .compute_bounds(&diff_body_box)
+        .expect("diff title lead has bounds");
+    let diff_last = diff_title_labels
+        .last()
+        .expect("diff title last")
+        .compute_bounds(&diff_body_box)
+        .expect("diff title last has bounds");
+    let diff_mid_body_h = (f64::from(diff_first.y() + diff_first.height())
+        + f64::from(diff_last.y() + diff_last.height()))
+        / 2.0;
+    let diff_chrome_h = f64::from(diff_scroll_bounds.y()) + f64::from(diff_prompt_bounds.height());
+    let diff_clipped_drawer_h = (diff_chrome_h + diff_mid_body_h).round() as i32;
+    let diff_clipped_avail_h = (f64::from(diff_clipped_drawer_h) / DEFAULT_SHARE).round() as i32;
+    short_drawer.set_available_height(diff_clipped_avail_h);
+    settle(&short_win);
+
+    let diff_adj = diff_body_scroll.vadjustment();
+    let diff_last_after = diff_title_labels
+        .last()
+        .expect("diff title last")
+        .compute_bounds(&diff_body_box)
+        .expect("diff title last has bounds after shrink");
+    assert!(
+        f64::from(diff_last_after.y() + diff_last_after.height())
+            > diff_adj.value() + diff_adj.page_size() + 0.5,
+        "VIEW_DIFF header must overflow viewport in clipped drawer"
+    );
+    assert!(
+        !short_drawer.request_visible(81),
+        "clipped VIEW_DIFF header must withhold request_visible(81) even when prompt is visible"
+    );
+
+    let clipped_diff_yes: gtk::Button =
+        find_descendant(&short_drawer.widget(), &|b: &gtk::Button| {
+            b.has_css_class("minga-tasks-hint-btn")
+                && find_descendant(b, &|l: &gtk::Label| l.text().as_str() == "y").is_some()
+        })
+        .expect("clipped diff y button");
+    clipped_diff_yes.emit_clicked();
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Outbound::GuiAction(GuiAction::TasksDrawerAction {
+            offer: 81,
+            target_visible: false,
+            input: TasksDrawerInput::Click {
+                row_id: Vec::new(),
+                action: b"y".to_vec(),
+            },
+        }))
+    );
+
+    short_drawer.set_available_height(720);
+    settle(&short_win);
+    assert!(short_drawer.request_visible(81));
     short_win.close();
 
     // Closing hides the drawer cleanly.
