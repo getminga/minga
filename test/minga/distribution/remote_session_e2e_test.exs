@@ -2048,6 +2048,200 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert Call.state(session).pending_volatile_recalls == %{}
   end
 
+  test "same editor retains installed unacked recall across detach-reattach and settles it before fresh dequeue",
+       %{server: server} do
+    assert {:ok, %{session_id: id, pid: session}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    register_connected_peer("fixture", server)
+    editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
+
+    :erlang.trace(editor.editor, true, [:receive])
+
+    first_driver =
+      try do
+        Call.replace_state(
+          editor.editor,
+          &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+        )
+
+        state =
+          wait_until(
+            editor,
+            fn editor_state ->
+              Conversations.focused_id(editor_state) == id and
+                match?(
+                  %Attachment{session: ^session},
+                  SessionClient.driver(editor_state, session)
+                )
+            end,
+            message: "expected editor to attach to volatile session"
+          )
+
+        driver = SessionClient.driver(state, session)
+        endpoint = driver.pid
+        assert_receive {:trace, _, :receive, {:remote_agent_authority_ready, ^endpoint, ^session}}
+        driver
+      after
+        :erlang.trace(editor.editor, false, [:receive])
+      end
+
+    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    assert :ok = SessionClient.drive(first_driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(first_driver, {:volatile_follow_up, "prompt A"})
+
+    # Recall prompt A at the Session, then detach before installing so the ack is withheld.
+    ref_1 = make_ref()
+
+    assert {:ok, ^ref_1, ["prompt A"]} =
+             SessionClient.drive(first_driver, {:recall_volatile, conv, ref_1})
+
+    Call.replace_state(
+      editor.editor,
+      &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
+    )
+
+    wait_until(
+      editor,
+      fn editor_state ->
+        SessionClient.driver(editor_state, session) == nil and
+          Session.subscriber_role(session, first_driver.pid) == nil
+      end,
+      observe: [session],
+      message: "expected first driver to detach before install"
+    )
+
+    installed_without_ack =
+      Call.replace_state(editor.editor, fn editor_state ->
+        ui = %{editor_state.workspace.agent_ui | pending_volatile_recall: {session, conv, ref_1}}
+
+        editor_state
+        |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+        |> DraftWorkflow.apply_volatile_recall(session, conv, id, ["prompt A"],
+          announce?: true,
+          recall_ref: ref_1
+        )
+      end)
+
+    assert PromptBuffer.prompt_text(installed_without_ack.workspace.agent_ui) == "prompt A"
+    assert installed_without_ack.workspace.agent_ui.pending_volatile_recall == nil
+
+    assert installed_without_ack.workspace.agent_ui.unacked_volatile_recalls ==
+             {session, conv, [ref_1]}
+
+    assert Map.has_key?(Call.state(session).pending_volatile_recalls, ref_1)
+
+    # Queue prompt B, attach a fresh driver to the same editor without firing driver_reattached first,
+    # and verify dequeue settles ref_1 before issuing ref_2 so prompt A is never duplicated.
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "prompt B")
+    assert {:ok, token} = SessionClient.session_token(server, id)
+
+    assert {:ok, second_driver, _result} =
+             SessionClient.attach_editor(editor.editor, id, session, token, 0)
+
+    Attachment.commit(second_driver)
+    second_endpoint = second_driver.pid
+
+    :erlang.trace(editor.editor, true, [:receive])
+
+    try do
+      assert_receive {:trace, _, :receive,
+                      {:remote_agent_authority_ready, ^second_endpoint, ^session}}
+    after
+      :erlang.trace(editor.editor, false, [:receive])
+    end
+
+    Call.replace_state(editor.editor, fn editor_state ->
+      editor_state
+      |> Conversations.update(id, fn conv_entry ->
+        conv_entry
+        |> Conversation.attach(session)
+        |> Conversation.set_remote_driver(second_driver)
+        |> Conversation.set_remote_session(
+          RemoteSession.set_connection_status(conv_entry.remote_session, :connected)
+        )
+      end)
+      |> MingaEditor.Commands.Agent.dequeue_to_editor()
+    end)
+
+    recovered =
+      wait_until(
+        editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) == "prompt B\n\nprompt A" and
+            editor_state.workspace.agent_ui.pending_volatile_recall == nil and
+            editor_state.workspace.agent_ui.unacked_volatile_recalls == nil
+        end,
+        message: "expected dequeue after reattach to settle ref_1 and restore only prompt B"
+      )
+
+    assert recovered.shell_runtime.state.notice.message == "Restored 1 queued message to editor"
+
+    wait_until(
+      editor,
+      fn _editor_state -> Call.state(session).pending_volatile_recalls == %{} end,
+      observe: [session],
+      message: "expected both ref_1 and ref_2 to settle in Session"
+    )
+
+    # Also verify driver_reattached settles an installed unacked recall automatically on reconnect.
+    assert {:queued, :follow_up} = Session.queue_follow_up(session, "prompt C")
+    ref_3 = make_ref()
+
+    assert {:ok, ^ref_3, ["prompt C"]} =
+             SessionClient.drive(second_driver, {:recall_volatile, conv, ref_3})
+
+    Call.replace_state(
+      editor.editor,
+      &MingaEditor.Commands.AgentSession.detach_current_remote_session/1
+    )
+
+    wait_until(
+      editor,
+      fn editor_state ->
+        SessionClient.driver(editor_state, session) == nil and
+          Session.subscriber_role(session, second_driver.pid) == nil
+      end,
+      observe: [session],
+      message: "expected second driver to detach"
+    )
+
+    Call.replace_state(editor.editor, fn editor_state ->
+      ui = %{editor_state.workspace.agent_ui | pending_volatile_recall: {session, conv, ref_3}}
+
+      editor_state
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
+      |> DraftWorkflow.apply_volatile_recall(session, conv, id, ["prompt C"],
+        announce?: true,
+        recall_ref: ref_3
+      )
+    end)
+
+    assert Map.has_key?(Call.state(session).pending_volatile_recalls, ref_3)
+
+    Call.replace_state(
+      editor.editor,
+      &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+    )
+
+    wait_until(
+      editor,
+      fn editor_state ->
+        editor_state.workspace.agent_ui.unacked_volatile_recalls == nil and
+          Call.state(session).pending_volatile_recalls == %{} and
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) ==
+            "prompt C\n\nprompt B\n\nprompt A"
+      end,
+      observe: [session],
+      message: "expected driver_reattached to settle installed ref_3 automatically"
+    )
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 

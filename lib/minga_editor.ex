@@ -2097,6 +2097,20 @@ defmodule MingaEditor do
      )}
   end
 
+  def handle_info(
+        {:volatile_recall_acked, session, conversation, workspace, recall_ref},
+        state
+      ) do
+    {:noreply,
+     MingaEditor.Agent.DraftWorkflow.ack_volatile_recall_confirmed(
+       state,
+       session,
+       conversation,
+       workspace,
+       recall_ref
+     )}
+  end
+
   def handle_info({:agent_event, session_pid, event}, state) when node(session_pid) == node() do
     Log.debug(:agent, "[event] #{inspect(event)}")
 
