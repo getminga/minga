@@ -1397,6 +1397,50 @@ defmodule MingaEditor.OnboardingTest do
       refute onb4.save_error =~ "Recovery:"
       assert File.read!(config4) == identical_bytes
       assert band(File.stat!(config4).mode, 0o7777) == 0o600
+
+      # Case 5: Repeat Setup writes byte-identical managed block and rollback staging returns {:error, :enospc}.
+      config5_target = Path.join(dir, "config5_target.exs")
+      config5_link = Path.join(dir, "config5.exs")
+      gui5 = Path.join(dir, "gui5.exs")
+
+      File.write!(config5_target, identical_bytes)
+      File.chmod!(config5_target, 0o600)
+      File.ln_s!(config5_target, config5_link)
+      File.write!(gui5, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+
+      repeat_staging_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config5_link,
+          gui_settings_path: gui5
+        )
+
+      gated5 = start_gated_writer(test_pid, gui5)
+
+      task5 =
+        Task.async(fn ->
+          OnboardingCommands.finish(repeat_staging_state,
+            writer_server: gated5,
+            config_write_opts: [
+              restore_fn: fn _target_info, _bytes, _stat, _opts ->
+                {:error, :enospc}
+              end
+            ]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated5}
+      send(gated5, {:reply_clear, {:error, :eacces}})
+
+      st5 = Task.await(task5, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb5 = current_onboarding(st5)
+      assert onb5.save_error =~ "permission denied"
+      refute onb5.save_error =~ "rollback"
+      refute onb5.save_error =~ "Recovery:"
+      assert File.lstat!(config5_link).type == :symlink
+      assert File.read_link!(config5_link) == config5_target
+      assert File.read!(config5_target) == identical_bytes
+      assert band(File.stat!(config5_target).mode, 0o7777) == 0o600
     end
 
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
