@@ -306,6 +306,31 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
+
+    test "ignores marker comments inside parenthesized literals and bare-literal operator expressions" do
+      for nested_literal <- [
+            "(\n# BEGIN minga onboarding\n1\n# END minga onboarding\n)\n",
+            "1\n# BEGIN minga onboarding\n# END minga onboarding\n|> Kernel.+(2)\n",
+            "\"a\"\n# BEGIN minga onboarding\n# END minga onboarding\n<> \"b\"\n",
+            "true\n# BEGIN minga onboarding\n# END minga onboarding\nand false\n"
+          ] do
+        existing =
+          nested_literal <>
+            "\n# BEGIN minga onboarding (managed by :setup)\nset :theme, :old_theme\n# END minga onboarding\n"
+
+        merged =
+          OnboardingWriter.merge_existing(existing, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert String.starts_with?(merged, nested_literal)
+        refute merged =~ "set :theme, :old_theme"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

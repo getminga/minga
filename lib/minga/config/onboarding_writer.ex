@@ -185,7 +185,13 @@ defmodule Minga.Config.OnboardingWriter do
           {:ok, String.t()} | {:error, :invalid_utf8 | :invalid_syntax}
   defp merge_existing_source(existing, options) do
     if String.valid?(existing) do
-      case Code.string_to_quoted_with_comments(existing, columns: true, token_metadata: true) do
+      parser_opts = [
+        columns: true,
+        token_metadata: true,
+        literal_encoder: fn _literal, meta -> {:ok, {:__literal__, meta, []}} end
+      ]
+
+      case Code.string_to_quoted_with_comments(existing, parser_opts) do
         {:ok, ast, comments} ->
           top_comments = top_level_comments(comments, ast)
           {:ok, merge_parsed_existing(existing, top_comments, managed_block(options))}
