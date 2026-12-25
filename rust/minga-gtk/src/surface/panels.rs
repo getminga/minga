@@ -224,6 +224,7 @@ impl SidebarStructuredListView {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .width_request(EXTENSION_SIDEBAR_WIDTH_PX)
+            .hexpand(false)
             .vexpand(true)
             .visible(false)
             .can_target(false)
