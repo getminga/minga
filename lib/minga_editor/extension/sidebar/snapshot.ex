@@ -11,6 +11,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @type row :: %{
           optional(:id) => String.t(),
           optional(:text) => String.t(),
+          optional(:subtitle) => String.t() | nil,
+          optional(:meta) => String.t() | nil,
           optional(:icon) => String.t() | nil,
           optional(:indent) => non_neg_integer(),
           optional(:selected?) => boolean(),
@@ -118,6 +120,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
     {
       Map.get(row, :id),
       Map.get(row, :text, ""),
+      optional_string(row, :subtitle),
+      optional_string(row, :meta),
       Map.get(row, :icon),
       Map.get(row, :indent, 0),
       Map.get(row, :section_header?, false),
@@ -126,6 +130,14 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
       Map.get(row, :git_status),
       Map.get(row, :diagnostic_count, 0)
     }
+  end
+
+  @spec optional_string(row(), atom()) :: String.t()
+  defp optional_string(row, key) do
+    case Map.get(row, key) do
+      value when is_binary(value) -> value
+      _ -> ""
+    end
   end
 
   @spec normalize_rows([row()]) :: [row()]

@@ -38,6 +38,13 @@ defmodule MingaEditor.Extension.Sidebar do
   @typedoc "Outcome of selecting a registered sidebar."
   @type selection :: {:ok, MingaEditor.State.t()} | :unavailable | :no_action_handler
 
+  @typedoc "Public visibility, focus, and badge state for an owned sidebar."
+  @type state_info :: %{
+          visible?: boolean(),
+          focused?: boolean(),
+          badge_count: non_neg_integer() | nil
+        }
+
   @typedoc "Registration attributes."
   @type register_attrs :: %{
           required(:id) => String.t(),
@@ -158,6 +165,47 @@ defmodule MingaEditor.Extension.Sidebar do
 
   def set_focused(table, source, id, focused?) when is_boolean(focused?) do
     call_table(table, {:set_focused, source, id, focused?})
+  end
+
+  @doc "Returns visibility, focus, and badge state for a sidebar owned by `source`."
+  @spec state(source(), String.t()) :: {:ok, state_info()} | :error
+  @spec state(table(), source(), String.t()) :: {:ok, state_info()} | :error
+  def state(source, id), do: state(@table, source, id)
+
+  def state(table, source, id) when is_binary(id) do
+    case lookup(table, id) do
+      %Entry{source: ^source, visible?: visible?, focused?: focused?, badge_count: badge_count} ->
+        {:ok, %{visible?: visible?, focused?: focused?, badge_count: badge_count}}
+
+      _ ->
+        :error
+    end
+  end
+
+  @doc """
+  Makes an owned left-rail sidebar visible and focused while clearing focus on other left-rail entries.
+
+  Updates the sidebar registry only; it does not clear `state.workspace.file_tree.focused?` or `keymap_scope`, so callers holding `EditorState` should update those if needed.
+  """
+  @spec focus(source(), String.t()) :: :ok | {:error, term()}
+  @spec focus(table(), source(), String.t()) :: :ok | {:error, term()}
+  def focus(source, id), do: focus(@table, source, id)
+
+  def focus(table, source, id) when is_binary(id) do
+    call_table(table, {:focus, source, id})
+  end
+
+  @doc "Updates the badge count for an owned sidebar without rotating its offer."
+  @spec set_badge_count(source(), String.t(), non_neg_integer() | nil) :: :ok | {:error, term()}
+  @spec set_badge_count(table(), source(), String.t(), non_neg_integer() | nil) ::
+          :ok | {:error, term()}
+  def set_badge_count(source, id, badge_count),
+    do: set_badge_count(@table, source, id, badge_count)
+
+  def set_badge_count(table, source, id, badge_count)
+      when is_binary(id) and
+             (is_nil(badge_count) or (is_integer(badge_count) and badge_count >= 0)) do
+    call_table(table, {:set_badge_count, source, id, badge_count})
   end
 
   @doc "Makes one visible left sidebar focused and clears focus from the rest."
@@ -385,6 +433,14 @@ defmodule MingaEditor.Extension.Sidebar do
     {:reply, update_owned(table, source, id, &Entry.set_focused(&1, focused?)), table}
   end
 
+  def handle_call({:focus, source, id}, _from, table) do
+    {:reply, do_focus(table, source, id), table}
+  end
+
+  def handle_call({:set_badge_count, source, id, badge_count}, _from, table) do
+    {:reply, update_owned(table, source, id, &Entry.set_badge_count(&1, badge_count)), table}
+  end
+
   def handle_call({:focus_left, id}, _from, table) do
     focus_left_entries(table, id)
     {:reply, :ok, table}
@@ -394,7 +450,8 @@ defmodule MingaEditor.Extension.Sidebar do
     case active_left(table) do
       %Entry{offer: ^offer, id: id} = entry
       when id not in ["file_tree", @git_status_id, "observatory"] ->
-        :ets.insert(table, {id, Entry.set_visible(entry, false)})
+        closed = entry |> Entry.set_visible(false) |> Entry.set_focused(false)
+        :ets.insert(table, {id, closed})
         maybe_rotate_activated_offer(table, id)
         notify_changed(table)
         {:reply, :ok, table}
@@ -584,6 +641,42 @@ defmodule MingaEditor.Extension.Sidebar do
   end
 
   defp normalize_snapshot(snapshot), do: Snapshot.new(snapshot)
+
+  @spec do_focus(table(), source(), String.t()) :: :ok | {:error, term()}
+  defp do_focus(table, source, id) do
+    case lookup(table, id) do
+      nil ->
+        {:error, :not_found}
+
+      %Entry{id: @git_status_id} ->
+        {:error, {:reserved_sidebar_id, @git_status_id}}
+
+      %Entry{source: ^source} = entry ->
+        prev_active_id = active_left_id(table)
+        updated = entry |> Entry.set_visible(true) |> Entry.set_focused(true)
+        :ets.insert(table, {id, updated})
+        clear_other_left_focus(table, id)
+        maybe_rotate_activated_offer(table, prev_active_id)
+        notify_changed(table)
+        :ok
+
+      %Entry{source: other} ->
+        {:error, {:owned_by, other}}
+    end
+  end
+
+  @spec clear_other_left_focus(table(), String.t()) :: :ok
+  defp clear_other_left_focus(table, target_id) do
+    table
+    |> :ets.tab2list()
+    |> Enum.each(fn
+      {entry_id, %Entry{placement: :left, focused?: true} = entry} when entry_id != target_id ->
+        :ets.insert(table, {entry_id, Entry.set_focused(entry, false)})
+
+      _ ->
+        :ok
+    end)
+  end
 
   @spec focus_left_entries(table(), String.t() | nil) :: :ok
   defp focus_left_entries(table, id) do

@@ -11,8 +11,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @typedoc """
   Semantic row rendered by generic sidebar surfaces.
 
-  Optional keys include `:id`, `:text`, `:icon`, `:indent`, `:selected?`, `:active?`,
-  `:section_header?`, `:actions` (list of `control()`), `:badge`, `:git_status`, and
+  Optional keys include `:id`, `:text`, `:subtitle`, `:meta`, `:icon`, `:indent`, `:selected?`,
+  `:active?`, `:section_header?`, `:actions` (list of `control()`), `:badge`, `:git_status`, and
   `:diagnostic_count`.
   """
   @type row :: map()
@@ -40,4 +40,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @doc "Builds a sidebar toolbar or row-action control from keyword or map attributes."
   @spec control(keyword() | map()) :: control()
   def control(_attrs), do: raise("minga_sdk is compile-time only")
+
+  @doc "Builds a snapshot and always derives structural and selection fingerprints from the normalized content."
+  @spec new(keyword() | map()) :: t()
+  def new(_attrs \\ []), do: raise("minga_sdk is compile-time only")
 end

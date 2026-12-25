@@ -605,6 +605,165 @@ defmodule MingaEditor.Extension.SidebarTest do
     refute_receive {:handler_b, _, _}
   end
 
+  test "state/3 returns visibility, focus, and badge state only to the owner", %{table: table} do
+    owner = {:extension, unique_name(:state_owner)}
+    other = {:extension, unique_name(:state_other)}
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "owned_state",
+               display_name: "Owned",
+               visible?: true,
+               focused?: false,
+               badge_count: 3
+             })
+
+    assert Sidebar.state(table, owner, "owned_state") ==
+             {:ok, %{visible?: true, focused?: false, badge_count: 3}}
+
+    assert Sidebar.state(table, other, "owned_state") == :error
+    assert Sidebar.state(table, owner, "missing") == :error
+  end
+
+  test "focus/3 shows and focuses an owned priority-20 sidebar while clearing file_tree focus", %{
+    table: table
+  } do
+    owner = {:extension, unique_name(:focus_owner)}
+    other = {:extension, unique_name(:focus_other)}
+
+    assert :ok =
+             Sidebar.register(table, :builtin, %{
+               id: "file_tree",
+               display_name: "Files",
+               priority: 10,
+               visible?: true,
+               focused?: true
+             })
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "ext_git",
+               display_name: "Git",
+               priority: 20,
+               visible?: false,
+               focused?: false
+             })
+
+    old_offer = Sidebar.get(table, "ext_git").offer
+
+    assert {:error, {:owned_by, ^owner}} = Sidebar.focus(table, other, "ext_git")
+    assert {:error, :not_found} = Sidebar.focus(table, owner, "missing")
+    assert Sidebar.get(table, "file_tree").focused?
+    refute Sidebar.get(table, "ext_git").visible?
+
+    assert :ok = Sidebar.focus(table, owner, "ext_git")
+
+    refute Sidebar.get(table, "file_tree").focused?
+    assert Sidebar.get(table, "ext_git").visible?
+    assert Sidebar.get(table, "ext_git").focused?
+    assert Sidebar.get(table, "ext_git").offer != old_offer
+    assert Sidebar.active_left(table).id == "ext_git"
+
+    focused_entries = Enum.filter(Sidebar.all(table), & &1.focused?)
+    assert Enum.map(focused_entries, & &1.id) == ["ext_git"]
+  end
+
+  test "set_badge_count/4 updates badge_count without rotating offer and checks ownership", %{
+    table: table
+  } do
+    owner = {:extension, unique_name(:badge_owner)}
+    other = {:extension, unique_name(:badge_other)}
+
+    assert :ok =
+             Sidebar.register(table, owner, %{
+               id: "badged",
+               display_name: "Badged",
+               visible?: true,
+               focused?: true,
+               badge_count: 1
+             })
+
+    offer = Sidebar.get(table, "badged").offer
+
+    assert {:error, {:owned_by, ^owner}} = Sidebar.set_badge_count(table, other, "badged", 9)
+    assert {:error, :not_found} = Sidebar.set_badge_count(table, owner, "missing", 9)
+
+    assert :ok = Sidebar.set_badge_count(table, owner, "badged", 5)
+    assert Sidebar.get(table, "badged").badge_count == 5
+    assert Sidebar.get(table, "badged").offer == offer
+
+    assert :ok = Sidebar.set_badge_count(table, owner, "badged", nil)
+    assert Sidebar.get(table, "badged").badge_count == nil
+    assert Sidebar.get(table, "badged").offer == offer
+  end
+
+  test "GuiActionHandler close closes the active offer and notifies its action handler", %{
+    table: table
+  } do
+    test_pid = self()
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_notify",
+               display_name: "Close Notify",
+               visible?: true,
+               focused?: true,
+               action_handler: fn editor_state, action, context ->
+                 send(
+                   test_pid,
+                   {:sidebar_closed, action, context,
+                    Sidebar.state(table, :config, "close_notify")}
+                 )
+
+                 editor_state
+               end
+             })
+
+    offer = Sidebar.get(table, "close_notify").offer
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, offer, "close", 0}
+           ) == state
+
+    refute Sidebar.get(table, "close_notify").visible?
+    refute Sidebar.get(table, "close_notify").focused?
+
+    assert_receive {:sidebar_closed, "close", %{row_id: 0, sidebar_id: "close_notify"},
+                    {:ok, %{visible?: false, focused?: false, badge_count: nil}}}
+  end
+
+  test "GuiActionHandler close succeeds silently when the sidebar has no action handler", %{
+    table: table
+  } do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_no_handler",
+               display_name: "Close No Handler",
+               visible?: true,
+               focused?: true
+             })
+
+    offer = Sidebar.get(table, "close_no_handler").offer
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, offer, "close", 0}
+           ) == state
+
+    refute Sidebar.get(table, "close_no_handler").visible?
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

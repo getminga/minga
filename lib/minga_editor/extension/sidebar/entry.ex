@@ -123,4 +123,10 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @spec set_focused(t(), boolean()) :: t()
   def set_focused(%__MODULE__{} = entry, focused?) when is_boolean(focused?),
     do: %{entry | focused?: focused?}
+
+  @doc "Updates the badge count without rotating the offer."
+  @spec set_badge_count(t(), non_neg_integer() | nil) :: t()
+  def set_badge_count(%__MODULE__{} = entry, badge_count)
+      when is_nil(badge_count) or (is_integer(badge_count) and badge_count >= 0),
+      do: %{entry | badge_count: badge_count}
 end

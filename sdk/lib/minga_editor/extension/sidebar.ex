@@ -8,6 +8,11 @@ defmodule MingaEditor.Extension.Sidebar do
   @type source :: :builtin | :config | {:extension, atom()}
   @type row :: map()
   @type snapshot :: map()
+  @type state_info :: %{
+          visible?: boolean(),
+          focused?: boolean(),
+          badge_count: non_neg_integer() | nil
+        }
   @type register_attrs :: map() | keyword()
 
   @spec register(source(), register_attrs()) :: :ok | {:error, term()}
@@ -24,4 +29,18 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec set_focused(source(), String.t(), boolean()) :: :ok | {:error, term()}
   def set_focused(_source, _id, _focused?), do: raise("minga_sdk is compile-time only")
+
+  @spec state(source(), String.t()) :: {:ok, state_info()} | :error
+  def state(_source, _id), do: raise("minga_sdk is compile-time only")
+
+  @doc """
+  Makes an owned left-rail sidebar visible and focused while clearing focus on other left-rail entries.
+
+  Updates the sidebar registry only; it does not clear `state.workspace.file_tree.focused?` or `keymap_scope`, so callers holding `EditorState` should update those if needed.
+  """
+  @spec focus(source(), String.t()) :: :ok | {:error, term()}
+  def focus(_source, _id), do: raise("minga_sdk is compile-time only")
+
+  @spec set_badge_count(source(), String.t(), non_neg_integer() | nil) :: :ok | {:error, term()}
+  def set_badge_count(_source, _id, _badge_count), do: raise("minga_sdk is compile-time only")
 end
