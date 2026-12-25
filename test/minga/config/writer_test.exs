@@ -690,6 +690,30 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(gui_path) == after_second
     end
 
+    test "rebase declines hand-written, invalid, or syntax-error external overlay edits without overwriting" do
+      root = tmp_dir("writer-strict-rebase")
+
+      for {name, external_content} <- [
+            {"handwritten.exs", "use Minga.Config\nbind :normal, \"SPC x\", :custom_cmd\n"},
+            {"unknown_opt.exs", "use Minga.Config\nset :nonexistent_option, 1\n"},
+            {"invalid_val.exs", "use Minga.Config\nset :tab_width, -5\n"},
+            {"syntax_err.exs", "use Minga.Config\nset :tab_width, (\n"}
+          ] do
+        gui_path = Path.join(root, name)
+        File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+
+        writer =
+          start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000},
+            id: {:strict, name}
+          )
+
+        File.write!(gui_path, external_content)
+        assert :ok = Writer.persist(writer, :wrap, true)
+        assert :ok = Writer.flush(writer)
+        assert File.read!(gui_path) == external_content
+      end
+    end
+
     test "reconcile_cleared_options/3 preserves and reschedules a queued unrelated Settings change" do
       root = tmp_dir("writer-reconcile-queued")
       gui_path = Path.join(root, "gui_settings.exs")

@@ -490,12 +490,9 @@ defmodule Minga.Config.Writer do
        )
        when is_tuple(current_stamp) and is_binary(current_hash) do
     with {:ok, content} <- File.read(target_path),
-         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
-      if :crypto.hash(:sha256, content) == current_hash do
-        {:ok, {current_stamp, current_hash}, parse_existing_values(content)}
-      else
-        {:error, :write_target_changed}
-      end
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path),
+         {:ok, disk_values} <- parse_verified_overlay_for_rebase(content, current_hash) do
+      {:ok, {current_stamp, current_hash}, disk_values}
     else
       {:ok, _changed} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
@@ -504,6 +501,16 @@ defmodule Minga.Config.Writer do
 
   defp read_disk_overlay_for_rebase(_target_info, _current_stamp, _current_hash),
     do: {:error, :write_target_changed}
+
+  @spec parse_verified_overlay_for_rebase(binary(), binary()) ::
+          {:ok, %{option_name() => term()}} | {:error, :write_target_changed}
+  defp parse_verified_overlay_for_rebase(content, expected_hash) do
+    if :crypto.hash(:sha256, content) == expected_hash do
+      parse_strict_overlay_values(content)
+    else
+      {:error, :write_target_changed}
+    end
+  end
 
   @spec loaded_revision_write_opts(target_info(), loaded_revision()) :: keyword()
   defp loaded_revision_write_opts(%{exists?: true}, {stamp, hash})
@@ -1401,6 +1408,81 @@ defmodule Minga.Config.Writer do
       {:ok, parse_existing_values(content), revision}
     end
   end
+
+  @spec parse_strict_overlay_values(String.t()) ::
+          {:ok, %{option_name() => term()}} | {:error, :write_target_changed}
+  defp parse_strict_overlay_values(content) do
+    content
+    |> String.split(~r/\r?\n/)
+    |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->
+      case parse_strict_overlay_line(line, acc) do
+        {:ok, next_acc} -> {:cont, {:ok, next_acc}}
+        :error -> {:halt, {:error, :write_target_changed}}
+      end
+    end)
+  end
+
+  @spec parse_strict_overlay_line(String.t(), %{option_name() => term()}) ::
+          {:ok, %{option_name() => term()}} | :error
+  defp parse_strict_overlay_line(line, acc) do
+    trimmed = String.trim(line)
+
+    if trimmed == "" or String.starts_with?(trimmed, "#") or trimmed == "use Minga.Config" do
+      {:ok, acc}
+    else
+      parse_strict_set_line(trimmed, acc)
+    end
+  end
+
+  @spec parse_strict_set_line(String.t(), %{option_name() => term()}) ::
+          {:ok, %{option_name() => term()}} | :error
+  defp parse_strict_set_line(trimmed, acc) do
+    case Regex.run(~r/^set\s+:([a-zA-Z0-9_!?]+)\s*,\s*(.+)$/, trimmed) do
+      [_full, name_text, value_text] ->
+        validate_and_put_strict_option(acc, name_text, value_text)
+
+      nil ->
+        :error
+    end
+  end
+
+  @spec validate_and_put_strict_option(map(), String.t(), String.t()) :: {:ok, map()} | :error
+  defp validate_and_put_strict_option(acc, name_text, value_text) do
+    with {:ok, name} <- existing_option_name(name_text),
+         {:ok, ast} <- Code.string_to_quoted(value_text),
+         {:ok, value} <- eval_literal_ast(ast),
+         :ok <- Options.validate_option(name, value) do
+      {:ok, Map.put(acc, name, value)}
+    else
+      _invalid -> :error
+    end
+  end
+
+  @spec eval_literal_ast(Macro.t()) :: {:ok, term()} | :error
+  defp eval_literal_ast(ast) do
+    if literal_ast?(ast) do
+      {value, _binding} = Code.eval_quoted(ast)
+      {:ok, value}
+    else
+      :error
+    end
+  end
+
+  @spec literal_ast?(Macro.t()) :: boolean()
+  defp literal_ast?(val)
+       when is_atom(val) or is_integer(val) or is_float(val) or is_binary(val),
+       do: true
+
+  defp literal_ast?({op, _meta, [num]}) when op in [:-, :+] and is_number(num), do: true
+  defp literal_ast?({left, right}), do: literal_ast?(left) and literal_ast?(right)
+  defp literal_ast?({:{}, _meta, elems}), do: Enum.all?(elems, &literal_ast?/1)
+
+  defp literal_ast?({:%{}, _meta, pairs}) when is_list(pairs) do
+    Enum.all?(pairs, fn {k, v} -> literal_ast?(k) and literal_ast?(v) end)
+  end
+
+  defp literal_ast?(list) when is_list(list), do: Enum.all?(list, &literal_ast?/1)
+  defp literal_ast?(_other), do: false
 
   @spec parse_existing_values(String.t()) :: %{option_name() => term()}
   defp parse_existing_values(content) do
