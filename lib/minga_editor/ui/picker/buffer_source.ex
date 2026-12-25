@@ -269,12 +269,16 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   end
 
   defp apply_kill_result(%Buffers{} = new_bs, pids, captured, _bs, state) do
+    old_buffer = state.workspace.buffers.active
     Enum.each(pids, &stop_buffer/1)
 
     state
     |> BufferRegistry.retire_stopped_buffers(pids)
     |> BufferRegistry.record_captured_cursors(captured)
-    |> MingaEditor.BufferActivation.activate(new_bs, notify_shell?: false)
+    |> MingaEditor.BufferActivation.activate(new_bs,
+      notify_shell?: false,
+      old_buffer: old_buffer
+    )
   end
 
   @spec item_pid(Item.t(), [pid()]) :: pid() | nil

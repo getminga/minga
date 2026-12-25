@@ -1701,6 +1701,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp destroy_released_buffer(state, buf) do
     {buf_name, source} = close_source(buf)
     captured_cursor = BufferRegistry.capture_closed_cursor(state, buf, source)
+    old_buffer = state.workspace.buffers.active
 
     :ok = complete_active_wait_on_close(state)
 
@@ -1731,7 +1732,8 @@ defmodule MingaEditor.Commands.BufferManagement do
 
       _retained ->
         MingaEditor.BufferActivation.activate(state, state.workspace.buffers,
-          notify_shell?: false
+          notify_shell?: false,
+          old_buffer: old_buffer
         )
     end
   end
@@ -2752,8 +2754,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp complete_active_wait_on_close(%{workspace: %{buffers: %{active: buffer}}}) do
     complete_wait_on_close(buffer)
   end
-
-  defp complete_active_wait_on_close(_state), do: :ok
 
   @spec complete_wait_on_close(pid() | nil) :: :ok
   defp complete_wait_on_close(buffer) when is_pid(buffer) do

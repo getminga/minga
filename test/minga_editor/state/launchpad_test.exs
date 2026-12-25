@@ -1397,4 +1397,53 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert updated.git_status_roots == %{"/work/minga/lib/target.ex" => "/work/minga"}
     assert elapsed_us < 100_000
   end
+
+  test "accept_git/2 clears file badges in an incomplete scope without dropping unrelated nested repos and restores on recovery" do
+    lp = %Launchpad{
+      home(recents: ["lib/a.ex", "nested/lib/b.ex"])
+      | git: %{branch: "main", changed: 1},
+        root_git_root: "/work/minga",
+        git_statuses: %{
+          "/work/minga/lib/a.ex" => "M",
+          "/work/minga/nested/lib/b.ex" => "M"
+        },
+        git_status_roots: %{
+          "/work/minga/lib/a.ex" => "/work/minga",
+          "/work/minga/nested/lib/b.ex" => "/work/minga/nested"
+        }
+    }
+
+    incomplete_event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}],
+      entries_complete?: false
+    }
+
+    cleared = Launchpad.accept_git(lp, incomplete_event)
+    assert cleared.git == nil
+    assert cleared.git_statuses == %{"/work/minga/nested/lib/b.ex" => "M"}
+    assert cleared.git_status_roots == %{"/work/minga/nested/lib/b.ex" => "/work/minga/nested"}
+
+    recovered_event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}],
+      entries_complete?: true
+    }
+
+    recovered = Launchpad.accept_git(cleared, recovered_event)
+    assert recovered.git == %{branch: "main", changed: 1}
+
+    assert recovered.git_statuses == %{
+             "/work/minga/nested/lib/b.ex" => "M",
+             "/work/minga/lib/a.ex" => "M"
+           }
+  end
 end

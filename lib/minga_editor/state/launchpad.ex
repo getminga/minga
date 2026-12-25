@@ -1225,8 +1225,22 @@ defmodule MingaEditor.State.Launchpad do
           String.t(),
           String.t()
         ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp update_git_statuses(home, %{entries_complete?: false}, _sr, _sc, _gc),
-    do: {home.git_statuses, home.git_status_roots}
+  defp update_git_statuses(
+         home,
+         %{entries_complete?: false} = event,
+         scope_root,
+         scope_canonical,
+         git_canonical
+       ) do
+    drop_owned_git_statuses(
+      home.git_statuses,
+      home.git_status_roots,
+      event.git_root,
+      git_canonical,
+      scope_root,
+      scope_canonical
+    )
+  end
 
   defp update_git_statuses(home, event, scope_root, scope_canonical, git_canonical) do
     {statuses, status_roots} =

@@ -15,6 +15,7 @@ defmodule MingaEditor.BufferActivation do
           {:notify_shell?, boolean()}
           | {:replace_window_content?, boolean()}
           | {:record_jump?, boolean()}
+          | {:old_buffer, pid() | nil}
 
   @doc """
   Activates a session buffer selection and optionally synchronizes shell presentation.
@@ -24,7 +25,7 @@ defmodule MingaEditor.BufferActivation do
   @spec activate(state(), SessionState.buffer_activation()) :: state()
   @spec activate(state(), SessionState.buffer_activation(), [option()]) :: state()
   def activate(%EditorState{} = state, activation, opts \\ []) when is_list(opts) do
-    old_buffer = state.workspace.buffers.active
+    old_buffer = Keyword.get(opts, :old_buffer, state.workspace.buffers.active)
     # A picker preview only shows a place; the confirmed pick is the jump.
     record_jump? =
       Keyword.get(opts, :record_jump?, true) and

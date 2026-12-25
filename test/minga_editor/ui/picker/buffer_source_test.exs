@@ -556,5 +556,50 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
                "ephemeral/a.ex"
              ) == nil
     end
+
+    test "killing the active buffer triggers presentation ensure and GUI search retargeting for an evicted surviving buffer" do
+      effects = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({MingaEditor.EffectScheduler, task_supervisor: effects})
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+      state = TestHelpers.base_state(content: "defmodule Alpha, do: :ok\n", filetype: :elixir)
+      [alpha] = state.workspace.buffers.list
+      beta = start_buffer(content: "defmodule Beta, do: :target\n", filetype: :elixir)
+      buffers = Buffers.add_background(state.workspace.buffers, beta)
+
+      session =
+        MingaEditor.State.Search.Session.new("target", false)
+        |> MingaEditor.State.Search.Session.begin_build(alpha)
+
+      search = %{state.workspace.search | gui_search: session}
+
+      workspace =
+        state.workspace
+        |> MingaEditor.Session.State.set_buffers(buffers)
+        |> MingaEditor.Session.State.set_search(search)
+
+      # Simulate parser eviction of beta while inactive and non-headless frontend.
+      highlighting = %{
+        state.parser.highlighting
+        | highlights: Map.delete(state.parser.highlighting.highlights, beta)
+      }
+
+      parser = %{state.parser | highlighting: highlighting}
+
+      state = %{
+        state
+        | workspace: workspace,
+          parser: parser,
+          effect_scheduler: scheduler,
+          frontend: %{state.frontend | backend: :tui}
+      }
+
+      item = %Item{id: {:buffer, alpha}, label: "alpha"}
+      killed = BufferSource.on_action(:kill, item, state)
+
+      assert killed.workspace.buffers.active == beta
+      assert_receive {:ensure_highlight, ^beta}
+      assert killed.workspace.search.gui_search.target_buffer == beta
+    end
   end
 end
