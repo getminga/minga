@@ -36,6 +36,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private var localTextFieldWantsFocus = false
     private var modalKeyHandlerID: UUID?
     private var modalKeyHandler: (@MainActor (NSEvent) -> Bool)?
+    private weak var sidebarPanel: (any NativePanelFocusResponder)?
+    private weak var editTimelinePanel: (any NativePanelFocusResponder)?
+    private var activeNativePanel: NativePanelFocusKind?
     private var applyingOwner = false
 
     package private(set) var agentOverlayVisible = false
@@ -60,7 +63,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             localTextFieldWantsFocus = false
         }
         focusOwnerState.publish(owner: owner)
-        if ownerChanged { (editorView as? EditorNSView)?.keyboardOwnerDidChange() }
+        if ownerChanged {
+            clearActiveNativePanel()
+            (editorView as? EditorNSView)?.keyboardOwnerDidChange()
+        }
         applyDecodedOwner()
     }
 
@@ -132,6 +138,103 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         case .inlineEdit: inlineEdit = nil
         }
         applyDecodedOwner()
+    }
+
+    package func registerNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
+        switch kind {
+        case .sidebar: sidebarPanel = responder
+        case .editTimeline: editTimelinePanel = responder
+        }
+    }
+
+    package func unregisterNativePanel(_ responder: any NativePanelFocusResponder, kind: NativePanelFocusKind) {
+        switch kind {
+        case .sidebar:
+            guard sidebarPanel === responder else { return }
+            sidebarPanel = nil
+        case .editTimeline:
+            guard editTimelinePanel === responder else { return }
+            editTimelinePanel = nil
+        }
+        if activeNativePanel == kind {
+            activeNativePanel = nil
+            responder.exitPanelFocus()
+            applyDecodedOwner()
+        }
+    }
+
+    package func cycleNativePanelFocus(reverse: Bool) -> Bool {
+        guard nativeModalDepth == 0,
+              let window = attachedWindow,
+              let editor = editorView,
+              editor.window === window
+        else { return false }
+
+        var stops: [NativePanelFocusKind?] = [nil]
+        if let sidebar = sidebarPanel, (sidebar as? NSView)?.window === window, sidebar.hasFocusableControls {
+            stops.append(.sidebar)
+        }
+        if let timeline = editTimelinePanel, (timeline as? NSView)?.window === window, timeline.hasFocusableControls {
+            stops.append(.editTimeline)
+        }
+        guard stops.count > 1 else { return false }
+
+        let currentIndex = stops.firstIndex(where: { $0 == activeNativePanel }) ?? 0
+        let nextIndex = reverse
+            ? (currentIndex + stops.count - 1) % stops.count
+            : (currentIndex + 1) % stops.count
+        let targetKind = stops[nextIndex]
+
+        if let previous = activeNativePanel {
+            panelResponder(for: previous)?.exitPanelFocus()
+        }
+
+        if let targetKind, let responder = panelResponder(for: targetKind) {
+            activeNativePanel = targetKind
+            applyingOwner = true
+            let applied = applyFirstResponder(responder, in: window)
+            applyingOwner = false
+            if applied {
+                responder.enterPanelFocus(fromEnd: reverse)
+                return true
+            }
+            activeNativePanel = nil
+            return false
+        }
+
+        activeNativePanel = nil
+        applyingOwner = true
+        let applied = applyFirstResponder(editor, in: window)
+        applyingOwner = false
+        if applied { (editor as? any EditorFocusReceiving)?.editorFocusDidApply() }
+        return applied
+    }
+
+    package func returnFocusFromNativePanel() {
+        guard activeNativePanel != nil else { return }
+        clearActiveNativePanel()
+        applyDecodedOwner()
+    }
+
+    private func panelResponder(for kind: NativePanelFocusKind) -> (any NativePanelFocusResponder)? {
+        switch kind {
+        case .sidebar: return sidebarPanel
+        case .editTimeline: return editTimelinePanel
+        }
+    }
+
+    private func clearActiveNativePanel() {
+        guard let active = activeNativePanel else { return }
+        activeNativePanel = nil
+        panelResponder(for: active)?.exitPanelFocus()
+    }
+
+    private func activeNativePanelHoldsFocus(in window: NSWindow) -> Bool {
+        guard let active = activeNativePanel,
+              let responder = panelResponder(for: active),
+              (responder as? NSView)?.window === window
+        else { return false }
+        return hasFocus(responder, in: window)
     }
 
     /// Retries after the native field editor has finished its end-editing notification.
@@ -247,6 +350,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         deferredReclaimTask = nil
         removeWindowEventMonitor()
         attachedWindow = nil
+        activeNativePanel = nil
         presentationFocusRequested = false
     }
 
@@ -271,6 +375,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
 
     /// Reapplies the decoded owner when a pointer interaction returns to the editor.
     package func pointerReturnedToEditor() {
+        clearActiveNativePanel()
         applyDecodedOwner()
     }
 
@@ -502,7 +607,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     }
 
     private func windowFirstResponderDidChange() {
-        if !applyingOwner { applyDecodedOwner() }
+        if !applyingOwner {
+            if let window = attachedWindow, activeNativePanel != nil {
+                if activeNativePanelHoldsFocus(in: window) {
+                    return
+                }
+                clearActiveNativePanel()
+            }
+            applyDecodedOwner()
+        }
         guard presentationFocusRequested, presentationFocusReady(),
               let editorView = editorView as? EditorNSView else { return }
         presentationFocusRequested = false
@@ -543,6 +656,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         return hasFocus(responder, in: window)
     }
 
+    private func applyFirstResponder(_ responder: NSResponder, in window: NSWindow) -> Bool {
+        window.makeFirstResponder(responder)
+    }
+
     /// The only native first-responder writer. Missing fields and text/modal leases
     /// retain the latest owner until registration or a lifecycle retry can apply it.
     private func applyDecodedOwner() {
@@ -551,6 +668,14 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         guard let window = attachedWindow else {
             syncPromptControlsSuspended()
             return
+        }
+        if activeNativePanelHoldsFocus(in: window) {
+            pendingOwnerApply = false
+            syncPromptControlsSuspended()
+            return
+        }
+        if activeNativePanel != nil {
+            clearActiveNativePanel()
         }
         let target: (responder: NSResponder, view: NSView)?
         if localTextFieldWantsFocus,
@@ -583,7 +708,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
         applyingOwner = true
         window.initialFirstResponder = view
-        let applied = window.makeFirstResponder(responder)
+        let applied = applyFirstResponder(responder, in: window)
         if applied { (responder as? any EditorFocusReceiving)?.editorFocusDidApply() }
         applyingOwner = false
         pendingOwnerApply = !applied

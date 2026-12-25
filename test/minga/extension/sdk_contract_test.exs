@@ -124,6 +124,7 @@ defmodule Minga.Extension.SdkContractTest do
     MingaEditor.Extension.Sidebar.Snapshot => %{
       {:new, 0} => :host_construction,
       {:new, 1} => :host_construction,
+      {:control, 1} => :host_construction,
       {:selection_only_change?, 2} => :render_read
     },
     MingaAgent.InferenceRoute => %{{:callbacks, 0} => :host_construction},

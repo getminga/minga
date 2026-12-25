@@ -178,12 +178,14 @@ defmodule MingaEditor.Extension.Sidebar do
   @doc "Finds the visible extension sidebar matching `offer` (excluding built-in reserved sidebars)."
   @spec find_by_offer(table(), pos_integer()) :: entry() | nil
   def find_by_offer(table, offer) when is_integer(offer) and offer > 0 do
-    table
-    |> visible()
-    |> Enum.find(fn entry ->
-      entry.offer == offer and
-        entry.id not in ["file_tree", @git_status_id, "observatory"]
-    end)
+    case active_left(table) do
+      %Entry{offer: ^offer, id: id} = entry
+      when id not in ["file_tree", @git_status_id, "observatory"] ->
+        entry
+
+      _ ->
+        nil
+    end
   end
 
   @doc "Returns all registered sidebars ordered by priority and id."
@@ -525,7 +527,12 @@ defmodule MingaEditor.Extension.Sidebar do
   defp validate_action_handler(_source, handler), do: {:error, {:invalid_action_handler, handler}}
 
   @spec normalize_snapshot(Snapshot.t() | keyword() | map()) :: Snapshot.t()
-  defp normalize_snapshot(%Snapshot{} = snapshot), do: snapshot
+  defp normalize_snapshot(%Snapshot{} = snapshot) do
+    snapshot
+    |> Map.from_struct()
+    |> Snapshot.new()
+  end
+
   defp normalize_snapshot(snapshot), do: Snapshot.new(snapshot)
 
   @spec focus_left_entries(table(), String.t() | nil) :: :ok

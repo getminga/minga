@@ -5,6 +5,7 @@
 /// shared resize handle) didn't break text rendering or button counts.
 /// Cosmetic details (opacity, padding, colors) are left to visual QA.
 
+import MingaCore
 @testable import MingaUI
 import Testing
 import SwiftUI
@@ -180,6 +181,195 @@ struct SidebarContainerViewTests {
         #expect(spy.actions == [
             .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "refresh", rowID: 0),
             .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 12, actionID: "pin", rowID: 2),
+        ])
+    }
+
+    @Test("Disabled extension toolbar and row actions are disabled and emit nothing")
+    @MainActor func disabledExtensionControlsEmitNoActions() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let disabledToolbar = Wire.StructuredListControl(
+            kind: .toolbar, label: "Locked", actionID: "locked",
+            accessibilityLabel: "Locked toolbar", tone: .none, flags: [.disabled]
+        )
+        let disabledRowAction = Wire.StructuredListControl(
+            kind: .rowAction, label: "Mute", actionID: "mute",
+            accessibilityLabel: "Mute item", tone: .none, flags: [.disabled]
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 12,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [disabledToolbar],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 2, flags: [.actionable], title: "foo/1", actions: [disabledRowAction])]
+        ))
+
+        let spy = SpyEncoder()
+        let sut = StructuredListView(state: state, sendAction: { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }, availableHeight: 320).environment(\.themeColors, ThemeColors())
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let locked = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Locked toolbar" })
+        let mute = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Mute item" })
+        #expect(locked.isDisabled())
+        #expect(mute.isDisabled())
+        #expect(throws: (any Error).self) { try locked.tap() }
+        #expect(throws: (any Error).self) { try mute.tap() }
+        #expect(spy.actions.isEmpty)
+    }
+
+    @Test("F6 cycles Editor -> Sidebar -> Edit Timeline -> Editor with Tab traversal and Escape return")
+    @MainActor func keyboardNavigationCyclesEditorSidebarTimelineAndBack() throws {
+        final class TestPanelCycleEditor: NSView {
+            weak var focusPolicy: EditorFocusPolicy?
+            override var acceptsFirstResponder: Bool { true }
+            override func keyDown(with event: NSEvent) {
+                if event.keyCode == 97,
+                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                   focusPolicy?.cycleNativePanelFocus(reverse: event.modifierFlags.contains(.shift)) == true {
+                    return
+                }
+                super.keyDown(with: event)
+            }
+        }
+
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let editor = TestPanelCycleEditor(frame: NSRect(x: 240, y: 24, width: 560, height: 576))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        editor.focusPolicy = policy
+
+        let sidebarState = StructuredListState(surface: .extensionSidebar)
+        sidebarState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "Refresh", actionID: "refresh", accessibilityLabel: "Refresh outline", tone: .accent),
+                Wire.StructuredListControl(kind: .toolbar, label: "Locked", actionID: "locked", accessibilityLabel: "Locked toolbar", tone: .none, flags: [.disabled]),
+            ],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Pinned"),
+                Wire.StructuredListRow(
+                    id: 2,
+                    flags: [.actionable],
+                    title: "foo/1",
+                    actions: [
+                        Wire.StructuredListControl(kind: .rowAction, label: "Pin", actionID: "pin", accessibilityLabel: "Pin item"),
+                        Wire.StructuredListControl(kind: .rowAction, label: "Mute", actionID: "mute", accessibilityLabel: "Mute item", flags: [.disabled]),
+                    ]
+                ),
+            ]
+        ))
+
+        let timelineState = StructuredListState(surface: .editTimeline)
+        timelineState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 20,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)
+            ],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review")]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }
+        let hostView = NSHostingView(rootView: VStack {
+            StructuredListView(state: sidebarState, sendAction: sendAction, availableHeight: 240)
+            StructuredListView(state: timelineState, sendAction: sendAction, availableHeight: 24)
+        }
+        .environment(\.themeColors, ThemeColors())
+        .environment(\.editorFocusPolicy, policy))
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        editor.frame = NSRect(x: 240, y: 24, width: 560, height: 576)
+        hostView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(
+            contentRect: container.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        #expect(window.firstResponder === editor)
+
+        func key(_ keyCode: UInt16, chars: String = "", mods: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        // Verify disabled controls and section headers are skipped in target order.
+        let targets = StructuredListView.keyboardTargets(for: sidebarState.list, rows: sidebarState.rows)
+        #expect(targets.map(\.actionID) == ["refresh", "visit", "pin"])
+
+        // F6 from editor enters sidebar responder.
+        editor.keyDown(with: try key(97))
+        let sidebarResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(sidebarResponder !== editor)
+
+        // Tab twice skips disabled/section controls: refresh -> visit -> pin; Return emits pin on row 2.
+        sidebarResponder.keyDown(with: try key(48, chars: "\t"))
+        sidebarResponder.keyDown(with: try key(48, chars: "\t"))
+        sidebarResponder.keyDown(with: try key(36, chars: "\r"))
+
+        // F6 from sidebar enters Edit Timeline responder; Tab moves to file pill; Space emits review_file on row 1.
+        sidebarResponder.keyDown(with: try key(97))
+        let timelineResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(timelineResponder !== sidebarResponder)
+        timelineResponder.keyDown(with: try key(48, chars: "\t"))
+        timelineResponder.keyDown(with: try key(49, chars: " "))
+
+        // Escape returns focus to the editor.
+        timelineResponder.keyDown(with: try key(53, chars: "\u{1B}"))
+        #expect(window.firstResponder === editor)
+
+        #expect(spy.actions == [
+            .surfaceAction(surface: .structuredList(.extensionSidebar), offer: 10, actionID: "pin", rowID: 2),
+            .surfaceAction(surface: .structuredList(.editTimeline), offer: 20, actionID: "review_file", rowID: 1),
         ])
     }
 

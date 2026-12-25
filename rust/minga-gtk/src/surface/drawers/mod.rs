@@ -585,10 +585,12 @@ impl RowWidgets {
                 } else {
                     safe_text(&control.accessibility_label).into_owned()
                 };
+                let disabled = control.flags & CONTROL_DISABLED != 0;
                 let btn = gtk::Button::builder()
                     .label(btn_label.as_ref())
                     .valign(gtk::Align::Center)
                     .focus_on_click(false)
+                    .sensitive(state.allows_hits && !disabled)
                     .tooltip_text(&a11y)
                     .css_classes(["minga-structured-list-row-action"])
                     .build();
@@ -604,6 +606,8 @@ impl RowWidgets {
                 self.actions_box.append(&btn);
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
+        } else {
+            self.sync_row_action_sensitivity(row, state.allows_hits);
         }
         self.actions_box
             .set_visible(!row.actions.is_empty() && !state.is_output);
@@ -689,6 +693,20 @@ impl RowWidgets {
         self.apply_dynamic_state(state);
     }
 
+    fn sync_row_action_sensitivity(&self, row: &StructuredListRow, allows_hits: bool) {
+        let mut child = self.actions_box.first_child();
+        for control in row
+            .actions
+            .iter()
+            .filter(|c| c.kind == StructuredListControlKind::RowAction)
+        {
+            let Some(widget) = child else { break };
+            let disabled = control.flags & CONTROL_DISABLED != 0;
+            widget.set_sensitive(allows_hits && !disabled);
+            child = widget.next_sibling();
+        }
+    }
+
     fn unbind(&self) {
         *self.bound.borrow_mut() = None;
     }
@@ -718,6 +736,7 @@ impl RowWidgets {
         self.chevron.set_sensitive(state.allows_hits);
         self.visit_button.set_sensitive(state.allows_hits);
         self.trace_button.set_sensitive(state.allows_hits);
+        self.sync_row_action_sensitivity(row, state.allows_hits);
         if is_section {
             self.button
                 .set_accessible_role(gtk::AccessibleRole::Heading);

@@ -47,12 +47,19 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
             selected_id: nil,
             active_id: nil
 
+  @control_active 0x01
+  @control_disabled 0x02
+
+  @doc "Builds a sidebar toolbar or row-action control from keyword or map attributes."
+  @spec control(keyword() | map()) :: Control.t()
+  def control(attrs), do: normalize_control(attrs, :toolbar)
+
   @doc "Builds a snapshot and derives fingerprints when they are not provided."
   @spec new(keyword() | map()) :: t()
   def new(attrs \\ []) do
     attrs = Map.new(attrs)
-    rows = Map.get(attrs, :rows, [])
-    controls = Map.get(attrs, :controls, [])
+    rows = attrs |> Map.get(:rows, []) |> normalize_rows()
+    controls = attrs |> Map.get(:controls, []) |> normalize_controls(:toolbar)
     selected_id = Map.get(attrs, :selected_id) || selected_row_id(rows)
     active_id = Map.get(attrs, :active_id)
     status = Map.get(attrs, :status, :ready)
@@ -118,6 +125,59 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
       Map.get(row, :diagnostic_count, 0)
     }
   end
+
+  @spec normalize_rows([row()]) :: [row()]
+  defp normalize_rows(rows) when is_list(rows) do
+    Enum.map(rows, fn row ->
+      case Map.get(row, :actions) do
+        actions when is_list(actions) ->
+          Map.put(row, :actions, normalize_controls(actions, :row_action))
+
+        _ ->
+          row
+      end
+    end)
+  end
+
+  defp normalize_rows(_rows), do: []
+
+  @spec normalize_controls(
+          [Control.t() | keyword() | map()],
+          Minga.RenderModel.UI.StructuredList.control_kind() | atom()
+        ) :: [Control.t()]
+  defp normalize_controls(controls, default_kind) when is_list(controls) do
+    Enum.map(controls, &normalize_control(&1, default_kind))
+  end
+
+  defp normalize_controls(_controls, _default_kind), do: []
+
+  @spec normalize_control(Control.t() | keyword() | map(), atom()) :: Control.t()
+  defp normalize_control(%Control{} = control, _default_kind), do: control
+
+  defp normalize_control(attrs, default_kind) do
+    attrs = Map.new(attrs)
+    base_flags = Map.get(attrs, :flags, 0)
+
+    flags =
+      base_flags
+      |> set_flag(@control_active, Map.get(attrs, :active?, false))
+      |> set_flag(@control_disabled, Map.get(attrs, :disabled?, false))
+
+    %Control{
+      kind: Map.get(attrs, :kind, default_kind),
+      key: Map.get(attrs, :key, ""),
+      label: Map.get(attrs, :label, ""),
+      value: Map.get(attrs, :value, ""),
+      action_id: Map.get(attrs, :action_id, ""),
+      accessibility_label: Map.get(attrs, :accessibility_label, ""),
+      tone: Map.get(attrs, :tone, :none),
+      flags: flags
+    }
+  end
+
+  @spec set_flag(byte(), byte(), boolean()) :: byte()
+  defp set_flag(flags, bit, true), do: Bitwise.bor(flags, bit)
+  defp set_flag(flags, _bit, _false), do: flags
 
   @spec selected_row_id([row()]) :: String.t() | nil
   defp selected_row_id(rows) do

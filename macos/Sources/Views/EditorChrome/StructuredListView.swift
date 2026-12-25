@@ -17,7 +17,9 @@ public struct StructuredListView: View {
     private let availableHeight: CGFloat
 
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     @GestureState private var resizeTranslation: CGFloat = 0
+    @State private var focusedKeyboardTarget: StructuredListKeyboardTarget?
 
     public init(state: StructuredListState, sendAction: ViewActionHandler<Action>?, availableHeight: CGFloat) {
         self.state = state
@@ -106,19 +108,27 @@ public struct StructuredListView: View {
                     }
                     Spacer(minLength: Spacing.sm)
                     ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        let target = StructuredListKeyboardTarget(
+                            actionID: control.actionID, rowID: 0,
+                            accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                        )
                         Button {
                             emit(actionID: control.actionID, rowID: 0, from: list)
                         } label: {
                             Text(control.label)
                                 .font(Typography.font(.small, weight: .semibold))
-                                .foregroundStyle(theme.accent)
+                                .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.accent)
                                 .padding(.horizontal, Spacing.xs)
                                 .padding(.vertical, Spacing.pixel)
+                                .overlay {
+                                    if focusedKeyboardTarget == target {
+                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                    }
+                                }
                         }
                         .buttonStyle(.plain)
-                        .focusable(false)
-                        .focusEffectDisabled()
-                        .disabled(sendAction == nil || list.offer == 0)
+                        .disabled(isDisabled)
                         .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
                     }
                     if !list.statusLabel.isEmpty {
@@ -152,8 +162,6 @@ public struct StructuredListView: View {
                     .padding(.vertical, Spacing.sm)
                     .modernOverlayScrollbars()
                 }
-                .focusable(false)
-                .focusEffectDisabled()
             }
 
             if !list.footerCaption.isEmpty {
@@ -167,8 +175,15 @@ public struct StructuredListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.treeBg)
-        .focusable(false)
-        .focusEffectDisabled()
+        .background(
+            StructuredListKeyboardHost(
+                state: state,
+                kind: .sidebar,
+                focusPolicy: focusPolicy,
+                sendAction: sendAction,
+                onFocusedTargetChange: { focusedKeyboardTarget = $0 }
+            )
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(list.title)
     }
@@ -183,6 +198,10 @@ public struct StructuredListView: View {
 
         return HStack(spacing: Spacing.sm) {
             if isExpandable {
+                let toggleTarget = StructuredListKeyboardTarget(
+                    actionID: "toggle", rowID: row.id,
+                    accessibilityLabel: isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)"
+                )
                 Button {
                     emit(actionID: "toggle", rowID: row.id, from: list)
                 } label: {
@@ -190,11 +209,14 @@ public struct StructuredListView: View {
                         .font(Typography.font(.caption, weight: .semibold))
                         .foregroundStyle(theme.treeMutedFg)
                         .frame(width: 14, height: 20)
+                        .overlay {
+                            if focusedKeyboardTarget == toggleTarget {
+                                RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .focusable(false)
-                .focusEffectDisabled()
                 .accessibilityLabel(isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)")
             } else if list.surface == .observatory {
                 Color.clear.frame(width: 14).allowsHitTesting(false)
@@ -253,27 +275,41 @@ public struct StructuredListView: View {
             }
             .buttonStyle(.plain)
             .disabled(isSection)
-            .focusable(false)
-            .focusEffectDisabled()
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay {
+                if !isSection, focusedKeyboardTarget == StructuredListKeyboardTarget(
+                    actionID: "visit", rowID: row.id,
+                    accessibilityLabel: row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)"
+                ) {
+                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                }
+            }
             .accessibilityLabel(row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             ForEach(Array(row.actions.enumerated()), id: \.offset) { _, control in
                 if control.kind == .rowAction {
+                    let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                    let actionLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                    let actionTarget = StructuredListKeyboardTarget(
+                        actionID: control.actionID, rowID: row.id, accessibilityLabel: actionLabel
+                    )
                     Button {
                         emit(actionID: control.actionID, rowID: row.id, from: list)
                     } label: {
                         sidebarRowActionLabel(control.label)
-                            .foregroundStyle(theme.treeMutedFg)
+                            .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.treeMutedFg)
                             .frame(minWidth: 20, minHeight: 24)
+                            .overlay {
+                                if focusedKeyboardTarget == actionTarget {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                }
+                            }
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .focusable(false)
-                    .focusEffectDisabled()
-                    .disabled(sendAction == nil || list.offer == 0)
-                    .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                    .disabled(isDisabled)
+                    .accessibilityLabel(actionLabel)
                 }
             }
         }
@@ -319,16 +355,24 @@ public struct StructuredListView: View {
 
         return HStack(spacing: 0) {
             ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
+                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                let label = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                let target = StructuredListKeyboardTarget(actionID: control.actionID, rowID: 0, accessibilityLabel: label)
                 Button(control.label) {
                     emit(actionID: control.actionID, rowID: 0, from: list)
                 }
                 .buttonStyle(.plain)
                 .font(Typography.font(.small, weight: .semibold))
-                .foregroundStyle(theme.accent)
-                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                .foregroundStyle(isDisabled ? theme.editorFg.opacity(0.35) : theme.accent)
+                .accessibilityLabel(label)
                 .padding(.horizontal, Spacing.md)
-                .disabled(sendAction == nil || list.offer == 0)
-                .help(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                .overlay {
+                    if focusedKeyboardTarget == target {
+                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                    }
+                }
+                .disabled(isDisabled)
+                .help(label)
             }
 
             if !state.rows.isEmpty && list.status != .empty {
@@ -377,6 +421,13 @@ public struct StructuredListView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(sendAction == nil || list.offer == 0)
+                            .overlay {
+                                if focusedKeyboardTarget == StructuredListKeyboardTarget(
+                                    actionID: "review_file", rowID: row.id, accessibilityLabel: "Review \(row.title)"
+                                ) {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                }
+                            }
                             .accessibilityLabel("Review \(row.title)")
                             .accessibilityValue(row.meta)
                             .accessibilityAddTraits(isCurrent ? .isSelected : [])
@@ -398,6 +449,15 @@ public struct StructuredListView: View {
                     .background(theme.editorBg.opacity(0.95))
             }
         }
+        .background(
+            StructuredListKeyboardHost(
+                state: state,
+                kind: .editTimeline,
+                focusPolicy: focusPolicy,
+                sendAction: sendAction,
+                onFocusedTargetChange: { focusedKeyboardTarget = $0 }
+            )
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(list.title)
     }
@@ -1269,5 +1329,212 @@ private struct OptionalAccessibilityIdentifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+package struct StructuredListKeyboardTarget: Equatable, Sendable {
+    package let actionID: String
+    package let rowID: UInt64
+    package let accessibilityLabel: String
+}
+
+extension StructuredListView {
+    /// Ordered enabled keyboard-focusable controls for sidebar or strip placement.
+    package static func keyboardTargets(
+        for list: Wire.StructuredList,
+        rows: StructuredListState.Rows
+    ) -> [StructuredListKeyboardTarget] {
+        var targets: [StructuredListKeyboardTarget] = []
+        let toolbar = list.controls.filter { $0.kind == .toolbar && !$0.flags.contains(.disabled) }
+        for control in toolbar {
+            targets.append(StructuredListKeyboardTarget(
+                actionID: control.actionID,
+                rowID: 0,
+                accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+            ))
+        }
+
+        if list.placement == Wire.StructuredListPlacement.strip.rawValue {
+            guard list.status != .empty else { return targets }
+            for ref in rows.refs {
+                let row = rows[ref.index]
+                targets.append(StructuredListKeyboardTarget(
+                    actionID: "review_file",
+                    rowID: row.id,
+                    accessibilityLabel: "Review \(row.title)"
+                ))
+            }
+            return targets
+        }
+
+        for ref in rows.refs {
+            let row = rows[ref.index]
+            if row.flags.contains(.expandable) {
+                let isExpanded = row.flags.contains(.expanded)
+                targets.append(StructuredListKeyboardTarget(
+                    actionID: "toggle",
+                    rowID: row.id,
+                    accessibilityLabel: isExpanded ? "Collapse \(row.title)" : "Expand \(row.title)"
+                ))
+            }
+            if !row.flags.contains(.sectionHeader) {
+                targets.append(StructuredListKeyboardTarget(
+                    actionID: "visit",
+                    rowID: row.id,
+                    accessibilityLabel: row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)"
+                ))
+            }
+            for control in row.actions where control.kind == .rowAction && !control.flags.contains(.disabled) {
+                targets.append(StructuredListKeyboardTarget(
+                    actionID: control.actionID,
+                    rowID: row.id,
+                    accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                ))
+            }
+        }
+        return targets
+    }
+}
+
+private struct StructuredListKeyboardHost: NSViewRepresentable {
+    let state: StructuredListState
+    let kind: NativePanelFocusKind
+    let focusPolicy: (any EditorFocusControlling)?
+    let sendAction: ViewActionHandler<StructuredListView.Action>?
+    let onFocusedTargetChange: @MainActor (StructuredListKeyboardTarget?) -> Void
+
+    func makeNSView(context: Context) -> StructuredListKeyboardResponder {
+        let view = StructuredListKeyboardResponder()
+        view.configure(
+            state: state,
+            kind: kind,
+            focusPolicy: focusPolicy,
+            sendAction: sendAction,
+            onFocusedTargetChange: onFocusedTargetChange
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: StructuredListKeyboardResponder, context: Context) {
+        nsView.configure(
+            state: state,
+            kind: kind,
+            focusPolicy: focusPolicy,
+            sendAction: sendAction,
+            onFocusedTargetChange: onFocusedTargetChange
+        )
+    }
+
+    static func dismantleNSView(_ nsView: StructuredListKeyboardResponder, coordinator: ()) {
+        nsView.unregisterFromPolicy()
+    }
+}
+
+@MainActor
+package final class StructuredListKeyboardResponder: NSView, NativePanelFocusResponder {
+    private var state: StructuredListState?
+    private var kind: NativePanelFocusKind = .sidebar
+    private weak var focusPolicy: (any EditorFocusControlling)?
+    private var sendAction: ViewActionHandler<StructuredListView.Action>?
+    private var onFocusedTargetChange: (@MainActor (StructuredListKeyboardTarget?) -> Void)?
+    private var focusedIndex: Int?
+
+    override package var acceptsFirstResponder: Bool { true }
+
+    package var hasFocusableControls: Bool {
+        guard let state, sendAction != nil, state.list.offer != 0 else { return false }
+        return !StructuredListView.keyboardTargets(for: state.list, rows: state.rows).isEmpty
+    }
+
+    func configure(
+        state: StructuredListState,
+        kind: NativePanelFocusKind,
+        focusPolicy: (any EditorFocusControlling)?,
+        sendAction: ViewActionHandler<StructuredListView.Action>?,
+        onFocusedTargetChange: @escaping @MainActor (StructuredListKeyboardTarget?) -> Void
+    ) {
+        if self.focusPolicy !== focusPolicy || self.kind != kind {
+            self.focusPolicy?.unregisterNativePanel(self, kind: self.kind)
+        }
+        self.state = state
+        self.kind = kind
+        self.focusPolicy = focusPolicy
+        self.sendAction = sendAction
+        self.onFocusedTargetChange = onFocusedTargetChange
+        focusPolicy?.registerNativePanel(self, kind: kind)
+    }
+
+    func unregisterFromPolicy() {
+        focusPolicy?.unregisterNativePanel(self, kind: kind)
+    }
+
+    package func enterPanelFocus(fromEnd: Bool) {
+        guard let state else { return }
+        let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
+        guard !targets.isEmpty else {
+            exitPanelFocus()
+            return
+        }
+        let index = fromEnd ? targets.count - 1 : 0
+        focusedIndex = index
+        onFocusedTargetChange?(targets[index])
+    }
+
+    package func exitPanelFocus() {
+        focusedIndex = nil
+        onFocusedTargetChange?(nil)
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            focusPolicy?.registerNativePanel(self, kind: kind)
+        } else {
+            focusPolicy?.unregisterNativePanel(self, kind: kind)
+        }
+    }
+
+    override package func keyDown(with event: NSEvent) {
+        guard let state else { return }
+        let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        if event.keyCode == 97, mods.intersection([.command, .control, .option]).isEmpty {
+            _ = focusPolicy?.cycleNativePanelFocus(reverse: mods.contains(.shift))
+            return
+        }
+        if event.keyCode == 53, mods.isEmpty {
+            focusPolicy?.returnFocusFromNativePanel()
+            return
+        }
+        guard !targets.isEmpty else { return }
+        switch event.keyCode {
+        case 48: // Tab / Shift+Tab
+            moveFocus(by: mods.contains(.shift) ? -1 : 1, in: targets)
+        case 125, 124: // Down / Right
+            moveFocus(by: 1, in: targets)
+        case 126, 123: // Up / Left
+            moveFocus(by: -1, in: targets)
+        case 36, 76, 49: // Return / Enter / Space
+            let index = focusedIndex.map { min($0, targets.count - 1) } ?? 0
+            let target = targets[index]
+            let list = state.list
+            guard list.offer != 0 else { return }
+            sendAction?(.trigger(
+                surface: list.surface,
+                offer: list.offer,
+                actionID: target.actionID,
+                rowID: target.rowID
+            ))
+        default:
+            break
+        }
+    }
+
+    private func moveFocus(by delta: Int, in targets: [StructuredListKeyboardTarget]) {
+        let current = focusedIndex.map { min($0, targets.count - 1) } ?? 0
+        let next = (current + delta + targets.count) % targets.count
+        focusedIndex = next
+        onFocusedTargetChange?(targets[next])
     }
 }

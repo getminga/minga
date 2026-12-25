@@ -195,8 +195,6 @@ private struct StructuredListSidebarHeader: View {
                             .foregroundStyle(theme.accent)
                     }
                     .buttonStyle(.plain)
-                    .focusable(false)
-                    .focusEffectDisabled()
                     .accessibilityLabel(a11y)
                     .help("\(a11y) (\(hint.key))")
                 }

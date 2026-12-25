@@ -673,7 +673,7 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
           accessibility_label: "Close #{entry.display_name}"
         }
       ],
-      controls: snapshot.controls,
+      controls: Map.get(snapshot, :controls, []),
       rows: rows
     }
   end

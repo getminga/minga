@@ -277,6 +277,57 @@ defmodule MingaEditor.Extension.SidebarTest do
     end
   end
 
+  test "publish_snapshot normalizes legacy SDK structs missing :controls", %{table: table} do
+    source = {:extension, unique_name(:legacy_snap)}
+    assert :ok = Sidebar.register(table, source, %{id: "legacy", display_name: "Legacy"})
+
+    legacy =
+      Map.delete(
+        %Snapshot{
+          rows: [%{id: "1", text: "Item"}],
+          status: :ready,
+          structural_fingerprint: 1,
+          selection_fingerprint: 2
+        },
+        :controls
+      )
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "legacy", legacy)
+
+    assert %Snapshot{controls: [], rows: [%{id: "1", text: "Item"}]} =
+             Sidebar.get(table, "legacy").snapshot
+  end
+
+  test "find_by_offer matches only the active_left extension winner", %{table: table} do
+    assert :ok =
+             Sidebar.register(table, {:extension, unique_name(:low)}, %{
+               id: "ext_low",
+               display_name: "Low",
+               priority: 50,
+               visible?: true,
+               focused?: false
+             })
+
+    assert :ok =
+             Sidebar.register(table, {:extension, unique_name(:high)}, %{
+               id: "ext_high",
+               display_name: "High",
+               priority: 10,
+               visible?: true,
+               focused?: false
+             })
+
+    low_offer = Sidebar.get(table, "ext_low").offer
+    high_offer = Sidebar.get(table, "ext_high").offer
+
+    assert Sidebar.find_by_offer(table, low_offer) == nil
+    assert %{id: "ext_high"} = Sidebar.find_by_offer(table, high_offer)
+
+    assert :ok = Sidebar.focus_left(table, "ext_low")
+    assert %{id: "ext_low"} = Sidebar.find_by_offer(table, low_offer)
+    assert Sidebar.find_by_offer(table, high_offer) == nil
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

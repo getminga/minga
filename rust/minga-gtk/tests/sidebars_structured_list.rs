@@ -38,6 +38,7 @@ use minga_wire::outbound::{GuiAction, Outbound};
 const CHILD: &str = "MINGA_SIDEBARS_STRUCTURED_LIST_TEST_CHILD";
 const ROW_ACTIONABLE: u8 = 0x10;
 const ROW_SECTION_HEADER: u8 = 0x80;
+const CONTROL_DISABLED: u8 = 0x02;
 
 fn main() {
     if std::env::var_os(CHILD).is_some() {
@@ -217,6 +218,7 @@ fn exercise_surfaces() {
         .hexpand(true)
         .vexpand(true)
         .width_request(200)
+        .focusable(true)
         .build();
 
     let body_box = gtk::Box::builder()
@@ -246,9 +248,17 @@ fn exercise_surfaces() {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let sb_ref = Rc::clone(&sidebar);
     let tl_ref = Rc::clone(&timeline);
+    let ed_ref = editor.clone();
     keys.connect_key_pressed(move |_, keyval, _, state| {
-        let focus_inside = sb_ref.focus_inside() || tl_ref.focus_inside();
-        if let Some(propagation) = panels::route_focused_native_key(focus_inside, keyval, state) {
+        if let Some(propagation) = panels::route_panel_key_press(
+            Some(sb_ref.as_ref()),
+            Some(tl_ref.as_ref()),
+            || {
+                ed_ref.grab_focus();
+            },
+            keyval,
+            state,
+        ) {
             return propagation;
         }
         glib::Propagation::Stop
@@ -279,16 +289,28 @@ fn exercise_surfaces() {
         subtitle: Vec::new(),
         footer_caption: Vec::new(),
         hints: Vec::new(),
-        controls: vec![StructuredListControl {
-            kind: StructuredListControlKind::Toolbar,
-            key: Vec::new(),
-            label: b"Refresh".to_vec(),
-            value: Vec::new(),
-            action_id: b"refresh".to_vec(),
-            accessibility_label: b"Refresh outline".to_vec(),
-            tone: StructuredListTone::Accent,
-            flags: 0,
-        }],
+        controls: vec![
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: Vec::new(),
+                label: b"Refresh".to_vec(),
+                value: Vec::new(),
+                action_id: b"refresh".to_vec(),
+                accessibility_label: b"Refresh outline".to_vec(),
+                tone: StructuredListTone::Accent,
+                flags: 0,
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: Vec::new(),
+                label: b"Locked".to_vec(),
+                value: Vec::new(),
+                action_id: b"locked".to_vec(),
+                accessibility_label: b"Locked action".to_vec(),
+                tone: StructuredListTone::None,
+                flags: CONTROL_DISABLED,
+            },
+        ],
         banner: Default::default(),
         empty: Default::default(),
         replace_rows: 1,
@@ -304,16 +326,28 @@ fn exercise_surfaces() {
                 id: 2,
                 flags: ROW_ACTIONABLE,
                 title: b"foo/1".to_vec(),
-                actions: vec![StructuredListControl {
-                    kind: StructuredListControlKind::RowAction,
-                    key: Vec::new(),
-                    label: b"Pin".to_vec(),
-                    value: Vec::new(),
-                    action_id: b"pin".to_vec(),
-                    accessibility_label: b"Pin item".to_vec(),
-                    tone: StructuredListTone::None,
-                    flags: 0,
-                }],
+                actions: vec![
+                    StructuredListControl {
+                        kind: StructuredListControlKind::RowAction,
+                        key: Vec::new(),
+                        label: b"Pin".to_vec(),
+                        value: Vec::new(),
+                        action_id: b"pin".to_vec(),
+                        accessibility_label: b"Pin item".to_vec(),
+                        tone: StructuredListTone::None,
+                        flags: 0,
+                    },
+                    StructuredListControl {
+                        kind: StructuredListControlKind::RowAction,
+                        key: Vec::new(),
+                        label: b"Mute".to_vec(),
+                        value: Vec::new(),
+                        action_id: b"mute".to_vec(),
+                        accessibility_label: b"Mute item".to_vec(),
+                        tone: StructuredListTone::None,
+                        flags: CONTROL_DISABLED,
+                    },
+                ],
                 ..Default::default()
             },
         ],
@@ -412,6 +446,23 @@ fn exercise_surfaces() {
         "section header must be insensitive"
     );
 
+    let locked_btn = sb_buttons
+        .iter()
+        .find(|b| button_has_text(b, "Locked"))
+        .expect("disabled toolbar button");
+    assert!(
+        !locked_btn.is_sensitive(),
+        "disabled toolbar button must be insensitive"
+    );
+    let mute_btn = sb_buttons
+        .iter()
+        .find(|b| button_has_text(b, "Mute"))
+        .expect("disabled row action button");
+    assert!(
+        !mute_btn.is_sensitive(),
+        "disabled row action button must be insensitive"
+    );
+
     assert!(sent.borrow().contains(&(
         StructuredListSurface::ExtensionSidebar as u8,
         10,
@@ -424,6 +475,12 @@ fn exercise_surfaces() {
         b"pin".to_vec(),
         2
     )));
+    assert!(
+        !sent
+            .borrow()
+            .iter()
+            .any(|(_, _, id, _)| id == b"locked" || id == b"mute")
+    );
 
     // Edit Timeline highlights row 1 initially from current_id = 1.
     let tl_buttons_before = buttons_under(&timeline.widget());
@@ -459,41 +516,119 @@ fn exercise_surfaces() {
         "minga-structured-list-tone-accent"
     ));
 
-    // Keyboard routing contract for focused native controls.
-    assert_eq!(
-        panels::route_focused_native_key(false, gdk::Key::Tab, gdk::ModifierType::empty()),
-        None
-    );
-    assert!(tl_buttons_after[0].grab_focus());
+    // End-to-end keyboard path starting from editor focus: F6 -> sidebar -> Tab -> activate -> F6 -> timeline -> Tab -> activate -> Escape.
+    sent.borrow_mut().clear();
+    assert!(editor.grab_focus());
     flush();
-    assert!(timeline.focus_inside(), "focus sits inside timeline strip");
-    for (keyval, state) in [
-        (gdk::Key::Tab, gdk::ModifierType::empty()),
-        (gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
-        (gdk::Key::Return, gdk::ModifierType::empty()),
-        (gdk::Key::KP_Enter, gdk::ModifierType::empty()),
-        (gdk::Key::space, gdk::ModifierType::empty()),
-    ] {
-        assert_eq!(
-            panels::route_focused_native_key(true, keyval, state),
-            Some(glib::Propagation::Proceed),
-            "expected native propagation for {keyval:?}"
-        );
-    }
+    assert!(!sidebar.focus_inside() && !timeline.focus_inside());
     assert_eq!(
-        panels::route_focused_native_key(true, gdk::Key::Tab, gdk::ModifierType::CONTROL_MASK),
-        None
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::Tab,
+            gdk::ModifierType::empty(),
+        ),
+        None,
+        "Tab inside the editor stays routed to the BEAM"
+    );
+
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Stop)
+    );
+    flush();
+    assert!(sidebar.focus_inside(), "F6 enters the visible sidebar");
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::Tab,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Proceed)
     );
     assert!(window.child_focus(gtk::DirectionType::TabForward));
     flush();
-    assert!(
-        tl_buttons_after[1].has_focus(),
-        "Tab should advance focus to the first file pill"
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::Return,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Proceed)
     );
-    assert!(window.child_focus(gtk::DirectionType::TabBackward));
+    let focused_sb = window
+        .root()
+        .and_then(|r| r.focus())
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("focused enabled sidebar button");
+    assert!(focused_sb.is_sensitive());
+    assert!(!button_has_text(&focused_sb, "Locked"));
+    assert!(!button_has_text(&focused_sb, "Mute"));
+    assert_ne!(focused_sb.accessible_role(), gtk::AccessibleRole::Heading);
+    focused_sb.emit_clicked();
+    assert!(sent.borrow().iter().any(|(s, offer, _, _)| {
+        *s == StructuredListSurface::ExtensionSidebar as u8 && *offer == 10
+    }));
+
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Stop)
+    );
     flush();
     assert!(
-        tl_buttons_after[0].has_focus(),
-        "Shift+Tab should return focus to the toolbar button"
+        timeline.focus_inside(),
+        "second F6 moves into Edit Timeline"
     );
+    assert!(window.child_focus(gtk::DirectionType::TabForward));
+    flush();
+    assert!(tl_buttons_after[1].has_focus());
+    tl_buttons_after[1].emit_clicked();
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::EditTimeline as u8,
+        20,
+        b"review_file".to_vec(),
+        1
+    )));
+
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::Escape,
+            gdk::ModifierType::empty(),
+        ),
+        Some(glib::Propagation::Stop)
+    );
+    flush();
+    assert!(editor.has_focus(), "Escape returns focus to the editor");
 }

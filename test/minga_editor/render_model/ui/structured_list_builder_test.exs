@@ -350,6 +350,67 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilderTest do
     assert focused_low.title == "Low Priority"
   end
 
+  test "build_extension_sidebars supports Snapshot.control/1 flags and legacy structs missing :controls" do
+    alias MingaEditor.Extension.Sidebar
+    alias MingaEditor.Extension.Sidebar.Snapshot
+    alias MingaEditor.Frontend.Emit.Context
+
+    table = :"sidebar_control_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Sidebar, name: table, notify: false})
+
+    toolbar = Snapshot.control(label: "Sync", action_id: "sync", disabled?: true)
+
+    row_action =
+      Snapshot.control(kind: :row_action, label: "Pin", action_id: "pin", active?: true)
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ctl_ext",
+               display_name: "Controls",
+               visible?: true,
+               focused?: true,
+               snapshot:
+                 Snapshot.new(
+                   controls: [toolbar],
+                   rows: [%{id: "r1", text: "Row 1", actions: [row_action]}]
+                 )
+             })
+
+    ctx = %Context{
+      intent: %{frame: %{sidebar_registry: table}},
+      workspace: nil,
+      windows: nil,
+      layout: nil,
+      font_registry: nil,
+      title: ""
+    }
+
+    assert [projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert [proj_toolbar] = projected.controls
+    assert proj_toolbar.kind == :toolbar
+    assert proj_toolbar.flags == 0x02
+    assert [proj_row] = projected.rows
+    assert [proj_action] = proj_row.actions
+    assert proj_action.kind == :row_action
+    assert proj_action.flags == 0x01
+
+    legacy =
+      Map.delete(
+        %Snapshot{
+          rows: [%{id: "1", text: "Item"}],
+          status: :ready,
+          structural_fingerprint: 1,
+          selection_fingerprint: 2
+        },
+        :controls
+      )
+
+    assert :ok = Sidebar.publish_snapshot(table, :config, "ctl_ext", legacy)
+    assert [legacy_projected] = StructuredListBuilder.build_extension_sidebars(ctx)
+    assert legacy_projected.controls == []
+    assert [%{title: "Item", actions: []}] = legacy_projected.rows
+  end
+
   test "build_edit_timeline tracks selection with current_id instead of row tone" do
     alias MingaEditor.Agent.{EditTimeline, FileChange}
     alias MingaEditor.Frontend.Emit.Context

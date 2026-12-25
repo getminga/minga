@@ -1000,6 +1000,53 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert_receive {:ext_sidebar_action, "pin", %{row_id: 1, item_id: "sym_1"}}
   end
 
+  test "rejects extension sidebar actions for visible sidebars that did not win active_left", %{
+    sidebar_registry: table
+  } do
+    test_pid = self()
+    state = base_state(table)
+
+    handler = fn id ->
+      fn editor_state, action, context ->
+        send(test_pid, {:sidebar_action, id, action, context})
+        editor_state
+      end
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_loser",
+               display_name: "Loser",
+               priority: 50,
+               visible?: true,
+               focused?: false,
+               action_handler: handler.("ext_loser")
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_winner",
+               display_name: "Winner",
+               priority: 10,
+               visible?: true,
+               focused?: false,
+               action_handler: handler.("ext_winner")
+             })
+
+    loser_offer = Sidebar.get(table, "ext_loser").offer
+    winner_offer = Sidebar.get(table, "ext_winner").offer
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, loser_offer, "refresh", 0}) ==
+             state
+
+    refute_receive {:sidebar_action, "ext_loser", _, _}
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 7, winner_offer, "refresh", 0}) ==
+             state
+
+    assert_receive {:sidebar_action, "ext_winner", "refresh", %{row_id: 0}}
+  end
+
   test "observatory inspect is a no-op when the active shell has no observatory state", %{
     sidebar_registry: table
   } do

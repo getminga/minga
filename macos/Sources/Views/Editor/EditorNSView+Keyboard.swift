@@ -114,6 +114,13 @@ extension EditorNSView {
             return
         }
 
+        if event.keyCode == 97,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+           focusPolicy.cycleNativePanelFocus(reverse: event.modifierFlags.contains(.shift))
+        {
+            return
+        }
+
         let focusOwner = focusPolicy.focusOwnerState.decodedOwner
         let ownsActMenu = focusOwner?.ownsActMenu == true
 

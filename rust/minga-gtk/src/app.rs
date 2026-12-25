@@ -828,6 +828,14 @@ impl Shell {
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
         let picker_had_focus = self.picker.query_has_focus();
+        let panel_had_focus = self
+            .sidebar_panel
+            .as_deref()
+            .is_some_and(panels::Panel::focus_inside)
+            || self
+                .edit_timeline_panel
+                .as_deref()
+                .is_some_and(panels::Panel::focus_inside);
         let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
@@ -881,6 +889,19 @@ impl Shell {
                 }
             }
             PickerFocusTransition::Unchanged => {}
+        }
+        if panel_had_focus
+            && !picker_owns_focus
+            && !self.resync.retry_has_focus()
+            && self
+                .window
+                .widget()
+                .root()
+                .and_then(|r| r.focus())
+                .is_none()
+            && let Some(view) = self.editor.active_view()
+        {
+            view.grab_focus();
         }
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
@@ -1176,17 +1197,17 @@ impl Shell {
             {
                 return glib::Propagation::Proceed;
             }
-            let focus_inside_native_panel = shell
-                .sidebar_panel
-                .as_ref()
-                .is_some_and(|panel| panel.focus_inside())
-                || shell
-                    .edit_timeline_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.focus_inside());
-            if let Some(propagation) =
-                panels::route_focused_native_key(focus_inside_native_panel, keyval, state)
-            {
+            if let Some(propagation) = panels::route_panel_key_press(
+                shell.sidebar_panel.as_deref(),
+                shell.edit_timeline_panel.as_deref(),
+                || {
+                    if let Some(view) = shell.editor.active_view() {
+                        view.grab_focus();
+                    }
+                },
+                keyval,
+                state,
+            ) {
                 return propagation;
             }
             if let Some(event) = controller.current_event()

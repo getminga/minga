@@ -38,6 +38,7 @@ const OBSERVATORY_WIDTH_PX: i32 = 416;
 const EXTENSION_SIDEBAR_WIDTH_PX: i32 = 280;
 const TIMELINE_STRIP_HEIGHT_PX: i32 = 28;
 const TIMELINE_PILL_MAX_CHARS: i32 = 40;
+const CONTROL_DISABLED: u8 = 0x02;
 
 fn safe_text(bytes: &[u8]) -> String {
     let text = checked_text(bytes);
@@ -54,21 +55,91 @@ fn widget_has_focus(root: &gtk::Widget) -> bool {
         .is_some_and(|w| w == *root || w.is_ancestor(root))
 }
 
-/// Allows focused native controls inside the sidebar or Edit Timeline strip to handle traversal and activation keys directly.
-pub fn route_focused_native_key(
-    focus_inside_panel: bool,
+fn find_first_focusable_control(root: &gtk::Widget) -> Option<gtk::Widget> {
+    if !root.is_visible() || !root.is_sensitive() {
+        return None;
+    }
+    if root.is::<gtk::Button>() && root.is_focusable() {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_first_focusable_control(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// Routes `F6`/`Shift+F6` panel cycling, `Escape` return to editor, and native navigation/activation keys for focused Sidebar or Edit Timeline controls.
+pub fn route_panel_key_press(
+    sidebar: Option<&Panel>,
+    edit_timeline: Option<&Panel>,
+    restore_editor_focus: impl FnOnce(),
     keyval: gdk::Key,
     state: gdk::ModifierType,
 ) -> Option<glib::Propagation> {
-    if !focus_inside_panel {
-        return None;
-    }
-    if state.intersects(
+    let has_non_shift_mod = state.intersects(
         gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK
             | gdk::ModifierType::SUPER_MASK,
-    ) {
+    );
+    if has_non_shift_mod {
         return None;
+    }
+    let sidebar_focused = sidebar.is_some_and(Panel::focus_inside);
+    let timeline_focused = edit_timeline.is_some_and(Panel::focus_inside);
+    let any_panel_focused = sidebar_focused || timeline_focused;
+
+    if keyval == gdk::Key::F6 {
+        let sidebar_ready = sidebar.filter(|p| p.has_focusable_control());
+        let timeline_ready = edit_timeline.filter(|p| p.has_focusable_control());
+        if sidebar_ready.is_none() && timeline_ready.is_none() {
+            return None;
+        }
+        let mut stops: Vec<u8> = vec![0];
+        if sidebar_ready.is_some() {
+            stops.push(1);
+        }
+        if timeline_ready.is_some() {
+            stops.push(2);
+        }
+        let current = if sidebar_focused {
+            1
+        } else if timeline_focused {
+            2
+        } else {
+            0
+        };
+        let pos = stops.iter().position(|&s| s == current).unwrap_or(0);
+        let next_pos = if state.contains(gdk::ModifierType::SHIFT_MASK) {
+            (pos + stops.len() - 1) % stops.len()
+        } else {
+            (pos + 1) % stops.len()
+        };
+        match stops[next_pos] {
+            1 => {
+                if let Some(p) = sidebar_ready {
+                    let _ = p.focus_first_control();
+                }
+            }
+            2 => {
+                if let Some(p) = timeline_ready {
+                    let _ = p.focus_first_control();
+                }
+            }
+            _ => restore_editor_focus(),
+        }
+        return Some(glib::Propagation::Stop);
+    }
+
+    if !any_panel_focused {
+        return None;
+    }
+    if keyval == gdk::Key::Escape && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+        restore_editor_focus();
+        return Some(glib::Propagation::Stop);
     }
     let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
     let is_activate = matches!(
@@ -349,10 +420,12 @@ impl EditTimelineStripView {
             } else {
                 safe_text(&control.accessibility_label)
             };
+            let disabled = control.flags & CONTROL_DISABLED != 0;
             let btn = gtk::Button::builder()
                 .label(&label)
                 .valign(gtk::Align::Center)
                 .focus_on_click(false)
+                .sensitive(!disabled)
                 .tooltip_text(&a11y)
                 .css_classes(["minga-structured-list-pill"])
                 .build();
@@ -361,7 +434,7 @@ impl EditTimelineStripView {
             let current_offer = Rc::clone(&self.offer);
             let action_id = control.action_id.clone();
             btn.connect_clicked(move |_| {
-                if current_offer.get() == offer && offer != 0 {
+                if !disabled && current_offer.get() == offer && offer != 0 {
                     sink.action(GuiAction::SurfaceAction {
                         surface_id: StructuredListSurface::EditTimeline as u8,
                         offer,
@@ -510,6 +583,30 @@ impl Panel {
         if let PanelInner::ExtensionCards(view) = &self.inner {
             view.set_available_size(width, height);
         }
+    }
+
+    /// Returns true while this panel is visible.
+    pub fn is_visible(&self) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.root.is_visible(),
+            PanelInner::EditTimeline(view) => view.root.is_visible(),
+            PanelInner::Home(_) | PanelInner::ExtensionCards(_) | PanelInner::Placeholder(_) => {
+                self.widget().is_visible()
+            }
+        }
+    }
+
+    /// Returns true while this panel is visible and holds a focusable interactive control.
+    pub fn has_focusable_control(&self) -> bool {
+        self.is_visible() && find_first_focusable_control(&self.widget()).is_some()
+    }
+
+    /// Moves GTK focus to the first enabled interactive control inside this panel.
+    pub fn focus_first_control(&self) -> bool {
+        if !self.is_visible() {
+            return false;
+        }
+        find_first_focusable_control(&self.widget()).is_some_and(|w| w.grab_focus())
     }
 
     /// Returns true while this panel is visible and holds GTK keyboard focus.
