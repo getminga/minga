@@ -53,6 +53,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     cred_opts = Keyword.get(opts, :credential_opts, [])
     after_credential_hook = Keyword.get(opts, :after_credential_hook)
     claim_gateway_fun = Keyword.get(opts, :claim_gateway_fun, &Secret.claim_new_gateway/4)
+    on_saved_fun = Keyword.get(opts, :on_saved_fun)
     reload_fun = Keyword.get(opts, :reload_fun)
     restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
 
@@ -105,6 +106,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              %{path: config_path, snapshot: config_snap, written: proposed_source}
            ) do
       saved_digest = :crypto.hash(:sha256, proposed_source)
+      if is_function(on_saved_fun, 1), do: on_saved_fun.(saved_digest)
 
       outcome =
         apply_after_save(

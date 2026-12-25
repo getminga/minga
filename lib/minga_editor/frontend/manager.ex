@@ -34,7 +34,9 @@ defmodule MingaEditor.Frontend.Manager do
 
   @behaviour MingaEditor.Frontend.Adapter
 
+  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry
+  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry.StartupTimer
   alias MingaEditor.Frontend.Manager.OutputHandler
   alias MingaEditor.Frontend.Manager.OutputPressure
@@ -290,6 +292,58 @@ defmodule MingaEditor.Frontend.Manager do
     {admission, state} = OutputHandler.admit_commands(state, commands)
     {:reply, admission, state}
   end
+
+  @op_gui_action Opcodes.gui_action()
+  @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
+  @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
+
+  @impl true
+  @spec format_status(map()) :: map()
+  def format_status(status) do
+    status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
+
+    if sensitive_port_message?(Map.get(status, :message)) do
+      status
+      |> Map.replace(:message, :redacted_credential_frame)
+      |> Map.replace(:reason, :redacted)
+    else
+      status
+    end
+  end
+
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if sensitive_port_message?(msg), do: :redacted_credential_frame, else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
+  @spec sensitive_port_message?(term()) :: boolean()
+  defp sensitive_port_message?(
+         {_port, {:data, <<@op_gui_action, @gui_action_onboarding_api_key_save, _rest::binary>>}}
+       ),
+       do: true
+
+  defp sensitive_port_message?(
+         {_port,
+          {:data, <<@op_gui_action, @gui_action_onboarding_gateway_update, 2::8, _rest::binary>>}}
+       ),
+       do: true
+
+  defp sensitive_port_message?({:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}),
+    do: true
+
+  defp sensitive_port_message?(
+         {:minga_input, {:gui_action, {:onboarding_gateway_update, {:set_token, _}}}}
+       ),
+       do: true
+
+  defp sensitive_port_message?(_message), do: false
 
   @impl true
   @spec handle_cast(term(), state()) :: {:noreply, state()}

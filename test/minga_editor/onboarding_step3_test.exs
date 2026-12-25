@@ -943,12 +943,16 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert {:handled, st_key} = OnboardingInput.handle_key(st, 13, 0)
       assert Onboarding.finish_running?(current_onboarding(st_key))
+      assert_receive {:onboarding_finish_saved, key_ref, _key_digest, _key_snap}
+      assert key_ref == current_onboarding(st_key).finish_ref
       assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
       assert ref == current_onboarding(st_key).finish_ref
 
       st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
 
       assert Onboarding.finish_running?(current_onboarding(st_action))
+      assert_receive {:onboarding_finish_saved, act_ref, _act_digest, _act_snap}
+      assert act_ref == current_onboarding(st_action).finish_ref
       assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}
       assert ref2 == current_onboarding(st_action).finish_ref
 
@@ -1527,6 +1531,178 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert status.state == :redacted
       refute inspect(status) =~ "sk-ant-queued-secret"
       refute inspect(status) =~ "gw-queued-secret"
+    end
+
+    test "Finish worker crash during Apply preserves config_saved? and Retry runs Apply-only" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            send(test_pid, {:apply_entered, self()})
+
+            receive do
+              :proceed -> {:evaluated, :ok, nil, nil}
+            end
+          end
+        )
+
+      assert_receive {:onboarding_finish_saved, saved_ref, saved_digest, saved_snap}
+      assert saved_ref == current_onboarding(st).finish_ref
+      assert_receive {:apply_entered, worker_pid}
+
+      st_saved =
+        OnboardingCommands.handle_finish_saved(st, saved_ref, saved_digest, saved_snap)
+
+      assert current_onboarding(st_saved).config_saved?
+      assert File.read!(config_path) =~ ":astrodark"
+
+      Process.exit(worker_pid, :kill)
+      assert_receive {:DOWN, mon_ref, :process, ^worker_pid, :killed}
+
+      assert {:handled, st_down} =
+               OnboardingCommands.handle_finish_down(st_saved, mon_ref, :killed)
+
+      down_onb = current_onboarding(st_down)
+      assert down_onb.config_saved?
+      assert down_onb.finish.phase == :failed
+      assert down_onb.finish.can_retry?
+      assert down_onb.finish.can_continue_to_home?
+
+      # Post-save footer offers Retry failed (not Finish) and Return triggers Apply-only Retry.
+      nav = OnboardingBuilder.build_model(down_onb, nil, :macos).nav
+      assert nav.next_label == "Retry failed"
+
+      assert {:handled, st_retry} = OnboardingInput.handle_key(st_down, 13, 0)
+      assert Onboarding.finish_running?(current_onboarding(st_retry))
+      # A nil saved_digest proves Return triggered Apply-only Retry rather than a full re-Save.
+      assert_receive {:onboarding_finish_result, retry_ref, _outcome, nil}
+      assert retry_ref == current_onboarding(st_retry).finish_ref
+    end
+
+    test "open_home/1 transitions to *home* even when a file tab was open behind Setup" do
+      ctx = start_editor("hello world")
+      assert state(ctx).workspace.buffers.active != nil
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st).finish.can_open_home?
+      home_state = OnboardingCommands.open_home(st)
+      assert current_onboarding(home_state) == nil
+      assert home_state.workspace.buffers.active == nil
+    end
+
+    test "Ctrl-G dismissal cancels active OAuth and Editor death stops owned OAuthOwner" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+      test_pid = self()
+
+      # Part A: Ctrl-G routes through ModalWorkflow.dismiss and tears down OAuthOwner.
+      st =
+        open_step3(state(ctx), oauth_path: oauth_path)
+        |> OnboardingCommands.oauth_start(
+          oauth_path: oauth_path,
+          oauth_flow_fun: fn flow_opts ->
+            send(test_pid, {:ctrl_g_oauth, flow_opts[:write_fun]})
+
+            receive do
+              {:connection_cancelled, _ref} -> {:error, :cancelled}
+            after
+              2_000 -> {:error, :timeout}
+            end
+          end
+        )
+
+      assert_receive {:ctrl_g_oauth, write_fun}
+      owner = current_onboarding(st).oauth_owner
+      mon = Process.monitor(owner)
+
+      dismissed = MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(st)
+      assert current_onboarding(dismissed) == nil
+      assert_receive {:DOWN, ^mon, :process, ^owner, :normal}
+      assert catch_exit(write_fun.(%{access: "late", refresh: "r", expires: 1, account_id: "a"}))
+      refute File.exists?(oauth_path)
+
+      # Part B: Editor process exit stops the owned OAuthOwner automatically.
+      fake_editor = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      st_dead =
+        open_step3(state(ctx), oauth_path: oauth_path)
+        |> OnboardingCommands.oauth_start(
+          oauth_path: oauth_path,
+          editor_pid: fake_editor,
+          oauth_flow_fun: fn flow_opts ->
+            send(test_pid, {:editor_death_oauth, flow_opts[:write_fun]})
+
+            receive do
+              {:connection_cancelled, _ref} -> {:error, :cancelled}
+            after
+              2_000 -> {:error, :timeout}
+            end
+          end
+        )
+
+      assert_receive {:editor_death_oauth, write_fun2}
+      owner2 = current_onboarding(st_dead).oauth_owner
+      mon2 = Process.monitor(owner2)
+
+      send(fake_editor, :stop)
+      assert_receive {:DOWN, ^mon2, :process, ^owner2, :normal}
+      assert catch_exit(write_fun2.(%{access: "late", refresh: "r", expires: 1, account_id: "a"}))
+      refute File.exists?(oauth_path)
+    end
+
+    test "Frontend.Manager.format_status/1 redacts raw 0xA8 and 0xAB kind-2 credential frames" do
+      op_gui = Opcodes.gui_action()
+      op_api = Opcodes.gui_action_onboarding_api_key_save()
+      op_gw = Opcodes.gui_action_onboarding_gateway_update()
+      fake_port = make_ref()
+
+      api_frame = <<op_gui, op_api, 9::8, "anthropic", 13::16, "sk-ant-secret">>
+      gw_frame = <<op_gui, op_gw, 2::8, 12::16, "gw-tok-value">>
+      normal_msg = {:ready, 80, 24, 0, :boot}
+
+      api_status =
+        MingaEditor.Frontend.Manager.format_status(%{
+          message: {fake_port, {:data, api_frame}},
+          queue: [{fake_port, {:data, gw_frame}}, normal_msg],
+          log: ["old log"],
+          reason: :boom
+        })
+
+      assert api_status.message == :redacted_credential_frame
+      assert api_status.queue == [:redacted_credential_frame, normal_msg]
+      assert api_status.log == :redacted
+      refute inspect(api_status) =~ "sk-ant-secret"
+      refute inspect(api_status) =~ "gw-tok-value"
+
+      normal_status =
+        MingaEditor.Frontend.Manager.format_status(%{
+          message: normal_msg,
+          queue: [],
+          log: [],
+          reason: :normal
+        })
+
+      assert normal_status.message == normal_msg
     end
   end
 

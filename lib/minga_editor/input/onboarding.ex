@@ -124,10 +124,22 @@ defmodule MingaEditor.Input.Onboarding do
     do: OnboardingCommands.cancel(state)
 
   defp route_wizard_key(state, onboarding, @enter, 0) do
-    if Onboarding.final_step?(onboarding) do
-      OnboardingCommands.finish(state, async?: true)
-    else
-      OnboardingCommands.next(state)
+    cond do
+      onboarding.config_saved? and onboarding.finish.phase == :failed and
+          onboarding.finish.can_retry? ->
+        OnboardingCommands.retry_failed(state, async?: true)
+
+      onboarding.config_saved? and onboarding.finish.can_open_home? ->
+        OnboardingCommands.open_home(state)
+
+      onboarding.config_saved? and onboarding.finish.can_continue_to_home? ->
+        OnboardingCommands.open_home(state)
+
+      Onboarding.final_step?(onboarding) ->
+        OnboardingCommands.finish(state, async?: true)
+
+      true ->
+        OnboardingCommands.next(state)
     end
   end
 

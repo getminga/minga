@@ -18,7 +18,8 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
           active_ref: reference() | nil,
           oauth_path: String.t(),
           write_fun: write_fun(),
-          revoke_fun: revoke_fun()
+          revoke_fun: revoke_fun(),
+          editor_monitor: reference() | nil
         }
 
   @doc "Starts a serialized OAuth commit owner."
@@ -78,14 +79,29 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     write_fun = Keyword.get(opts, :write_fun, &default_write/2)
     revoke_fun = Keyword.get(opts, :revoke_fun, &OAuth.revoke_oauth_file/1)
 
+    editor_monitor =
+      case Keyword.get(opts, :editor_pid) do
+        pid when is_pid(pid) -> Process.monitor(pid)
+        _none -> nil
+      end
+
     {:ok,
      %{
        active_ref: nil,
        oauth_path: oauth_path,
        write_fun: write_fun,
-       revoke_fun: revoke_fun
+       revoke_fun: revoke_fun,
+       editor_monitor: editor_monitor
      }}
   end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{editor_monitor: ref} = state)
+      when is_reference(ref) do
+    {:stop, :normal, %{state | active_ref: nil, editor_monitor: nil}}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def handle_call(:begin, _from, state) do

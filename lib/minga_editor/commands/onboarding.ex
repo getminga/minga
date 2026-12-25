@@ -754,13 +754,16 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
-  @doc "Closes the wizard to Home when Finish permits (`can_open_home?` or `can_continue_to_home?`)."
+  @doc "Closes the wizard and transitions to `*home*` when Finish permits (`can_open_home?` or `can_continue_to_home?`)."
   @spec open_home(state()) :: state()
   def open_home(state) do
     with_onboarding(state, fn onboarding ->
       if onboarding.finish.can_open_home? or onboarding.finish.can_continue_to_home? do
         teardown_oauth(onboarding)
-        ModalWorkflow.close(state)
+
+        state
+        |> ModalWorkflow.close()
+        |> MingaEditor.TabWorkflow.leave_to_home()
       else
         state
       end
@@ -793,6 +796,44 @@ defmodule MingaEditor.Commands.Onboarding do
       state
     end
   end
+
+  @doc "Records the Save milestone before Apply starts so a crash during Apply is never misreported as a failed Save."
+  @spec handle_finish_saved(state(), reference(), binary(), Onboarding.saved_attempt()) :: state()
+  def handle_finish_saved(state, ref, saved_digest, saved_snapshot) do
+    case current_onboarding(state) do
+      %Onboarding{finish_ref: ^ref} = onboarding ->
+        snapshot = %{saved_snapshot | digest: saved_digest}
+
+        put_onboarding(state, %{
+          onboarding
+          | config_saved?: true,
+            gateway_saved?: onboarding.gateway_saved? or snapshot.gateway_saved?,
+            saved_attempt: snapshot
+        })
+
+      _other ->
+        update_displaced_finish_saved(state, ref, saved_snapshot.gateway_saved?)
+    end
+  end
+
+  @spec update_displaced_finish_saved(state(), reference(), boolean()) :: state()
+  defp update_displaced_finish_saved(
+         %EditorState{
+           interaction: %Interaction{pending_onboarding_finish: %{ref: ref} = pending}
+         } = state,
+         ref,
+         gateway_saved?
+       ) do
+    updated = %{
+      pending
+      | config_saved?: true,
+        gateway_saved?: pending.gateway_saved? or gateway_saved?
+    }
+
+    %{state | interaction: Interaction.put_pending_onboarding_finish(state.interaction, updated)}
+  end
+
+  defp update_displaced_finish_saved(state, _ref, _gateway_saved?), do: state
 
   @doc "Applies an async Finish result message (even if the wizard was displaced mid-Finish)."
   @spec handle_finish_result(state(), reference(), FinishRunner.outcome(), keyword()) :: state()
@@ -967,14 +1008,38 @@ defmodule MingaEditor.Commands.Onboarding do
       changed_extensions: changed_extensions
     }
 
+    saved_snapshot = %{
+      config_path: onboarding.config_path,
+      digest: nil,
+      options: changes.options,
+      clear_options: changes.clear_options,
+      changed_extensions: changed_extensions,
+      gateway_saved?: onboarding.gateway_saved? or gateway_commit != nil
+    }
+
     if Keyword.get(opts, :async?, true) do
-      spawn_finish_worker(state, onboarding, opts, fn ->
-        FinishRunner.run_with_digest(request, opts)
+      spawn_finish_worker(state, onboarding, opts, fn ref, caller ->
+        run_finish_with_milestone(request, opts, ref, caller, saved_snapshot)
       end)
     else
       {outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
       apply_finish_outcome(state, onboarding, outcome, opts, saved_digest)
     end
+  end
+
+  @spec run_finish_with_milestone(
+          FinishRunner.request(),
+          keyword(),
+          reference(),
+          pid(),
+          Onboarding.saved_attempt()
+        ) :: {FinishRunner.outcome(), binary() | nil}
+  defp run_finish_with_milestone(request, opts, ref, caller, saved_snapshot) do
+    on_saved = fn digest ->
+      send(caller, {:onboarding_finish_saved, ref, digest, saved_snapshot})
+    end
+
+    FinishRunner.run_with_digest(request, Keyword.put(opts, :on_saved_fun, on_saved))
   end
 
   @spec run_retry_apply(state(), Onboarding.t(), keyword()) :: state()
@@ -989,7 +1054,7 @@ defmodule MingaEditor.Commands.Onboarding do
     }
 
     if Keyword.get(opts, :async?, true) do
-      spawn_finish_worker(state, onboarding, opts, fn ->
+      spawn_finish_worker(state, onboarding, opts, fn _ref, _caller ->
         {FinishRunner.apply_saved(request, opts), nil}
       end)
     else
@@ -1002,7 +1067,7 @@ defmodule MingaEditor.Commands.Onboarding do
           state(),
           Onboarding.t(),
           keyword(),
-          (-> {FinishRunner.outcome(), binary() | nil})
+          (reference(), pid() -> {FinishRunner.outcome(), binary() | nil})
         ) :: state()
   defp spawn_finish_worker(state, onboarding, opts, work_fun) do
     ref = make_ref()
@@ -1011,7 +1076,7 @@ defmodule MingaEditor.Commands.Onboarding do
     {_pid, monitor_ref} =
       spawn_monitor(fn ->
         Process.flag(:sensitive, true)
-        {outcome, saved_digest} = work_fun.()
+        {outcome, saved_digest} = work_fun.(ref, caller)
         send(caller, {:onboarding_finish_result, ref, outcome, saved_digest})
       end)
 
@@ -1159,7 +1224,8 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec ensure_oauth_owner(state(), Onboarding.t(), keyword()) :: {GenServer.server(), state()}
   defp ensure_oauth_owner(state, %Onboarding{oauth_owner: nil} = onboarding, opts) do
     oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
-    {:ok, pid} = GenServer.start(OAuthOwner, oauth_path: oauth_path)
+    editor_pid = Keyword.get(opts, :editor_pid, self())
+    {:ok, pid} = GenServer.start(OAuthOwner, oauth_path: oauth_path, editor_pid: editor_pid)
     {pid, put_onboarding(state, %{onboarding | oauth_owner: pid, oauth_owner_owned?: true})}
   end
 

@@ -425,6 +425,24 @@ pub fn open_home_action() -> GuiAction {
     GuiAction::OnboardingOpenHome
 }
 
+/// Returns the outbound action for the primary footer button or `Return` key.
+pub fn primary_action(onboarding: &GuiOnboarding) -> GuiAction {
+    let finish = &onboarding.finish;
+    if finish.phase != OnboardingFinishPhase::Idle {
+        if finish.phase == OnboardingFinishPhase::Failed && finish.can_retry != 0 {
+            return retry_failed_action();
+        }
+        if finish.can_open_home != 0 || finish.can_continue_to_home != 0 {
+            return open_home_action();
+        }
+    }
+    if is_final_step(onboarding) {
+        finish_action()
+    } else {
+        next_action()
+    }
+}
+
 /// Returns the Home button label for a `FinishResult`, or `None` when Home is not allowed yet.
 pub fn finish_home_label(finish: &OnboardingFinishResult) -> Option<&'static str> {
     if finish.can_open_home != 0 {
@@ -1576,19 +1594,13 @@ impl OnboardingInner {
             }
         });
 
-        // Next / Finish button
+        // Next / Finish button (or post-save Retry / Open Home)
         let weak = Rc::downgrade(self);
         self.next_btn.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
-                let is_final = inner
-                    .last_payload
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(is_final_step);
-                if is_final {
-                    inner.sink.action(finish_action());
-                } else {
-                    inner.sink.action(next_action());
+                let action = inner.last_payload.borrow().as_ref().map(primary_action);
+                if let Some(action) = action {
+                    inner.sink.action(action);
                 }
             }
         });
@@ -1819,13 +1831,13 @@ impl OnboardingInner {
             (
                 p.finish.phase == OnboardingFinishPhase::Running,
                 p.nav.skip_label.clone(),
-                is_final_step(p),
+                primary_action(p),
                 p.nav.can_back != 0,
                 active_step_id(p),
                 p.keys.editing_model,
             )
         });
-        let Some((finish_running, skip_label, final_step, can_back, step_id, editing_model)) =
+        let Some((finish_running, skip_label, primary_act, can_back, step_id, editing_model)) =
             snapshot
         else {
             return Some(glib::Propagation::Stop);
@@ -1851,11 +1863,7 @@ impl OnboardingInner {
             if control_focused {
                 return Some(glib::Propagation::Proceed);
             }
-            if final_step {
-                self.sink.action(finish_action());
-            } else {
-                self.sink.action(next_action());
-            }
+            self.sink.action(primary_act);
             return Some(glib::Propagation::Stop);
         }
         if keyval == gdk::Key::BackSpace {
@@ -3295,5 +3303,21 @@ mod tests {
 
         finish.can_open_home = 1;
         assert_eq!(finish_home_label(&finish), Some("Open Home"));
+
+        let mut payload = GuiOnboarding::default();
+        payload.steps.push(OnboardingStep {
+            id: b"appearance".to_vec(),
+            ..OnboardingStep::default()
+        });
+        assert_eq!(primary_action(&payload), GuiAction::OnboardingFinish);
+
+        payload.finish.phase = OnboardingFinishPhase::Failed;
+        payload.finish.can_retry = 1;
+        assert_eq!(primary_action(&payload), GuiAction::OnboardingRetryFailed);
+
+        payload.finish.phase = OnboardingFinishPhase::Completed;
+        payload.finish.can_retry = 0;
+        payload.finish.can_open_home = 1;
+        assert_eq!(primary_action(&payload), GuiAction::OnboardingOpenHome);
     }
 }

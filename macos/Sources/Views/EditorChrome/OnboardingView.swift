@@ -326,6 +326,8 @@ final class OnboardingKeyboardController {
         case copyConfigPreview
         case back
         case next
+        case retryFailed
+        case openHome
         case step(String)
         case skip
         case statusWarnings
@@ -336,7 +338,7 @@ final class OnboardingKeyboardController {
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
                  .customFontField, .copyConfigPreview, .statusWarnings:
                 return true
-            case .back, .next, .step, .skip:
+            case .back, .next, .retryFailed, .openHome, .step, .skip:
                 return false
             }
         }
@@ -414,7 +416,18 @@ final class OnboardingKeyboardController {
               let keys = state.keys,
               let appearance = state.appearance,
               let nav = state.nav else { return [] }
+        if state.finish?.phase == 1 {
+            return []
+        }
         var controls: [Control] = []
+        if let finish = state.finish, finish.phase != 0 {
+            if finish.canRetry {
+                controls.append(.retryFailed)
+            }
+            if finish.canOpenHome || finish.canContinueToHome {
+                controls.append(.openHome)
+            }
+        }
         let activeID: String
         let stepIndex = Int(state.stepIndex)
         if state.steps.indices.contains(stepIndex) {
@@ -569,9 +582,23 @@ final class OnboardingKeyboardController {
             sendAction?(.back)
             return true
         case .next:
+            if let finish = state.finish, finish.phase != 0 {
+                if finish.phase == 3 && finish.canRetry {
+                    sendAction?(.retryFailed)
+                } else if finish.canOpenHome || finish.canContinueToHome {
+                    sendAction?(.openHome)
+                }
+                return true
+            }
             let index = Int(state.stepIndex)
             let isFinal = !state.steps.isEmpty && index >= state.steps.count - 1
             sendAction?(isFinal ? .finish : .next)
+            return true
+        case .retryFailed:
+            sendAction?(.retryFailed)
+            return true
+        case .openHome:
+            sendAction?(.openHome)
             return true
         case .step(let id):
             sendAction?(.selectStep(id))
@@ -921,6 +948,7 @@ private struct OnboardingHeaderZone: View {
                             RoundedRectangle(cornerRadius: Radius.md)
                                 .stroke(theme.roleColor(.border), lineWidth: Spacing.pixel)
                         )
+                        .onboardingFocusRing(active: keyboard.focusedControl == .retryFailed, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                         .anatomyPart("onboarding.retryFailed", text: "Retry failed", font: .body)
                     }
 
@@ -938,6 +966,7 @@ private struct OnboardingHeaderZone: View {
                         }
                         .buttonStyle(.plain)
                         .pointingHandCursor(isEnabled: true)
+                        .onboardingFocusRing(active: keyboard.focusedControl == .openHome, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                         .anatomyPart("onboarding.openHome", text: homeLabel, font: .body)
                     }
                 }
@@ -2770,7 +2799,13 @@ private struct OnboardingFooterZone: View {
 
             HStack(spacing: Spacing.md) {
                 Button {
-                    if isFinalStep {
+                    if let finish = state.finish, finish.phase != 0 {
+                        if finish.phase == 3 && finish.canRetry {
+                            sendAction?(.retryFailed)
+                        } else if finish.canOpenHome || finish.canContinueToHome {
+                            sendAction?(.openHome)
+                        }
+                    } else if isFinalStep {
                         sendAction?(.finish)
                     } else {
                         sendAction?(.next)

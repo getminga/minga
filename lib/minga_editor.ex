@@ -565,6 +565,7 @@ defmodule MingaEditor do
        ),
        do: true
 
+  defp sensitive_onboarding_message?({:onboarding_finish_saved, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
@@ -1753,6 +1754,11 @@ defmodule MingaEditor do
     new_state =
       Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
 
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_saved, ref, saved_digest, saved_snapshot}, state) do
+    new_state = Commands.Onboarding.handle_finish_saved(state, ref, saved_digest, saved_snapshot)
     {:noreply, Renderer.render_or_async(new_state)}
   end
 

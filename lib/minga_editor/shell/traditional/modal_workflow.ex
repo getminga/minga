@@ -215,6 +215,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def close(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
+    |> teardown_onboarding(modal)
     |> WhichKeyWorkflow.dismiss_scope()
     |> update_shell_state(&ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
   end
@@ -231,11 +232,18 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def dismiss(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
     |> retire_completion(modal)
+    |> teardown_onboarding(modal)
     |> WhichKeyWorkflow.dismiss_scope()
     |> update_shell_state(&ShellState.dismiss_modal(&1, output_reveal_offer(&1, :none)))
   end
 
   def dismiss(%EditorState{} = state), do: state
+
+  @spec teardown_onboarding(EditorState.t(), ModalOverlay.t()) :: EditorState.t()
+  defp teardown_onboarding(state, {:onboarding, onboarding}),
+    do: MingaEditor.Commands.Onboarding.teardown_for_preemption(state, onboarding)
+
+  defp teardown_onboarding(state, _modal), do: state
 
   @doc "Clears the disk conflict owned by `buffer` after explicit user resolution or buffer retirement."
   @spec resolve_conflict(EditorState.t(), term()) :: EditorState.t()
