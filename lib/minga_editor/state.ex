@@ -689,24 +689,20 @@ defmodule MingaEditor.State do
     }
   end
 
-  @doc "Returns true when `token` matches the active restart-reconcile token for `session_id`."
-  @spec current_restart_reconcile?(t(), String.t(), reference()) :: boolean()
-  def current_restart_reconcile?(%__MODULE__{} = state, session_id, token),
-    do: AgentConnection.current_restart_reconcile?(state.agent_connection, session_id, token)
+  @doc "Atomically validates `token` for `session_id` and consumes both token and captured restart-reconcile sequence."
+  @spec consume_restart_reconcile(t(), String.t(), reference()) ::
+          {:ok, pos_integer(), t()} | :error
+  def consume_restart_reconcile(%__MODULE__{} = state, session_id, token) do
+    case AgentConnection.consume_restart_reconcile(state.agent_connection, session_id, token) do
+      {:ok, seq, connection} -> {:ok, seq, %{state | agent_connection: connection}}
+      :error -> :error
+    end
+  end
 
   @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
   @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
   def has_restart_reconcile_in_flight?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_restart_reconcile_in_flight?(state.agent_connection, session_id)
-
-  @doc "Pops and returns the captured sequence for `session_id`'s restart reconcile, defaulting to a fresh monotonic sequence."
-  @spec pop_restart_reconcile_seq(t(), String.t()) :: {pos_integer(), t()}
-  def pop_restart_reconcile_seq(%__MODULE__{} = state, session_id) do
-    {seq, connection} =
-      AgentConnection.pop_restart_reconcile_seq(state.agent_connection, session_id)
-
-    {seq, %{state | agent_connection: connection}}
-  end
 
   @doc "Clears any active restart-reconcile token for `session_id`."
   @spec clear_restart_reconcile_token(t(), String.t()) :: t()

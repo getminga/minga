@@ -647,22 +647,30 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
-  @doc "Returns true when `token` matches the active restart-reconcile token for `session_id`."
-  @spec current_restart_reconcile?(t(), String.t(), reference()) :: boolean()
-  def current_restart_reconcile?(%__MODULE__{} = connection, session_id, token)
-      when is_binary(session_id) and is_reference(token),
-      do: Map.get(connection.restart_reconcile_tokens, session_id) == token
+  @doc "Verifies `token` matches the active restart-reconcile token for `session_id` and atomically consumes both token and captured sequence."
+  @spec consume_restart_reconcile(t(), String.t(), reference()) ::
+          {:ok, pos_integer(), t()} | :error
+  def consume_restart_reconcile(%__MODULE__{} = connection, session_id, token)
+      when is_binary(session_id) and is_reference(token) do
+    case Map.get(connection.restart_reconcile_tokens, session_id) do
+      ^token ->
+        %{
+          connection
+          | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
+        }
+        |> pop_restart_reconcile_seq(session_id)
+        |> wrap_consumed_seq()
 
-  @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
-  @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
-  def has_restart_reconcile_in_flight?(%__MODULE__{} = connection, session_id)
-      when is_binary(session_id),
-      do: Map.has_key?(connection.restart_reconcile_tokens, session_id)
+      _other ->
+        :error
+    end
+  end
 
-  @doc "Pops and returns the captured sequence for `session_id`'s restart reconcile, allocating one if absent."
+  @spec wrap_consumed_seq({pos_integer(), t()}) :: {:ok, pos_integer(), t()}
+  defp wrap_consumed_seq({seq, next_conn}), do: {:ok, seq, next_conn}
+
   @spec pop_restart_reconcile_seq(t(), String.t()) :: {pos_integer(), t()}
-  def pop_restart_reconcile_seq(%__MODULE__{} = connection, session_id)
-      when is_binary(session_id) do
+  defp pop_restart_reconcile_seq(%__MODULE__{} = connection, session_id) do
     case Map.pop(connection.restart_reconcile_seqs, session_id) do
       {seq, remaining} when is_integer(seq) ->
         {seq, %{connection | restart_reconcile_seqs: remaining}}
@@ -671,6 +679,12 @@ defmodule MingaEditor.State.AgentConnection do
         take_attempt_seq(%{connection | restart_reconcile_seqs: remaining})
     end
   end
+
+  @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
+  @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
+  def has_restart_reconcile_in_flight?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(connection.restart_reconcile_tokens, session_id)
 
   @doc "Clears any active restart-reconcile token for `session_id`."
   @spec clear_restart_reconcile_token(t(), String.t()) :: t()
