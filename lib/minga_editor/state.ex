@@ -718,7 +718,10 @@ defmodule MingaEditor.State do
   @spec put_pending_folder_resync(
           t(),
           String.t(),
-          {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+          {:retired_executing, reference(), String.t(), boolean()}
+          | {:awaiting_folder, reference(), String.t(),
+             {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+          | :folder_only
         ) :: t()
   def put_pending_folder_resync(%__MODULE__{} = state, session_id, entry) do
     %{
@@ -730,7 +733,11 @@ defmodule MingaEditor.State do
 
   @doc "Pops any pending folder resync entry recorded for `session_id`."
   @spec pop_pending_folder_resync(t(), String.t()) ::
-          {{:retired_executing, reference(), String.t(), boolean()} | :folder_only | nil, t()}
+          {{:retired_executing, reference(), String.t(), boolean()}
+           | {:awaiting_folder, reference(), String.t(),
+              {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+           | :folder_only
+           | nil, t()}
   def pop_pending_folder_resync(%__MODULE__{} = state, session_id) do
     {entry, connection} =
       AgentConnection.pop_pending_folder_resync(state.agent_connection, session_id)
@@ -780,6 +787,19 @@ defmodule MingaEditor.State do
   def pop_scratch_transfer_watch(%__MODULE__{} = state, ref) do
     {entry, connection} = AgentConnection.pop_scratch_transfer_watch(state.agent_connection, ref)
     {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retires all chat-only watches (`source == nil`) for `session_id` matching `committed_path`, returning their worker monitor refs."
+  @spec retire_confirmed_chat_only_watches(t(), String.t(), String.t()) :: {[reference()], t()}
+  def retire_confirmed_chat_only_watches(%__MODULE__{} = state, session_id, committed_path) do
+    {monitor_refs, connection} =
+      AgentConnection.retire_confirmed_chat_only_watches(
+        state.agent_connection,
+        session_id,
+        committed_path
+      )
+
+    {monitor_refs, %{state | agent_connection: connection}}
   end
 
   @doc "Returns true when `session_id` confirmed a newer folder change from a move ordered after `ref`."

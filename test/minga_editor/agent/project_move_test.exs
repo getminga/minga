@@ -6351,21 +6351,39 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
              } =
                after_worker.agent_connection.scratch_transfer_watches
 
-      # Now exhausted replacement folder read arrives -> must publish confirmed outcome, NOT unknown!
+      # Now exhausted replacement folder read arrives -> keeps folder resync pending without claiming chat moved yet.
       after_exhaust = dispatch_editor_event(after_worker, held_reconcile_nil)
 
       assert after_exhaust.agent_connection.scratch_transfer_watches == %{}
       assert after_exhaust.agent_connection.restart_pending_project_moves == %{}
-      assert after_exhaust.agent_connection.pending_folder_resyncs[id] == :folder_only
-      assert after_exhaust.feedback.notifications.items == []
-      assert after_exhaust.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+
+      assert {:awaiting_folder, ^ref_w, ^canon_w, {:ok, false, true}} =
+               after_exhaust.agent_connection.pending_folder_resyncs[id]
+
+      assert [%{title: awaiting_title_1}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 after_exhaust.feedback.notifications
+               ).items
+
+      assert awaiting_title_1 =~ "Moved scratch files to"
+      assert awaiting_title_1 =~ "chat folder is still unconfirmed"
+      refute awaiting_title_1 =~ "Moved chat"
+
+      assert after_exhaust.shell_runtime.state.notice.message =~ "Moved scratch files to"
+
+      assert after_exhaust.shell_runtime.state.notice.message =~
+               "chat folder is still unconfirmed"
+
+      refute after_exhaust.shell_runtime.state.notice.message =~ "Moved chat"
       assert File.exists?(Path.join(canon_w, "proto.ex"))
 
-      # Ordering 1: When replacement returns nil once with ONLY :folder_only remaining, resync retries and succeeds!
+      # Ordering 1: Returning nil once with awaiting_folder remaining still retries resync and confirms chat moved.
       assert after_exhaust.agent_connection.early_exit_scratch_checks == %{}
       assert after_exhaust.agent_connection.restart_pending_project_moves == %{}
       assert ProjectMove.pending_tool_moves(after_exhaust) == %{}
-      assert after_exhaust.agent_connection.pending_folder_resyncs == %{id => :folder_only}
+
+      assert {:awaiting_folder, ^ref_w, ^canon_w, {:ok, false, true}} =
+               after_exhaust.agent_connection.pending_folder_resyncs[id]
 
       send(new_w, :recover_folder_once)
 
@@ -6374,7 +6392,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.resync_pending_folder(id)
         |> await_editor_move_event()
 
-      assert resync_attempt_1.agent_connection.pending_folder_resyncs == %{id => :folder_only}
+      assert {:awaiting_folder, ^ref_w, ^canon_w, {:ok, false, true}} =
+               resync_attempt_1.agent_connection.pending_folder_resyncs[id]
+
       assert resync_attempt_1.agent_connection.restart_reconcile_retries[id] == 0
 
       resynced = await_editor_move_event(resync_attempt_1)
@@ -6382,6 +6402,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert resynced.agent_connection.restart_reconcile_retries == %{}
       assert {:ok, %{project_root: ^canon_w}} = Conversations.fetch(resynced, id)
       assert Project.root(resynced.interaction.project_server) == canon_w
+      assert resynced.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+               resynced.feedback.notifications
+             ).items ==
+               []
 
       # Ordering 2: Exhausted replacement reads BEFORE late worker outcome downgrades matching resync to :folder_only.
       id_2 = "session-late-watch-after-exhaust-#{System.unique_integer([:positive])}"
@@ -6448,24 +6474,35 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           {:retired_executing, unrelated_ref, target_2, true}
         )
 
-      # Late worker completes, retiring the failure card and downgrading only id_2 to :folder_only.
+      # Late worker completes, replacing the unknown card with a scratch-only awaiting-folder warning for id_2.
       send(old_2, :unblock_cwf)
       after_late_worker = await_editor_move_event(with_unrelated)
 
       assert after_late_worker.agent_connection.scratch_transfer_watches == %{}
-      assert after_late_worker.agent_connection.pending_folder_resyncs[id_2] == :folder_only
 
-      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
-               after_late_worker.feedback.notifications
-             ).items == []
+      assert {:awaiting_folder, ^ref_2, ^canon_2, {:ok, false, true}} =
+               after_late_worker.agent_connection.pending_folder_resyncs[id_2]
+
+      assert [%{title: awaiting_title_2}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 after_late_worker.feedback.notifications
+               ).items
+
+      assert awaiting_title_2 =~ "Moved scratch files to"
+      assert awaiting_title_2 =~ "chat folder is still unconfirmed"
+      refute awaiting_title_2 =~ "Moved chat"
 
       assert {:retired_executing, ^unrelated_ref, ^target_2, true} =
                after_late_worker.agent_connection.pending_folder_resyncs["other-session"]
 
-      assert after_late_worker.shell_runtime.state.notice.message =~
-               "Moved chat and scratch files to"
+      assert after_late_worker.shell_runtime.state.notice.message =~ "Moved scratch files to"
 
-      # Later successful folder resync updates Conversation/Project without publishing a contradictory warning!
+      assert after_late_worker.shell_runtime.state.notice.message =~
+               "chat folder is still unconfirmed"
+
+      refute after_late_worker.shell_runtime.state.notice.message =~ "Moved chat"
+
+      # Later successful folder resync updates Conversation/Project and promotes the notice to Moved chat!
       send(new_2, :recover_folder)
 
       done_2 =
@@ -6477,6 +6514,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done_2, id_2)
       assert Project.root(done_2.interaction.project_server) == canon_2
       refute done_2.shell_runtime.state.notice.message =~ "could not be confirmed"
+      assert done_2.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
 
       assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_2.feedback.notifications).items ==
                []
@@ -8704,6 +8742,357 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert card.repeat_count == 1
       assert card.title == expected_msg
       refute card.title =~ "Moved chat"
+    end
+
+    test "retires confirmed chat-only watch even after a newer rejected request displaced restart_pending_project_moves",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-displaced-chat-only-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+      id = "session-displaced-chat-only-#{System.unique_integer([:positive])}"
+      {:scratch, dir_s} = scratch_s = WorkingFolder.scratch(id)
+      File.mkdir_p!(dir_s)
+      File.write!(Path.join(dir_s, "proto.ex"), "defmodule ProtoDisplacedChatOnly do end")
+      on_exit(fn -> File.rm_rf(dir_s) end)
+
+      old_s = spawn(fn -> blocking_session_loop(parent, scratch_s, :block_cwf_success) end)
+      on_exit(fn -> send(old_s, :stop) end)
+
+      target_a = Path.join(outside_base, "displaced-chat-only-a")
+      File.mkdir_p!(Path.join(target_a, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+
+      prompted =
+        %{
+          base_state
+          | feedback: %{
+              base_state.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id, old_s)
+        |> ConversationWorkflow.open(id)
+        |> dispatch_editor_event(
+          {:agent_event, old_s, {:move_to_project_requested, id, target_a, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx}}} =
+               prompted.shell_runtime.state.modal
+
+      in_flight = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted), ctx)
+      {ref_a, _epoch} = Map.fetch!(in_flight.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
+
+      new_s =
+        start_session(
+          session_id: id,
+          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
+        )
+
+      restarting =
+        in_flight
+        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_s, new_s))
+        |> ProjectMove.session_restarted(id, old_s, new_s)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id, ^new_s, {:project, ^canon_a}, _, _, _,
+                       _}} = reconcile_msg
+
+      # Newer request displaces restart_pending_project_moves and then fails validation.
+      after_rejected =
+        restarting
+        |> dispatch_editor_event(
+          {:agent_event, new_s, {:move_to_project_requested, id, "relative/bad-path", false}}
+        )
+        |> await_editor_move_event()
+
+      assert after_rejected.agent_connection.restart_pending_project_moves == %{}
+      assert Map.has_key?(after_rejected.agent_connection.scratch_transfer_watches, ref_a)
+
+      # Held reconcile arrives confirming canon_a: chat-only watch is retired even without restart_pending.
+      confirmed = dispatch_editor_event(after_rejected, reconcile_msg)
+      assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(confirmed, id)
+      assert confirmed.agent_connection.scratch_transfer_watches == %{}
+      refute Map.has_key?(confirmed.agent_connection.project_move_attempt_seqs, ref_a)
+
+      stopped =
+        dispatch_editor_event(
+          confirmed,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id, pid: new_s, reason: :normal}}
+        )
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(stopped.feedback.notifications).items ==
+               []
+
+      send(old_s, :unblock_cwf)
+      after_late = await_editor_move_event(stopped)
+      assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(after_late, id)
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+               after_late.feedback.notifications
+             ).items == []
+    end
+
+    test "reports only known scratch or partial-failure outcome while pending folder resync is unconfirmed and updates accurately when replacement holds B",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-awaiting-resync-b-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+      target_b = Path.join(outside_base, "awaiting-actual-b")
+      File.mkdir_p!(Path.join(target_b, ".git"))
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+
+      # 1. Worker :ok to A arrives BEFORE inconclusive read, while replacement actually holds B.
+      id_1 = "session-awaiting-ok-order-a-#{System.unique_integer([:positive])}"
+      {:scratch, dir_1} = scratch_1 = WorkingFolder.scratch(id_1)
+      File.mkdir_p!(dir_1)
+      File.write!(Path.join(dir_1, "proto.ex"), "defmodule ProtoAwaiting1 do end")
+      on_exit(fn -> File.rm_rf(dir_1) end)
+
+      old_1 = spawn(fn -> blocking_session_loop(parent, scratch_1, :block_cwf_success) end)
+      on_exit(fn -> send(old_1, :stop) end)
+
+      target_a1 = Path.join(outside_base, "awaiting-a1")
+      File.mkdir_p!(Path.join(target_a1, ".git"))
+      {:ok, canon_a1} = Minga.Project.Root.canonical_path(target_a1)
+
+      prompted_1 =
+        %{
+          base_state
+          | feedback: %{
+              base_state.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_1, old_1)
+        |> ConversationWorkflow.open(id_1)
+        |> dispatch_editor_event(
+          {:agent_event, old_1, {:move_to_project_requested, id_1, target_a1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
+      assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_a1}}
+
+      new_1 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b}, :nil_always) end)
+      on_exit(fn -> send(new_1, :stop) end)
+
+      restarting_1 =
+        in_flight_1
+        |> Conversations.update(id_1, &Conversation.refresh_session_pid(&1, old_1, new_1))
+        |> ProjectMove.session_restarted(id_1, old_1, new_1, max_reconcile_retries: 0)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_1, ^new_1, nil, _, _, _, _}} =
+                       exhaust_1_msg
+
+      send(old_1, :unblock_cwf)
+      after_worker_1 = await_editor_move_event(restarting_1)
+      after_exhaust_1 = dispatch_editor_event(after_worker_1, exhaust_1_msg)
+
+      assert {:awaiting_folder, ^ref_1, ^canon_a1, {:ok, false, true}} =
+               after_exhaust_1.agent_connection.pending_folder_resyncs[id_1]
+
+      assert after_exhaust_1.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_a1)}; chat folder is still unconfirmed."
+
+      refute after_exhaust_1.shell_runtime.state.notice.message =~ "Moved chat"
+
+      send(new_1, :recover_folder)
+
+      done_1 =
+        after_exhaust_1
+        |> ProjectMove.resync_pending_folder(id_1)
+        |> await_editor_move_event()
+
+      assert done_1.agent_connection.pending_folder_resyncs == %{}
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(done_1, id_1)
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_1.feedback.notifications).items ==
+               []
+
+      assert done_1.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_a1)}; chat remains in #{Project.collapse_home(canon_b)}."
+
+      refute done_1.shell_runtime.state.notice.message =~ "Moved chat"
+
+      # 2. Inconclusive read BEFORE worker :ok to A, while replacement actually holds B.
+      id_2 = "session-awaiting-ok-order-b-#{System.unique_integer([:positive])}"
+      {:scratch, dir_2} = scratch_2 = WorkingFolder.scratch(id_2)
+      File.mkdir_p!(dir_2)
+      File.write!(Path.join(dir_2, "proto.ex"), "defmodule ProtoAwaiting2 do end")
+      on_exit(fn -> File.rm_rf(dir_2) end)
+
+      old_2 = spawn(fn -> blocking_session_loop(parent, scratch_2, :block_cwf_success) end)
+      on_exit(fn -> send(old_2, :stop) end)
+
+      target_a2 = Path.join(outside_base, "awaiting-a2")
+      File.mkdir_p!(Path.join(target_a2, ".git"))
+      {:ok, canon_a2} = Minga.Project.Root.canonical_path(target_a2)
+
+      prompted_2 =
+        %{
+          done_1
+          | feedback: %{done_1.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_2, old_2)
+        |> ConversationWorkflow.open(id_2)
+        |> dispatch_editor_event(
+          {:agent_event, old_2, {:move_to_project_requested, id_2, target_a2, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id_2)
+      assert_receive {:change_working_folder_blocked, _worker_2, {:project, ^canon_a2}}
+
+      new_2 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b}, :nil_always) end)
+      on_exit(fn -> send(new_2, :stop) end)
+
+      exhausted_2 =
+        in_flight_2
+        |> Conversations.update(id_2, &Conversation.refresh_session_pid(&1, old_2, new_2))
+        |> ProjectMove.session_restarted(id_2, old_2, new_2, max_reconcile_retries: 0)
+        |> await_editor_move_event()
+
+      send(old_2, :unblock_cwf)
+      after_worker_2 = await_editor_move_event(exhausted_2)
+
+      assert {:awaiting_folder, ^ref_2, ^canon_a2, {:ok, false, true}} =
+               after_worker_2.agent_connection.pending_folder_resyncs[id_2]
+
+      assert after_worker_2.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_a2)}; chat folder is still unconfirmed."
+
+      refute after_worker_2.shell_runtime.state.notice.message =~ "Moved chat"
+
+      send(new_2, :recover_folder)
+
+      done_2 =
+        after_worker_2
+        |> ProjectMove.resync_pending_folder(id_2)
+        |> await_editor_move_event()
+
+      assert done_2.agent_connection.pending_folder_resyncs == %{}
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(done_2, id_2)
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_2.feedback.notifications).items ==
+               []
+
+      assert done_2.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_a2)}; chat remains in #{Project.collapse_home(canon_b)}."
+
+      refute done_2.shell_runtime.state.notice.message =~ "Moved chat"
+
+      # 3. Partial failure (:committed_with_error) with inconclusive read while replacement holds B.
+      id_3 = "session-awaiting-partial-err-#{System.unique_integer([:positive])}"
+      {:scratch, dir_3} = scratch_3 = WorkingFolder.scratch(id_3)
+      File.mkdir_p!(dir_3)
+      File.write!(Path.join(dir_3, "proto.ex"), "defmodule ProtoAwaiting3 do end")
+      on_exit(fn -> File.rm_rf(dir_3) end)
+
+      old_3 =
+        spawn_link(fn ->
+          blocking_session_loop(parent, scratch_3, :commit_then_collide_and_block)
+        end)
+
+      on_exit(fn -> send(old_3, :stop) end)
+
+      target_a3 = Path.join(outside_base, "awaiting-a3")
+      File.mkdir_p!(Path.join(target_a3, ".git"))
+      {:ok, canon_a3} = Minga.Project.Root.canonical_path(target_a3)
+
+      prompted_3 =
+        %{
+          done_2
+          | feedback: %{done_2.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_3, old_3)
+        |> ConversationWorkflow.open(id_3)
+        |> dispatch_editor_event(
+          {:agent_event, old_3, {:move_to_project_requested, id_3, target_a3, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
+               prompted_3.shell_runtime.state.modal
+
+      in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
+      {ref_3, _epoch_3} = Map.fetch!(in_flight_3.agent_connection.project_move_requests, id_3)
+      assert_receive {:change_working_folder_blocked, _worker_3, {:project, ^canon_a3}}
+
+      new_3 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b}, :nil_always) end)
+      on_exit(fn -> send(new_3, :stop) end)
+
+      exhausted_3 =
+        in_flight_3
+        |> Conversations.update(id_3, &Conversation.refresh_session_pid(&1, old_3, new_3))
+        |> ProjectMove.session_restarted(id_3, old_3, new_3, max_reconcile_retries: 0)
+        |> await_editor_move_event()
+
+      send(old_3, :unblock_cwf)
+      after_err_3 = await_editor_move_event(exhausted_3)
+
+      assert {:awaiting_folder, ^ref_3, ^canon_a3, {:committed_with_error, {:collision, _}}} =
+               after_err_3.agent_connection.pending_folder_resyncs[id_3]
+
+      assert [%{title: wait_err_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 after_err_3.feedback.notifications
+               ).items
+
+      assert wait_err_title =~ "waiting to confirm chat folder"
+      refute wait_err_title =~ "Moved chat"
+
+      send(new_3, :recover_folder)
+
+      done_3 =
+        after_err_3
+        |> ProjectMove.resync_pending_folder(id_3)
+        |> await_editor_move_event()
+
+      assert done_3.agent_connection.pending_folder_resyncs == %{}
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(done_3, id_3)
+
+      assert [final_err_card] = done_3.feedback.notifications.items
+      assert final_err_card.repeat_count == 1
+
+      assert final_err_card.title =~
+               "Earlier move to #{Project.collapse_home(canon_a3)} could not move scratch files"
+
+      assert final_err_card.title =~ "chat remains in #{Project.collapse_home(canon_b)}"
+      assert final_err_card.body =~ "already exists"
+      refute final_err_card.title =~ "Moved chat"
+      refute final_err_card.title =~ "waiting to confirm chat folder"
     end
   end
 

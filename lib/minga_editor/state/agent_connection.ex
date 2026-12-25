@@ -86,7 +86,10 @@ defmodule MingaEditor.State.AgentConnection do
           restart_reconcile_tokens: %{optional(String.t()) => reference()},
           pending_folder_resyncs: %{
             optional(String.t()) =>
-              {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+              {:retired_executing, reference(), String.t(), boolean()}
+              | {:awaiting_folder, reference(), String.t(),
+                 {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+              | :folder_only
           },
           early_exit_scratch_checks: %{
             optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
@@ -701,7 +704,10 @@ defmodule MingaEditor.State.AgentConnection do
   @spec put_pending_folder_resync(
           t(),
           String.t(),
-          {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+          {:retired_executing, reference(), String.t(), boolean()}
+          | {:awaiting_folder, reference(), String.t(),
+             {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+          | :folder_only
         ) :: t()
   def put_pending_folder_resync(%__MODULE__{} = connection, session_id, entry)
       when is_binary(session_id) do
@@ -713,7 +719,11 @@ defmodule MingaEditor.State.AgentConnection do
 
   @doc "Pops any pending folder resync entry recorded for `session_id`."
   @spec pop_pending_folder_resync(t(), String.t()) ::
-          {{:retired_executing, reference(), String.t(), boolean()} | :folder_only | nil, t()}
+          {{:retired_executing, reference(), String.t(), boolean()}
+           | {:awaiting_folder, reference(), String.t(),
+              {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+           | :folder_only
+           | nil, t()}
   def pop_pending_folder_resync(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     {entry, remaining} = Map.pop(connection.pending_folder_resyncs, session_id)
@@ -770,6 +780,37 @@ defmodule MingaEditor.State.AgentConnection do
   def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
     {entry, remaining} = Map.pop(connection.scratch_transfer_watches, ref)
     {entry, %{connection | scratch_transfer_watches: remaining}}
+  end
+
+  @doc "Retires all chat-only watches (`source == nil`) for `session_id` matching `committed_path`, returning their worker monitor refs."
+  @spec retire_confirmed_chat_only_watches(t(), String.t(), String.t()) :: {[reference()], t()}
+  def retire_confirmed_chat_only_watches(%__MODULE__{} = connection, session_id, committed_path)
+      when is_binary(session_id) and is_binary(committed_path) do
+    {retired, remaining} =
+      Enum.split_with(connection.scratch_transfer_watches, fn
+        {_ref, {^session_id, _mon, nil, target_path, _status}} ->
+          same_canonical_target?(committed_path, target_path)
+
+        _other ->
+          false
+      end)
+
+    retired_refs = Enum.map(retired, &elem(&1, 0))
+
+    monitor_refs =
+      Enum.flat_map(retired, fn
+        {_ref, {_id, mon, _src, _target, _status}} when is_reference(mon) -> [mon]
+        _other -> []
+      end)
+
+    next_connection =
+      Enum.reduce(
+        retired_refs,
+        %{connection | scratch_transfer_watches: Map.new(remaining)},
+        &prune_attempt_seq_if_unused(&2, &1)
+      )
+
+    {monitor_refs, next_connection}
   end
 
   @doc "Returns true when `session_id` confirmed a newer folder change from a move ordered after `ref`."
@@ -1429,11 +1470,13 @@ defmodule MingaEditor.State.AgentConnection do
       ) or
       Enum.any?(connection.preparing_project_moves, &match?({_, {^ref, _, _, _}}, &1)) or
       Enum.any?(connection.restart_pending_project_moves, &restart_entry_uses_ref?(&1, ref)) or
-      Enum.any?(
-        connection.pending_folder_resyncs,
-        &match?({_, {:retired_executing, ^ref, _, _}}, &1)
-      )
+      Enum.any?(connection.pending_folder_resyncs, &resync_entry_uses_ref?(&1, ref))
   end
+
+  @spec resync_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()
+  defp resync_entry_uses_ref?({_id, {:retired_executing, ref, _t, _mf}}, ref), do: true
+  defp resync_entry_uses_ref?({_id, {:awaiting_folder, ref, _c, _out}}, ref), do: true
+  defp resync_entry_uses_ref?(_other, _ref), do: false
 
   @spec restart_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()
   defp restart_entry_uses_ref?({_id, {:retired_executing, ref, _s, _t, _mf}}, ref), do: true
