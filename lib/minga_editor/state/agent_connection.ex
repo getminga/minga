@@ -14,6 +14,7 @@ defmodule MingaEditor.State.AgentConnection do
   """
 
   alias MingaAgent.InferenceRoute.StatusChangedEvent
+  alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.MCPSessions
   alias MingaEditor.Agent.SessionFollowUp
@@ -54,7 +55,10 @@ defmodule MingaEditor.State.AgentConnection do
           pending_project_moves: %{optional(String.t()) => String.t()},
           pending_project_move_confirms: %{optional(String.t()) => map()},
           project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}},
-          in_flight_project_moves: %{optional(String.t()) => {reference(), pid(), reference()}}
+          in_flight_project_moves: %{
+            optional(String.t()) =>
+              {reference(), pid(), reference(), WorkingFolder.t(), String.t()}
+          }
         }
 
   defstruct agent_ingest: nil,
@@ -330,23 +334,33 @@ defmodule MingaEditor.State.AgentConnection do
   def project_move_settled_since?(%__MODULE__{}, _session_id, _ref, _attempt_epoch), do: false
 
   @doc "Records the single in-flight move execution and worker monitor for `session_id`."
-  @spec start_in_flight_project_move(t(), String.t(), reference(), pid(), reference()) :: t()
+  @spec start_in_flight_project_move(
+          t(),
+          String.t(),
+          reference(),
+          pid(),
+          reference(),
+          WorkingFolder.t(),
+          String.t()
+        ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = connection,
         session_id,
         ref,
         session_pid,
-        monitor_ref
+        monitor_ref,
+        source,
+        target_path
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
-             is_reference(monitor_ref) do
+             is_reference(monitor_ref) and is_binary(target_path) do
     %{
       connection
       | in_flight_project_moves:
           Map.put(
             connection.in_flight_project_moves,
             session_id,
-            {ref, session_pid, monitor_ref}
+            {ref, session_pid, monitor_ref, source, target_path}
           )
     }
   end
@@ -365,7 +379,7 @@ defmodule MingaEditor.State.AgentConnection do
       )
       when is_binary(session_id) do
     case Map.get(in_flight, session_id) do
-      {_ref, _session_pid, monitor_ref} -> monitor_ref
+      {_ref, _session_pid, monitor_ref, _source, _target_path} -> monitor_ref
       nil -> nil
     end
   end
@@ -380,7 +394,7 @@ defmodule MingaEditor.State.AgentConnection do
         session_pid
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
-    match?({^ref, ^session_pid, _monitor_ref}, Map.get(in_flight, session_id))
+    match?({^ref, ^session_pid, _mon, _src, _target}, Map.get(in_flight, session_id))
   end
 
   def in_flight_project_move_matches?(_connection, _session_id, _ref, _session_pid), do: false
@@ -391,7 +405,7 @@ defmodule MingaEditor.State.AgentConnection do
   def clear_in_flight_project_move(%__MODULE__{} = connection, session_id, ref, session_pid)
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) do
     case Map.get(connection.in_flight_project_moves, session_id) do
-      {^ref, ^session_pid, monitor_ref} ->
+      {^ref, ^session_pid, monitor_ref, _source, _target_path} ->
         {monitor_ref,
          %{
            connection
@@ -408,16 +422,18 @@ defmodule MingaEditor.State.AgentConnection do
 
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
-          {:ok, {String.t(), reference(), pid()}, t()} | :error
+          {:ok, {String.t(), reference(), pid(), WorkingFolder.t(), String.t()}, t()} | :error
   def pop_in_flight_project_move_by_monitor(
         %__MODULE__{in_flight_project_moves: in_flight} = connection,
         monitor_ref
       )
       when is_reference(monitor_ref) do
-    case Enum.find(in_flight, fn {_id, {_ref, _session, mon}} -> mon == monitor_ref end) do
-      {session_id, {ref, session_pid, ^monitor_ref}} ->
+    case Enum.find(in_flight, fn {_id, {_ref, _session, mon, _src, _target}} ->
+           mon == monitor_ref
+         end) do
+      {session_id, {ref, session_pid, ^monitor_ref, source, target_path}} ->
         next = %{connection | in_flight_project_moves: Map.delete(in_flight, session_id)}
-        {:ok, {session_id, ref, session_pid}, next}
+        {:ok, {session_id, ref, session_pid, source, target_path}, next}
 
       nil ->
         :error
@@ -494,34 +510,40 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
-  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) :: t()
+  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
+          {{reference(), WorkingFolder.t(), String.t(), reference()} | nil, t()}
   def reconcile_project_move_session(%__MODULE__{} = connection, session_id, old_pid, new_pid)
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
-    connection =
+    {retired_in_flight, connection} =
       case Map.get(connection.in_flight_project_moves, session_id) do
-        {ref, ^old_pid, _monitor_ref} ->
+        {ref, ^old_pid, monitor_ref, source, target_path} ->
           remaining_requests =
             case Map.get(connection.project_move_requests, session_id) do
               {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
               _other -> connection.project_move_requests
             end
 
-          %{
-            connection
-            | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id),
-              project_move_requests: remaining_requests
-          }
+          {{ref, source, target_path, monitor_ref},
+           %{
+             connection
+             | in_flight_project_moves:
+                 Map.delete(connection.in_flight_project_moves, session_id),
+               project_move_requests: remaining_requests
+           }}
+
+        _other ->
+          {nil, connection}
+      end
+
+    updated =
+      case Map.fetch(connection.pending_project_move_confirms, session_id) do
+        {:ok, %{session: ^old_pid} = pending} ->
+          put_pending_project_move_confirm(connection, session_id, %{pending | session: new_pid})
 
         _other ->
           connection
       end
 
-    case Map.fetch(connection.pending_project_move_confirms, session_id) do
-      {:ok, %{session: ^old_pid} = pending} ->
-        put_pending_project_move_confirm(connection, session_id, %{pending | session: new_pid})
-
-      _other ->
-        connection
-    end
+    {retired_in_flight, updated}
   end
 end

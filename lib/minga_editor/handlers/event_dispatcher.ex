@@ -538,6 +538,15 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         state,
         id,
         session_pid,
+        {:working_folder_changed, id, folder}
+      ) do
+    MingaEditor.Agent.ProjectMove.working_folder_changed(state, session_pid, id, folder)
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        session_pid,
         {:file_changed, conversation, path, _before, _after, _tool_call, _tool_name}
       )
       when is_reference(conversation) do

@@ -421,13 +421,23 @@ defmodule MingaEditor.State do
       )
 
   @doc "Records the single in-flight move execution and worker monitor for `session_id`."
-  @spec start_in_flight_project_move(t(), String.t(), reference(), pid(), reference()) :: t()
+  @spec start_in_flight_project_move(
+          t(),
+          String.t(),
+          reference(),
+          pid(),
+          reference(),
+          MingaAgent.WorkingFolder.t(),
+          String.t()
+        ) :: t()
   def start_in_flight_project_move(
         %__MODULE__{} = state,
         session_id,
         ref,
         session_pid,
-        monitor_ref
+        monitor_ref,
+        source,
+        target_path
       ) do
     connection =
       AgentConnection.start_in_flight_project_move(
@@ -435,7 +445,9 @@ defmodule MingaEditor.State do
         session_id,
         ref,
         session_pid,
-        monitor_ref
+        monitor_ref,
+        source,
+        target_path
       )
 
     %{state | agent_connection: connection}
@@ -480,7 +492,8 @@ defmodule MingaEditor.State do
 
   @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
   @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
-          {:ok, {String.t(), reference(), pid()}, t()} | :error
+          {:ok, {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t()}, t()}
+          | :error
   def pop_in_flight_project_move_by_monitor(%__MODULE__{} = state, monitor_ref) do
     case AgentConnection.pop_in_flight_project_move_by_monitor(
            state.agent_connection,
@@ -547,10 +560,11 @@ defmodule MingaEditor.State do
     {cleared, %{state | agent_connection: connection}}
   end
 
-  @doc "Refreshes the session pid on a retained scratch confirmation after a session restart."
-  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) :: t()
+  @doc "Refreshes the session pid on a retained scratch confirmation and retires any dead in-flight worker after a session restart."
+  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
+          {{reference(), MingaAgent.WorkingFolder.t(), String.t(), reference()} | nil, t()}
   def reconcile_project_move_session(%__MODULE__{} = state, session_id, old_pid, new_pid) do
-    connection =
+    {retired, connection} =
       AgentConnection.reconcile_project_move_session(
         state.agent_connection,
         session_id,
@@ -558,7 +572,7 @@ defmodule MingaEditor.State do
         new_pid
       )
 
-    %{state | agent_connection: connection}
+    {retired, %{state | agent_connection: connection}}
   end
 
   @doc "Records a contributed model route's reported status from its change event."

@@ -211,10 +211,17 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
-        {:working_folder_changed, _session_id, _folder}
-      ),
-      do: MingaEditor.schedule_render(state, 16)
+        session_pid,
+        {:working_folder_changed, session_id, folder}
+      )
+      when is_binary(session_id),
+      do:
+        MingaEditor.Agent.ProjectMove.working_folder_changed(
+          state,
+          session_pid,
+          session_id,
+          folder
+        )
 
   def dispatch(%EditorState{} = state, _session_pid, _unknown), do: state
 

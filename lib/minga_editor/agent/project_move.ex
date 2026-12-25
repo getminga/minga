@@ -69,6 +69,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, String.t(), boolean(), boolean()}
           | {:error, move_error()}
 
+  @typedoc "Outcome delivered to `MingaEditor`, including post-commit failures where the Session already moved."
+  @type safe_execute_result ::
+          execute_result()
+          | {:committed_with_error, String.t(), move_error()}
+
+  @typedoc "Retired in-flight move metadata carried across a session restart reconciliation."
+  @type retired_move :: {reference(), WorkingFolder.t(), String.t()}
+
   @typedoc "Outcome returned by a background project creation task."
   @type create_result ::
           {:ok, String.t(), boolean()}
@@ -79,7 +87,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:prepared, String.t(), pid(), String.t(), origin(), reference(), non_neg_integer(),
            prepare_result()}
           | {:moved, String.t(), String.t(), origin(), reference(), pid(), non_neg_integer(),
-             execute_result()}
+             safe_execute_result()}
+          | {:worker_crash_reconciled, String.t(), reference(), pid(), WorkingFolder.t(),
+             String.t(), term(), WorkingFolder.t() | nil}
+          | {:session_restarted_reconciled, String.t(), pid(), retired_move() | nil,
+             WorkingFolder.t() | nil, MingaAgent.Session.status() | nil}
           | {:project_created, create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -286,7 +298,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Clears any pending move, retained confirmation, or open confirmation modal when `session_id`'s session stops."
   @spec session_stopped(EditorState.t(), String.t()) :: EditorState.t()
   def session_stopped(state, session_id) when is_binary(session_id) do
-    demonitor_in_flight_worker(state, session_id)
+    state
+    |> EditorState.in_flight_project_move_monitor(session_id)
+    |> maybe_demonitor_worker()
+
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
 
     {{pending_move, retained_confirm}, state} =
@@ -309,15 +324,46 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @doc "Updates the live session pid on any retained or open scratch confirmation after a restart."
+  @doc "Reconciles a committed working folder change reported by `session_pid`."
+  @spec working_folder_changed(EditorState.t(), pid(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  def working_folder_changed(state, session_pid, session_id, folder)
+      when is_pid(session_pid) and is_binary(session_id) do
+    if resolve_local_session(state, session_id) == session_pid do
+      activate? = not Map.has_key?(pending_tool_moves(state), session_id)
+
+      state
+      |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  @doc "Updates the live session pid, reconciles committed folder and turn status, and resumes or reports affected moves after a restart."
   @spec session_restarted(EditorState.t(), String.t(), pid(), pid()) :: EditorState.t()
   def session_restarted(state, session_id, old_pid, new_pid)
       when is_binary(session_id) and is_pid(old_pid) and is_pid(new_pid) do
-    demonitor_in_flight_worker(state, session_id)
+    {retired_in_flight, state} =
+      EditorState.reconcile_project_move_session(state, session_id, old_pid, new_pid)
 
-    state
-    |> EditorState.reconcile_project_move_session(session_id, old_pid, new_pid)
-    |> reconcile_open_confirm_session(session_id, old_pid, new_pid)
+    retired_summary =
+      case retired_in_flight do
+        {ref, source, target_path, monitor_ref} ->
+          maybe_demonitor_worker(monitor_ref)
+          {ref, source, target_path}
+
+        nil ->
+          nil
+      end
+
+    state = reconcile_open_confirm_session(state, session_id, old_pid, new_pid)
+
+    if retired_summary != nil or Map.has_key?(pending_tool_moves(state), session_id) do
+      start_restart_reconcile(state, session_id, new_pid, retired_summary)
+    else
+      state
+    end
   end
 
   @doc "Handles unexpected termination of a monitored move-execution worker task."
@@ -325,23 +371,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:handled, EditorState.t()} | :unrelated
   def worker_down(state, monitor_ref, _pid, reason) when is_reference(monitor_ref) do
     case EditorState.pop_in_flight_project_move_by_monitor(state, monitor_ref) do
-      {:ok, {session_id, ref, worker_session}, state} ->
-        live_session = resolve_local_session(state, session_id)
-        error_result = {:error, {:worker_crashed, reason}}
-
-        next_state =
-          cond do
-            live_session != worker_session ->
-              state
-
-            EditorState.current_project_move?(state, session_id, ref) ->
-              apply_current_moved_result(state, session_id, "", :tool, ref, 0, error_result)
-
-            true ->
-              apply_superseded_in_flight_result(state, session_id, live_session, error_result)
-          end
-
-        {:handled, next_state}
+      {:ok, {session_id, ref, worker_session, source, target_path}, state} ->
+        {:handled,
+         handle_worker_down(state, session_id, ref, worker_session, source, target_path, reason)}
 
       :error ->
         :unrelated
@@ -394,6 +426,48 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       true ->
         state
+    end
+  end
+
+  def receive_event(
+        state,
+        {:worker_crash_reconciled, session_id, ref, worker_session, source, target_path, reason,
+         committed}
+      ) do
+    live_session = resolve_local_session(state, session_id)
+
+    if live_session == worker_session do
+      apply_worker_crash_reconciled(
+        state,
+        session_id,
+        ref,
+        live_session,
+        source,
+        target_path,
+        reason,
+        committed
+      )
+    else
+      state
+    end
+  end
+
+  def receive_event(
+        state,
+        {:session_restarted_reconciled, session_id, restarted_pid, retired_in_flight, committed,
+         live_status}
+      ) do
+    if resolve_local_session(state, session_id) == restarted_pid do
+      apply_session_restarted_reconciled(
+        state,
+        session_id,
+        restarted_pid,
+        retired_in_flight,
+        committed,
+        live_status
+      )
+    else
+      state
     end
   end
 
@@ -591,7 +665,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           origin(),
           reference(),
           non_neg_integer(),
-          execute_result()
+          safe_execute_result()
         ) :: EditorState.t()
   defp apply_current_moved_result(
          state,
@@ -611,6 +685,15 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
         |> MingaEditor.schedule_render(16)
 
+      {:committed_with_error, canonical, reason} ->
+        state
+        |> EditorState.finish_project_move(session_id, ref)
+        |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
+          activate_if_active?: true
+        )
+        |> NoticeWorkflow.publish(format_post_commit_error(canonical, reason))
+        |> MingaEditor.schedule_render(16)
+
       {:error, :session_busy} ->
         handle_busy_move(state, session_id, target_path, origin, ref, attempt_epoch)
 
@@ -626,7 +709,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid(),
-          execute_result()
+          safe_execute_result()
         ) :: EditorState.t()
   defp apply_superseded_in_flight_result(
          state,
@@ -641,9 +724,267 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
+  defp apply_superseded_in_flight_result(
+         state,
+         session_id,
+         live_session,
+         {:committed_with_error, canonical, _reason}
+       ) do
+    state
+    |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
+      activate_if_active?: false
+    )
+    |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
   defp apply_superseded_in_flight_result(state, session_id, live_session, {:error, _reason}) do
     state
     |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec handle_worker_down(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          term()
+        ) :: EditorState.t()
+  defp handle_worker_down(state, session_id, ref, worker_session, source, target_path, reason) do
+    live_session = resolve_local_session(state, session_id)
+
+    if live_session == worker_session do
+      start_crash_reconcile(state, session_id, ref, live_session, source, target_path, reason)
+    else
+      state
+    end
+  end
+
+  @spec start_crash_reconcile(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          term()
+        ) :: EditorState.t()
+  defp start_crash_reconcile(state, session_id, ref, live_session, source, target_path, reason) do
+    editor = self()
+
+    work = fn ->
+      committed = safe_working_folder(live_session)
+
+      send(
+        editor,
+        {:project_move_event,
+         {:worker_crash_reconciled, session_id, ref, live_session, source, target_path, reason,
+          committed}}
+      )
+    end
+
+    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+      {:ok, _worker} ->
+        state
+
+      {:error, _start_err} ->
+        apply_worker_crash_reconciled(
+          state,
+          session_id,
+          ref,
+          live_session,
+          source,
+          target_path,
+          reason,
+          nil
+        )
+    end
+  end
+
+  @spec apply_worker_crash_reconciled(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          term(),
+          WorkingFolder.t() | nil
+        ) :: EditorState.t()
+  defp apply_worker_crash_reconciled(
+         state,
+         session_id,
+         ref,
+         live_session,
+         source,
+         target_path,
+         reason,
+         committed
+       ) do
+    crash_result =
+      case committed_project_if_moved(committed, source, target_path) do
+        nil -> {:error, {:worker_crashed, reason}}
+        canonical -> {:committed_with_error, canonical, {:worker_crashed, reason}}
+      end
+
+    if EditorState.current_project_move?(state, session_id, ref) do
+      apply_current_moved_result(state, session_id, target_path, :tool, ref, 0, crash_result)
+    else
+      apply_superseded_in_flight_result(state, session_id, live_session, crash_result)
+    end
+  end
+
+  @spec start_restart_reconcile(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          retired_move() | nil
+        ) :: EditorState.t()
+  defp start_restart_reconcile(state, session_id, new_pid, retired_summary) do
+    editor = self()
+
+    work = fn ->
+      committed = safe_working_folder(new_pid)
+      live_status = safe_session_status(new_pid)
+
+      send(
+        editor,
+        {:project_move_event,
+         {:session_restarted_reconciled, session_id, new_pid, retired_summary, committed,
+          live_status}}
+      )
+    end
+
+    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+      {:ok, _worker} ->
+        state
+
+      {:error, _reason} ->
+        maybe_publish_interrupted_move(state, retired_summary)
+    end
+  end
+
+  @spec apply_session_restarted_reconciled(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          retired_move() | nil,
+          WorkingFolder.t() | nil,
+          MingaAgent.Session.status() | nil
+        ) :: EditorState.t()
+  defp apply_session_restarted_reconciled(
+         state,
+         session_id,
+         live_session,
+         retired_summary,
+         committed,
+         live_status
+       ) do
+    state = reconcile_restarted_status(state, session_id, live_status)
+
+    case retired_summary do
+      {_ref, source, target_path} ->
+        reconcile_restarted_with_retired(
+          state,
+          session_id,
+          live_session,
+          source,
+          target_path,
+          committed
+        )
+
+      nil ->
+        reconcile_restarted_queued(state, session_id, live_session, committed)
+    end
+  end
+
+  @spec reconcile_restarted_status(
+          EditorState.t(),
+          String.t(),
+          MingaAgent.Session.status() | nil
+        ) :: EditorState.t()
+  defp reconcile_restarted_status(state, _session_id, nil), do: state
+
+  defp reconcile_restarted_status(state, session_id, live_status) do
+    state =
+      Conversations.update(state, session_id, &Conversation.set_status(&1, live_status))
+
+    if live_status in [:idle, :stopped, :error],
+      do: EditorState.note_project_move_settled(state, session_id),
+      else: state
+  end
+
+  @spec reconcile_restarted_with_retired(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          WorkingFolder.t() | nil
+        ) :: EditorState.t()
+  defp reconcile_restarted_with_retired(
+         state,
+         session_id,
+         live_session,
+         source,
+         target_path,
+         committed
+       ) do
+    pending? = Map.has_key?(pending_tool_moves(state), session_id)
+    committed_target = committed_project_if_moved(committed, source, target_path)
+
+    state =
+      reconcile_committed_folder(state, session_id, committed, activate_if_active?: not pending?)
+
+    state =
+      cond do
+        pending? ->
+          run_pending_for_session(state, session_id, live_session)
+
+        is_binary(committed_target) ->
+          NoticeWorkflow.publish(
+            state,
+            "Moved chat to #{Project.collapse_home(committed_target)}."
+          )
+
+        true ->
+          NoticeWorkflow.publish(
+            state,
+            "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+          )
+      end
+
+    MingaEditor.schedule_render(state, 16)
+  end
+
+  @spec reconcile_restarted_queued(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t() | nil
+        ) :: EditorState.t()
+  defp reconcile_restarted_queued(state, session_id, live_session, committed) do
+    pending? = Map.has_key?(pending_tool_moves(state), session_id)
+
+    state
+    |> reconcile_committed_folder(session_id, committed,
+      activate_if_active?: not pending? or conversation_busy?(state, session_id)
+    )
+    |> run_pending_for_session(session_id, live_session)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec maybe_publish_interrupted_move(EditorState.t(), retired_move() | nil) :: EditorState.t()
+  defp maybe_publish_interrupted_move(state, nil), do: state
+
+  defp maybe_publish_interrupted_move(state, {_ref, _source, target_path}) do
+    state
+    |> NoticeWorkflow.publish(
+      "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+    )
     |> MingaEditor.schedule_render(16)
   end
 
@@ -904,7 +1245,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           session_id,
           ref,
           session,
-          monitor_ref
+          monitor_ref,
+          source,
+          target_path
         )
 
       {:error, _reason} ->
@@ -927,22 +1270,168 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec run_execute_safely(pid(), WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
-          execute_result()
+          safe_execute_result()
   defp run_execute_safely(session, source, target, move_files?) do
-    execute_move_io(session, source, target, move_files?)
+    target_path = elem(target, 1)
+
+    case execute_move_io(session, source, target, move_files?) do
+      {:ok, _, _, _} = ok ->
+        ok
+
+      {:error, reason} ->
+        maybe_annotate_committed_error(session, source, target_path, reason)
+    end
   rescue
     exception ->
-      {:error, {:worker_crashed, exception}}
+      post_commit_or_crash_error(
+        session,
+        source,
+        elem(target, 1),
+        {:worker_crashed, exception}
+      )
   catch
     kind, reason ->
-      {:error, {:worker_crashed, {kind, reason}}}
+      post_commit_or_crash_error(
+        session,
+        source,
+        elem(target, 1),
+        {:worker_crashed, {kind, reason}}
+      )
   end
 
-  @spec demonitor_in_flight_worker(EditorState.t(), String.t()) :: :ok
-  defp demonitor_in_flight_worker(state, session_id) do
-    state
-    |> EditorState.in_flight_project_move_monitor(session_id)
-    |> maybe_demonitor_worker()
+  @spec maybe_annotate_committed_error(
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          move_error()
+        ) :: safe_execute_result()
+  defp maybe_annotate_committed_error(_session, _source, _target_path, reason)
+       when reason in [:session_busy, :read_only, :no_session, :invalid_folder],
+       do: {:error, reason}
+
+  defp maybe_annotate_committed_error(_session, _source, _target_path, {tag, _, _} = reason)
+       when tag in [:mkdir_failed, :git_init_failed],
+       do: {:error, reason}
+
+  defp maybe_annotate_committed_error(session, source, target_path, reason) do
+    committed = safe_working_folder(session)
+
+    case committed_project_if_moved(committed, source, target_path) do
+      nil -> {:error, reason}
+      canonical -> {:committed_with_error, canonical, reason}
+    end
+  end
+
+  @spec post_commit_or_crash_error(
+          pid(),
+          WorkingFolder.t(),
+          String.t(),
+          {:worker_crashed, term()}
+        ) :: safe_execute_result()
+  defp post_commit_or_crash_error(session, source, target_path, crash_reason) do
+    committed = safe_working_folder(session)
+
+    case committed_project_if_moved(committed, source, target_path) do
+      nil -> {:error, crash_reason}
+      canonical -> {:committed_with_error, canonical, crash_reason}
+    end
+  end
+
+  @spec format_post_commit_error(String.t(), move_error()) :: String.t()
+  defp format_post_commit_error(canonical, {:collision, path}) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files: #{Project.collapse_home(path)} already exists."
+  end
+
+  defp format_post_commit_error(canonical, {:file_move_failed, path, reason}) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files from #{Project.collapse_home(path)}: #{inspect(reason)}."
+  end
+
+  defp format_post_commit_error(canonical, {:worker_crashed, reason}) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but move worker failed (#{inspect(reason)})."
+  end
+
+  defp format_post_commit_error(canonical, reason) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but post-move cleanup failed: #{inspect(reason)}."
+  end
+
+  @spec safe_working_folder(pid()) :: WorkingFolder.t() | nil
+  defp safe_working_folder(session) when is_pid(session) and node(session) == node() do
+    Session.working_folder(session)
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp safe_working_folder(_session), do: nil
+
+  @spec safe_session_status(pid()) :: MingaAgent.Session.status() | nil
+  defp safe_session_status(session) when is_pid(session) and node(session) == node() do
+    # minga:allow-blocking — runs inside the restart-reconcile Task, never on the Editor GenServer
+    Session.status(session)
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp safe_session_status(_session), do: nil
+
+  @spec committed_project_if_moved(
+          WorkingFolder.t() | nil,
+          WorkingFolder.t(),
+          String.t()
+        ) :: String.t() | nil
+  defp committed_project_if_moved(committed, source, target_path) do
+    case committed_project_path(committed) do
+      nil ->
+        nil
+
+      canonical ->
+        if canonical == target_path or committed != source, do: canonical, else: nil
+    end
+  end
+
+  @spec committed_project_path(WorkingFolder.t() | nil) :: String.t() | nil
+  defp committed_project_path({kind, path}) when kind in [:project, :folder] and is_binary(path),
+    do: path
+
+  defp committed_project_path(_other), do: nil
+
+  @spec reconcile_committed_folder(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          keyword()
+        ) :: EditorState.t()
+  defp reconcile_committed_folder(state, _session_id, nil, _opts), do: state
+
+  defp reconcile_committed_folder(state, session_id, {:scratch, _dir}, _opts),
+    do: Conversations.update(state, session_id, &Conversation.in_project(&1, nil))
+
+  defp reconcile_committed_folder(state, session_id, {kind, canonical}, opts)
+       when kind in [:project, :folder] and is_binary(canonical) do
+    activate? = Keyword.get(opts, :activate_if_active?, true)
+    previous_root = conversation_project_root(state, session_id)
+    state = Conversations.update(state, session_id, &Conversation.in_project(&1, canonical))
+
+    cond do
+      activate? and previous_root != canonical ->
+        register_and_maybe_activate_project(state, session_id, canonical)
+
+      activate? and active_conversation?(state, session_id) and
+          state.workspace.file_tree.project_root != canonical ->
+        register_and_maybe_activate_project(state, session_id, canonical)
+
+      true ->
+        register_project_only(state, canonical)
+    end
+  end
+
+  defp reconcile_committed_folder(state, _session_id, _other, _opts), do: state
+
+  @spec conversation_project_root(EditorState.t(), String.t()) :: String.t() | nil
+  defp conversation_project_root(state, session_id) do
+    case Conversations.fetch(state, session_id) do
+      {:ok, %Conversation{project_root: root}} -> root
+      :error -> nil
+    end
   end
 
   @spec maybe_demonitor_worker(reference() | nil) :: :ok
