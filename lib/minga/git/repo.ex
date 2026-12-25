@@ -38,6 +38,7 @@ defmodule Minga.Git.Repo do
     entries_base_path: nil,
     last_broadcast_base_path: nil,
     entries: [],
+    entries_complete?: false,
     branch: nil,
     ahead: 0,
     behind: 0,
@@ -63,6 +64,7 @@ defmodule Minga.Git.Repo do
           entries_base_path: String.t() | nil,
           last_broadcast_base_path: String.t() | nil,
           entries: [StatusEntry.t()],
+          entries_complete?: boolean(),
           branch: String.t() | nil,
           ahead: non_neg_integer(),
           behind: non_neg_integer(),
@@ -177,15 +179,20 @@ defmodule Minga.Git.Repo do
     end
   end
 
-  @spec ensure_scope_covers(pid(), String.t(), String.t() | nil, Minga.Events.registry()) ::
-          {:ok, pid()} | {:error, term()}
-  defp ensure_scope_covers(pid, git_root, project_root, events_registry) do
+  @spec ensure_scope_covers(
+          pid(),
+          String.t(),
+          String.t() | nil,
+          Minga.Events.registry(),
+          non_neg_integer()
+        ) :: {:ok, pid()} | {:error, term()}
+  defp ensure_scope_covers(pid, git_root, project_root, events_registry, retries \\ 1) do
     requested_scope = normalize_project_scope(git_root, project_root)
 
     if scope_covered_in_registry?(git_root, pid, requested_scope) do
       {:ok, pid}
     else
-      widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry)
+      widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry, retries)
     end
   end
 
@@ -194,25 +201,43 @@ defmodule Minga.Git.Repo do
           String.t(),
           String.t() | nil,
           String.t() | nil,
-          Minga.Events.registry()
+          Minga.Events.registry(),
+          non_neg_integer()
         ) :: {:ok, pid()} | {:error, term()}
-  defp widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry) do
+  defp widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry, retries) do
     case GenServer.call(pid, {:widen_scope, requested_scope}) do
       :ok -> {:ok, pid}
     end
   catch
-    :exit, _reason -> start_repo_child(git_root, project_root, events_registry)
+    :exit, {:timeout, _} ->
+      {:error, :timeout}
+
+    :exit, _reason when retries > 0 ->
+      start_repo_child(git_root, project_root, events_registry, retries - 1)
+
+    :exit, reason ->
+      {:error, reason}
   end
 
-  @spec start_repo_child(String.t(), String.t() | nil, Minga.Events.registry()) ::
-          {:ok, pid()} | {:error, term()}
-  defp start_repo_child(git_root, project_root, events_registry) do
+  @spec start_repo_child(
+          String.t(),
+          String.t() | nil,
+          Minga.Events.registry(),
+          non_neg_integer()
+        ) :: {:ok, pid()} | {:error, term()}
+  defp start_repo_child(git_root, project_root, events_registry, retries \\ 1) do
     if services_running?() do
-      DynamicSupervisor.start_child(
-        @supervisor,
-        {__MODULE__,
-         git_root: git_root, project_root: project_root, events_registry: events_registry}
-      )
+      case DynamicSupervisor.start_child(
+             @supervisor,
+             {__MODULE__,
+              git_root: git_root, project_root: project_root, events_registry: events_registry}
+           ) do
+        {:error, {:already_started, existing_pid}} ->
+          ensure_scope_covers(existing_pid, git_root, project_root, events_registry, retries)
+
+        other ->
+          other
+      end
     else
       {:error, :git_services_not_running}
     end
@@ -623,6 +648,7 @@ defmodule Minga.Git.Repo do
       last_commit_message: state.last_commit_message,
       last_commit_at: state.last_commit_at,
       stash_count: state.stash_count,
+      entries_complete?: state.entries_complete?,
       degraded?: state.degraded?,
       degraded_reason: state.degraded_reason
     }
@@ -725,7 +751,9 @@ defmodule Minga.Git.Repo do
     # On a degraded (timed-out) status we keep the previously cached entries
     # rather than dropping them, so the file list stays visible while the
     # degraded flag tells the user it may be incomplete.
-    {entries, entries_base_path} = next_entries_and_base(result.status.entries, old_state)
+    {entries, entries_base_path, entries_complete?} =
+      next_entries_and_base(result.status.entries, old_state)
+
     branch = fetched_or_current(result.branch, old_state.branch)
 
     {ahead, behind} =
@@ -743,6 +771,7 @@ defmodule Minga.Git.Repo do
       old_state
       | entries: entries,
         entries_base_path: entries_base_path,
+        entries_complete?: entries_complete?,
         branch: branch,
         ahead: ahead,
         behind: behind,
@@ -779,14 +808,15 @@ defmodule Minga.Git.Repo do
   @spec status_snapshot_changed?(t(), t()) :: boolean()
   defp status_snapshot_changed?(old_state, state) do
     old_snapshot =
-      {old_state.entries, state.last_broadcast_base_path, old_state.branch, old_state.ahead,
-       old_state.behind, old_state.head_oid, old_state.last_commit_message,
-       old_state.last_commit_at, old_state.stash_count, old_state.degraded?}
+      {old_state.entries, state.last_broadcast_base_path, old_state.entries_complete?,
+       old_state.branch, old_state.ahead, old_state.behind, old_state.head_oid,
+       old_state.last_commit_message, old_state.last_commit_at, old_state.stash_count,
+       old_state.degraded?}
 
     new_snapshot =
-      {state.entries, state.entries_base_path, state.branch, state.ahead, state.behind,
-       state.head_oid, state.last_commit_message, state.last_commit_at, state.stash_count,
-       state.degraded?}
+      {state.entries, state.entries_base_path, state.entries_complete?, state.branch, state.ahead,
+       state.behind, state.head_oid, state.last_commit_message, state.last_commit_at,
+       state.stash_count, state.degraded?}
 
     old_snapshot != new_snapshot
   end
@@ -832,12 +862,12 @@ defmodule Minga.Git.Repo do
   end
 
   @spec next_entries_and_base(fetch_result([StatusEntry.t()]), t()) ::
-          {[StatusEntry.t()], String.t() | nil}
+          {[StatusEntry.t()], String.t() | nil, boolean()}
   defp next_entries_and_base({:ok, entries}, state),
-    do: {entries, state.project_root || state.git_root}
+    do: {entries, state.project_root || state.git_root, true}
 
   defp next_entries_and_base(:error, state),
-    do: {state.entries, state.entries_base_path}
+    do: {state.entries, state.entries_base_path, state.entries_complete?}
 
   @spec fetched_or_current(fetch_result(value), value) :: value when value: term()
   defp fetched_or_current({:ok, value}, _current), do: value
@@ -1003,6 +1033,7 @@ defmodule Minga.Git.Repo do
       conflict_count: counts.conflict,
       last_commit_message: state.last_commit_message,
       stash_count: state.stash_count,
+      entries_complete?: state.entries_complete?,
       degraded?: state.degraded?,
       degraded_reason: state.degraded_reason
     }

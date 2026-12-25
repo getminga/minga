@@ -1129,15 +1129,29 @@ defmodule MingaEditor.State.Launchpad do
         request_git_status_once(target, file_git_root, registry, acc)
 
       in_scope ->
-        {entry_statuses, acc} =
-          cached_event_statuses(acc, file_git_root, snapshot.entries, scope_root)
-
-        Enum.reduce(
-          in_scope,
-          acc,
-          &put_recent_candidate_status(&2, &1, entry_statuses, file_git_root)
-        )
+        merge_complete_in_scope(in_scope, snapshot, file_git_root, scope_root, acc)
     end
+  end
+
+  @spec merge_complete_in_scope([String.t()], map(), String.t(), String.t(), map()) :: map()
+  defp merge_complete_in_scope(
+         _in_scope,
+         %{entries_complete?: false},
+         _git_root,
+         _scope_root,
+         acc
+       ),
+       do: acc
+
+  defp merge_complete_in_scope(in_scope, snapshot, file_git_root, scope_root, acc) do
+    {entry_statuses, acc} =
+      cached_event_statuses(acc, file_git_root, snapshot.entries, scope_root)
+
+    Enum.reduce(
+      in_scope,
+      acc,
+      &put_recent_candidate_status(&2, &1, entry_statuses, file_git_root)
+    )
   end
 
   @spec request_git_status_once(String.t(), String.t(), Minga.Events.registry(), map()) :: map()
@@ -1204,6 +1218,9 @@ defmodule MingaEditor.State.Launchpad do
           String.t(),
           String.t()
         ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
+  defp update_git_statuses(home, %{entries_complete?: false}, _sr, _sc, _gc),
+    do: {home.git_statuses, home.git_status_roots}
+
   defp update_git_statuses(home, event, scope_root, scope_canonical, git_canonical) do
     {statuses, status_roots} =
       drop_owned_git_statuses(
@@ -1560,7 +1577,8 @@ defmodule MingaEditor.State.Launchpad do
          scope_canonical
        )
        when is_binary(branch) and is_binary(scope_root) do
-    if path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
+    if Map.get(snapshot, :entries_complete?, true) and
+         path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
       changed =
         scoped_changed_count(
           snapshot.entries,

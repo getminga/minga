@@ -802,6 +802,71 @@ defmodule Minga.Git.RepoTest do
                       }}
     end
 
+    test "concurrent ensure_started calls for narrower and broader scopes widen the winning repo",
+         %{tmp_dir: dir} do
+      events_registry = start_events_registry()
+
+      for i <- 1..10 do
+        mono = Path.join(dir, "mono-race-#{i}")
+        app_a = Path.join(mono, "apps/a")
+        app_b = Path.join(mono, "apps/b")
+        for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+        GitStub.set_root(mono, mono)
+        GitStub.set_branch(mono, "main")
+
+        entry_a = %StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false}
+        entry_b = %StatusEntry{path: "apps/b/two.ex", status: :added, staged: true}
+        GitStub.set_status(mono, [entry_a, entry_b])
+
+        on_exit(fn ->
+          if pid = Repo.lookup(mono) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+
+          GitStub.clear(mono)
+        end)
+
+        parent = self()
+
+        task_a =
+          Task.async(fn ->
+            send(parent, {:ready, :a, self()})
+
+            receive do
+              :go -> Repo.ensure_started(mono, app_a, events_registry)
+            end
+          end)
+
+        task_b =
+          Task.async(fn ->
+            send(parent, {:ready, :b, self()})
+
+            receive do
+              :go -> Repo.ensure_started(mono, app_b, events_registry)
+            end
+          end)
+
+        assert_receive {:ready, :a, pid_a}
+        assert_receive {:ready, :b, pid_b}
+        send(pid_a, :go)
+        send(pid_b, :go)
+
+        assert {:ok, repo_a} = Task.await(task_a, wait_timeout())
+        assert {:ok, repo_b} = Task.await(task_b, wait_timeout())
+        assert repo_a == repo_b
+
+        assert :ok = Repo.await_refresh(repo_a)
+
+        assert %StatusSnapshot{
+                 git_root: ^mono,
+                 entry_base_path: ^mono,
+                 entries: [^entry_a, ^entry_b],
+                 entries_complete?: true
+               } = Repo.status_snapshot(repo_a)
+      end
+    end
+
     test "clears the degraded flag once status succeeds again", %{tmp_dir: dir} do
       events_registry = start_events_registry()
       GitStub.set_root(dir, dir)

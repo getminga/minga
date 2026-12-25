@@ -428,6 +428,83 @@ defmodule Minga.Git.BackendOperationsTest do
           else: Application.delete_env(:minga, :git_module)
       end
     end
+
+    @tag :tmp_dir
+    test "cold refresh whose branch succeeds and untracked directory expansion fails omits bogus zero count on Home",
+         %{tmp_dir: dir} do
+      defmodule ColdFailExpandStub do
+        defdelegate root_for(path), to: Minga.Git.Stub
+        defdelegate status(git_root, opts), to: Minga.Git.Stub
+        defdelegate current_branch(git_root), to: Minga.Git.Stub
+        defdelegate ahead_behind(git_root), to: Minga.Git.Stub
+        defdelegate head_commit_with_time(git_root), to: Minga.Git.Stub
+        defdelegate stash_list(git_root), to: Minga.Git.Stub
+
+        def untracked_files(_git_root, _dirs, _opts),
+          do: {:error, "git ls-files failed: permission denied"}
+      end
+
+      Minga.Git.Stub.set_root(dir, dir)
+      Minga.Git.Stub.set_branch(dir, "main")
+
+      Minga.Git.Stub.set_status(dir, [
+        %Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}
+      ])
+
+      previous_backend = Application.get_env(:minga, :git_module)
+      Application.put_env(:minga, :git_module, ColdFailExpandStub)
+
+      try do
+        events_registry = :"cold_fail_expand_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: events_registry})
+        Minga.Events.subscribe(:git_status_changed, events_registry)
+
+        {:ok, repo_pid} = Minga.Git.Repo.ensure_started(dir, nil, events_registry)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        on_exit(fn ->
+          if pid = Minga.Git.Repo.lookup(dir) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+
+          Minga.Git.Stub.clear(dir)
+        end)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^dir,
+                          branch: "main",
+                          entries: [],
+                          entries_complete?: false
+                        } = event}
+
+        assert %Minga.Git.Repo.StatusSnapshot{
+                 branch: "main",
+                 entries: [],
+                 entries_complete?: false
+               } = Minga.Git.Repo.status_snapshot(repo_pid)
+
+        home =
+          MingaEditor.State.Launchpad.new(
+            project_root: dir,
+            place: :project,
+            recents: ["new_dir/a.ex"],
+            projects: [],
+            events_registry: events_registry
+          )
+
+        assert home.git == nil
+        assert home.git_statuses == %{}
+
+        after_event = MingaEditor.State.Launchpad.accept_git(home, event)
+        assert after_event.git == nil
+        assert after_event.git_statuses == %{}
+      after
+        if previous_backend,
+          do: Application.put_env(:minga, :git_module, previous_backend),
+          else: Application.delete_env(:minga, :git_module)
+      end
+    end
   end
 
   # ── Helpers ──────────────────────────────────────────────────────────────
