@@ -16,6 +16,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
 
   @type state :: %{
           active_ref: reference() | nil,
+          last_committed_ref: reference() | nil,
           oauth_path: String.t(),
           write_fun: write_fun(),
           revoke_fun: revoke_fun(),
@@ -37,8 +38,8 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     GenServer.call(owner, :begin)
   end
 
-  @doc "Cancels the attempt identified by `ref` if it is still active."
-  @spec cancel(GenServer.server(), reference()) :: :ok
+  @doc "Cancels the attempt identified by `ref` if it is still active, or returns `:already_committed` if its write already completed."
+  @spec cancel(GenServer.server(), reference()) :: :ok | :already_committed
   def cancel(owner, ref) when is_reference(ref) do
     GenServer.call(owner, {:cancel, ref})
   end
@@ -88,6 +89,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     {:ok,
      %{
        active_ref: nil,
+       last_committed_ref: nil,
        oauth_path: oauth_path,
        write_fun: write_fun,
        revoke_fun: revoke_fun,
@@ -106,11 +108,15 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   @impl true
   def handle_call(:begin, _from, state) do
     ref = make_ref()
-    {:reply, {:ok, ref}, %{state | active_ref: ref}}
+    {:reply, {:ok, ref}, %{state | active_ref: ref, last_committed_ref: nil}}
   end
 
   def handle_call({:cancel, ref}, _from, %{active_ref: ref} = state) do
     {:reply, :ok, %{state | active_ref: nil}}
+  end
+
+  def handle_call({:cancel, ref}, _from, %{last_committed_ref: ref} = state) do
+    {:reply, :already_committed, state}
   end
 
   def handle_call({:cancel, _stale_ref}, _from, state) do
@@ -127,7 +133,8 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
 
   def handle_call({:commit_oauth, ref, secret}, _from, %{active_ref: ref} = state) do
     result = state.write_fun.(secret, state.oauth_path)
-    {:reply, result, %{state | active_ref: nil}}
+    last_committed = if result == :ok, do: ref, else: state.last_committed_ref
+    {:reply, result, %{state | active_ref: nil, last_committed_ref: last_committed}}
   end
 
   def handle_call({:commit_oauth, _stale_ref, _secret}, _from, state) do
@@ -136,7 +143,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
 
   def handle_call(:sign_out, _from, state) do
     result = state.revoke_fun.(state.oauth_path)
-    {:reply, result, %{state | active_ref: nil}}
+    {:reply, result, %{state | active_ref: nil, last_committed_ref: nil}}
   end
 
   def handle_call(:active_ref, _from, state) do

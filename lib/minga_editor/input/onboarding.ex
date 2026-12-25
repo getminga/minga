@@ -125,6 +125,9 @@ defmodule MingaEditor.Input.Onboarding do
 
   defp route_wizard_key(state, onboarding, @enter, 0) do
     cond do
+      onboarding.finish.phase == :failed and not onboarding.finish.can_retry? ->
+        state
+
       onboarding.config_saved? and onboarding.finish.phase == :failed and
           onboarding.finish.can_retry? ->
         OnboardingCommands.retry_failed(state, async?: true)

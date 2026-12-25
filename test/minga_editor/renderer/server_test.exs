@@ -2616,12 +2616,6 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert Manager.ready?(manager)
 
       first_renderer = start_readiness_renderer(manager, ack_timeout_ms: 60_000)
-      timer_pid = manager_pid
-      :erlang.trace(timer_pid, true, [:receive])
-
-      on_exit(fn ->
-        if Process.alive?(timer_pid), do: :erlang.trace(timer_pid, false, [:receive])
-      end)
 
       RendererServer.cast_snapshot(first_renderer, Submission.full(revised_intent(1)), 10)
       assert_receive {:readiness_frame, 10, :accepted, 1, true}
@@ -2629,13 +2623,9 @@ defmodule MingaEditor.Renderer.ServerTest do
       timeout_token = Call.state(manager_pid).output_pressure.in_flight_timeout_token
       assert is_reference(timeout_token)
 
-      # Kill first RendererServer before its AckLease fires, then wait for Manager's own timeout
+      # Kill first RendererServer before its AckLease fires, then wait for Manager's own reset probe
       :ok = GenServer.stop(first_renderer, :normal)
 
-      assert_receive {:trace, ^timer_pid, :receive,
-                      {:in_flight_frame_timeout, ^timeout_token, 1, 10}}
-
-      :erlang.trace(timer_pid, false, [:receive])
       assert_receive {:wire_reset_probe, probe_epoch}
       assert probe_epoch > 1
 

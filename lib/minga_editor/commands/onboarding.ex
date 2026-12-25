@@ -439,8 +439,19 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec oauth_cancel(state()) :: state()
   def oauth_cancel(state) do
     with_onboarding(state, fn onboarding ->
-      cancel_pending_oauth(onboarding)
-      put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
+      case cancel_pending_oauth(onboarding) do
+        :already_committed ->
+          put_onboarding(state, %{
+            onboarding
+            | oauth_status: :signed_in,
+              oauth_error: "",
+              oauth_ref: nil,
+              oauth_worker_pid: nil
+          })
+
+        :ok ->
+          put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
+      end
     end)
   end
 
@@ -731,6 +742,9 @@ defmodule MingaEditor.Commands.Onboarding do
     with_onboarding(state, fn onboarding ->
       cond do
         Onboarding.finish_running?(onboarding) ->
+          state
+
+        onboarding.finish.phase == :failed and not onboarding.finish.can_retry? ->
           state
 
         displaced_finish_active?(state) ->
@@ -1131,9 +1145,9 @@ defmodule MingaEditor.Commands.Onboarding do
         ) :: state()
   defp apply_finish_outcome(state, onboarding, outcome, opts, saved_digest) do
     hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
-
-    reloaded? =
-      Keyword.get(opts, :reload_fun) != nil or Keyword.get(opts, :loader_server, Loader) != nil
+    loader_server = Keyword.get(opts, :loader_server, Loader)
+    loader_ran? = loader_server != nil
+    reloaded? = Keyword.get(opts, :reload_fun) != nil or loader_ran?
 
     # Preserve the immutable saved snapshot on Save; on Apply-only Retry reuse saved_attempt.
     {apply_options, apply_clear_options, gateway_saved_now?, updated_saved_attempt} =
@@ -1141,7 +1155,15 @@ defmodule MingaEditor.Commands.Onboarding do
 
     case outcome do
       {:ok, %FinishResult{apply_outcome: :applied} = result} ->
-        state = apply_committed_draft(state, apply_options, apply_clear_options, reloaded?)
+        state =
+          apply_committed_draft(
+            state,
+            apply_options,
+            apply_clear_options,
+            loader_ran?,
+            reloaded?
+          )
+
         updated = mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
 
         if hold_result? do
@@ -1157,7 +1179,7 @@ defmodule MingaEditor.Commands.Onboarding do
       {:ok, %FinishResult{} = result} ->
         # Saved for next launch: keep immutable saved options applied and hold on FinishResult.
         state
-        |> apply_committed_draft(apply_options, apply_clear_options, reloaded?)
+        |> apply_committed_draft(apply_options, apply_clear_options, loader_ran?, reloaded?)
         |> put_onboarding(
           mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
         )
@@ -1370,7 +1392,7 @@ defmodule MingaEditor.Commands.Onboarding do
     :exit, _reason -> :ok
   end
 
-  @spec cancel_pending_oauth(Onboarding.t()) :: :ok
+  @spec cancel_pending_oauth(Onboarding.t()) :: :ok | :already_committed
   defp cancel_pending_oauth(%Onboarding{
          oauth_worker_pid: worker,
          oauth_owner: owner,
@@ -1378,13 +1400,12 @@ defmodule MingaEditor.Commands.Onboarding do
        })
        when is_reference(ref) do
     if is_pid(worker), do: send(worker, {:connection_cancelled, ref})
-    if owner != nil, do: safe_oauth_cancel(owner, ref)
-    :ok
+    if owner != nil, do: safe_oauth_cancel(owner, ref), else: :ok
   end
 
   defp cancel_pending_oauth(_onboarding), do: :ok
 
-  @spec safe_oauth_cancel(GenServer.server(), reference()) :: :ok
+  @spec safe_oauth_cancel(GenServer.server(), reference()) :: :ok | :already_committed
   defp safe_oauth_cancel(owner, ref) do
     OAuthOwner.cancel(owner, ref)
   catch
@@ -1592,35 +1613,46 @@ defmodule MingaEditor.Commands.Onboarding do
           state(),
           OnboardingWriter.options_map(),
           [OnboardingWriter.managed_option_key()],
+          boolean(),
           boolean()
         ) :: state()
-  defp apply_committed_draft(%EditorState{} = state, draft, clear_options, reloaded?) do
+  defp apply_committed_draft(%EditorState{} = state, draft, clear_options, loader_ran?, reloaded?) do
     opts = state.interaction.options_server
 
-    Enum.each(draft, fn {key, value} -> safe_set(opts, key, value) end)
+    # When the real Loader ran, project its authoritative effective values (respecting after.exs)
+    # instead of reapplying the wizard draft over higher-precedence config sources.
+    effective_model =
+      if loader_ran? do
+        safe_option(opts, :editing_model, state.interaction.editing_model)
+      else
+        Enum.each(draft, fn {key, value} -> safe_set(opts, key, value) end)
 
-    if :agent_model in clear_options and not Map.has_key?(draft, :agent_model) and not reloaded? do
-      safe_set(opts, :agent_model, nil)
-    end
+        if :agent_model in clear_options and not Map.has_key?(draft, :agent_model) and
+             not reloaded? do
+          safe_set(opts, :agent_model, nil)
+        end
+
+        Map.get(draft, :editing_model)
+      end
+
+    effective_theme =
+      if loader_ran?, do: safe_option(opts, :theme, nil), else: Map.get(draft, :theme)
 
     state =
-      case Map.fetch(draft, :editing_model) do
-        {:ok, model} -> EditorState.set_editing_model(state, model)
-        :error -> state
-      end
+      if effective_model in [:vim, :cua],
+        do: EditorState.set_editing_model(state, effective_model),
+        else: state
 
     state = put_font_size_override(state, nil)
 
     state =
-      case Map.fetch(draft, :theme) do
-        {:ok, theme_name} ->
-          case Theme.get(theme_name) do
-            {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
-            :error -> state
-          end
-
-        :error ->
-          state
+      if is_atom(effective_theme) and effective_theme != nil do
+        case Theme.get(effective_theme) do
+          {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+          :error -> state
+        end
+      else
+        state
       end
 
     Startup.send_font_config(state)

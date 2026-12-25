@@ -1781,6 +1781,121 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert_receive {:onboarding_oauth_result, ^oauth_ref, {:error, :failed}}
       send(fake_port_proc, :stop)
     end
+
+    test "physical Ctrl-G restores unsaved preview via Onboarding cancel command" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      {:ok, _} = Options.set(opts, :font_size, 13)
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st)
+        |> OnboardingCommands.set_font_size(21)
+
+      assert Options.get(opts, :font_size) == 21
+
+      # Route physical Ctrl-G through Interrupt (the global shortcut path).
+      ctrl_mod = MingaEditor.Frontend.Protocol.mod_ctrl()
+      assert {:handled, after_ctrl_g} = MingaEditor.Input.Interrupt.handle_key(st, ?g, ctrl_mod)
+      assert current_onboarding(after_ctrl_g) == nil
+      assert Options.get(opts, :font_size) == 13
+    end
+
+    test "Enter and finish/2 refuse starting a new Save after a rollback conflict disables Retry" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      conflict_result = %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :failed,
+        apply_outcome: :pending,
+        status_text: "Save failed; rollback needs review",
+        recovery_text: "config.exs changed concurrently during Finish.",
+        can_retry?: false,
+        can_open_home?: false,
+        can_continue_to_home?: false
+      }
+
+      st_conflict =
+        put_onboarding(st, Onboarding.set_finish_result(current_onboarding(st), conflict_result))
+
+      assert {:handled, after_enter} = OnboardingInput.handle_key(st_conflict, 13, 0)
+      assert current_onboarding(after_enter).finish_ref == nil
+      assert current_onboarding(after_enter).finish.phase == :failed
+      refute File.exists?(config_path)
+
+      after_finish =
+        OnboardingCommands.finish(st_conflict, writer_server: writer, loader_server: nil)
+
+      assert current_onboarding(after_finish).finish_ref == nil
+      refute File.exists?(config_path)
+    end
+
+    test "successful Finish projects effective values from real Loader instead of overriding after.exs" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      after_path = Path.join(minga_dir, "after.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(after_path, "use Minga.Config\nset :font_size, 22\n")
+
+      opts = start_supervised!({Options, name: nil})
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: loader,
+          async?: false
+        )
+
+      assert current_onboarding(st).finish.apply_outcome == :applied
+      assert Options.get(opts, :font_size) == 22
+      assert st.appearance.font_size_override == nil
+    end
+
+    test "OAuthOwner.cancel/2 preserves :signed_in when commit completed before Cancel ran" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: oauth_path,
+          write_fun: fn _secret, _path -> :ok end
+        )
+
+      st = open_step3(state(ctx), oauth_owner: owner)
+      {:ok, ref} = OAuthOwner.begin(owner)
+      assert :ok = OAuthOwner.commit_oauth(owner, ref, Secret.new(%{access: "ok"}))
+
+      assert :already_committed = OAuthOwner.cancel(owner, ref)
+
+      st_waiting = put_onboarding(st, Onboarding.set_oauth_waiting(current_onboarding(st), ref))
+      st_after = OnboardingCommands.oauth_cancel(st_waiting)
+      assert current_onboarding(st_after).oauth_status == :signed_in
+      assert current_onboarding(st_after).oauth_ref == nil
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

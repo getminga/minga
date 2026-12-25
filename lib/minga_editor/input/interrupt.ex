@@ -235,6 +235,12 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp mode_state_dirty?(_current, _fresh), do: true
 
+  defp maybe_dismiss_modal(
+         {%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state, resets}
+       ) do
+    {MingaEditor.Commands.Onboarding.cancel(state), ["onboarding cancelled" | resets]}
+  end
+
   defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do
     if ModalOverlay.active?(modal) and not live_conflict_modal?(modal) do
       {ModalWorkflow.dismiss(state), ["modal dismissed" | resets]}
