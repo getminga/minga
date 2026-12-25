@@ -330,7 +330,44 @@ defmodule MingaEditor.Frontend.NativeMenuUndoRedoTest do
     second = Path.join(root, "second.txt")
     File.write!(first, "first")
     File.write!(second, "second")
-    ctx = start_editor("first", file_path: first, project_root: root)
+
+    events = :"native_menu_undo_redo_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: events}, id: make_ref())
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: root,
+         file_find_module: Minga.Project.SlowFileFind,
+         events_registry: events},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["first.txt", "second.txt"]})
+
+    ctx =
+      start_editor("first",
+        file_path: first,
+        project_root: root,
+        project_server: project,
+        events_registry: events
+      )
+
+    wait_until(
+      ctx,
+      fn _state ->
+        match?(
+          %Minga.Project.WorkspaceSnapshot{rebuilding?: false},
+          Minga.Project.snapshot(project)
+        )
+      end,
+      observe: [project]
+    )
+
     send_keys_sync(ctx, ":vsplit<CR>")
     assert :ok = MingaEditor.open_file(ctx.editor, second)
     buffer = active_buffer(ctx)
