@@ -1353,6 +1353,12 @@ defmodule MingaAgent.Session do
   @typedoc "Authoritative eligibility snapshot captured before preparing or committing a project move."
   @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
 
+  @typedoc "Options for `change_working_folder/4`."
+  @type change_working_folder_opt ::
+          {:timeout, timeout()}
+          | {:deadline_ms, integer()}
+          | {:before_commit, (-> :ok | {:error, term()})}
+
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
   @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
   def working_folder(session, timeout \\ 5_000),
@@ -1378,12 +1384,17 @@ defmodule MingaAgent.Session do
 
   @doc """
   Moves an idle, writable conversation to a new working folder only when `expected_fence` still matches.
+
+  Options:
+  - `:timeout`: call timeout in milliseconds (default `30_000`)
+  - `:deadline_ms`: monotonic deadline in milliseconds after which the session refuses the call
+  - `:before_commit`: zero-arity validation callback executed inside the session before mutating, persisting, or broadcasting `folder` (must not call back into `Session`)
   """
   @spec change_working_folder(
           GenServer.server(),
           MingaAgent.WorkingFolder.t(),
           move_fence() | nil,
-          keyword()
+          [change_working_folder_opt()]
         ) ::
           :ok
           | {:error,
@@ -1391,10 +1402,11 @@ defmodule MingaAgent.Session do
   def change_working_folder(session, folder, expected_fence, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, 30_000)
     deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
+    before_commit = Keyword.get(opts, :before_commit)
 
     GenServer.call(
       session,
-      {:change_working_folder, folder, expected_fence, deadline_ms},
+      {:change_working_folder, folder, expected_fence, deadline_ms, before_commit},
       timeout
     )
   end
@@ -3359,11 +3371,11 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder, nil, nil)
+    change_working_folder_workflow(state, new_folder, nil, nil, nil)
   end
 
   defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
-    change_working_folder_workflow(state, new_folder, expected_fence, nil)
+    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil)
   end
 
   defp session_call(
@@ -3371,7 +3383,15 @@ defmodule MingaAgent.Session do
          _from,
          state
        ) do
-    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms)
+    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms, nil)
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms, before_commit)
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18339,7 +18359,8 @@ defmodule MingaAgent.Session do
           state(),
           MingaAgent.WorkingFolder.t(),
           move_fence() | nil,
-          integer() | nil
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil
         ) ::
           {:reply,
            :ok
@@ -18350,15 +18371,33 @@ defmodule MingaAgent.Session do
               | :stale_move
               | :move_timed_out
               | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms) do
+  defp change_working_folder_workflow(
+         state,
+         new_folder,
+         expected_fence,
+         deadline_ms,
+         before_commit
+       ) do
     with :ok <- ensure_move_deadline(deadline_ms),
          :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_matching_move_fence(state, expected_fence),
-         :ok <- ensure_valid_move_destination(new_folder) do
+         :ok <- ensure_valid_move_destination(new_folder),
+         :ok <- run_before_commit(before_commit) do
       perform_working_folder_change(state, new_folder)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec run_before_commit((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
+  defp run_before_commit(nil), do: :ok
+
+  defp run_before_commit(before_commit) when is_function(before_commit, 0) do
+    case before_commit.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      other -> {:error, other}
     end
   end
 

@@ -357,7 +357,25 @@ defmodule Minga.Session.Swap.Recovery do
   """
   @spec unreviewed_files([option()]) :: [String.t()]
   def unreviewed_files(opts \\ []) do
-    dir = Swap.swap_dir(opts)
+    case unreviewed_files_result(opts) do
+      {:ok, files} -> files
+      {:error, _reason} -> []
+    end
+  end
+
+  @doc """
+  Like `unreviewed_files/1`, but returns `{:error, reason}` when the swap directory cannot be listed (except `:enoent`) or when a `.swap` record cannot be read.
+  """
+  @spec unreviewed_files_result([option()]) :: {:ok, [String.t()]} | {:error, term()}
+  def unreviewed_files_result(opts \\ []) do
+    case Swap.swap_dir(opts) do
+      nil -> {:ok, []}
+      dir -> scan_unreviewed_files(dir, opts)
+    end
+  end
+
+  @spec scan_unreviewed_files(String.t(), [option()]) :: {:ok, [String.t()]} | {:error, term()}
+  defp scan_unreviewed_files(dir, opts) do
     own_pid = Swap.os_pid()
     owner_alive? = owner_check(opts)
     scope = Keyword.get(opts, :scope, :all)
@@ -366,17 +384,31 @@ defmodule Minga.Session.Swap.Recovery do
       {:ok, names} ->
         names
         |> Enum.filter(&String.ends_with?(&1, ".swap"))
-        |> Enum.reduce(
-          %{},
-          &latest_in_scope(Path.join(dir, &1), &2, own_pid, owner_alive?, scope)
-        )
-        |> Enum.flat_map(&unreviewed_path/1)
-        |> Enum.sort()
+        |> Enum.reduce_while({:ok, %{}}, fn name, {:ok, acc} ->
+          collect_in_scope(Path.join(dir, name), acc, own_pid, owner_alive?, scope)
+        end)
+        |> format_unreviewed_result()
 
-      {:error, _reason} ->
-        []
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  @spec format_unreviewed_result({:ok, map()} | {:error, term()}) ::
+          {:ok, [String.t()]} | {:error, term()}
+  defp format_unreviewed_result({:ok, latest}) do
+    files =
+      latest
+      |> Enum.flat_map(&unreviewed_path/1)
+      |> Enum.sort()
+
+    {:ok, files}
+  end
+
+  defp format_unreviewed_result({:error, _reason} = error), do: error
 
   @doc "Whether `path` is inside the project at `root`, both resolved through symlinks, as a `{:project, root}` scope decides."
   @spec in_project?(String.t(), String.t()) :: boolean()
@@ -403,16 +435,23 @@ defmodule Minga.Session.Swap.Recovery do
   end
 
   # Keeps only the metadata: a scan of every record must not hold every file's text at once.
-  @spec latest_in_scope(String.t(), map(), integer(), owner_check(), scope()) :: map()
-  defp latest_in_scope(swap_path, latest, own_pid, owner_alive?, scope) do
+  @spec collect_in_scope(String.t(), map(), integer(), owner_check(), scope()) ::
+          {:cont, {:ok, map()}} | {:halt, {:error, term()}}
+  defp collect_in_scope(swap_path, latest, own_pid, owner_alive?, scope) do
     case Swap.read(swap_path) do
       {:ok, %{path: path} = meta, content} ->
-        if in_scope?(path, scope),
-          do: keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?),
-          else: latest
+        updated =
+          if in_scope?(path, scope),
+            do: keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?),
+            else: latest
 
-      _unreadable ->
-        latest
+        {:cont, {:ok, updated}}
+
+      {:error, :enoent} ->
+        {:cont, {:ok, latest}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
     end
   end
 

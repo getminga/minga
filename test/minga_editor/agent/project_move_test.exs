@@ -2034,24 +2034,81 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session) == {:project, canon_source}
       refute File.exists?(uncreated_target)
+
+      # When a turn runs and ALSO leaves a pending edit before Session sees the stale fence,
+      # the reconciled error preserves {:unreviewed_edits, label} directly (not double-wrapped)
+      # and formats the pending-edits message naming the source project.
+      late_fence_file = Path.join(canon_source, "stale_fence_edit.ex")
+      File.write!(late_fence_file, "initial\n")
+
+      late_fence_buf =
+        start_supervised!({BufferProcess, file_path: late_fence_file}, id: :stale_fence_edit_buf)
+
+      stale_calls = :atomics.new(1, [])
+
+      assert {:error, {:unreviewed_edits, "fence-source"} = reason} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, uncreated_target},
+                 false,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: fn ->
+                   case :atomics.add_get(stale_calls, 1, 1) do
+                     2 ->
+                       :ok = Session.send_prompt(session, "Turn leaving edit")
+                       assert_receive {:agent_event, ^session, {:text_delta, _}}
+                       Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+                       assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+                       clean_context
+
+                     3 ->
+                       :ok =
+                         BufferProcess.apply_edit(
+                           late_fence_buf,
+                           0,
+                           0,
+                           0,
+                           0,
+                           "pending ",
+                           EditSource.minga(session_id, "stale-fence-call")
+                         )
+
+                       %{clean_context | buffers: [late_fence_buf]}
+
+                     _ ->
+                       clean_context
+                   end
+                 end
+               )
+
+      assert ProjectMove.format_error(reason) ==
+               "Keep or reject pending changes in fence-source before moving this chat."
+
+      assert Session.working_folder(session) == {:project, canon_source}
+      refute File.exists?(uncreated_target)
     end
 
-    test "reverts commit and cleans up created target when a late pending edit lands after pre-commit scan",
+    test "keeps source in place with no broadcast when before_commit rejects a late edit or a queued turn arrives during commit validation",
          %{tmp_dir: dir} do
-      session_id = "session-post-commit-check-#{System.unique_integer([:positive])}"
-      source_proj = Path.join(dir, "post-check-source")
+      session_id = "session-before-commit-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "before-commit-source")
       File.mkdir_p!(Path.join(source_proj, ".git"))
       {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
 
       session =
         start_session(
           session_id: session_id,
+          provider: Minga.Test.SessionSlowMockProvider,
           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
         )
 
-      late_file = Path.join(canon_source, "late_after_scan.ex")
+      assert :ok = Session.subscribe(session)
+
+      late_file = Path.join(canon_source, "late_before_commit.ex")
       File.write!(late_file, "initial\n")
-      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :post_check_buf)
+      late_buf = start_supervised!({BufferProcess, file_path: late_file}, id: :before_commit_buf)
 
       clean_context = %{
         displayed_pending?: false,
@@ -2060,10 +2117,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         acquire_opts: [swap_dir: nil]
       }
 
-      new_target = Path.join(dir, "post-check-target")
+      new_target = Path.join(dir, "before-commit-target")
       calls = :atomics.new(1, [])
+      test_pid = self()
 
-      assert {:error, {:unreviewed_edits, "post-check-source"}} =
+      assert {:error, {:unreviewed_edits, "before-commit-source"}} =
                ProjectMove.execute_move_io(
                  session,
                  {:project, canon_source},
@@ -2074,8 +2132,17 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  refresh_review_context: fn ->
                    case :atomics.add_get(calls, 1, 1) do
                      # Call 1 (pre-claim) and call 2 (pre-commit) see clean state;
-                     # call 3 (post-commit verification) sees a late edit that landed before commit.
+                     # call 3 runs inside Session's before_commit callback while a new turn
+                     # arrives in Session's mailbox.
                      3 ->
+                       spawn_link(fn ->
+                         send(
+                           test_pid,
+                           {:queued_turn_result,
+                            Session.send_prompt(session, "Turn during commit check")}
+                         )
+                       end)
+
                        :ok =
                          BufferProcess.apply_edit(
                            late_buf,
@@ -2084,7 +2151,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                            0,
                            0,
                            "late ",
-                           EditSource.minga(session_id, "post-scan-call")
+                           EditSource.minga(session_id, "before-commit-call")
                          )
 
                        %{clean_context | buffers: [late_buf]}
@@ -2095,8 +2162,84 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  end
                )
 
+      assert_receive {:queued_turn_result, :ok}
+      assert_receive {:agent_event, ^session, {:text_delta, _}}
+      Minga.Test.SessionSlowMockProvider.proceed(Session.get_provider(session))
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      refute_received {:agent_event, ^session, {:working_folder_changed, _, _}}
       assert Session.working_folder(session) == {:project, canon_source}
       refute File.exists?(new_target)
+    end
+
+    test "fails closed when persisted swap records are unreadable", %{tmp_dir: dir} do
+      session_id = "session-unreadable-swap-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "unreadable-swap-source")
+      target_proj = Path.join(dir, "unreadable-swap-target")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      # Case 1: Unreadable / corrupt swap record in swap_dir fails closed for command, tool, and execute.
+      corrupt_swap_dir = Path.join(dir, "corrupt-swap")
+      File.mkdir_p!(corrupt_swap_dir)
+      File.write!(Path.join(corrupt_swap_dir, "corrupt.swap"), "not-a-valid-swap")
+
+      corrupt_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: corrupt_swap_dir]
+      }
+
+      assert {:error, {:review_unavailable, "unreadable-swap-source"} = err} =
+               ProjectMove.check_open_eligibility(session_id, session, corrupt_context)
+
+      assert ProjectMove.format_error(err) =~ "persisted review state is unreadable"
+
+      assert {:error, {:review_unavailable, "unreadable-swap-source"}} =
+               ProjectMove.prepare_move(session_id, session, canon_target, :tool, corrupt_context)
+
+      assert {:error, {:review_unavailable, "unreadable-swap-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 review_context: corrupt_context
+               )
+
+      # Case 2: Unreadable swap directory (chmod 0o000) fails closed when enforced by the OS.
+      locked_swap_dir = Path.join(dir, "locked-swap")
+      File.mkdir_p!(locked_swap_dir)
+      File.chmod!(locked_swap_dir, 0o000)
+      on_exit(fn -> File.chmod(locked_swap_dir, 0o755) end)
+
+      if File.ls(locked_swap_dir) == {:error, :eacces} do
+        locked_context = %{corrupt_context | acquire_opts: [swap_dir: locked_swap_dir]}
+
+        assert {:error, {:review_unavailable, "unreadable-swap-source"}} =
+                 ProjectMove.check_open_eligibility(session_id, session, locked_context)
+
+        assert {:error, {:review_unavailable, "unreadable-swap-source"}} =
+                 ProjectMove.prepare_move(
+                   session_id,
+                   session,
+                   canon_target,
+                   :tool,
+                   locked_context
+                 )
+      end
+
+      assert Session.working_folder(session) == {:project, canon_source}
     end
 
     test "keeps target directory intact on Session timeout and reconciles delayed commits vs expired moves",
@@ -2354,7 +2497,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, Session.working_folder(session))
         timeout_shim_loop(session, test_pid)
 
-      {:"$gen_call", _from, {:change_working_folder, new_folder, fence, deadline_ms}} ->
+      {:"$gen_call", _from, {:change_working_folder, new_folder, fence, deadline_ms, _before}} ->
         send(test_pid, {:deferred_move, new_folder, fence, deadline_ms})
         timeout_shim_loop(session, test_pid)
     end
@@ -2370,7 +2513,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, folder)
         delayed_shim_loop(state)
 
-      {:"$gen_call", _from, {:change_working_folder, new_folder, _fence, _deadline}} ->
+      {:"$gen_call", _from, {:change_working_folder, new_folder, _fence, _deadline, before}} ->
+        :ok = before.()
         # Simulate Session committing the move slightly after the caller's call timeout expires.
         delayed_shim_loop(%{state | folder: new_folder})
     end

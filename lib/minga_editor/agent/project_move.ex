@@ -47,6 +47,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :move_timed_out
           | {:uncertain_commit, term()}
           | {:unreviewed_edits, String.t()}
+          | {:review_unavailable, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
@@ -528,6 +529,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
+  def format_error({:review_unavailable, label}),
+    do:
+      "Could not check pending changes in #{label} because persisted review state is unreadable."
+
   def format_error({:collision, path}),
     do: "Cannot move scratch files: #{Project.collapse_home(path)} already exists."
 
@@ -605,7 +610,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     if match?({MingaEditor, :init, 1}, Process.get(:"$initial_call")) do
       fn ->
         try do
-          {:ok, GenServer.call(editor, {:project_move_review_context, session_id})}
+          {:ok, GenServer.call(editor, {:project_move_review_context, session_id}, 2_000)}
         catch
           :exit, :noproc -> {:error, :no_session}
           :exit, {:noproc, _reason} -> {:error, :no_session}
@@ -733,7 +738,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            source,
            Keyword.get(opts, :review_context)
          ) do
-      {:error, _reason} = error -> error
+      {:error, reason} -> reason
       :ok -> :stale_move
     end
   end
@@ -759,18 +764,18 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec ensure_no_unreviewed_edits(String.t(), WorkingFolder.t(), review_context()) ::
-          :ok | {:error, {:unreviewed_edits, String.t()}}
+          :ok | {:error, {:unreviewed_edits, String.t()} | {:review_unavailable, String.t()}}
   defp ensure_no_unreviewed_edits(session_id, source, review_context) do
-    if review_context.displayed_pending? or
-         task_has_pending_inventory?(session_id, source, review_context) do
+    if review_context.displayed_pending? do
       {:error, {:unreviewed_edits, project_label(source)}}
     else
-      :ok
+      check_task_inventory(session_id, source, review_context)
     end
   end
 
-  @spec task_has_pending_inventory?(String.t(), WorkingFolder.t(), review_context()) :: boolean()
-  defp task_has_pending_inventory?(session_id, source, review_context) do
+  @spec check_task_inventory(String.t(), WorkingFolder.t(), review_context()) ::
+          :ok | {:error, {:unreviewed_edits, String.t()} | {:review_unavailable, String.t()}}
+  defp check_task_inventory(session_id, source, review_context) do
     opts = [
       events_registry: review_context.events_registry,
       acquire_opts: review_context.acquire_opts
@@ -778,8 +783,25 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     # Check open buffers before scanning persisted swap records so a buffer that saves and closes
     # right before its open check returns :noproc is still found in the subsequent swap scan.
-    scope_blocks?(session_id, review_context.buffers, opts) or
-      scope_blocks?(session_id, source_index_files(source, review_context.acquire_opts), opts)
+    if scope_blocks?(session_id, review_context.buffers, opts) do
+      {:error, {:unreviewed_edits, project_label(source)}}
+    else
+      check_persisted_inventory(session_id, source, review_context.acquire_opts, opts)
+    end
+  end
+
+  @spec check_persisted_inventory(String.t(), WorkingFolder.t(), keyword(), [TaskReject.option()]) ::
+          :ok | {:error, {:unreviewed_edits, String.t()} | {:review_unavailable, String.t()}}
+  defp check_persisted_inventory(session_id, source, acquire_opts, opts) do
+    case source_index_files(source, acquire_opts) do
+      {:ok, files} ->
+        if scope_blocks?(session_id, files, opts),
+          do: {:error, {:unreviewed_edits, project_label(source)}},
+          else: :ok
+
+      {:error, _reason} ->
+        {:error, {:review_unavailable, project_label(source)}}
+    end
   end
 
   @spec scope_blocks?(String.t(), [TaskReject.target()], [TaskReject.option()]) :: boolean()
@@ -802,19 +824,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp unavailable_entry_blocks?({:unavailable, _reason}), do: true
   defp unavailable_entry_blocks?(_offer), do: false
 
-  @spec source_index_files(WorkingFolder.t(), keyword()) :: [String.t()]
+  @spec source_index_files(WorkingFolder.t(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
   defp source_index_files(source, acquire_opts) do
     case source_scope(source) do
       nil ->
-        []
+        {:ok, []}
 
       scope ->
         case persisted_swap_opts(acquire_opts) do
           {:ok, swap_opts} ->
-            Recovery.unreviewed_files(Keyword.put(swap_opts, :scope, scope))
+            Recovery.unreviewed_files_result(Keyword.put(swap_opts, :scope, scope))
 
           :disabled ->
-            []
+            {:ok, []}
         end
     end
   end
@@ -1184,29 +1206,12 @@ defmodule MingaEditor.Agent.ProjectMove do
          rollback_info,
          opts
        ) do
-    case call_change_working_folder(session, new_folder, fence, opts) do
+    case call_change_working_folder(session, source, new_folder, fence, opts) do
       :ok ->
-        verify_source_clean_after_commit(
-          session,
-          source,
-          new_folder,
-          canonical,
-          created?,
-          rollback_info,
-          opts
-        )
+        {:ok, canonical, created?}
 
       {:uncertain_commit, reason} ->
-        reconcile_uncertain_commit(
-          session,
-          source,
-          new_folder,
-          canonical,
-          created?,
-          rollback_info,
-          reason,
-          opts
-        )
+        reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts)
 
       {:error, :stale_move} ->
         rollback_target(rollback_info)
@@ -1221,34 +1226,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec reconcile_uncertain_commit(
           pid(),
           WorkingFolder.t(),
-          WorkingFolder.t(),
           String.t(),
           boolean(),
-          rollback_target(),
           term(),
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp reconcile_uncertain_commit(
-         session,
-         source,
-         new_folder,
-         canonical,
-         created?,
-         rollback_info,
-         reason,
-         opts
-       ) do
+  defp reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts) do
     case safe_working_folder(session, opts) do
       {:ok, ^new_folder} ->
-        verify_source_clean_after_commit(
-          session,
-          source,
-          new_folder,
-          canonical,
-          created?,
-          rollback_info,
-          opts
-        )
+        {:ok, canonical, created?}
 
       _still_not_moved ->
         {:error, uncertain_commit_error(reason)}
@@ -1260,54 +1246,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp uncertain_commit_error(:timeout), do: :move_timed_out
   defp uncertain_commit_error(reason), do: {:uncertain_commit, reason}
 
-  @spec verify_source_clean_after_commit(
-          pid(),
-          WorkingFolder.t(),
-          WorkingFolder.t(),
-          String.t(),
-          boolean(),
-          rollback_target(),
-          keyword()
-        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp verify_source_clean_after_commit(
-         session,
-         source,
-         new_folder,
-         canonical,
-         created?,
-         rollback_info,
-         opts
-       ) do
-    with {:ok, refreshed_opts} <- refresh_opts(opts, source),
-         :ok <-
-           ensure_unreviewed_clean(
-             Keyword.get(refreshed_opts, :session_id),
-             source,
-             Keyword.get(refreshed_opts, :review_context)
-           ) do
-      {:ok, canonical, created?}
-    else
-      {:error, reason} ->
-        if revert_session_folder(session, source, new_folder, opts) == :ok do
-          rollback_target(rollback_info)
-        end
-
-        {:error, reason}
-    end
-  end
-
-  @spec revert_session_folder(pid(), WorkingFolder.t(), WorkingFolder.t(), keyword()) ::
-          :ok | :error
-  defp revert_session_folder(session, source, expected_folder, opts) do
-    if WorkingFolder.available?(source) do
-      with {:ok, current_fence} <- fetch_move_fence(session, expected_folder),
-           :ok <- call_change_working_folder(session, source, current_fence, opts) do
-        :ok
-      else
-        _ -> :error
+  @spec make_before_commit_fn(WorkingFolder.t(), keyword()) :: (-> :ok | {:error, move_error()})
+  defp make_before_commit_fn(source, opts) do
+    fn ->
+      with {:ok, refreshed_opts} <- refresh_opts(opts, source) do
+        ensure_unreviewed_clean(
+          Keyword.get(refreshed_opts, :session_id),
+          source,
+          Keyword.get(refreshed_opts, :review_context)
+        )
       end
-    else
-      :error
     end
   end
 
@@ -1609,10 +1557,19 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t(), Session.move_fence(), keyword()) ::
-          :ok | {:error, term()} | {:uncertain_commit, term()}
-  defp call_change_working_folder(session, new_folder, fence, opts) do
-    call_opts = Keyword.get(opts, :session_call_opts, [])
+  @spec call_change_working_folder(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          Session.move_fence(),
+          keyword()
+        ) :: :ok | {:error, term()} | {:uncertain_commit, term()}
+  defp call_change_working_folder(session, source, new_folder, fence, opts) do
+    call_opts =
+      opts
+      |> Keyword.get(:session_call_opts, [])
+      |> Keyword.put_new(:before_commit, make_before_commit_fn(source, opts))
+
     Session.change_working_folder(session, new_folder, fence, call_opts)
   catch
     :exit, :noproc -> {:error, :no_session}
