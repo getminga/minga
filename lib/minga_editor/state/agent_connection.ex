@@ -95,6 +95,12 @@ defmodule MingaEditor.State.AgentConnection do
           early_exit_scratch_checks: %{
             optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
           },
+          retained_early_exit_scratch_checks: %{
+            optional(String.t()) => [{reference(), String.t(), :unmoved | :unconfirmed}]
+          },
+          retained_timeout_resyncs: %{
+            optional(String.t()) => [{reference(), String.t(), boolean()}]
+          },
           unconfirmed_folder_sessions: MapSet.t(String.t())
         }
 
@@ -133,6 +139,8 @@ defmodule MingaEditor.State.AgentConnection do
             restart_reconcile_tokens: %{},
             pending_folder_resyncs: %{},
             early_exit_scratch_checks: %{},
+            retained_early_exit_scratch_checks: %{},
+            retained_timeout_resyncs: %{},
             unconfirmed_folder_sessions: MapSet.new()
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
@@ -738,8 +746,41 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Returns true when `session_id` has a pending folder resync entry."
   @spec has_pending_folder_resync?(t(), String.t()) :: boolean()
   def has_pending_folder_resync?(%__MODULE__{} = connection, session_id)
-      when is_binary(session_id),
-      do: Map.has_key?(connection.pending_folder_resyncs, session_id)
+      when is_binary(session_id) do
+    Map.has_key?(connection.pending_folder_resyncs, session_id) or
+      Map.get(connection.retained_timeout_resyncs, session_id, []) != []
+  end
+
+  @doc "Retains a displaced timeout folder resync entry for `session_id` without dropping its request correlation."
+  @spec retain_timeout_resync(t(), String.t(), {reference(), String.t(), boolean()}) :: t()
+  def retain_timeout_resync(
+        %__MODULE__{} = connection,
+        session_id,
+        {ref, target_path, mf?} = entry
+      )
+      when is_binary(session_id) and is_reference(ref) and is_binary(target_path) and
+             is_boolean(mf?) do
+    existing = Map.get(connection.retained_timeout_resyncs, session_id, [])
+
+    if Enum.any?(existing, &match?({^ref, _, _}, &1)) do
+      connection
+    else
+      %{
+        connection
+        | retained_timeout_resyncs:
+            Map.put(connection.retained_timeout_resyncs, session_id, [entry | existing])
+      }
+    end
+  end
+
+  @doc "Pops all retained timeout folder resync entries for `session_id`."
+  @spec pop_retained_timeout_resyncs(t(), String.t()) ::
+          {[{reference(), String.t(), boolean()}], t()}
+  def pop_retained_timeout_resyncs(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {entries, remaining} = Map.pop(connection.retained_timeout_resyncs, session_id, [])
+    {Enum.reverse(entries), %{connection | retained_timeout_resyncs: remaining}}
+  end
 
   @doc "Clears any pending folder resync entry tracked for `session_id`."
   @spec clear_pending_folder_resync(t(), String.t()) :: t()
@@ -1089,8 +1130,86 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Returns true when `session_id` has an unverified early-exit scratch transfer target."
   @spec has_early_exit_scratch_check?(t(), String.t()) :: boolean()
   def has_early_exit_scratch_check?(%__MODULE__{} = connection, session_id)
-      when is_binary(session_id),
-      do: Map.has_key?(connection.early_exit_scratch_checks, session_id)
+      when is_binary(session_id) do
+    Map.has_key?(connection.early_exit_scratch_checks, session_id) or
+      Map.get(connection.retained_early_exit_scratch_checks, session_id, []) != []
+  end
+
+  @doc "Retains a displaced early-exit scratch check for `session_id`."
+  @spec retain_early_exit_scratch_check(
+          t(),
+          String.t(),
+          {reference(), String.t(), :unmoved | :unconfirmed}
+        ) :: t()
+  def retain_early_exit_scratch_check(
+        %__MODULE__{} = connection,
+        session_id,
+        {ref, target_path, kind} = entry
+      )
+      when is_binary(session_id) and is_reference(ref) and is_binary(target_path) and
+             kind in [:unmoved, :unconfirmed] do
+    existing = Map.get(connection.retained_early_exit_scratch_checks, session_id, [])
+
+    if Enum.any?(existing, &match?({^ref, _, _}, &1)) do
+      connection
+    else
+      %{
+        connection
+        | retained_early_exit_scratch_checks:
+            Map.put(
+              connection.retained_early_exit_scratch_checks,
+              session_id,
+              [entry | existing]
+            )
+      }
+    end
+  end
+
+  @doc "Pops all retained early-exit scratch checks for `session_id`."
+  @spec pop_retained_early_exit_scratch_checks(t(), String.t()) ::
+          {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_retained_early_exit_scratch_checks(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {entries, remaining} = Map.pop(connection.retained_early_exit_scratch_checks, session_id, [])
+    {Enum.reverse(entries), %{connection | retained_early_exit_scratch_checks: remaining}}
+  end
+
+  @doc "Pops retained early-exit scratch checks matching `committed_path` for another request."
+  @spec pop_stale_retained_early_exit_scratch_checks(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_stale_retained_early_exit_scratch_checks(
+        %__MODULE__{} = connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+      when is_binary(session_id) and is_binary(committed_path) do
+    entries = Map.get(connection.retained_early_exit_scratch_checks, session_id, [])
+
+    {matched, kept} =
+      Enum.split_with(entries, fn {older_ref, early_target, _kind} ->
+        older_ref != committed_ref and same_canonical_target?(committed_path, early_target)
+      end)
+
+    updated =
+      if kept == [],
+        do: Map.delete(connection.retained_early_exit_scratch_checks, session_id),
+        else: Map.put(connection.retained_early_exit_scratch_checks, session_id, kept)
+
+    {Enum.reverse(matched), %{connection | retained_early_exit_scratch_checks: updated}}
+  end
+
+  def pop_stale_retained_early_exit_scratch_checks(
+        %__MODULE__{} = connection,
+        _session_id,
+        _committed_ref,
+        _committed_path
+      ),
+      do: {[], connection}
 
   @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
   @spec folder_unconfirmed?(t(), String.t()) :: boolean()
@@ -1536,7 +1655,10 @@ defmodule MingaEditor.State.AgentConnection do
       ) or
       Enum.any?(connection.preparing_project_moves, &match?({_, {^ref, _, _, _}}, &1)) or
       Enum.any?(connection.restart_pending_project_moves, &restart_entry_uses_ref?(&1, ref)) or
-      Enum.any?(connection.pending_folder_resyncs, &resync_entry_uses_ref?(&1, ref))
+      Enum.any?(connection.pending_folder_resyncs, &resync_entry_uses_ref?(&1, ref)) or
+      Enum.any?(connection.retained_timeout_resyncs, fn {_id, entries} ->
+        Enum.any?(entries, &match?({^ref, _, _}, &1))
+      end)
   end
 
   @spec resync_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()

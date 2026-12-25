@@ -986,6 +986,78 @@ defmodule MingaEditor.State do
   def has_early_exit_scratch_check?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_early_exit_scratch_check?(state.agent_connection, session_id)
 
+  @doc "Retains a displaced timeout folder resync entry for `session_id`."
+  @spec retain_timeout_resync(t(), String.t(), {reference(), String.t(), boolean()}) :: t()
+  def retain_timeout_resync(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.retain_timeout_resync(state.agent_connection, session_id, entry)
+    }
+  end
+
+  @doc "Pops all retained timeout folder resync entries for `session_id`."
+  @spec pop_retained_timeout_resyncs(t(), String.t()) ::
+          {[{reference(), String.t(), boolean()}], t()}
+  def pop_retained_timeout_resyncs(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_retained_timeout_resyncs(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains a displaced early-exit scratch check for `session_id`."
+  @spec retain_early_exit_scratch_check(
+          t(),
+          String.t(),
+          {reference(), String.t(), :unmoved | :unconfirmed}
+        ) :: t()
+  def retain_early_exit_scratch_check(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.retain_early_exit_scratch_check(
+            state.agent_connection,
+            session_id,
+            entry
+          )
+    }
+  end
+
+  @doc "Pops all retained early-exit scratch checks for `session_id`."
+  @spec pop_retained_early_exit_scratch_checks(t(), String.t()) ::
+          {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_retained_early_exit_scratch_checks(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_retained_early_exit_scratch_checks(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Pops retained early-exit scratch checks matching `committed_path` for another request."
+  @spec pop_stale_retained_early_exit_scratch_checks(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_stale_retained_early_exit_scratch_checks(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
+    {matched, connection} =
+      AgentConnection.pop_stale_retained_early_exit_scratch_checks(
+        state.agent_connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    {matched, %{state | agent_connection: connection}}
+  end
+
   @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
   @spec folder_unconfirmed?(t(), String.t()) :: boolean()
   def folder_unconfirmed?(%__MODULE__{} = state, session_id),

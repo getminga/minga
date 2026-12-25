@@ -353,7 +353,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     pending_watches = pending_watches_for_session(state, session_id)
 
     {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+
+    {retained_early, state} =
+      EditorState.pop_retained_early_exit_scratch_checks(state, session_id)
+
     {resync_entry, state} = EditorState.pop_pending_folder_resync(state, session_id)
+    {retained_timeouts, state} = EditorState.pop_retained_timeout_resyncs(state, session_id)
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
     preparing_input = preparing_move_input(state, session_id)
@@ -375,6 +380,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
     |> prune_stopped_refs(resync_entry, restart_entry)
+    |> publish_retained_stopped_checks(
+      session_id,
+      retained_early,
+      retained_timeouts,
+      resolved_refs
+    )
     |> publish_early_exit_stop_notice(
       early_entry,
       active_resync || active_retired_restart,
@@ -418,6 +429,41 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp reject_resync_watch(watches, _resync_entry), do: watches
+
+  @spec publish_retained_stopped_checks(
+          EditorState.t(),
+          String.t(),
+          [{reference(), String.t(), :unmoved | :unconfirmed}],
+          [{reference(), String.t(), boolean()}],
+          MapSet.t(reference())
+        ) :: EditorState.t()
+  defp publish_retained_stopped_checks(
+         state,
+         session_id,
+         retained_early,
+         retained_timeouts,
+         resolved_refs
+       ) do
+    early_refs = MapSet.new(retained_early, &elem(&1, 0))
+
+    extra_timeouts =
+      Enum.flat_map(retained_timeouts, fn {r, target, mf?} ->
+        if mf? and not MapSet.member?(early_refs, r), do: [{r, target, :unmoved}], else: []
+      end)
+
+    state =
+      Enum.reduce(retained_timeouts, state, fn {r, _t, _mf?}, acc ->
+        acc
+        |> retire_unresolved_failure(session_id, r)
+        |> EditorState.prune_attempt_seq_if_unused(r)
+      end)
+
+    Enum.reduce(retained_early ++ extra_timeouts, state, fn {r, _t, _k} = entry, acc ->
+      acc
+      |> retire_unresolved_failure(session_id, r)
+      |> publish_early_exit_stop_notice(entry, nil, resolved_refs)
+    end)
+  end
 
   @spec publish_early_exit_stop_notice(
           EditorState.t(),
@@ -797,8 +843,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> record_working_folder_changed_seq(session_id, session_pid, folder)
       |> retire_confirmed_chat_only_watches_for_folder(session_id, folder)
       |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
-      |> maybe_report_early_exit_folder_match(session_id, folder)
-      |> maybe_resolve_pending_folder_resync(session_id, folder)
+      |> resolve_folder_with_retained_checks(session_id, folder)
       |> MingaEditor.schedule_render(16)
     else
       state
@@ -1467,14 +1512,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> publish_early_exit_scratch_notice(recorded, :unmoved)
       |> MingaEditor.schedule_render(16)
     else
-      {displaced_early, state} =
-        EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, :unmoved)
-
       state =
         state
-        |> retire_unresolved_early_failure(session_id, displaced_early)
-        |> publish_displaced_early_stop_notice(displaced_early)
-        |> clear_displaced_resync_for_exhausted_restart(session_id)
+        |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
+        |> spill_or_clear_displaced_resync(session_id)
         |> EditorState.put_pending_folder_resync(
           session_id,
           {:timeout_pending, ref, target_path, true}
@@ -1485,10 +1526,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           do: sync_active_workspace_to_conversation(state, session_id),
           else: run_pending_for_session(state, session_id, live_session)
 
-      display = Project.collapse_home(target_path)
-
-      message =
-        "Move to #{display} timed out before confirming scratch transfer; waiting to see if the chat session confirms the move."
+      message = timeout_waiting_message(target_path)
 
       state
       |> NoticeWorkflow.publish(message)
@@ -1514,11 +1552,95 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec publish_displaced_early_stop_notice(EditorState.t(), term()) :: EditorState.t()
-  defp publish_displaced_early_stop_notice(state, nil), do: state
+  @spec spill_early_exit_scratch_check(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          String.t(),
+          :unmoved | :unconfirmed
+        ) :: EditorState.t()
+  defp spill_early_exit_scratch_check(state, session_id, ref, target_path, kind) do
+    {displaced_early, state} =
+      EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, kind)
 
-  defp publish_displaced_early_stop_notice(state, displaced_early),
-    do: publish_early_exit_stop_notice(state, displaced_early, nil, MapSet.new())
+    case displaced_early do
+      {older_ref, _t, _k} when older_ref != ref ->
+        EditorState.retain_early_exit_scratch_check(state, session_id, displaced_early)
+
+      _other ->
+        state
+    end
+  end
+
+  @spec spill_or_clear_displaced_resync(EditorState.t(), String.t()) :: EditorState.t()
+  defp spill_or_clear_displaced_resync(state, session_id) do
+    case EditorState.pop_pending_folder_resync(state, session_id) do
+      {{:timeout_pending, older_ref, older_target, older_mf?}, next_state} ->
+        EditorState.retain_timeout_resync(
+          next_state,
+          session_id,
+          {older_ref, older_target, older_mf?}
+        )
+
+      {{:retired_executing, older_ref, older_target, true}, next_state} ->
+        display = Project.collapse_home(older_target)
+
+        message =
+          "Could not confirm whether chat or scratch files moved to #{display} before a newer move superseded it."
+
+        next_state
+        |> retire_unresolved_failure(session_id, older_ref)
+        |> EditorState.prune_attempt_seq_if_unused(older_ref)
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message)
+
+      {{:retired_executing, older_ref, older_target, false}, next_state} ->
+        display = Project.collapse_home(older_target)
+
+        next_state
+        |> retire_unresolved_failure(session_id, older_ref)
+        |> EditorState.prune_attempt_seq_if_unused(older_ref)
+        |> NoticeWorkflow.publish(
+          "Earlier move to #{display} was superseded before its chat folder was confirmed."
+        )
+
+      {{:awaiting_folder, older_ref, canonical, outcome}, next_state} ->
+        next_state
+        |> retire_unresolved_failure(session_id, older_ref)
+        |> EditorState.prune_attempt_seq_if_unused(older_ref)
+        |> publish_unconfirmed_awaiting_outcome(canonical, outcome)
+
+      {displaced, next_state} ->
+        retire_unresolved_resync_failure(next_state, session_id, displaced)
+    end
+  end
+
+  @spec timeout_waiting_message(String.t()) :: String.t()
+  defp timeout_waiting_message(target_path) do
+    display = Project.collapse_home(target_path)
+
+    "Move to #{display} timed out; scratch files were not moved and remain in Scratch while confirming the chat folder."
+  end
+
+  @spec timeout_exhausted_message(String.t()) :: String.t()
+  defp timeout_exhausted_message(target_path) do
+    display = Project.collapse_home(target_path)
+
+    "Move to #{display} timed out; scratch files remain in Scratch and chat folder could not be confirmed. Reopen this chat to check its folder."
+  end
+
+  @spec timeout_rollback_message(String.t(), WorkingFolder.t() | nil) :: String.t()
+  defp timeout_rollback_message(target_path, {kind, path})
+       when kind in [:project, :folder] and is_binary(path) do
+    display = Project.collapse_home(target_path)
+
+    "Move to #{display} timed out; chat remains in #{Project.collapse_home(path)} and scratch files remain in Scratch."
+  end
+
+  defp timeout_rollback_message(target_path, _folder) do
+    display = Project.collapse_home(target_path)
+    "Move to #{display} timed out; chat stayed in Scratch and scratch files remain in Scratch."
+  end
 
   @spec same_canonical_target?(String.t(), String.t()) :: boolean()
   defp same_canonical_target?(left, right),
@@ -1682,10 +1804,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec timeout_unmoved_rollback_message(String.t()) :: String.t()
-  defp timeout_unmoved_rollback_message(target_path) do
-    display = Project.collapse_home(target_path)
-    "Move to #{display} timed out before moving scratch files; files remain in Scratch."
-  end
+  defp timeout_unmoved_rollback_message(target_path),
+    do: timeout_rollback_message(target_path, nil)
 
   @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) ::
           {MapSet.t(reference()), EditorState.t()}
@@ -2461,6 +2581,13 @@ defmodule MingaEditor.Agent.ProjectMove do
         {folder_fresh?, early_reported_ref, reconcile_seq, resync_entry}
       )
 
+    state =
+      if folder_fresh? do
+        resolve_retained_for_confirmed_folder(state, session_id, committed)
+      else
+        state
+      end
+
     maybe_retry_missing_status(state, session_id, live_session, live_status, status_fresh?)
   end
 
@@ -2606,19 +2733,48 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp record_unresolved_folder_resync(state, session_id, nil) do
-    if EditorState.has_pending_folder_resync?(state, session_id) do
-      state
-    else
-      case Map.get(state.agent_connection.early_exit_scratch_checks, session_id) do
-        {early_ref, early_target, _kind} ->
-          state
-          |> EditorState.put_pending_folder_resync(session_id, :folder_only)
-          |> publish_unresolved_retired_notice(session_id, early_ref, early_target, true)
+    state = update_retained_timeout_cards_to_exhausted(state, session_id)
 
-        nil ->
-          maybe_mark_folder_only_resync(state, session_id)
-      end
+    case Map.get(state.agent_connection.pending_folder_resyncs, session_id) do
+      {:timeout_pending, timeout_ref, target_path, true} ->
+        message = timeout_exhausted_message(target_path)
+
+        state
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message, [],
+          id: unresolved_failure_id(session_id, timeout_ref)
+        )
+
+      nil ->
+        case Map.get(state.agent_connection.early_exit_scratch_checks, session_id) do
+          {early_ref, early_target, _kind} ->
+            state
+            |> EditorState.put_pending_folder_resync(session_id, :folder_only)
+            |> publish_unresolved_retired_notice(session_id, early_ref, early_target, true)
+
+          nil ->
+            maybe_mark_folder_only_resync(state, session_id)
+        end
+
+      _other ->
+        state
     end
+  end
+
+  @spec update_retained_timeout_cards_to_exhausted(EditorState.t(), String.t()) ::
+          EditorState.t()
+  defp update_retained_timeout_cards_to_exhausted(state, session_id) do
+    retained = Map.get(state.agent_connection.retained_timeout_resyncs, session_id, [])
+
+    Enum.reduce(Enum.reverse(retained), state, fn
+      {older_ref, older_target, true}, acc ->
+        NoticeWorkflow.publish_failure(acc, timeout_exhausted_message(older_target), [],
+          id: unresolved_failure_id(session_id, older_ref)
+        )
+
+      _other, acc ->
+        acc
+    end)
   end
 
   @spec maybe_mark_folder_only_resync(EditorState.t(), String.t()) :: EditorState.t()
@@ -2709,16 +2865,9 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec clear_displaced_resync_for_exhausted_restart(EditorState.t(), String.t()) ::
           EditorState.t()
   defp clear_displaced_resync_for_exhausted_restart(state, session_id) do
-    case EditorState.pop_pending_folder_resync(state, session_id) do
-      {{:awaiting_folder, ref, canonical, outcome}, next_state} ->
-        next_state
-        |> retire_unresolved_failure(session_id, ref)
-        |> EditorState.prune_attempt_seq_if_unused(ref)
-        |> publish_unconfirmed_awaiting_outcome(canonical, outcome)
-
-      {displaced, next_state} ->
-        retire_unresolved_resync_failure(next_state, session_id, displaced)
-    end
+    state
+    |> spill_or_clear_displaced_resync(session_id)
+    |> update_retained_timeout_cards_to_exhausted(session_id)
   end
 
   @spec resolve_unresolved_queued_move(
@@ -2839,7 +2988,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       state
       |> clear_matching_early_exit_check(session_id, timeout_ref)
-      |> NoticeWorkflow.publish(format_error(:session_timeout))
+      |> NoticeWorkflow.publish(timeout_rollback_message(target_path, folder))
     end
   end
 
@@ -3092,22 +3241,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     existing_resync = Map.get(state.agent_connection.pending_folder_resyncs, session_id)
 
     if can_claim_pending_resync?(existing_resync, ref) do
-      {displaced_early, state} =
-        EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, :unmoved)
-
       state =
         state
-        |> retire_unresolved_early_failure(session_id, displaced_early)
-        |> publish_displaced_early_stop_notice(displaced_early)
+        |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
         |> EditorState.put_pending_folder_resync(
           session_id,
           {:timeout_pending, ref, target_path, true}
         )
 
-      display = Project.collapse_home(target_path)
-
-      message =
-        "Move to #{display} timed out before confirming scratch transfer; waiting to see if the chat session confirms the move."
+      message = timeout_waiting_message(target_path)
 
       state
       |> NoticeWorkflow.publish(message)
@@ -3635,6 +3777,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     next_state =
       EditorState.clear_stale_early_exit_scratch_check(state, session_id, ref, committed_path)
 
+    {matched_retained, next_state} =
+      EditorState.pop_stale_retained_early_exit_scratch_checks(
+        next_state,
+        session_id,
+        ref,
+        committed_path
+      )
+
+    next_state =
+      Enum.reduce(matched_retained, next_state, fn {r, _t, _k}, acc ->
+        acc
+        |> retire_unresolved_failure(session_id, r)
+        |> EditorState.prune_attempt_seq_if_unused(r)
+      end)
+
     if previous_early != nil and
          Map.get(next_state.agent_connection.early_exit_scratch_checks, session_id) == nil do
       retire_unresolved_early_failure(next_state, session_id, previous_early)
@@ -3651,6 +3808,96 @@ defmodule MingaEditor.Agent.ProjectMove do
          false
        ),
        do: state
+
+  @spec resolve_folder_with_retained_checks(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp resolve_folder_with_retained_checks(state, session_id, folder) do
+    {matched, unmatched, state} = take_partitioned_retained_checks(state, session_id, folder)
+
+    state
+    |> apply_unmatched_retained_checks(session_id, unmatched, folder)
+    |> maybe_report_early_exit_folder_match(session_id, folder)
+    |> maybe_resolve_pending_folder_resync(session_id, folder)
+    |> apply_matched_retained_checks(session_id, matched)
+  end
+
+  @spec resolve_retained_for_confirmed_folder(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp resolve_retained_for_confirmed_folder(state, session_id, folder) do
+    {matched, unmatched, state} = take_partitioned_retained_checks(state, session_id, folder)
+
+    state
+    |> apply_unmatched_retained_checks(session_id, unmatched, folder)
+    |> apply_matched_retained_checks(session_id, matched)
+  end
+
+  @spec take_partitioned_retained_checks(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          {[{reference(), String.t(), term()}], [{reference(), String.t(), term()}],
+           EditorState.t()}
+  defp take_partitioned_retained_checks(state, session_id, folder) do
+    {retained_early, state} =
+      EditorState.pop_retained_early_exit_scratch_checks(state, session_id)
+
+    {retained_timeouts, state} = EditorState.pop_retained_timeout_resyncs(state, session_id)
+
+    early_refs = MapSet.new(retained_early, &elem(&1, 0))
+
+    combined =
+      Enum.map(retained_early, fn {r, t, k} -> {r, t, {:early, k}} end) ++
+        Enum.flat_map(retained_timeouts, fn {r, t, mf?} ->
+          if MapSet.member?(early_refs, r), do: [], else: [{r, t, {:timeout, mf?}}]
+        end)
+
+    {matched, unmatched} =
+      Enum.reduce(combined, {[], []}, fn {r, t, tag}, {m_acc, u_acc} ->
+        case committed_target_if_moved(folder, t) do
+          committed when is_binary(committed) -> {[{r, committed, tag} | m_acc], u_acc}
+          nil -> {m_acc, [{r, t, tag} | u_acc]}
+        end
+      end)
+
+    {Enum.reverse(matched), Enum.reverse(unmatched), state}
+  end
+
+  @spec apply_unmatched_retained_checks(
+          EditorState.t(),
+          String.t(),
+          [{reference(), String.t(), term()}],
+          WorkingFolder.t()
+        ) :: EditorState.t()
+  defp apply_unmatched_retained_checks(state, session_id, unmatched, folder) do
+    Enum.reduce(unmatched, state, fn {r, target, _tag}, acc ->
+      acc
+      |> retire_unresolved_failure(session_id, r)
+      |> EditorState.prune_attempt_seq_if_unused(r)
+      |> NoticeWorkflow.publish(timeout_rollback_message(target, folder))
+    end)
+  end
+
+  @spec apply_matched_retained_checks(
+          EditorState.t(),
+          String.t(),
+          [{reference(), String.t(), term()}]
+        ) :: EditorState.t()
+  defp apply_matched_retained_checks(state, session_id, matched) do
+    Enum.reduce(matched, state, fn {r, target, tag}, acc ->
+      acc =
+        acc
+        |> retire_unresolved_failure(session_id, r)
+        |> EditorState.prune_attempt_seq_if_unused(r)
+
+      case tag do
+        {:early, k} ->
+          publish_early_exit_scratch_notice(acc, target, k)
+
+        {:timeout, true} ->
+          publish_early_exit_scratch_notice(acc, target, :unmoved)
+
+        {:timeout, false} ->
+          NoticeWorkflow.publish(acc, "Moved chat to #{Project.collapse_home(target)}.")
+      end
+    end)
+  end
 
   @spec newer_in_flight_move_to?(EditorState.t(), String.t(), reference(), String.t()) ::
           boolean()
@@ -4083,7 +4330,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       state
       |> clear_matching_early_exit_check(session_id, timeout_ref)
-      |> NoticeWorkflow.publish(format_error(:session_timeout))
+      |> NoticeWorkflow.publish(timeout_rollback_message(target_path, committed))
     end
   end
 

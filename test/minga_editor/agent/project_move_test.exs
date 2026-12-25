@@ -9741,7 +9741,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                timed_out_1.agent_connection.early_exit_scratch_checks[id_1]
 
       assert timed_out_1.shell_runtime.state.notice.message =~
-               "timed out before confirming scratch transfer"
+               "scratch files were not moved and remain in Scratch"
 
       # Later Session commits and broadcasts working_folder_changed: reports chat moved & scratch unmoved.
       confirmed_1 =
@@ -9860,8 +9860,18 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {^ref_1, ^canon_1, :unmoved} =
                timed_out.agent_connection.early_exit_scratch_checks[id_1]
 
+      assert timed_out.shell_runtime.state.notice.message =~ "remain in Scratch"
+
       assert timed_out.shell_runtime.state.notice.message =~
-               "timed out before confirming scratch transfer"
+               "Reopen this chat to check its folder."
+
+      assert [exhausted_card] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 timed_out.feedback.notifications
+               ).items
+
+      assert exhausted_card.title =~ "remain in Scratch"
+      assert exhausted_card.title =~ "Reopen this chat to check its folder."
 
       # Recover folder read on session_1 -> ConversationWorkflow.open triggers resync_pending_folder at :842!
       send(session_1, :recover_folder)
@@ -9878,7 +9888,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.exists?(Path.join(scratch_1, "proto.ex"))
 
       assert settled.shell_runtime.state.notice.message ==
-               ProjectMove.format_error(:session_timeout)
+               "Move to #{Project.collapse_home(canon_1)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
     end
 
     test "timeout delivered after Session restart retains unmoved scratch outcome across both late commit and rollback",
@@ -10009,7 +10019,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: nil}} = Conversations.fetch(rolled_back_2, id_2)
 
       assert rolled_back_2.shell_runtime.state.notice.message ==
-               ProjectMove.format_error(:session_timeout)
+               "Move to #{Project.collapse_home(canon_2)} timed out; chat stayed in Scratch and scratch files remain in Scratch."
 
       # 3. Timeout on an earlier watched move while another move owns pending_folder_resyncs and
       # early_exit_scratch_checks leaves both intact and emits a non-provisional timeout card.
@@ -10053,6 +10063,224 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                &(&1.title =~ "timed out before moving scratch files" and
                    &1.title =~ "scratch files were not moved")
              )
+    end
+
+    test "second move timeout on the same live session preserves both attempts without claiming the chat ended",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-two-live-timeouts-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_1 = Path.join(dir, "two-to-proj1-#{System.unique_integer([:positive])}")
+      proj_2 = Path.join(dir, "two-to-proj2-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      File.mkdir_p!(Path.join(proj_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule TwoTimeouts do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      on_exit(fn -> send(session, :stop) end)
+
+      prompted_1 =
+        make_state(dir)
+        |> attach_session(id, session)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.handle_tool_request(id, canon_1, session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      send(session, :arm_park_cwf_nil)
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+
+      after_to_1 =
+        in_flight_1
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_1, :tool, ref_1, session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      # Start Move 2 on the same live Session (recover folder read temporarily for prepare, then park cwf).
+      send(session, :recover_folder)
+
+      prompted_2 =
+        after_to_1
+        |> ProjectMove.handle_tool_request(id, canon_2, session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      send(session, :arm_park_cwf_nil)
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_2}}
+
+      after_to_2 =
+        in_flight_2
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_2, :tool, ref_2, session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      # Live Session is still alive: NEVER say "ended"! Both attempts retain evidence
+      # and update their waiting cards with recheck guidance once reads exhaust.
+      refute after_to_2.shell_runtime.state.notice.message =~ "before the chat session ended"
+
+      built_cards =
+        MingaEditor.RenderModel.UI.NotificationsBuilder.build(after_to_2.feedback.notifications).items
+
+      refute Enum.any?(
+               built_cards,
+               &(&1.title =~ "before the chat session ended" or
+                   &1.body =~ "before the chat session ended")
+             )
+
+      assert Enum.any?(
+               built_cards,
+               &(&1.title =~ "two-to-proj1" and
+                   &1.title =~ "Reopen this chat to check its folder.")
+             )
+
+      assert [{^ref_1, ^canon_1, :unmoved}] =
+               after_to_2.agent_connection.retained_early_exit_scratch_checks[id]
+
+      assert [{^ref_1, ^canon_1, true}] =
+               after_to_2.agent_connection.retained_timeout_resyncs[id]
+
+      assert {^ref_2, ^canon_2, :unmoved} =
+               after_to_2.agent_connection.early_exit_scratch_checks[id]
+
+      assert {:timeout_pending, ^ref_2, ^canon_2, true} =
+               after_to_2.agent_connection.pending_folder_resyncs[id]
+
+      # If Session later broadcasts canon_1 (Move 1 committed, Move 2 did not), Move 1 reports
+      # accurately and Move 2 settles cleanly with zero stale provisional cards.
+      confirmed_1 =
+        ProjectMove.working_folder_changed(after_to_2, session, id, {:project, canon_1})
+
+      assert confirmed_1.agent_connection.early_exit_scratch_checks == %{}
+      assert confirmed_1.agent_connection.retained_early_exit_scratch_checks == %{}
+      assert confirmed_1.agent_connection.pending_folder_resyncs == %{}
+      assert confirmed_1.agent_connection.retained_timeout_resyncs == %{}
+      assert {:ok, %{project_root: ^canon_1}} = Conversations.fetch(confirmed_1, id)
+
+      expected_1 =
+        "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+
+      assert confirmed_1.shell_runtime.state.notice.message == expected_1
+      assert [card] = confirmed_1.feedback.notifications.items
+      assert card.title == expected_1
+      refute card.title =~ "before the chat session ended"
+    end
+
+    test "displacing an unconfirmed {:retired_executing, ..., true} resync with a move timeout never labels it timed out or unmoved",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-retired-displaced-by-timeout-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_1 = Path.join(dir, "retired-disp-1-#{System.unique_integer([:positive])}")
+      proj_2 = Path.join(dir, "retired-disp-2-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      File.mkdir_p!(Path.join(proj_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule RetiredDisplaced do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      old_session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, true) end)
+      on_exit(fn -> send(old_session, :stop) end)
+
+      prompted_1 =
+        make_state(dir)
+        |> attach_session(id, old_session)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.handle_tool_request(id, canon_1, old_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+
+      # Restart and exhaust folder reads so Move 1 lands in {:retired_executing, ref_1, canon_1, true}.
+      new_session =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, :nil_always) end)
+
+      on_exit(fn -> send(new_session, :stop) end)
+
+      exhausted_1 =
+        in_flight_1
+        |> Conversations.update(
+          id,
+          &Conversation.refresh_session_pid(&1, old_session, new_session)
+        )
+        |> ProjectMove.session_restarted(id, old_session, new_session, max_reconcile_retries: 0)
+        |> await_editor_move_event()
+
+      assert {:retired_executing, ^ref_1, ^canon_1, true} =
+               exhausted_1.agent_connection.pending_folder_resyncs[id]
+
+      # Move 2 prepares cleanly (recover folder temporarily) then times out while moving scratch files.
+      send(new_session, :recover_folder)
+
+      prompted_2 =
+        exhausted_1
+        |> ProjectMove.handle_tool_request(id, canon_2, new_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      send(new_session, :arm_park_cwf_nil)
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_2}}
+
+      after_to_2 =
+        in_flight_2
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_2, :tool, ref_2, new_session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      # Move 1 must NOT be retained as a timed-out :unmoved entry or ever claim "timed out" / "were not moved".
+      assert Map.get(after_to_2.agent_connection.retained_timeout_resyncs, id, []) == []
+
+      assert {:timeout_pending, ^ref_2, ^canon_2, true} =
+               after_to_2.agent_connection.pending_folder_resyncs[id]
+
+      built_cards =
+        MingaEditor.RenderModel.UI.NotificationsBuilder.build(after_to_2.feedback.notifications).items
+
+      move_1_cards = Enum.filter(built_cards, &(&1.title =~ "retired-disp-1"))
+      assert [move_1_card] = move_1_cards
+      assert move_1_card.title =~ "Could not confirm whether chat or scratch files moved"
+      assert move_1_card.title =~ "before a newer move superseded it"
+      refute move_1_card.title =~ "timed out"
+      refute move_1_card.title =~ "were not moved and remain in Scratch"
+
+      # Even if Move 2 later confirms rollback to Scratch, Move 1 never reports timeout wording.
+      rolled_back =
+        ProjectMove.working_folder_changed(
+          after_to_2,
+          new_session,
+          id,
+          {:scratch, scratch_dir}
+        )
+
+      refute rolled_back.shell_runtime.state.notice.message =~ "retired-disp-1"
     end
 
     test "superseded move A arriving after move B and a second restart never claims chat remains in B until replacement confirms",
