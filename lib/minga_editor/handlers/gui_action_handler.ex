@@ -54,6 +54,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Mouse.BufferScroll
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
   alias MingaEditor.PickerUI
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State
   alias MingaEditor.Target
   alias MingaEditor.VimState
@@ -446,6 +447,86 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         route_panel_action_to_extension(state, ext_name, action_id, %{row_id: row_id})
     end
   end
+
+  defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      case {action_id, row_id} do
+        {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
+        {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
+        {"composer_submit", 0} -> Commands.Launchpad.submit_composer(state)
+        {"composer_insert_newline", 0} -> Commands.Launchpad.insert_composer_newline(state)
+        {"pick_model", 0} -> Commands.Launchpad.pick_model(state)
+        {"review", 0} -> Commands.Launchpad.review(state)
+        _unknown -> state
+      end
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}
+       ) do
+    if EmptyStateBuilder.home_actionable?(state) do
+      Commands.Launchpad.change_composer(state, text)
+    else
+      state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
+    case {action_id, row_id} do
+      {"submit", 0} -> Commands.Launchpad.new_project_modal_submit(state)
+      {"cancel", 0} -> Commands.Launchpad.new_project_modal_cancel(state)
+      _unknown -> state
+    end
+  end
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 193, 1, "change", 0, 0, path_text}
+       ),
+       do: Commands.Launchpad.new_project_modal_change(state, path_text)
+
+  defp dispatch_action(state, {:surface_action, 194, 1, action_id, row_id}),
+    do: dispatch_onboarding_surface_action(state, action_id, row_id)
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, 194, 1, action_id, 0, 0, payload}
+       ) do
+    case action_id do
+      "select_step" when byte_size(payload) in 1..255 ->
+        Commands.Onboarding.select_step(state, payload)
+
+      "set_theme" ->
+        Commands.Onboarding.set_theme(state, payload)
+
+      "set_font_family" ->
+        Commands.Onboarding.set_font_family(state, payload)
+
+      "custom_font_change" ->
+        Commands.Onboarding.set_custom_font_change(state, payload)
+
+      "set_available_fonts" ->
+        Commands.Onboarding.set_available_fonts(state, payload)
+
+      _unknown ->
+        state
+    end
+  end
+
+  defp dispatch_action(state, {:surface_action, surface_id, _offer, _action_id, _row_id})
+       when surface_id in [192, 193, 194],
+       do: state
+
+  defp dispatch_action(
+         state,
+         {:surface_action_payload, surface_id, _offer, _action, _row, _aux, _payload}
+       )
+       when surface_id in [192, 193, 194],
+       do: state
 
   defp dispatch_action(
          state,
@@ -2095,6 +2176,43 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     "open_levels" => :open_levels,
     "open_subsystems" => :open_subsystems
   }
+
+  defp dispatch_onboarding_surface_action(state, "next", 0), do: Commands.Onboarding.next(state)
+  defp dispatch_onboarding_surface_action(state, "back", 0), do: Commands.Onboarding.back(state)
+
+  defp dispatch_onboarding_surface_action(state, "finish", 0),
+    do: Commands.Onboarding.finish(state)
+
+  defp dispatch_onboarding_surface_action(state, "skip", 0), do: Commands.Onboarding.skip(state)
+
+  defp dispatch_onboarding_surface_action(state, "cancel", 0),
+    do: Commands.Onboarding.cancel(state)
+
+  defp dispatch_onboarding_surface_action(state, "set_editing_model", 0),
+    do: Commands.Onboarding.set_editing_model(state, :vim)
+
+  defp dispatch_onboarding_surface_action(state, "set_editing_model", 1),
+    do: Commands.Onboarding.set_editing_model(state, :cua)
+
+  defp dispatch_onboarding_surface_action(state, "custom_font_focus", 0),
+    do: Commands.Onboarding.set_custom_font_focus(state, false)
+
+  defp dispatch_onboarding_surface_action(state, "custom_font_focus", 1),
+    do: Commands.Onboarding.set_custom_font_focus(state, true)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_size", size) when size in 0..255,
+    do: Commands.Onboarding.set_font_size(state, size)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_ligatures", 0),
+    do: Commands.Onboarding.set_font_ligatures(state, false)
+
+  defp dispatch_onboarding_surface_action(state, "set_font_ligatures", 1),
+    do: Commands.Onboarding.set_font_ligatures(state, true)
+
+  defp dispatch_onboarding_surface_action(state, "copy_config_preview", 0),
+    do: Commands.Onboarding.copy_config_preview(state)
+
+  defp dispatch_onboarding_surface_action(state, _action_id, _row_id), do: state
 
   defp output_surface_action(action_id, 0), do: Map.get(@output_unit_actions, action_id)
   defp output_surface_action("visit", row) when row > 0, do: {:visit, row}

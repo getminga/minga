@@ -451,17 +451,29 @@ public enum Wire {
         case extensionSidebar = 7
     }
 
-    /// Disjoint surface ID carried on `surface_action` (`0x89`): `0..127` structured lists, `128..255` popover cards.
+    /// Disjoint surface ID carried on `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`): `0..127` structured lists, `128..191` popover cards, `192..194` singleton semantic surfaces.
     public enum SurfaceID: Equatable, Hashable, Sendable {
+        /// Singleton offer id carried by singleton semantic surfaces (`192`, `193`, `194`).
+        public static let singletonOffer: UInt64 = 1
+
         case structuredList(StructuredListSurface)
         case popoverCard(PopoverCardSurface)
+        case singleton(SingletonSurface)
 
         public var rawValue: UInt8 {
             switch self {
             case .structuredList(let surface): return surface.rawValue
             case .popoverCard(let surface): return surface.rawValue
+            case .singleton(let surface): return surface.rawValue
             }
         }
+    }
+
+    /// Identifies which singleton semantic surface a `surface_action` (`0x89`) or `surface_action_payload` (`0x8A`) targets.
+    public enum SingletonSurface: UInt8, Equatable, Hashable, Sendable {
+        case emptyState = 192
+        case newProjectModal = 193
+        case onboarding = 194
     }
 
     /// Identifies which shared popover card surface a `gui_popover_card` command or `surface_action` targets.

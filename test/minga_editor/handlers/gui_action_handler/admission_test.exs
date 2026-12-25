@@ -135,5 +135,42 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
 
     assert FocusOwner.exclusive_modal(new_project) == :new_project
     refute Admission.admits?(new_project, {:open_file, "/tmp/demo.ex"})
+    assert Admission.admits?(new_project, {:surface_action, 193, 1, "submit", 0})
+    assert Admission.admits?(new_project, {:surface_action, 193, 1, "cancel", 0})
+
+    assert Admission.admits?(
+             new_project,
+             {:surface_action_payload, 193, 1, "change", 0, 0, "/tmp/p"}
+           )
+
+    onboarding =
+      Onboarding.new(
+        origin: :setup,
+        config_path: Path.join(System.tmp_dir!(), "nonexistent/config.exs"),
+        gui_settings_path: Path.join(System.tmp_dir!(), "nonexistent/gui_settings.exs"),
+        rollback_snapshot: %{
+          editing_model: :vim,
+          theme: :catppuccin_frappe,
+          font_family: "Menlo",
+          font_size: 13,
+          font_ligatures: true,
+          font_size_override: nil
+        }
+      )
+
+    with_onboarding = ModalWorkflow.transition(state, {:onboarding, onboarding})
+    assert FocusOwner.exclusive_modal(with_onboarding) == :onboarding
+    assert Admission.admits?(with_onboarding, {:surface_action, 194, 1, "next", 0})
+
+    assert Admission.admits?(
+             with_onboarding,
+             {:surface_action_payload, 194, 1, "set_theme", 0, 0, "catppuccin_frappe"}
+           )
+
+    picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
+    ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
+    picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
+    refute Admission.admits?(picker_open, {:surface_action, 193, 1, "submit", 0})
+    refute Admission.admits?(picker_open, {:surface_action, 194, 1, "next", 0})
   end
 end

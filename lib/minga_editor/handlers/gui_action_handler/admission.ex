@@ -68,6 +68,13 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope(:new_project_modal_submit), do: {:modal, :new_project}
   def action_scope(:new_project_modal_cancel), do: {:modal, :new_project}
 
+  def action_scope({:surface_action, 193, 1, action_id, 0})
+      when action_id in ["submit", "cancel"],
+      do: {:modal, :new_project}
+
+  def action_scope({:surface_action_payload, 193, 1, "change", 0, 0, _}),
+    do: {:modal, :new_project}
+
   def action_scope({:onboarding_select_step, _}), do: {:modal, :onboarding}
   def action_scope(:onboarding_next), do: {:modal, :onboarding}
   def action_scope(:onboarding_back), do: {:modal, :onboarding}
@@ -83,6 +90,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope({:onboarding_set_font_ligatures, _}), do: {:modal, :onboarding}
   def action_scope(:onboarding_copy_config_preview), do: {:modal, :onboarding}
   def action_scope({:onboarding_set_available_fonts, _}), do: {:modal, :onboarding}
+  def action_scope({:surface_action, 194, 1, _, _}), do: {:modal, :onboarding}
+  def action_scope({:surface_action_payload, 194, 1, _, 0, 0, _}), do: {:modal, :onboarding}
 
   def action_scope(%Target{surface: :command_completion}), do: {:modal, :minibuffer_choice}
 

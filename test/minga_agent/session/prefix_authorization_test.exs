@@ -1061,6 +1061,1071 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     refute File.exists?(Path.join(elsewhere, "where.txt"))
   end
 
+  test "a chat with completed turns moved with SPC m p continues with destination instructions, tools, and after reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
+
+    assert :ok = Project.close()
+
+    for spec <- MingaAgent.Tools.specs_for_source({:bundle, :read_only_tools}),
+        spec.name == "read_file" do
+      assert :ok = ToolRegistry.register(context.registry, spec)
+    end
+
+    git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
+    assert git_status_spec != nil
+    assert :ok = ToolRegistry.register(context.registry, git_status_spec)
+
+    dest = Path.join(context.dir, "dest-project")
+    File.mkdir_p!(Path.join(dest, "lib"))
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination project instructions for 6116.\n")
+    File.write!(Path.join(dest, "lib/dest.ex"), "destination file content\n")
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    Minga.Git.Stub.set_root(canon_dest, canon_dest)
+    on_exit(fn -> Minga.Git.Stub.clear(canon_dest) end)
+
+    session_id = "moved-chat-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    owner = self()
+    calls = :atomics.new(1, [])
+
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:moved_chat_request, count, messages, options})
+
+        chunks =
+          case count do
+            2 ->
+              [
+                StreamChunk.tool_call("read_file", %{"path" => "lib/dest.ex"}, %{
+                  id: "dest-read-call"
+                }),
+                StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
+
+            _other ->
+              [StreamChunk.text("reply-#{count}"), StreamChunk.meta(%{finish_reason: :stop})]
+          end
+
+        stream_response(model, chunks)
+      end
+    end
+
+    session =
+      start_session(context,
+        session_opts: [session_id: session_id],
+        provider_opts: [
+          working_folder: scratch,
+          project_root: scratch_dir,
+          llm_client: client
+        ]
+      )
+
+    record = Session.session_id(session)
+    assert record == session_id
+
+    # Turn 1 completes in scratch: no destination instructions and no git tools yet.
+    assert :ok = Session.send_prompt(session, "prototype in scratch")
+    assert_receive {:moved_chat_request, 1, req1_messages, req1_options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Destination project instructions for 6116."
+    refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
+
+    before_messages = Session.messages(session)
+
+    # Move the chat via the SPC m p prompt flow (ProjectMove.open -> MoveToProject.on_submit).
+    config_file = Path.join(context.dir, "known-projects")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(record, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(record)
+
+    opened =
+      editor_state
+      |> ProjectMove.open()
+      |> then(fn state ->
+        assert_receive {:project_move_event, open_event}
+        ProjectMove.receive_event(state, open_event)
+      end)
+
+    assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} = opened.shell_runtime.state.modal
+
+    prepared = MovePrompt.on_submit(dest, opened)
+    assert_receive {:project_move_event, prepared_event}
+    executing = ProjectMove.receive_event(prepared, prepared_event)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+
+    assert_receive {:agent_event, ^session,
+                    {:working_folder_changed, ^record, {:project, ^canon_dest}}}
+
+    notice = "Working folder changed to #{Project.collapse_home(canon_dest)}."
+    after_messages = Session.messages(session)
+    assert length(after_messages) == length(before_messages) + 1
+    assert Enum.take(after_messages, length(before_messages)) == before_messages
+    assert Enum.count(system_lines(session), &(&1 == notice)) == 1
+
+    # Turn 2 continues in the same conversation using the destination's instructions and tools.
+    assert :ok = Session.send_prompt(session, "read lib/dest.ex")
+    assert_receive {:moved_chat_request, 2, req2_messages, req2_options}
+    assert_receive {:moved_chat_request, 3, req3_messages, _req3_options}
+    await_done(session, "read_file")
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Destination project instructions for 6116."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+    assert "git_status" in Enum.map(req2_options[:tools], & &1.name)
+    assert Enum.any?(req2_messages, &(&1 == ReqLLM.Context.user("prototype in scratch")))
+
+    assert Enum.any?(
+             req2_messages,
+             &match?(%ReqLLM.Message{role: :assistant, content: [%{text: "reply-1"}]}, &1)
+           )
+
+    tool_result = saved_tool_result(context, session, "dest-read-call")
+    assert tool_result.metadata.is_error == false
+    assert Enum.map_join(tool_result.content, "", & &1.text) =~ "destination file content"
+    assert [%ReqLLM.Message{role: :tool}] = Enum.take(req3_messages, -1)
+
+    # Save and reopen the moved chat in its destination project, then send a follow-up.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        provider_opts: [
+          working_folder: {:project, canon_dest},
+          project_root: canon_dest,
+          llm_client: client
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, record)
+    refute read_only_line?(reopened)
+    assert Session.working_folder(reopened) == {:project, canon_dest}
+    assert Enum.count(system_lines(reopened), &(&1 == notice)) == 1
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen")
+    assert_receive {:moved_chat_request, 4, req4_messages, req4_options}
+    await_idle(reopened)
+
+    req4_system = Enum.map_join(hd(req4_messages).content, "", &(&1.text || ""))
+    assert req4_system =~ "Destination project instructions for 6116."
+    assert req4_system =~ "- Project root: #{canon_dest}"
+    assert "git_status" in Enum.map(req4_options[:tools], & &1.name)
+    assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("prototype in scratch")))
+    assert Enum.any?(req4_messages, &(&1 == ReqLLM.Context.user("read lib/dest.ex")))
+    assert Enum.take(req4_messages, -1) == [ReqLLM.Context.user("follow up after reopen")]
+  end
+
+  test "a failed move persistence rolls back the prefix transition so the original conversation continues",
+       context do
+    File.write!(Path.join(context.project, "AGENTS.md"), "Original project instructions.\n")
+    dest = Path.join(context.dir, "blocked-dest")
+    File.mkdir_p!(Path.join(dest, ".git"))
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination instructions.\n")
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session = start_session(context, tool_call?: false)
+    assert :ok = Session.send_prompt(session, "turn in original project")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    directory = SessionStore.sessions_dir(context.store_dir)
+    backup = directory <> ".saved"
+    assert :ok = File.rename(directory, backup)
+    File.write!(directory, "blocked fixture directory")
+
+    result = Session.change_working_folder(session, {:project, canon_dest})
+    assert {:error, _reason} = result
+
+    assert :ok = File.rm(directory)
+    assert :ok = File.rename(backup, directory)
+
+    assert Session.working_folder(session) == {:project, context.project}
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+
+    assert :ok = Session.send_prompt(session, "continue in original project")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Original project instructions."
+    refute req2_system =~ "Destination instructions."
+  end
+
+  test "moving a completed-turn chat with no running provider is refused without altering folder or continuation",
+       context do
+    File.mkdir_p!(Path.join(context.project, ".git"))
+    {:ok, canon_proj} = Minga.Project.Root.canonical_path(context.project)
+    source_folder = {:project, canon_proj}
+
+    dest = Path.join(context.dir, "no-provider-dest")
+    File.mkdir_p!(Path.join(dest, ".git"))
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    record = saved_conversation(context, source_folder)
+
+    assert {:ok, before_saved} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+
+    refute before_saved.continuation.prefixes.selected == :unknown
+    assert before_saved.continuation.messages != []
+
+    empty = Path.join(context.dir, "no-credentials")
+    none = [config_dir: empty, env: %{}, oauth_path: Path.join(empty, "oauth.json")]
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        provider?: false,
+        provider_opts: [
+          credential_opts: none,
+          project_root: canon_proj,
+          working_folder: source_folder
+        ],
+        session_opts: [credentials_snapshot_fn: fn -> Credentials.snapshot(none) end]
+      )
+
+    assert Session.get_provider(session) == nil
+    assert :ok = Session.load_session(session, record)
+    assert Session.working_folder(session) == source_folder
+    assert Session.get_provider(session) == nil
+
+    assert {:error, :provider_prefix_transition_unavailable} =
+             Session.change_working_folder(session, {:project, canon_dest})
+
+    assert Session.working_folder(session) == source_folder
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+    assert Call.state(session).continuation == before_saved.continuation
+
+    assert {:ok, after_saved} =
+             SessionStore.load(record, context.store_dir, artifact_runtime: context.runtime)
+
+    assert after_saved.continuation == before_saved.continuation
+    assert after_saved.stored_working_folder == %{"kind" => "project", "root" => canon_proj}
+    assert stored_folder(context, record) == %{"kind" => "project", "root" => canon_proj}
+  end
+
+  test "moving scratch AGENTS.md into a destination without instructions updates the prefix and continues",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    dest = Path.join(context.dir, "dest-without-agents")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    session_id = "moved-agents-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Moved scratch instructions for 6116.\n")
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    # Turn 1 completes in scratch where project config / AGENTS.md is ignored.
+    assert :ok = Session.send_prompt(session, "draft in scratch")
+    assert_receive {:transport_request, 1, req1_messages, _options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Moved scratch instructions for 6116."
+
+    config_file = Path.join(context.dir, "known-projects-agents")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_agents, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    # Follow-up uses the moved AGENTS.md without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up with moved AGENTS.md")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Moved scratch instructions for 6116."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "moving a configured relative agent_system_prompt file (top-level or in a moved subdirectory) updates the prefix and continues",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+    previous_prompt = Options.get(:agent_system_prompt)
+    on_exit(fn -> Options.set(:agent_system_prompt, previous_prompt) end)
+
+    for {label, rel_path, prompt_text} <- [
+          {"top-level", "prompt.md", "Top-level scratch prompt for 6116.\n"},
+          {"nested", "prompts/custom.md", "Nested directory scratch prompt for 6116.\n"}
+        ] do
+      assert {:ok, _} = Options.set(:agent_system_prompt, rel_path)
+
+      dest = Path.join(context.dir, "dest-custom-prompt-#{label}")
+      File.mkdir_p!(dest)
+      {_, 0} = System.cmd("git", ["init"], cd: dest)
+      {:ok, canon_dest} = Project.Root.canonical_path(dest)
+
+      session_id = "moved-prompt-#{label}-#{context.suffix}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+      src_prompt = Path.join(scratch_dir, rel_path)
+      File.mkdir_p!(Path.dirname(src_prompt))
+      File.write!(src_prompt, prompt_text)
+
+      session =
+        start_session(context,
+          tool_call?: false,
+          session_opts: [session_id: session_id],
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.send_prompt(session, "draft with #{label} prompt")
+      assert_receive {:transport_request, _, req1_messages, _options}
+      await_idle(session)
+
+      req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+      assert req1_system =~ prompt_text
+      assert req1_system =~ "- Project root: #{scratch_dir}"
+
+      config_file = Path.join(context.dir, "known-projects-prompt-#{label}")
+
+      project_server =
+        start_supervised!(
+          {Project, name: nil, known_projects_file: config_file},
+          id: {:project_server_prompt, label, context.suffix}
+        )
+
+      base = TestHelpers.base_state(rendering: :disabled)
+      base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+      editor_state =
+        base
+        |> Conversations.open(
+          Conversation.new(session_id, base.workspace.agent_ui)
+          |> Conversation.attach(session)
+        )
+        |> Conversations.open_in_split(session_id)
+
+      submitted = ProjectMove.submit_target(editor_state, dest)
+      assert_receive {:project_move_event, prepared_event}
+      prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+               prompted.shell_runtime.state.modal
+
+      executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+      assert_receive {:project_move_event, moved_event}
+      _done = ProjectMove.receive_event(executing, moved_event)
+
+      assert Session.working_folder(session) == {:project, canon_dest}
+      assert File.read!(Path.join(canon_dest, rel_path)) == prompt_text
+      refute File.exists?(scratch_dir)
+
+      # Follow-up must succeed without :portable_context_transition_required.
+      assert :ok = Session.send_prompt(session, "follow up with #{label} prompt")
+      assert_receive {:transport_request, _, req2_messages, _options}
+      await_idle(session)
+
+      req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+      assert req2_system =~ prompt_text
+      assert req2_system =~ "- Project root: #{canon_dest}"
+
+      assert :ok = stop_supervised!({:session, context.suffix})
+    end
+  end
+
+  test "moving .minga/AGENTS.md into an existing plain folder updates the prefix, continues, and stays writable after reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    dest = Path.join(context.dir, "plain-empty-dest")
+    File.mkdir_p!(dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    assert {:folder, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    session_id = "moved-dot-minga-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    File.mkdir_p!(Path.join(scratch_dir, ".minga"))
+    File.write!(Path.join([scratch_dir, ".minga", "AGENTS.md"]), "Moved .minga instructions.\n")
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "draft with .minga in scratch")
+    assert_receive {:transport_request, 1, req1_messages, _options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Moved .minga instructions."
+
+    config_file = Path.join(context.dir, "known-projects-dot-minga")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_dot_minga, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Project.root(done.interaction.project_server) == canon_dest
+    assert canon_dest in Project.known_projects(done.interaction.project_server)
+    assert done.workspace.file_tree.project_root == canon_dest
+    assert MingaEditor.State.scratch_transferred?(done, session_id)
+    refute MingaEditor.State.folder_unconfirmed?(done, session_id)
+
+    assert done.shell_runtime.state.notice.message ==
+             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
+
+    assert Session.working_folder(session) == {:folder, canon_dest}
+    assert File.exists?(Path.join([canon_dest, ".minga", "AGENTS.md"]))
+    refute File.exists?(scratch_dir)
+    # Moving .minga/ now classifies canon_dest as a project on disk.
+    assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    # Follow-up in the live session succeeds without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up after plain-folder move")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Moved .minga instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+
+    # Reopening in the destination (now classified as :project by .minga) stays writable and continues.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        tool_call?: false,
+        provider_opts: [
+          working_folder: MingaAgent.WorkingFolder.at(canon_dest),
+          project_root: canon_dest
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, session_id)
+    refute read_only_line?(reopened)
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen")
+    assert_receive {:transport_request, 1, req3_messages, _options}
+    await_idle(reopened)
+
+    req3_system = Enum.map_join(hd(req3_messages).content, "", &(&1.text || ""))
+    assert req3_system =~ "Moved .minga instructions."
+    assert req3_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "moving a Scratch git repository into an existing plain folder refreshes Git tools, continues live, and stays compatible on reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    Minga.Test.RealGit.use!()
+
+    git_status_spec = Enum.find(MingaAgent.Tools.specs(), &(&1.name == "git_status"))
+    assert git_status_spec != nil
+    assert :ok = ToolRegistry.register(context.registry, git_status_spec)
+
+    dest = Path.join(context.dir, "plain-git-dest")
+    File.mkdir_p!(dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    assert {:folder, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    session_id = "moved-scratch-git-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    # Initialize .git inside Scratch after provider startup so Turn 1 has no git tools yet.
+    {_, 0} = System.cmd("git", ["init"], cd: scratch_dir)
+
+    assert :ok = Session.send_prompt(session, "turn in scratch before moving git repo")
+    assert_receive {:transport_request, 1, _req1_messages, req1_options}
+    await_idle(session)
+    refute "git_status" in Enum.map(req1_options[:tools], & &1.name)
+
+    config_file = Path.join(context.dir, "known-projects-git-refresh")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_git_refresh, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Project.root(done.interaction.project_server) == canon_dest
+    assert canon_dest in Project.known_projects(done.interaction.project_server)
+    assert done.workspace.file_tree.project_root == canon_dest
+    assert MingaEditor.State.scratch_transferred?(done, session_id)
+    refute MingaEditor.State.folder_unconfirmed?(done, session_id)
+
+    assert done.shell_runtime.state.notice.message ==
+             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
+
+    assert Session.working_folder(session) == {:folder, canon_dest}
+    assert File.dir?(Path.join(canon_dest, ".git"))
+    refute File.exists?(scratch_dir)
+    assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    # Live follow-up must now advertise git_status without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up after moving .git repo")
+    assert_receive {:transport_request, 2, req2_messages, req2_options}
+    await_idle(session)
+    assert "git_status" in Enum.map(req2_options[:tools], & &1.name)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "- Project root: #{canon_dest}"
+
+    # Reopening in canon_dest (now discovered as :project with real Git tools) continues cleanly.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        tool_call?: false,
+        provider_opts: [
+          working_folder: MingaAgent.WorkingFolder.at(canon_dest),
+          project_root: canon_dest
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, session_id)
+    refute read_only_line?(reopened)
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen with moved git repo")
+    assert_receive {:transport_request, 1, _req3_messages, req3_options}
+    await_idle(reopened)
+    assert "git_status" in Enum.map(req3_options[:tools], & &1.name)
+  end
+
+  test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "dest-refresh-rollback")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "refresh-rollback-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Late scratch instructions.\n")
+
+    saves = :atomics.new(1, [])
+    armed = :atomics.new(1, [])
+
+    injector = fn
+      :before_session_snapshot_rename ->
+        # After arming: save 1 = change_working_folder, save 2 = refresh_working_folder_prefix.
+        if :atomics.get(armed, 1) == 1 and :atomics.add_get(saves, 1, 1) == 2,
+          do: {:error, :refresh_write_failed},
+          else: :ok
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "draft in scratch")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, :refresh_write_failed} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    assert {:ok, saved} =
+             SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
+
+    assert saved.stored_working_folder == MingaAgent.WorkingFolder.stored({:project, canon_dest})
+
+    assert Call.state(session).continuation.prefixes.selected ==
+             saved.continuation.prefixes.selected
+  end
+
+  test "moving an Apple Intelligence chat waits for a destination prefix count longer than the 3s prompt wait",
+       context do
+    dest = Path.join(context.dir, "apple-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    File.write!(Path.join(dest, "AGENTS.md"), "Destination Apple instructions.\n")
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &(&1 =~ "Destination Apple instructions.")) do
+        receive do
+        after
+          3_150 -> :ok
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+
+    resolver_opts =
+      ModelSelectionFixture.resolver_opts()
+      |> Keyword.delete(:credential_snapshot)
+      |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+
+    session =
+      start_session(context,
+        model: "apple:system",
+        tool_call?: false,
+        provider_opts: [
+          apple_counter: counter,
+          model_resolver_opts: resolver_opts
+        ]
+      )
+
+    assert Call.state(session).prefix_count_wait == 3_000
+    assert :ok = Session.send_prompt(session, "first on apple")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    assert :ok = Session.change_working_folder(session, {:project, canon_dest})
+    assert Session.working_folder(session) == {:project, canon_dest}
+
+    assert :ok = Session.send_prompt(session, "follow up on apple")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Destination Apple instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "caller timeout after Session commits keeps moved scratch files in destination instead of splitting them",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "timeout-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "timeout-move-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Slow Apple instructions.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      if Enum.any?(texts, &(&1 =~ canon_dest)) do
+        receive do
+        after
+          150 -> :ok
+        end
+      end
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      {:ok, %{counts: counts, context: 4_096}}
+    end
+
+    resolver_opts =
+      ModelSelectionFixture.resolver_opts()
+      |> Keyword.delete(:credential_snapshot)
+      |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+
+    session =
+      start_session(context,
+        model: "apple:system",
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [
+          working_folder: scratch,
+          project_root: scratch_dir,
+          apple_counter: counter,
+          model_resolver_opts: resolver_opts
+        ]
+      )
+
+    invalid_timeout = Keyword.fetch!([timeout: :infinity], :timeout)
+
+    assert_raise ArgumentError, fn ->
+      Session.change_working_folder(session, {:project, canon_dest}, nil,
+        timeout: invalid_timeout
+      )
+    end
+
+    assert :ok = Session.send_prompt(session, "first on apple")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    assert {:ok, ^canon_dest, false, true} =
+             ProjectMove.execute_move_io(
+               session,
+               scratch,
+               {:existing, canon_dest},
+               true,
+               session_call_opts: [
+                 timeout: 30,
+                 deadline_ms: System.monotonic_time(:millisecond) + 5_000,
+                 probe_timeout: 5_000
+               ]
+             )
+
+    # Session finished committing; moved files stayed in canon_dest and follow-up works.
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    assert :ok = Session.send_prompt(session, "follow up after timeout")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Slow Apple instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "resolves snapshot_commit_uncertain to committed move when on-disk record has destination folder",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-commit-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-dest-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Uncertain destination instructions.\n")
+
+    armed = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          {:error, :post_rename_sync_failed}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before uncertain commit")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:ok, ^canon_dest, false, true} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+    refute File.exists?(scratch_dir)
+
+    assert {:ok, saved} =
+             SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
+
+    assert saved.stored_working_folder == MingaAgent.WorkingFolder.stored({:project, canon_dest})
+
+    assert :ok = Session.send_prompt(session, "follow up after resolved uncertain commit")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Uncertain destination instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+  end
+
+  test "rolls back move when snapshot_commit_uncertain finds source record still on disk",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-source-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-source-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Source rollback instructions.\n")
+
+    armed = :atomics.new(1, [])
+    path = record_path(context, session_id)
+    source_snapshot = :atomics.new(1, [])
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [
+          session_id: session_id,
+          session_store_fault_injector: fn
+            :after_session_snapshot_rename ->
+              if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+                if :atomics.get(source_snapshot, 1) == 1 do
+                  File.write!(path, File.read!(path <> ".source_bak"))
+                end
+
+                {:error, :post_rename_sync_failed}
+              else
+                :ok
+              end
+
+            _point ->
+              :ok
+          end
+        ],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before source-on-disk uncertain")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    File.write!(path <> ".source_bak", File.read!(path))
+    :atomics.put(source_snapshot, 1, 1)
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, {:snapshot_commit_reverted, :post_rename_sync_failed}} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == scratch
+    assert File.read!(Path.join(scratch_dir, "AGENTS.md")) == "Source rollback instructions.\n"
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    refute Enum.any?(system_lines(session), &(&1 =~ "Working folder changed to"))
+
+    assert :ok = Session.send_prompt(session, "follow up after source rollback")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "- Project root: #{scratch_dir}"
+    refute req2_system =~ canon_dest
+  end
+
+  test "preserves destination files and returns uncertain_move when snapshot_commit_uncertain cannot read record",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "uncertain-unreadable-dest")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "uncertain-unreadable-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Unreadable uncertain instructions.\n")
+
+    armed = :atomics.new(1, [])
+    recovery_armed = :atomics.new(1, [])
+
+    injector = fn
+      :after_session_snapshot_rename ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          :atomics.put(recovery_armed, 1, 1)
+          {:error, :post_rename_sync_failed}
+        else
+          :ok
+        end
+
+      :before_session_snapshot_recovery_sync ->
+        if :atomics.compare_exchange(recovery_armed, 1, 1, 0) == :ok do
+          {:error, :recovery_sync_failed}
+        else
+          :ok
+        end
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "first before unreadable uncertain")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, {:snapshot_commit_uncertain, :post_rename_sync_failed}} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert File.read!(Path.join(scratch_dir, "AGENTS.md")) ==
+             "Unreadable uncertain instructions.\n"
+
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
+  end
+
   defp replace_advice_result do
     owner = self()
 

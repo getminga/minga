@@ -121,8 +121,17 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(no_prov, "i   <CR>")
     assert showing_home?(no_prov)
 
-    send(no_prov.editor, {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep me"}}})
-    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      no_prov.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep me"}}}
+    )
+
+    send(
+      no_prov.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     assert editor_state(no_prov).workspace.launchpad.composer_text == "Keep me"
     assert showing_home?(no_prov)
 
@@ -132,7 +141,10 @@ defmodule MingaEditor.ProjectHomeTest do
     send_keys_sync(no_prov, "<Esc>")
     assert editor_state(no_prov).shell_runtime.state.modal == :none
 
-    send(no_prov.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    send(
+      no_prov.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "pick_model", 0}}}
+    )
 
     assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
              editor_state(no_prov).shell_runtime.state.modal
@@ -151,13 +163,22 @@ defmodule MingaEditor.ProjectHomeTest do
 
     send(
       connected.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft prompt"}}}
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Draft prompt"}}}
     )
 
-    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_insert_newline}})
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_insert_newline", 0}}}
+    )
+
     assert editor_state(connected).workspace.launchpad.composer_text == "Draft prompt\n"
 
-    send(connected.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    send(
+      connected.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 1, "composer_submit", 0}}}
+    )
+
     refute showing_home?(connected)
     state = editor_state(connected)
     id = Conversations.focused_id(state)
@@ -556,13 +577,114 @@ defmodule MingaEditor.ProjectHomeTest do
     assert {:new_project, payload} = editor_state(editor).shell_runtime.state.modal
     assert payload.path_text == ""
 
-    send(editor.editor, {:minga_input, {:gui_action, {:new_project_modal_change, "~"}}})
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 1, "change", 0, 0, "~"}}}
+    )
+
     assert {:new_project, broad} = editor_state(editor).shell_runtime.state.modal
     assert broad.error != ""
     refute broad.can_submit?
 
-    send(editor.editor, {:minga_input, {:gui_action, :new_project_modal_cancel}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 1, "cancel", 0}}})
     assert editor_state(editor).shell_runtime.state.modal == :none
+  end
+
+  test "mismatched offer on singleton surfaces 192 and 193 leaves Home and New project modal unchanged",
+       ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep"}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep"
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 2, "composer_change", 0, 0, "Ignored"}}}
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 2, "composer_submit", 0}}}
+    )
+
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep"
+
+    send_keys_sync(editor, "<Space>pn")
+    assert {:new_project, initial_modal} = editor_state(editor).shell_runtime.state.modal
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 2, "change", 0, 0, "~"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 2, "submit", 0}}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 2, "cancel", 0}}})
+
+    assert editor_state(editor).shell_runtime.state.modal == {:new_project, initial_modal}
+  end
+
+  test "delayed surface 192 actions are ignored once Home is no longer displayed", ctx do
+    editor = open_home(ctx)
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(editor_state(editor))
+
+    # Open the first recent file so the active window switches away from {:empty, :semantic}.
+    send_keys_sync(editor, "1")
+    refute showing_home?(editor)
+
+    # Keep a %Launchpad{} struct on state (as happens when a delayed Home event arrives after leaving Home).
+    before =
+      case editor_state(editor) do
+        %{workspace: %{launchpad: %MingaEditor.State.Launchpad{}}} = st ->
+          st
+
+        st ->
+          %{st | workspace: %{st.workspace | launchpad: MingaEditor.State.Launchpad.new()}}
+      end
+
+    refute MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(before)
+
+    for action <- [
+          {:surface_action, 192, 1, "pick_model", 0},
+          {:surface_action, 192, 1, "review", 0},
+          {:surface_action, 192, 1, "composer_submit", 0},
+          {:surface_action, 192, 1, "composer_focus", 1},
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Stale draft"}
+        ] do
+      assert MingaEditor.Handlers.GuiActionHandler.dispatch(before, action) == before
+    end
+  end
+
+  test "delayed surface 192 actions are ignored while a covering modal is open over Home", ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep draft"
+
+    covered = MingaEditor.Commands.Onboarding.open(editor_state(editor), origin: :setup)
+    assert {:onboarding, _onboarding} = covered.shell_runtime.state.modal
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(covered)
+    refute MingaEditor.RenderModel.UI.EmptyStateBuilder.home_actionable?(covered)
+
+    for action <- [
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Overwritten"},
+          {:surface_action, 192, 1, "composer_submit", 0},
+          {:surface_action, 192, 1, "pick_model", 0},
+          {:surface_action, 192, 1, "review", 0}
+        ] do
+      assert MingaEditor.Handlers.GuiActionHandler.dispatch(covered, action) == covered
+    end
   end
 
   test "1 opens the first recent file in place of the home", ctx do

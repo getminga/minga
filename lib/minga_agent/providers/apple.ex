@@ -44,6 +44,10 @@ defmodule MingaAgent.Providers.Apple do
   @typedoc "Apple tokenizer counts of candidate prefixes, in candidate order, and the live context."
   @type prefix_counts :: %{counts: [pos_integer()], context: pos_integer()}
 
+  @doc "Maximum duration in milliseconds allowed for one Apple prefix count."
+  @spec prefix_count_timeout() :: pos_integer()
+  def prefix_count_timeout, do: @prefix_count_timeout
+
   @typedoc "Authorizes a held request from its digest, provider-counted input and prefix, encoded output cap, and live context."
   @type admission :: (binary(), pos_integer(), non_neg_integer(), pos_integer(), pos_integer() ->
                         :ok | {:error, term()})
