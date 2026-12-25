@@ -154,15 +154,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep publish_state ::
            :not_published
-           | {:published, WorkingFolder.t(), boolean()}
-           | {:published_cleanup_error, WorkingFolder.t(), boolean(), move_error()}
+           | {:published, boolean()}
+           | {:published_cleanup_error, boolean(), move_error()}
            | {:publish_error, move_error()}
 
   @typep task_attempt :: create_attempt() | nil
   @typep destination_check :: {String.t(), FileIdentity.t() | nil} | nil
   @typep commit_target_result ::
            {:ok, String.t(), boolean(), Session.move_commit_receipt(), destination_check(),
-            WorkingFolder.t() | nil, publish_state()}
+            WorkingFolder.t(), WorkingFolder.t() | nil, publish_state()}
            | {:error, move_error()}
            | {:uncertain_settlement, move_error(), map()}
 
@@ -2501,10 +2501,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, fence} <- fetch_move_fence(session, source),
          :ok <- ensure_unreviewed_clean(opts[:session_id], source, opts[:review_context]),
          :ok <- preflight_scratch_collision(source, target, move_files?),
-         {:ok, canonical, created?, commit_receipt, dest_check, observed_folder, publish_state} <-
+         {:ok, canonical, created?, commit_receipt, dest_check, committed_folder, observed_folder,
+          publish_state} <-
            prepare_target_and_commit(session, source, fence, target, move_files?, opts) do
-      new_folder = WorkingFolder.at(canonical)
-      superseded? = superseded_observation?(observed_folder, new_folder)
+      superseded? = superseded_observation?(observed_folder, committed_folder)
 
       result =
         resolve_move_publish_result(
@@ -2512,7 +2512,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           session,
           source,
           canonical,
-          {created?, move_files?, dest_check, new_folder},
+          {created?, move_files?, dest_check, committed_folder},
           {superseded?, observed_folder},
           opts
         )
@@ -2549,11 +2549,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp resolve_move_publish_result(
-         {:published, committed_folder, moved_any?},
+         {:published, moved_any?},
          session,
          _source,
          canonical,
-         {created?, move_files?, _dest_check, _new_folder},
+         {created?, move_files?, _dest_check, committed_folder},
          _superseded,
          opts
        ) do
@@ -2563,11 +2563,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp resolve_move_publish_result(
-         {:published_cleanup_error, committed_folder, moved_any?, err},
+         {:published_cleanup_error, moved_any?, err},
          session,
          _source,
          _canonical,
-         _move_spec,
+         {_created?, _move_files?, _dest_check, committed_folder},
          _superseded,
          opts
        ) do
@@ -8482,7 +8482,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     case call_change_working_folder(session, source, new_folder, fence, opts) do
       {:ok, receipt} ->
         adopt_claim(rollback_info)
-        {:ok, canonical, created?, receipt, dest_check, nil, :not_published}
+        {:ok, canonical, created?, receipt, dest_check, new_folder, nil, :not_published}
 
       {:uncertain_commit, reason} ->
         adopt_claim(rollback_info)
@@ -8536,7 +8536,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            reason,
            opts
          ) do
-      {:ok, _canonical, _created?, _receipt, _dest_check, _observed, _pub} = ok ->
+      {:ok, _canonical, _created?, _receipt, _dest_check, _committed_folder, _observed, _pub} = ok ->
         ok
 
       {:error, error_reason} ->
@@ -8574,25 +8574,27 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.same_place?(source, new_folder) do
       {:error, uncertain_commit_error(reason)}
     else
-      reconcile_distinct_commit(session, canonical, created?, reason, opts)
+      reconcile_distinct_commit(session, new_folder, canonical, created?, reason, opts)
     end
   end
 
   @spec reconcile_distinct_commit(
           pid(),
+          WorkingFolder.t(),
           String.t(),
           boolean(),
           term(),
           keyword()
         ) :: commit_target_result()
-  defp reconcile_distinct_commit(session, canonical, created?, reason, opts) do
+  defp reconcile_distinct_commit(session, new_folder, canonical, created?, reason, opts) do
     commit_token = Keyword.fetch!(opts, :commit_token)
     dest_check = Keyword.get(opts, :destination_check)
 
     case safe_working_folder_snapshot(session, opts, commit_token) do
       {:ok, {observed, _seq, {:committed, commit_seq}}}
       when is_integer(commit_seq) and commit_seq > 0 ->
-        {:ok, canonical, created?, {:committed, commit_seq}, dest_check, observed, :not_published}
+        {:ok, canonical, created?, {:committed, commit_seq}, dest_check, new_folder, observed,
+         :not_published}
 
       _not_committed_or_unavailable ->
         {:error, uncertain_commit_error(reason)}
@@ -10628,14 +10630,17 @@ defmodule MingaEditor.Agent.ProjectMove do
            rollback_info,
            Keyword.put(opts, :prestage, prestage)
          ) do
-      {:ok, ^canonical, ^created?, receipt, dest_check, observed, :not_published} ->
-        if superseded_observation?(observed, new_folder) do
-          {:ok, canonical, created?, receipt, dest_check, observed, :not_published}
+      {:ok, ^canonical, ^created?, receipt, dest_check, committed_folder, observed,
+       :not_published} ->
+        if superseded_observation?(observed, committed_folder) do
+          {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
+           :not_published}
         else
           publish_result =
-            publish_after_commit(prestage, source, canonical, new_folder, dest_check, opts)
+            publish_after_commit(prestage, source, canonical, dest_check, opts)
 
-          {:ok, canonical, created?, receipt, dest_check, observed, publish_result}
+          {:ok, canonical, created?, receipt, dest_check, committed_folder, observed,
+           publish_result}
         end
 
       other ->
@@ -10647,7 +10652,6 @@ defmodule MingaEditor.Agent.ProjectMove do
           prestage(),
           WorkingFolder.t(),
           String.t(),
-          WorkingFolder.t(),
           destination_check(),
           keyword()
         ) :: publish_state()
@@ -10655,17 +10659,16 @@ defmodule MingaEditor.Agent.ProjectMove do
          prestage,
          {:scratch, scratch_dir} = scratch,
          canonical,
-         committed_folder,
          dest_check,
          opts
        ) do
     with :ok <- ensure_destination_intact(dest_check),
          :ok <- publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
       _ = WorkingFolder.cleanup_if_empty(scratch)
-      {:published, committed_folder, prestage.items != []}
+      {:published, prestage.items != []}
     else
       {:cleanup_error, reason} ->
-        {:published_cleanup_error, committed_folder, prestage.items != [], reason}
+        {:published_cleanup_error, prestage.items != [], reason}
 
       {:error, reason} ->
         {:publish_error, reason}

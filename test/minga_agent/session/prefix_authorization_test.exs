@@ -1570,7 +1570,16 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
     assert_receive {:project_move_event, moved_event}
-    _done = ProjectMove.receive_event(executing, moved_event)
+    done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Project.root(done.interaction.project_server) == canon_dest
+    assert canon_dest in Project.known_projects(done.interaction.project_server)
+    assert done.workspace.file_tree.project_root == canon_dest
+    assert MingaEditor.State.scratch_transferred?(done, session_id)
+    refute MingaEditor.State.folder_unconfirmed?(done, session_id)
+
+    assert done.shell_runtime.state.notice.message ==
+             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
 
     assert Session.working_folder(session) == {:folder, canon_dest}
     assert File.exists?(Path.join([canon_dest, ".minga", "AGENTS.md"]))
@@ -1681,7 +1690,16 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
     assert_receive {:project_move_event, moved_event}
-    _done = ProjectMove.receive_event(executing, moved_event)
+    done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Project.root(done.interaction.project_server) == canon_dest
+    assert canon_dest in Project.known_projects(done.interaction.project_server)
+    assert done.workspace.file_tree.project_root == canon_dest
+    assert MingaEditor.State.scratch_transferred?(done, session_id)
+    refute MingaEditor.State.folder_unconfirmed?(done, session_id)
+
+    assert done.shell_runtime.state.notice.message ==
+             "Moved chat and scratch files to #{Project.collapse_home(canon_dest)}."
 
     assert Session.working_folder(session) == {:folder, canon_dest}
     assert File.dir?(Path.join(canon_dest, ".git"))
