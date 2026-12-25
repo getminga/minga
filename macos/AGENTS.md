@@ -197,6 +197,8 @@ When designing or polishing a surface, follow [docs/design/style_guide.md](../do
 
 ### New GUI chrome element (e.g., a new panel or overlay)
 
+Check the generic primitives first (see the root `AGENTS.md`): default list drawers, sidebars, horizontal strips, and tree panels to `gui_structured_list` (`0xBB`), and transient popovers, tooltips, and docked or floating cards to `gui_popover_card` (`0xBC`). Only add a new opcode with the steps below when the surface is a flagship interactive screen whose local-presentation rules do not fit either archetype.
+
 1. **Elixir side**: build the semantic model under `lib/minga_editor/render_model/ui/`, encode it under `lib/minga/frontend/adapter/gui/`, then add the opcode to `docs/protocol_schema.toml` and regenerate with `mix protocol.gen`. Follow the root guide's Semantic UI rule, not the legacy protocol parity encoders.
 2. **Generated Swift opcodes**: use the generated opcode constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 3. **Shared Rust core**: decode the command in `rust/minga-wire`, commit it in `rust/minga-frontend-core` (chrome) or `rust/minga-model`, and expose the committed value through the chrome snapshot's C ABI in `rust/minga-macos-core` and its Swift wrapper in `Packages/MingaRustCore`. Swift never decodes the command
@@ -208,6 +210,8 @@ When designing or polishing a surface, follow [docs/design/style_guide.md](../do
 9. **Tests**: a golden test in the Rust core against `test/fixtures/protocol_golden/`, and a MingaRustCore or MingaTests test that reads the committed surface
 
 ### New GUI action (user interaction → BEAM)
+
+Check the generic primitives first (see the root `AGENTS.md`): default button clicks, toggles, row activations, and field edits to `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`, carrying `row_id`, `aux_id`, and `payload`). Only add a new outbound `GUI_ACTION_FOO` opcode with the steps below when the interaction requires structured multi-field input that does not fit `(surface_id, offer, action_id, row_id, aux_id, payload)`.
 
 1. **Schema first**: add the action to `docs/protocol_schema.toml`, then run `mix protocol.gen`
 2. **Generated Swift opcodes**: use the generated `GUI_ACTION_FOO` constant from `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
