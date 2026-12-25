@@ -13,6 +13,7 @@ defmodule MingaEditor.State.AgentConnection do
   `arrival_budget_ms` is the time a local Agent tab arrival waits for its Session before it shows the tab as unavailable (`MingaEditor.Agent.Arrival`).
   """
 
+  alias Minga.Project.Root
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Arrival
@@ -707,23 +708,47 @@ defmodule MingaEditor.State.AgentConnection do
     {entry, %{connection | early_exit_scratch_checks: remaining}}
   end
 
-  @doc "Clears any stale early-exit scratch verification entry whose request ref differs from `committed_ref`."
-  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil) :: t()
-  def clear_stale_early_exit_scratch_check(%__MODULE__{} = connection, session_id, committed_ref)
+  @doc "Clears any stale early-exit scratch verification entry whose request ref differs from `committed_ref` and whose target matches `committed_path`."
+  @spec clear_stale_early_exit_scratch_check(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: t()
+  def clear_stale_early_exit_scratch_check(
+        %__MODULE__{} = connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
       when is_binary(session_id) do
     case Map.get(connection.early_exit_scratch_checks, session_id) do
-      {^committed_ref, _target, _kind} ->
-        connection
-
-      {_older_ref, _target, _kind} ->
-        %{
+      {older_ref, early_target, _kind}
+      when older_ref != committed_ref and is_binary(committed_path) ->
+        if same_canonical_target?(committed_path, early_target) do
+          %{
+            connection
+            | early_exit_scratch_checks:
+                Map.delete(connection.early_exit_scratch_checks, session_id)
+          }
+        else
           connection
-          | early_exit_scratch_checks:
-              Map.delete(connection.early_exit_scratch_checks, session_id)
-        }
+        end
 
-      nil ->
+      _other ->
         connection
+    end
+  end
+
+  @spec same_canonical_target?(String.t(), String.t()) :: boolean()
+  defp same_canonical_target?(left, right),
+    do: canonical_target(left) == canonical_target(right)
+
+  @spec canonical_target(String.t()) :: String.t()
+  defp canonical_target(path) do
+    case Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      {:error, _reason} -> Path.expand(path)
     end
   end
 

@@ -4898,6 +4898,81 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert done_3.agent_connection.early_exit_scratch_checks == %{}
       assert done_3.feedback.notifications.items == []
       assert File.exists?(Path.join(canon_same, "proto.ex"))
+
+      # 4. Move 2 committing a DIFFERENT target_d2 before reconcile_4 arrives keeps Move 1's check intact.
+      id_4 = "session-early-exit-diff-target-#{System.unique_integer([:positive])}"
+      {:scratch, dir_4} = scratch_4 = WorkingFolder.scratch(id_4)
+      File.mkdir_p!(dir_4)
+      File.write!(Path.join(dir_4, "proto.ex"), "defmodule ProtoDiffTarget do end")
+      on_exit(fn -> File.rm_rf(dir_4) end)
+
+      old_4 = spawn(fn -> blocking_session_loop(parent, scratch_4, true) end)
+      target_d1 = Path.join(outside_base, "early-exit-diff-first")
+      target_d2 = Path.join(outside_base, "early-exit-diff-second")
+      File.mkdir_p!(Path.join(target_d1, ".git"))
+      File.mkdir_p!(Path.join(target_d2, ".git"))
+      {:ok, canon_d1} = Minga.Project.Root.canonical_path(target_d1)
+      {:ok, canon_d2} = Minga.Project.Root.canonical_path(target_d2)
+
+      prompted_4 =
+        %{
+          done_3
+          | feedback: %{done_3.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_4, old_4)
+        |> ConversationWorkflow.open(id_4)
+        |> dispatch_editor_event(
+          {:agent_event, old_4, {:move_to_project_requested, id_4, target_d1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_4}}} =
+               prompted_4.shell_runtime.state.modal
+
+      in_flight_4 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_4), ctx_4)
+
+      assert_receive {:change_working_folder_blocked, _worker_4, {:project, ^canon_d1}}
+      Process.exit(old_4, :kill)
+      after_exit_4 = await_editor_move_event(in_flight_4)
+
+      new_4 =
+        start_session(
+          session_id: id_4,
+          provider_opts: [working_folder: {:project, canon_d1}, project_root: canon_d1]
+        )
+
+      restarted_4 =
+        after_exit_4
+        |> Conversations.update(id_4, &Conversation.refresh_session_pid(&1, old_4, new_4))
+        |> ProjectMove.session_restarted(id_4, old_4, new_4)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_4, ^new_4, _, _, _, _}} =
+                       reconcile_4
+
+      # Move 2 commits canon_d2 (different target from target_d1) BEFORE reconcile_4 arrives!
+      move_2_done =
+        restarted_4
+        |> dispatch_editor_event(
+          {:agent_event, new_4, {:move_to_project_requested, id_4, target_d2, true}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert Session.working_folder(new_4) == {:project, canon_d2}
+      # Move 1's early-exit check must NOT have been deleted by Move 2 committing target_d2!
+      assert {_ref_4, ^target_d1, :unmoved} =
+               move_2_done.agent_connection.early_exit_scratch_checks[id_4]
+
+      # Held reconcile_4 (carrying committed canon_d1) now arrives and reports Move 1's unmoved scratch!
+      done_4 = dispatch_editor_event(move_2_done, reconcile_4)
+      assert done_4.agent_connection.early_exit_scratch_checks == %{}
+      assert File.exists?(Path.join(dir_4, "proto.ex"))
+      assert [err_card_4] = done_4.feedback.notifications.items
+      assert err_card_4.repeat_count == 1
+      assert err_card_4.title =~ Project.collapse_home(canon_d1)
+      assert err_card_4.title =~ "scratch files were not moved"
     end
 
     test "retains accepted scratch transfer intent across a worker crash and second restart before crash-reconcile completes",

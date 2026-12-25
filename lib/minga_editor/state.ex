@@ -747,14 +747,21 @@ defmodule MingaEditor.State do
     {entry, %{state | agent_connection: connection}}
   end
 
-  @doc "Clears any stale early-exit scratch verification entry whose request ref differs from `committed_ref`."
-  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil) :: t()
-  def clear_stale_early_exit_scratch_check(%__MODULE__{} = state, session_id, committed_ref) do
+  @doc "Clears any stale early-exit scratch verification entry matching `committed_path` for another request."
+  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil, String.t() | nil) ::
+          t()
+  def clear_stale_early_exit_scratch_check(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
     connection =
       AgentConnection.clear_stale_early_exit_scratch_check(
         state.agent_connection,
         session_id,
-        committed_ref
+        committed_ref,
+        committed_path
       )
 
     %{state | agent_connection: connection}

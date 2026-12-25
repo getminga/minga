@@ -981,7 +981,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, canonical, created?, move_files?} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref)
+        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref, canonical)
         |> EditorState.note_conversation_folder_event(session_id)
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
         |> register_and_maybe_activate_project(session_id, canonical)
@@ -991,7 +991,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:committed_with_error, canonical, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref)
+        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref, canonical)
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
           activate_if_active?: true
@@ -1002,7 +1002,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error_with_folder, committed, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref)
+        |> EditorState.clear_stale_early_exit_scratch_check(
+          session_id,
+          ref,
+          working_folder_path(committed)
+        )
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, committed, activate_if_active?: true)
         |> NoticeWorkflow.publish(format_error(reason))
@@ -1215,7 +1219,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, canonical, _created?, _move_files?}
        ) do
     state
-    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil)
+    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil, canonical)
     |> EditorState.note_conversation_folder_event(session_id)
     |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
     |> register_project_only(canonical)
@@ -1232,7 +1236,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_post_commit_error(canonical, reason)
 
     state
-    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil)
+    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil, canonical)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
       activate_if_active?: false
@@ -1252,6 +1256,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_superseded_folder_error(committed, reason)
 
     state
+    |> EditorState.clear_stale_early_exit_scratch_check(
+      session_id,
+      nil,
+      working_folder_path(committed)
+    )
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, committed, activate_if_active?: false)
     |> NoticeWorkflow.publish(message)
@@ -1764,45 +1773,51 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec maybe_report_early_exit_folder_match(EditorState.t(), String.t(), WorkingFolder.t()) ::
           EditorState.t()
   defp maybe_report_early_exit_folder_match(state, session_id, folder) do
-    case Map.get(state.agent_connection.early_exit_scratch_checks, session_id) do
-      {early_ref, early_target, kind} ->
-        if newer_in_flight_move?(state, session_id, early_ref) do
-          {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
-          state
-        else
-          report_matching_early_exit_folder(state, session_id, folder, early_target, kind)
-        end
-
-      nil ->
-        state
+    with {early_ref, early_target, kind} <-
+           Map.get(state.agent_connection.early_exit_scratch_checks, session_id),
+         committed_target when is_binary(committed_target) <-
+           committed_target_if_moved(folder, early_target) do
+      handle_matching_early_exit_folder(state, session_id, early_ref, committed_target, kind)
+    else
+      _other -> state
     end
   end
 
-  @spec newer_in_flight_move?(EditorState.t(), String.t(), reference()) :: boolean()
-  defp newer_in_flight_move?(state, session_id, early_ref) do
-    case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
-      {active_ref, _pid, _mon, _src, _target, _mf?, _phase} when active_ref != early_ref -> true
-      _other -> false
-    end
-  end
-
-  @spec report_matching_early_exit_folder(
+  @spec handle_matching_early_exit_folder(
           EditorState.t(),
           String.t(),
-          WorkingFolder.t(),
+          reference(),
           String.t(),
           :unmoved | :unconfirmed
         ) :: EditorState.t()
-  defp report_matching_early_exit_folder(state, session_id, folder, early_target, kind) do
-    case committed_target_if_moved(folder, early_target) do
-      committed_target when is_binary(committed_target) ->
-        {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
-        publish_early_exit_scratch_notice(state, committed_target, kind)
+  defp handle_matching_early_exit_folder(state, session_id, early_ref, committed_target, kind) do
+    {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
 
-      nil ->
-        state
+    if newer_in_flight_move_to?(state, session_id, early_ref, committed_target) do
+      state
+    else
+      publish_early_exit_scratch_notice(state, committed_target, kind)
     end
   end
+
+  @spec newer_in_flight_move_to?(EditorState.t(), String.t(), reference(), String.t()) ::
+          boolean()
+  defp newer_in_flight_move_to?(state, session_id, early_ref, committed_target) do
+    case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
+      {active_ref, _pid, _mon, _src, active_target, _mf?, _phase} when active_ref != early_ref ->
+        committed_target_if_moved(WorkingFolder.at(committed_target), active_target) != nil
+
+      _other ->
+        false
+    end
+  end
+
+  @spec working_folder_path(WorkingFolder.t() | nil) :: String.t() | nil
+  defp working_folder_path({kind, path})
+       when kind in [:project, :folder] and is_binary(path),
+       do: path
+
+  defp working_folder_path(_other), do: nil
 
   @spec maybe_reconcile_early_exit_scratch(
           EditorState.t(),
