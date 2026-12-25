@@ -317,6 +317,7 @@ defmodule Minga.Config.Writer do
 
   def handle_call({:clear_options, names, opts}, _from, state) do
     clear_plan = %{
+      names: names,
       remaining: Map.drop(state.values, names),
       dirty_values: state.dirty_values,
       pending_options: drop_pending_options(state.pending_options, names),
@@ -1294,6 +1295,7 @@ defmodule Minga.Config.Writer do
           binary() | nil,
           binary() | nil,
           %{
+            names: [option_name()],
             remaining: %{option_name() => term()},
             dirty_values: %{option_name() => term()},
             pending_options: %{Options.server() => %{option_name() => term()}},
@@ -1310,6 +1312,7 @@ defmodule Minga.Config.Writer do
          _current_hash,
          _original_bytes,
          %{
+           names: names,
            remaining: remaining,
            pending_options: pending_options,
            clear_seq: clear_seq,
@@ -1341,7 +1344,15 @@ defmodule Minga.Config.Writer do
             writer_instance: writer_instance
           })
 
-          {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
+          next_state =
+            state
+            |> cancel_timer()
+            |> Map.merge(%{
+              pending_options: pending_options,
+              key_versions: bump_key_versions(state.key_versions, names, clear_seq)
+            })
+
+          {:reply, :ok, next_state}
         else
           {:reply, {:error, :enotdir}, state}
         end
@@ -1357,6 +1368,7 @@ defmodule Minga.Config.Writer do
          current_hash,
          original_bytes,
          %{
+           names: names,
            remaining: remaining,
            pending_options: pending_options,
            clear_seq: clear_seq,
@@ -1387,7 +1399,15 @@ defmodule Minga.Config.Writer do
           writer_instance: writer_instance
         })
 
-        {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
+        next_state =
+          state
+          |> cancel_timer()
+          |> Map.merge(%{
+            pending_options: pending_options,
+            key_versions: bump_key_versions(state.key_versions, names, clear_seq)
+          })
+
+        {:reply, :ok, next_state}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -1400,6 +1420,7 @@ defmodule Minga.Config.Writer do
          _current_hash,
          original_bytes,
          %{
+           names: names,
            remaining: remaining,
            dirty_values: pre_dirty_values,
            pending_options: pending_options,
@@ -1445,6 +1466,7 @@ defmodule Minga.Config.Writer do
             values: remaining,
             dirty_values: %{},
             pending_options: pending_options,
+            key_versions: bump_key_versions(state.key_versions, names, clear_seq),
             dirty?: false,
             loaded_revision: loaded_revision
           })
@@ -1459,12 +1481,14 @@ defmodule Minga.Config.Writer do
             values: remaining,
             dirty_values: %{},
             pending_options: pending_options,
+            key_versions: bump_key_versions(state.key_versions, names, clear_seq),
             dirty?: false,
             loaded_revision: nil
           })
 
         reconcile_unconfirmed_clear_in_writer(
           %{
+            names: names,
             target_info: target_info,
             original_bytes: original_bytes,
             remaining: remaining,
@@ -1483,6 +1507,7 @@ defmodule Minga.Config.Writer do
       {:error, :write_outcome_unconfirmed} ->
         reconcile_unconfirmed_clear_in_writer(
           %{
+            names: names,
             target_info: target_info,
             original_bytes: original_bytes,
             remaining: remaining,
@@ -1510,6 +1535,7 @@ defmodule Minga.Config.Writer do
 
   @spec reconcile_unconfirmed_clear_in_writer(
           %{
+            names: [option_name()],
             target_info: target_info(),
             original_bytes: binary() | nil,
             remaining: %{option_name() => term()},
@@ -1526,6 +1552,7 @@ defmodule Minga.Config.Writer do
         ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
   defp reconcile_unconfirmed_clear_in_writer(
          %{
+           names: names,
            target_info: target_info,
            original_bytes: original_bytes,
            remaining: remaining,
@@ -1582,6 +1609,7 @@ defmodule Minga.Config.Writer do
             values: remaining,
             dirty_values: %{},
             pending_options: pending_options,
+            key_versions: bump_key_versions(state.key_versions, names, clear_seq),
             dirty?: false,
             loaded_revision: new_revision
           })
@@ -1596,6 +1624,14 @@ defmodule Minga.Config.Writer do
 
         {:reply, {:error, :write_outcome_unconfirmed}, state}
     end
+  end
+
+  @spec bump_key_versions(%{option_name() => pos_integer()}, [option_name()], pos_integer()) ::
+          %{option_name() => pos_integer()}
+  defp bump_key_versions(key_versions, names, seq) do
+    Enum.reduce(names, key_versions, fn name, acc ->
+      Map.update(acc, name, seq, &max(&1, seq))
+    end)
   end
 
   @spec notify_clear_receipt(keyword(), clear_receipt()) :: :ok
@@ -1632,12 +1668,14 @@ defmodule Minga.Config.Writer do
         remaining_dirty = Map.drop(state.dirty_values, names)
         values = Map.merge(disk_values, remaining_dirty)
         pending_options = drop_pending_options(state.pending_options, names)
+        reconcile_seq = System.unique_integer([:monotonic, :positive])
 
         base = %{
           state
           | values: values,
             dirty_values: remaining_dirty,
             pending_options: pending_options,
+            key_versions: bump_key_versions(state.key_versions, names, reconcile_seq),
             loaded_revision: new_revision
         }
 
@@ -1789,8 +1827,7 @@ defmodule Minga.Config.Writer do
 
   @spec requeue_retargeted_pending_edits(state(), clear_receipt()) :: state()
   defp requeue_retargeted_pending_edits(state, clear_receipt) do
-    {combined_dirty, combined_pending} =
-      merge_restored_pending_edits(state, clear_receipt, false)
+    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
 
     next_state = %{
       state
@@ -1960,7 +1997,7 @@ defmodule Minga.Config.Writer do
 
   @spec sync_restored_overlay_state(state(), clear_receipt()) :: state()
   defp sync_restored_overlay_state(state, %{pre_exists?: false, created?: true} = clear_receipt) do
-    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt, true)
+    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
 
     next_state = %{
       state
@@ -1981,8 +2018,7 @@ defmodule Minga.Config.Writer do
        when is_binary(original_bytes) do
     case parse_strict_overlay_values(original_bytes) do
       {:ok, disk_values} ->
-        {combined_dirty, combined_pending} =
-          merge_restored_pending_edits(state, clear_receipt, true)
+        {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
 
         next_state = %{
           state
@@ -2001,31 +2037,21 @@ defmodule Minga.Config.Writer do
 
   defp sync_restored_overlay_state(state, _clear_receipt), do: state
 
-  @spec merge_restored_pending_edits(state(), clear_receipt(), boolean()) ::
+  @spec merge_restored_pending_edits(state(), clear_receipt()) ::
           {%{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
-  defp merge_restored_pending_edits(state, clear_receipt, reloading_from_pre_clear?) do
+  defp merge_restored_pending_edits(state, clear_receipt) do
     clear_seq = Map.get(clear_receipt, :clear_seq)
     clear_writer_instance = Map.get(clear_receipt, :writer_instance)
 
     pre_dirty =
       clear_receipt
       |> Map.get(:pre_dirty_values, %{})
-      |> filter_unreplaced_entries(
-        clear_seq,
-        clear_writer_instance,
-        reloading_from_pre_clear?,
-        state
-      )
+      |> filter_unreplaced_entries(clear_seq, clear_writer_instance, state)
 
     pre_pending =
       clear_receipt
       |> Map.get(:pre_pending_options, %{})
-      |> filter_unreplaced_pending_options(
-        clear_seq,
-        clear_writer_instance,
-        reloading_from_pre_clear?,
-        state
-      )
+      |> filter_unreplaced_pending_options(clear_seq, clear_writer_instance, state)
 
     combined_dirty = Map.merge(pre_dirty, state.dirty_values)
 
@@ -2041,24 +2067,11 @@ defmodule Minga.Config.Writer do
           %{option_name() => term()},
           non_neg_integer() | nil,
           pos_integer() | nil,
-          boolean(),
           state()
         ) :: %{option_name() => term()}
-  defp filter_unreplaced_entries(
-         entries,
-         clear_seq,
-         clear_writer_instance,
-         reloading_from_pre_clear?,
-         state
-       ) do
+  defp filter_unreplaced_entries(entries, clear_seq, clear_writer_instance, state) do
     Map.reject(entries, fn {key, _value} ->
-      key_superseded_or_fenced?(
-        key,
-        clear_seq,
-        clear_writer_instance,
-        reloading_from_pre_clear?,
-        state
-      )
+      key_superseded_or_fenced?(key, clear_seq, clear_writer_instance, state)
     end)
   end
 
@@ -2066,26 +2079,16 @@ defmodule Minga.Config.Writer do
           %{Options.server() => %{option_name() => term()}},
           non_neg_integer() | nil,
           pos_integer() | nil,
-          boolean(),
           state()
         ) :: %{Options.server() => %{option_name() => term()}}
   defp filter_unreplaced_pending_options(
          pending_options,
          clear_seq,
          clear_writer_instance,
-         reloading_from_pre_clear?,
          state
        ) do
     Enum.reduce(pending_options, %{}, fn {server, vals}, acc ->
-      kept =
-        filter_unreplaced_entries(
-          vals,
-          clear_seq,
-          clear_writer_instance,
-          reloading_from_pre_clear?,
-          state
-        )
-
+      kept = filter_unreplaced_entries(vals, clear_seq, clear_writer_instance, state)
       if kept == %{}, do: acc, else: Map.put(acc, server, kept)
     end)
   end
@@ -2094,26 +2097,18 @@ defmodule Minga.Config.Writer do
           option_name(),
           non_neg_integer() | nil,
           pos_integer() | nil,
-          boolean(),
           state()
         ) :: boolean()
-  defp key_superseded_or_fenced?(
-         key,
-         clear_seq,
-         clear_writer_instance,
-         reloading_from_pre_clear?,
-         state
-       ) do
+  defp key_superseded_or_fenced?(key, clear_seq, clear_writer_instance, state) do
     cond do
-      is_integer(clear_seq) and Map.get(state.key_versions, key, 0) > clear_seq ->
+      clear_writer_instance == nil or clear_writer_instance != state.writer_instance ->
         true
 
-      clear_writer_instance != nil and clear_writer_instance == state.writer_instance and
-          is_integer(clear_seq) ->
-        false
+      not is_integer(clear_seq) ->
+        true
 
       true ->
-        not reloading_from_pre_clear? and Map.has_key?(state.values, key)
+        Map.get(state.key_versions, key, 0) > clear_seq
     end
   end
 

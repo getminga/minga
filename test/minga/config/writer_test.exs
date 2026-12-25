@@ -1443,8 +1443,8 @@ defmodule Minga.Config.WriterTest do
       assert flushed9c =~ "set :tab_width, 8"
       assert flushed9c =~ "set :wrap, true"
 
-      # Subcase H: Restarting Writer after retargeting must not let the lower sequence in the
-      # replacement Writer get overwritten by an older pre-clear edit on rollback.
+      # Subcase H: Restarting Writer after retargeting strictly fences dead-instance pre-clear
+      # edits so the replacement Writer keeps its flushed values (and does not replay stale state).
       gui10_a = Path.join(root, "gui10_a.exs")
       gui10_b = Path.join(root, "gui10_b.exs")
       gui10_link = Path.join(root, "gui10.exs")
@@ -1476,17 +1476,17 @@ defmodule Minga.Config.WriterTest do
 
       assert :ok = Writer.restore_cleared_overlay(writer10_b, receipt10)
       assert File.read!(gui10_a) == original7_a
-      assert Writer.pending?(writer10_b)
+      refute Writer.pending?(writer10_b)
       assert :ok = Writer.flush(writer10_b)
 
       flushed10_b = File.read!(gui10_b)
       assert flushed10_b =~ "set :tab_width, 4"
       assert flushed10_b =~ "set :wrap, false"
-      assert flushed10_b =~ "set :font_size, 15"
       refute flushed10_b =~ "set :wrap, true"
+      refute flushed10_b =~ "set :font_size"
 
       # Subcase I: Even after a second Writer restart clears all in-memory edit history, a fenced
-      # receipt from the earlier Writer instance must not overwrite wrap: false already on gui_b.
+      # receipt from the earlier Writer instance must not overwrite wrap: false or resurrect a cleared key.
       gui11_a = Path.join(root, "gui11_a.exs")
       gui11_b = Path.join(root, "gui11_b.exs")
       gui11_link = Path.join(root, "gui11.exs")
@@ -1527,6 +1527,122 @@ defmodule Minga.Config.WriterTest do
       assert flushed11_b =~ "set :tab_width, 4"
       assert flushed11_b =~ "set :wrap, false"
       refute flushed11_b =~ "set :wrap, true"
+
+      # Post-restart clear/delete of :wrap in writer_b followed by restart into writer_c
+      # must not let receipt12 resurrect wrap: true onto gui12_b.
+      gui12_a = Path.join(root, "gui12_a.exs")
+      gui12_b = Path.join(root, "gui12_b.exs")
+      gui12_link = Path.join(root, "gui12.exs")
+
+      File.write!(gui12_a, original7_a)
+      File.write!(gui12_b, "use Minga.Config\n\nset :tab_width, 4\nset :wrap, true\n")
+      File.chmod!(gui12_a, 0o600)
+      File.chmod!(gui12_b, 0o600)
+      File.ln_s!(gui12_a, gui12_link)
+
+      writer12_a =
+        start_supervised!({Writer, name: nil, path: gui12_link, debounce_ms: 10_000}, id: :w_p12a)
+
+      assert :ok = Writer.persist(writer12_a, :wrap, true)
+      token12 = make_ref()
+      assert :ok = Writer.clear_options(writer12_a, [:theme], commit_observer: {self(), token12})
+      assert_receive {:clear_receipt, ^token12, receipt12}
+
+      File.rm!(gui12_link)
+      File.ln_s!(gui12_b, gui12_link)
+      :ok = stop_supervised(:w_p12a)
+
+      writer12_b =
+        start_supervised!({Writer, name: nil, path: gui12_link, debounce_ms: 10_000}, id: :w_p12b)
+
+      assert :ok = Writer.clear_options(writer12_b, [:wrap])
+      :ok = stop_supervised(:w_p12b)
+
+      writer12_c =
+        start_supervised!({Writer, name: nil, path: gui12_link, debounce_ms: 10_000}, id: :w_p12c)
+
+      assert :ok = Writer.restore_cleared_overlay(writer12_c, receipt12)
+      assert File.read!(gui12_a) == original7_a
+      refute Writer.pending?(writer12_c)
+      assert :ok = Writer.flush(writer12_c)
+
+      flushed12_b = File.read!(gui12_b)
+      assert flushed12_b =~ "set :tab_width, 4"
+      refute flushed12_b =~ "set :wrap"
+
+      # Subcase J: Same-instance later clear_options([:wrap]) or reconcile_cleared_options([:wrap])
+      # bumps key_versions[:wrap] so rolling back an earlier receipt does not resurrect wrap: true.
+      gui13_a = Path.join(root, "gui13_a.exs")
+      gui13_b = Path.join(root, "gui13_b.exs")
+      gui13_link = Path.join(root, "gui13.exs")
+
+      File.write!(gui13_a, original7_a)
+      File.write!(gui13_b, "use Minga.Config\n\nset :tab_width, 4\nset :wrap, true\n")
+      File.chmod!(gui13_a, 0o600)
+      File.chmod!(gui13_b, 0o600)
+      File.ln_s!(gui13_a, gui13_link)
+
+      writer13 =
+        start_supervised!({Writer, name: nil, path: gui13_link, debounce_ms: 10_000}, id: :w_p13)
+
+      assert :ok = Writer.persist(writer13, :wrap, true)
+      token13 = make_ref()
+      assert :ok = Writer.clear_options(writer13, [:theme], commit_observer: {self(), token13})
+      assert_receive {:clear_receipt, ^token13, receipt13}
+
+      File.rm!(gui13_link)
+      File.ln_s!(gui13_b, gui13_link)
+
+      assert :ok = Writer.persist(writer13, :tab_width, 8)
+      assert :ok = Writer.flush(writer13)
+      assert :ok = Writer.clear_options(writer13, [:wrap])
+      refute File.read!(gui13_b) =~ "set :wrap"
+
+      assert :ok = Writer.restore_cleared_overlay(writer13, receipt13)
+      assert File.read!(gui13_a) == original7_a
+      refute Writer.pending?(writer13)
+      assert :ok = Writer.flush(writer13)
+      flushed13_b = File.read!(gui13_b)
+      assert flushed13_b =~ "set :tab_width, 8"
+      refute flushed13_b =~ "set :wrap"
+
+      # Reconcile path (reconcile_cleared_options) also bumps key_versions for cleared keys.
+      gui14_a = Path.join(root, "gui14_a.exs")
+      gui14_b = Path.join(root, "gui14_b.exs")
+      gui14_link = Path.join(root, "gui14.exs")
+
+      File.write!(gui14_a, original7_a)
+      File.write!(gui14_b, "use Minga.Config\n\nset :tab_width, 4\nset :wrap, true\n")
+      File.chmod!(gui14_a, 0o600)
+      File.chmod!(gui14_b, 0o600)
+      File.ln_s!(gui14_a, gui14_link)
+
+      writer14 =
+        start_supervised!({Writer, name: nil, path: gui14_link, debounce_ms: 10_000}, id: :w_p14)
+
+      assert :ok = Writer.persist(writer14, :wrap, true)
+      token14 = make_ref()
+      assert :ok = Writer.clear_options(writer14, [:theme], commit_observer: {self(), token14})
+      assert_receive {:clear_receipt, ^token14, receipt14}
+
+      File.rm!(gui14_link)
+      File.ln_s!(gui14_b, gui14_link)
+
+      assert :ok = Writer.persist(writer14, :tab_width, 8)
+      assert :ok = Writer.flush(writer14)
+      assert {:ok, preflight14} = Writer.preflight_clear(writer14, [:wrap], gui14_link)
+
+      {:ok, target_info14} = Writer.inspect_target(gui14_link)
+      :ok = Writer.write_target_preserving(target_info14, preflight14.expected_bytes)
+      assert :ok = Writer.reconcile_cleared_options(writer14, [:wrap], preflight14)
+
+      assert :ok = Writer.restore_cleared_overlay_target(receipt14)
+      assert :ok = Writer.sync_restored_overlay(writer14, receipt14)
+      refute Writer.pending?(writer14)
+      assert :ok = Writer.flush(writer14)
+      flushed14_b = File.read!(gui14_b)
+      assert flushed14_b =~ "set :tab_width, 8"
+      refute flushed14_b =~ "set :wrap"
     end
   end
 
