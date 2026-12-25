@@ -408,10 +408,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp clear_settings_or_rollback(
          %{
-           config_path: config_path,
-           snapshot: snapshot,
            writer_server: writer_server,
-           gui_settings_path: gui_settings_path,
            gui_preflight: gui_preflight,
            keys: keys
          } = ctx,
@@ -445,7 +442,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
       {:error, reason} ->
         drain_commit_observer(commit_token)
-        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+        rollback_config(ctx, receipt, reason)
     end
   end
 
@@ -459,7 +456,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case take_commit_participant(commit_token) do
       nil ->
         drain_commit_observer(commit_token)
-        rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
+        rollback_config(ctx, receipt, reason)
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
@@ -542,17 +539,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   defp resolve_participant_status(:aborted, reason, ctx, receipt) do
-    rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
+    rollback_config(ctx, receipt, reason)
   end
 
   defp resolve_participant_status({:refused, refusal_reason}, _reason, ctx, receipt) do
-    rollback_config(
-      ctx.config_path,
-      ctx.snapshot,
-      receipt,
-      ctx.gui_settings_path,
-      refusal_reason
-    )
+    rollback_config(ctx, receipt, refusal_reason)
   end
 
   defp resolve_participant_status({:unconfirmed, outcome_kind}, reason, ctx, receipt) do
@@ -572,7 +563,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {:ok, :committed}
 
       :not_committed ->
-        rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
+        rollback_config(ctx, receipt, reason)
 
       :ambiguous ->
         {:error,
@@ -585,33 +576,144 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
-  @spec rollback_config(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          term()
-        ) :: {:error, {:save_error, String.t()}}
-  defp rollback_config(config_path, snapshot, receipt, gui_settings_path, clear_reason) do
-    case OnboardingWriter.restore(config_path, snapshot, expected_receipt: receipt) do
+  @spec rollback_config(save_context(), OnboardingWriter.write_receipt() | nil, term()) ::
+          {:error, {:save_error, String.t()}}
+  defp rollback_config(
+         %{config_path: config_path, snapshot: snapshot, gui_settings_path: gui_settings_path} =
+           ctx,
+         receipt,
+         clear_reason
+       ) do
+    rollback_token = make_ref()
+
+    restore_opts =
+      ctx.config_write_opts
+      |> Keyword.take([:restore_fn])
+      |> Keyword.merge(expected_receipt: receipt, commit_observer: {self(), rollback_token})
+
+    case OnboardingWriter.restore(config_path, snapshot, restore_opts) do
       :ok ->
+        drain_commit_observer(rollback_token)
         {:error, {:save_error, OnboardingWriter.format_error(gui_settings_path, clear_reason)}}
 
+      {:error, :write_outcome_unconfirmed} ->
+        resolve_unconfirmed_rollback(rollback_token, ctx, receipt, clear_reason)
+
       {:error, rollback_reason} ->
+        drain_commit_observer(rollback_token)
+        report_rollback_failure(ctx, rollback_reason, clear_reason)
+    end
+  end
+
+  @spec resolve_unconfirmed_rollback(
+          reference(),
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          term()
+        ) :: {:error, {:save_error, String.t()}}
+  defp resolve_unconfirmed_rollback(rollback_token, ctx, receipt, clear_reason) do
+    status =
+      case take_commit_participant(rollback_token) do
+        nil -> {:unconfirmed, :worker_lost}
+        worker -> await_participant_outcome(rollback_token, worker)
+      end
+
+    drain_commit_observer(rollback_token)
+    resolve_rollback_participant_status(status, ctx, receipt, clear_reason)
+  end
+
+  @spec resolve_rollback_participant_status(
+          :committed
+          | :aborted
+          | {:refused, term()}
+          | {:unconfirmed, Writer.unconfirmed_outcome()},
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          term()
+        ) :: {:error, {:save_error, String.t()}}
+  defp resolve_rollback_participant_status(:committed, ctx, receipt, clear_reason) do
+    reconcile_unconfirmed_rollback(:committed, ctx, receipt, clear_reason)
+  end
+
+  defp resolve_rollback_participant_status(:aborted, ctx, _receipt, clear_reason) do
+    report_rollback_failure(ctx, :write_outcome_unconfirmed, clear_reason)
+  end
+
+  defp resolve_rollback_participant_status(
+         {:refused, refusal_reason},
+         ctx,
+         _receipt,
+         clear_reason
+       ) do
+    report_rollback_failure(ctx, refusal_reason, clear_reason)
+  end
+
+  defp resolve_rollback_participant_status(
+         {:unconfirmed, outcome_kind},
+         ctx,
+         receipt,
+         clear_reason
+       ) do
+    reconcile_unconfirmed_rollback(outcome_kind, ctx, receipt, clear_reason)
+  end
+
+  @spec reconcile_unconfirmed_rollback(
+          :committed | Writer.unconfirmed_outcome(),
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          term()
+        ) :: {:error, {:save_error, String.t()}}
+  defp reconcile_unconfirmed_rollback(outcome_kind, ctx, receipt, clear_reason) do
+    case OnboardingWriter.verify_restored_config(
+           ctx.config_path,
+           ctx.snapshot,
+           receipt,
+           outcome_kind
+         ) do
+      :restored ->
+        {:error,
+         {:save_error, OnboardingWriter.format_error(ctx.gui_settings_path, clear_reason)}}
+
+      :not_restored ->
+        report_rollback_failure(ctx, :write_outcome_unconfirmed, clear_reason)
+
+      :ambiguous ->
         Minga.Log.warning(
           :config,
-          "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_reason)}"
+          "Rollback status of #{ctx.config_path} could not be confirmed after gui_settings clear failure"
         )
 
         {:error,
          {:save_error,
-          OnboardingWriter.format_rollback_error(
-            config_path,
-            snapshot,
-            rollback_reason,
-            gui_settings_path,
+          OnboardingWriter.format_unconfirmed_rollback_error(
+            ctx.config_path,
+            ctx.snapshot,
+            ctx.gui_settings_path,
             clear_reason
           )}}
     end
+  end
+
+  @spec report_rollback_failure(save_context(), term(), term()) ::
+          {:error, {:save_error, String.t()}}
+  defp report_rollback_failure(
+         %{config_path: config_path, snapshot: snapshot, gui_settings_path: gui_settings_path},
+         rollback_reason,
+         clear_reason
+       ) do
+    Minga.Log.warning(
+      :config,
+      "Failed to roll back #{config_path} after gui_settings clear failure: #{inspect(rollback_reason)}"
+    )
+
+    {:error,
+     {:save_error,
+      OnboardingWriter.format_rollback_error(
+        config_path,
+        snapshot,
+        rollback_reason,
+        gui_settings_path,
+        clear_reason
+      )}}
   end
 end

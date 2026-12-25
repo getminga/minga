@@ -5,6 +5,8 @@ defmodule Minga.Config.OnboardingWriter do
   Resolves the default target path through `Minga.Config.Loader` (honoring `$XDG_CONFIG_HOME`, never hardcoding `~/.config`). When updating an existing `config.exs`, replaces only the lines between the `# BEGIN minga onboarding` and `# END minga onboarding` markers; if those markers are absent, appends the managed block cleanly so hand-written bindings, hooks, and expressions are left untouched. Never writes secrets into `config.exs`.
   """
 
+  import Bitwise, only: [band: 2]
+
   alias Minga.Config.Loader
   alias Minga.Config.Options
   alias Minga.Config.Writer
@@ -190,6 +192,7 @@ defmodule Minga.Config.OnboardingWriter do
       when is_binary(path) and is_binary(expected_target_path) and is_binary(bytes) and
              is_list(opts) do
     receipt = Keyword.get(opts, :expected_receipt)
+    restore_opts = Keyword.take(opts, [:commit_observer, :before_commit, :restore_fn])
 
     with {:ok, current} <- Writer.inspect_target(path),
          :ok <-
@@ -199,7 +202,7 @@ defmodule Minga.Config.OnboardingWriter do
              expected_symlink?,
              receipt
            ) do
-      restore_preserving_with_receipt(current, bytes, original_stat, receipt)
+      restore_preserving_with_receipt(current, bytes, original_stat, receipt, restore_opts)
     end
   end
 
@@ -207,32 +210,163 @@ defmodule Minga.Config.OnboardingWriter do
     atomic_write(path, bytes)
   end
 
+  @doc "Verifies whether `config_path` matches the original `snapshot` (including target, symlink, bytes, and mode) after an unconfirmed rollback."
+  @spec verify_restored_config(
+          String.t(),
+          snapshot(),
+          write_receipt() | nil,
+          :committed | Writer.unconfirmed_outcome()
+        ) :: :restored | :not_restored | :ambiguous
+  def verify_restored_config(
+        config_path,
+        {:existing,
+         %{
+           target_path: expected_target,
+           symlink?: expected_symlink?,
+           bytes: original_bytes,
+           stat: %File.Stat{mode: original_mode}
+         } = entry},
+        receipt,
+        outcome_kind
+      )
+      when is_binary(config_path) and is_binary(original_bytes) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    original_hash =
+      Map.get_lazy(entry, :content_hash, fn -> :crypto.hash(:sha256, original_bytes) end)
+
+    case Writer.inspect_target(config_path) do
+      {:ok,
+       %{
+         exists?: true,
+         target_path: ^expected_target,
+         symlink?: ^expected_symlink?,
+         stat: %File.Stat{mode: current_mode} = stat
+       }} ->
+        if band(current_mode, 0o7777) == band(original_mode, 0o7777) do
+          classify_restored_file(
+            expected_target,
+            stat,
+            original_bytes,
+            original_hash,
+            receipt,
+            outcome_kind
+          )
+        else
+          :ambiguous
+        end
+
+      _mismatch_or_error ->
+        :ambiguous
+    end
+  end
+
+  def verify_restored_config(_config_path, _snapshot, _receipt, _outcome_kind), do: :ambiguous
+
+  @spec classify_restored_file(
+          String.t(),
+          File.Stat.t(),
+          binary(),
+          binary(),
+          write_receipt() | nil,
+          :committed | Writer.unconfirmed_outcome()
+        ) :: :restored | :not_restored | :ambiguous
+  defp classify_restored_file(
+         target_path,
+         stat,
+         original_bytes,
+         _original_hash,
+         receipt,
+         outcome_kind
+       ) do
+    current_stamp = WriteTarget.regular_stamp(stat)
+
+    with {:ok, current_bytes} <- File.read(target_path),
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
+      decide_restored_file(current_stamp, current_bytes, original_bytes, receipt, outcome_kind)
+    else
+      _changed_or_error -> :ambiguous
+    end
+  end
+
+  @spec decide_restored_file(
+          WriteTarget.stamp(),
+          binary(),
+          binary(),
+          write_receipt() | nil,
+          :committed | Writer.unconfirmed_outcome()
+        ) :: :restored | :not_restored | :ambiguous
+  defp decide_restored_file(current_stamp, current_bytes, original_bytes, receipt, outcome_kind) do
+    stamp_advanced? =
+      case receipt do
+        %{stamp: receipt_stamp} when is_tuple(receipt_stamp) -> current_stamp != receipt_stamp
+        _other -> true
+      end
+
+    cond do
+      stamp_advanced? and current_bytes == original_bytes ->
+        :restored
+
+      matches_receipt_revision?(current_stamp, current_bytes, receipt) and
+          outcome_kind in [:noproc, :helper_terminated] ->
+        :not_restored
+
+      true ->
+        :ambiguous
+    end
+  end
+
+  @spec matches_receipt_revision?(WriteTarget.stamp(), binary(), write_receipt() | nil) ::
+          boolean()
+  defp matches_receipt_revision?(
+         current_stamp,
+         current_bytes,
+         %{stamp: receipt_stamp, content_hash: receipt_hash}
+       )
+       when is_tuple(receipt_stamp) and is_binary(receipt_hash) do
+    current_stamp == receipt_stamp and :crypto.hash(:sha256, current_bytes) == receipt_hash
+  end
+
+  defp matches_receipt_revision?(_current_stamp, _current_bytes, _receipt), do: false
+
   @spec restore_preserving_with_receipt(
           Writer.target_info(),
           binary(),
           File.Stat.t(),
-          write_receipt() | nil
+          write_receipt() | nil,
+          keyword()
         ) :: :ok | {:error, term()}
-  defp restore_preserving_with_receipt(current, bytes, original_stat, nil) do
-    Writer.write_target_preserving(current, bytes, original_stat)
+  defp restore_preserving_with_receipt(current, bytes, original_stat, nil, restore_opts) do
+    {restore_fn, write_opts} = pop_restore_fn(restore_opts)
+    restore_fn.(current, bytes, original_stat, write_opts)
   end
 
   defp restore_preserving_with_receipt(
          current,
          bytes,
          original_stat,
-         %{stamp: stamp, content_hash: content_hash}
+         %{stamp: stamp, content_hash: content_hash},
+         restore_opts
        ) do
-    case Writer.write_target_preserving(
-           current,
-           bytes,
-           original_stat,
-           expected_stamp: stamp,
-           expected_content_hash: content_hash
-         ) do
+    {restore_fn, passthrough_opts} = pop_restore_fn(restore_opts)
+
+    write_opts =
+      Keyword.merge(passthrough_opts,
+        expected_stamp: stamp,
+        expected_content_hash: content_hash
+      )
+
+    case restore_fn.(current, bytes, original_stat, write_opts) do
       {:error, :write_target_changed} -> {:error, :rollback_conflict}
       other -> other
     end
+  end
+
+  @spec pop_restore_fn(keyword()) ::
+          {(Writer.target_info(), binary(), File.Stat.t() | nil, keyword() ->
+              :ok | {:error, term()}), keyword()}
+  defp pop_restore_fn(opts) do
+    {restore_fn, write_opts} = Keyword.pop(opts, :restore_fn, &Writer.write_target_preserving/4)
+    {restore_fn, Keyword.take(write_opts, [:commit_observer, :before_commit])}
   end
 
   @spec verify_restore_missing(Writer.target_info(), write_receipt() | nil) ::
@@ -786,6 +920,34 @@ defmodule Minga.Config.OnboardingWriter do
 
     cap_wire_error(
       "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
+    )
+  end
+
+  @doc "Returns an actionable message when clearing GUI settings fails and config rollback status could not be confirmed, bounded for the wire protocol."
+  @spec format_unconfirmed_rollback_error(String.t(), snapshot(), String.t(), term()) ::
+          String.t()
+  def format_unconfirmed_rollback_error(
+        config_path,
+        snapshot,
+        gui_settings_path,
+        clear_reason
+      )
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    gui_display = bounded_display_path(gui_settings_path)
+    config_display = bounded_display_path(config_path)
+    clear_msg = error_detail(clear_reason)
+
+    target_note =
+      case snapshot do
+        {:existing, %{symlink?: true, target_path: target_path}} ->
+          "#{bounded_display_path(target_path)} (linked from #{config_display})"
+
+        _other ->
+          config_display
+      end
+
+    cap_wire_error(
+      "Could not write #{gui_display}: #{clear_msg}, and rollback status of #{config_display} could not be confirmed. Recovery: verify #{target_note} before restarting; #{gui_display} still holds your previous settings."
     )
   end
 

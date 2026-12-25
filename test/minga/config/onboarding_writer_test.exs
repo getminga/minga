@@ -505,6 +505,52 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert File.read!(path) == concurrent
     end
+
+    test "verify_restored_config/4 verifies target, symlink, bytes, and mode after unconfirmed rollback" do
+      root = tmp_dir("onboarding-verify-restore")
+      target = Path.join(root, "dotfiles_config.exs")
+      link = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(target, original)
+      File.chmod!(target, 0o600)
+      File.ln_s!(target, link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(link)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      # Still holding receipt bytes -> :not_restored when helper stopped, :ambiguous when worker lost.
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :worker_lost)
+
+      # Restored bytes with wrong mode (0o644 != 0o600) -> :ambiguous.
+      File.write!(target, original)
+      File.chmod!(target, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      # Matching mode 0o600 + restored bytes + symlink target -> :restored.
+      File.chmod!(target, 0o600)
+      File.write!(target, File.read!(target))
+      # Ensure inode differs from receipt (atomic rename behavior): replace target atomically.
+      {:ok, target_info} = Minga.Config.Writer.inspect_target(link)
+      assert :ok = Minga.Config.Writer.write_target_preserving(target_info, original)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :worker_lost)
+    end
   end
 
   describe "format_rollback_error/5" do
@@ -586,6 +632,21 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert ambig_settings =~ "Recovery:"
       assert ambig_settings =~ "gui_settings.exs"
       refute String.contains?(ambig_settings, "detacnurt")
+
+      unconf_rb =
+        OnboardingWriter.format_unconfirmed_rollback_error(
+          huge_config,
+          :missing,
+          huge_gui,
+          huge_reason
+        )
+
+      assert byte_size(unconf_rb) <= 4_096
+      assert unconf_rb =~ "rollback status of"
+      assert unconf_rb =~ "could not be confirmed"
+      assert unconf_rb =~ "Recovery:"
+      refute unconf_rb =~ "failed ("
+      refute String.contains?(unconf_rb, "detacnurt")
 
       onb =
         MingaEditor.State.Onboarding.new(

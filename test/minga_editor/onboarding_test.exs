@@ -1203,6 +1203,153 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(gui_path) == external_gui
     end
 
+    test "Finish reconciles unconfirmed rollback rename when original config.exs snapshot is restored" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      test_pid = self()
+
+      # Case 1: Rollback helper atomically restores the symlinked 0o600 config.exs and loses ack.
+      dotfiles1 = Path.join(dir, "dotfiles1")
+      xdg1 = Path.join(dir, "xdg1")
+      File.mkdir_p!(dotfiles1)
+      File.mkdir_p!(xdg1)
+      File.chmod!(dotfiles1, 0o755)
+      File.chmod!(xdg1, 0o755)
+      target1 = Path.join(dotfiles1, "config.exs")
+      config1 = Path.join(xdg1, "config.exs")
+      gui1 = Path.join(xdg1, "gui_settings.exs")
+      original1 = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(target1, original1)
+      File.chmod!(target1, 0o600)
+      File.ln_s!("../dotfiles1/config.exs", config1)
+      File.write!(gui1, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+
+      gated1 = start_gated_writer(test_pid, gui1)
+
+      init1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task1 =
+        Task.async(fn ->
+          OnboardingCommands.finish(init1,
+            writer_server: gated1,
+            config_write_opts: [
+              restore_fn: fn target_info, bytes, stat, opts ->
+                {observer, other_opts} = Keyword.pop(opts, :commit_observer)
+                :ok = Writer.write_target_preserving(target_info, bytes, stat, other_opts)
+
+                spawn_simulated_participant(observer, fn ->
+                  {:unconfirmed, :helper_terminated}
+                end)
+
+                {:error, :write_outcome_unconfirmed}
+              end
+            ]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated1}
+      send(gated1, {:reply_clear, {:error, :eacces}})
+
+      st1 = Task.await(task1, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb1 = current_onboarding(st1)
+      assert onb1.save_error =~ "permission denied"
+      refute onb1.save_error =~ "rollback"
+      refute onb1.save_error =~ "revert"
+      assert File.lstat!(config1).type == :symlink
+      assert band(File.stat!(target1).mode, 0o7777) == 0o600
+      assert File.read!(target1) == original1
+
+      # Case 2: Rollback helper terminates before restoring (receipt bytes remain) -> definite rollback failure.
+      config2 = Path.join(dir, "config2.exs")
+      gui2 = Path.join(dir, "gui2.exs")
+      File.write!(config2, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.write!(gui2, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      gated2 = start_gated_writer(test_pid, gui2)
+
+      init2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task2 =
+        Task.async(fn ->
+          OnboardingCommands.finish(init2,
+            writer_server: gated2,
+            config_write_opts: [
+              restore_fn: fn _target_info, _bytes, _stat, opts ->
+                spawn_simulated_participant(
+                  Keyword.get(opts, :commit_observer),
+                  fn -> {:unconfirmed, :helper_terminated} end
+                )
+
+                {:error, :write_outcome_unconfirmed}
+              end
+            ]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated2}
+      send(gated2, {:reply_clear, {:error, :eacces}})
+
+      st2 = Task.await(task2, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "rollback of"
+      assert onb2.save_error =~ "failed"
+      assert onb2.save_error =~ "Recovery:"
+      assert File.read!(config2) =~ "set :theme, :astrodark"
+
+      # Case 3: Rollback commit worker lost with unverified disk state -> explicit unconfirmed recovery banner.
+      config3 = Path.join(dir, "config3.exs")
+      gui3 = Path.join(dir, "gui3.exs")
+      File.write!(config3, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.write!(gui3, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      gated3 = start_gated_writer(test_pid, gui3)
+
+      init3 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config3,
+          gui_settings_path: gui3
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task3 =
+        Task.async(fn ->
+          OnboardingCommands.finish(init3,
+            writer_server: gated3,
+            config_write_opts: [
+              restore_fn: fn _target_info, _bytes, _stat, opts ->
+                spawn_simulated_participant(
+                  Keyword.get(opts, :commit_observer),
+                  fn -> {:unconfirmed, :worker_lost} end
+                )
+
+                {:error, :write_outcome_unconfirmed}
+              end
+            ]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated3}
+      send(gated3, {:reply_clear, {:error, :eacces}})
+
+      st3 = Task.await(task3, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb3 = current_onboarding(st3)
+      assert onb3.save_error =~ "rollback status of"
+      assert onb3.save_error =~ "could not be confirmed"
+      assert onb3.save_error =~ "Recovery:"
+      refute onb3.save_error =~ "failed ("
+    end
+
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
