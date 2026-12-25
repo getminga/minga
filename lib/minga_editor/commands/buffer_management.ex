@@ -41,6 +41,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Frontend, as: FrontendState
+  alias MingaEditor.State.Interaction
   alias MingaEditor.State.QuitPrompt
   alias MingaEditor.State.Session, as: SessionState
   alias MingaEditor.State.Tab
@@ -455,13 +456,24 @@ defmodule MingaEditor.Commands.BufferManagement do
   def execute(state, :quit_all), do: maybe_confirm_quit(state, :quit_all)
 
   def execute(state, :force_quit_all) do
-    after_review_inventory(state, :force_quit_all, fn current ->
-      if any_buffer_dirty?(current), do: WaitRequests.cancel_all("discarded without saving")
-      shutdown_editor(current)
-    end)
+    case require_onboarding_save_idle(state) do
+      {:ok, state} ->
+        after_review_inventory(state, :force_quit_all, fn current ->
+          if any_buffer_dirty?(current), do: WaitRequests.cancel_all("discarded without saving")
+          shutdown_editor(current)
+        end)
+
+      {:blocked, state} ->
+        state
+    end
   end
 
-  def execute(state, :abort_quit), do: abort_quit_editor(state)
+  def execute(state, :abort_quit) do
+    case require_onboarding_save_idle(state) do
+      {:ok, state} -> abort_quit_editor(state)
+      {:blocked, state} -> state
+    end
+  end
 
   # ── Buffer navigation ─────────────────────────────────────────────────────
 
@@ -588,12 +600,18 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   def execute(state, {:execute_ex_command, {:save_quit_all, []}}) do
-    after_review_inventory(state, :save_quit_all, fn current ->
-      case save_all_buffers(current) do
-        {:ok, saved} -> with_durable_drafts(saved, :all, &shutdown_editor/1)
-        {:error, failed} -> failed
-      end
-    end)
+    case require_onboarding_save_idle(state) do
+      {:ok, state} ->
+        after_review_inventory(state, :save_quit_all, fn current ->
+          case save_all_buffers(current) do
+            {:ok, saved} -> with_durable_drafts(saved, :all, &shutdown_editor/1)
+            {:error, failed} -> failed
+          end
+        end)
+
+      {:blocked, state} ->
+        state
+    end
   end
 
   def execute(state, {:execute_ex_command, {:edit, file_path}}) do
@@ -1899,14 +1917,14 @@ defmodule MingaEditor.Commands.BufferManagement do
     state = Workflow.ensure_available(state)
 
     if quit_would_exit_editor?(state) do
-      case FileTreeMutation.require_idle(state) do
-        {:ok, state} ->
-          origin = active_quit_target(state)
+      with {:ok, state} <- FileTreeMutation.require_idle(state),
+           {:ok, state} <- require_onboarding_save_idle(state) do
+        origin = active_quit_target(state)
 
-          ask_or_quit(state, {:quit, origin}, fn current ->
-            with_durable_drafts(current, :all, &close_pane_or_quit/1)
-          end)
-
+        ask_or_quit(state, {:quit, origin}, fn current ->
+          with_durable_drafts(current, :all, &close_pane_or_quit/1)
+        end)
+      else
         {_refused, state} ->
           state
       end
@@ -1916,14 +1934,14 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   defp maybe_confirm_quit(%MingaEditor.State{} = state, :quit_all) do
-    case FileTreeMutation.require_idle(state) do
-      {:ok, state} ->
-        ask_or_quit(
-          state,
-          :quit_all,
-          &with_durable_drafts(&1, :all, fn state -> shutdown_editor(state) end)
-        )
-
+    with {:ok, state} <- FileTreeMutation.require_idle(state),
+         {:ok, state} <- require_onboarding_save_idle(state) do
+      ask_or_quit(
+        state,
+        :quit_all,
+        &with_durable_drafts(&1, :all, fn state -> shutdown_editor(state) end)
+      )
+    else
       {_refused, state} ->
         state
     end
@@ -1933,14 +1951,20 @@ defmodule MingaEditor.Commands.BufferManagement do
   # your other buffers or the tasks Minga is working on: those still ask, and `s` saves every other file.
   @spec force_quit_editor(state()) :: state()
   defp force_quit_editor(state) do
-    {_, _, buffer} = target = active_quit_target(state)
-    origin = {:force_quit, buffer}
+    case require_onboarding_save_idle(state) do
+      {:ok, state} ->
+        {_, _, buffer} = target = active_quit_target(state)
+        origin = {:force_quit, buffer}
 
-    after_review_inventory(state, {:force_quit, target}, fn current ->
-      if active_quit_target(current) == target and quit_would_exit_editor?(current),
-        do: confirm_force_quit(current, origin),
-        else: current
-    end)
+        after_review_inventory(state, {:force_quit, target}, fn current ->
+          if active_quit_target(current) == target and quit_would_exit_editor?(current),
+            do: confirm_force_quit(current, origin),
+            else: current
+        end)
+
+      {:blocked, state} ->
+        state
+    end
   end
 
   @spec force_close_pane(state()) :: state()
@@ -2053,10 +2077,25 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec quit_prompt_blocked?(state()) :: boolean()
   defp quit_prompt_blocked?(%{session: %{pending_quit: pending}}) when pending != nil, do: true
 
-  defp quit_prompt_blocked?(%{shell_runtime: %{state: %{modal: modal}}}),
-    do: MingaEditor.State.ModalOverlay.tag(modal) in [:conflict, :picker, :prompt]
+  defp quit_prompt_blocked?(%{interaction: interaction, shell_runtime: %{state: %{modal: modal}}}) do
+    Interaction.onboarding_save?(interaction) or
+      MingaEditor.State.ModalOverlay.tag(modal) in [:conflict, :picker, :prompt]
+  end
+
+  defp quit_prompt_blocked?(%{interaction: interaction}),
+    do: Interaction.onboarding_save?(interaction)
 
   defp quit_prompt_blocked?(_state), do: false
+
+  @spec require_onboarding_save_idle(state()) :: {:ok, state()} | {:blocked, state()}
+  defp require_onboarding_save_idle(state) do
+    if Interaction.onboarding_save?(state.interaction) do
+      {:blocked,
+       NoticeWorkflow.publish(state, "Setup save in progress. Try again when it finishes.")}
+    else
+      {:ok, state}
+    end
+  end
 
   @spec answer_quit_prompt(state(), QuitPrompt.choice()) :: state()
   defp answer_quit_prompt(
@@ -2287,12 +2326,39 @@ defmodule MingaEditor.Commands.BufferManagement do
   # The native Quit asks the same question in the same prompt as `SPC q q`, so the frontend shows no
   # dialog of its own: the correlated request waits for the answer while the prompt shows. Native
   # Quit counts unsaved files whatever `confirm_quit` says, because macOS expects the question.
+  @doc "Resolves or cancels a native application quit that arrived while an onboarding save was in flight."
+  @spec resume_application_quit_after_onboarding_save(state(), :completed | :failed | :canceled) ::
+          state()
+  def resume_application_quit_after_onboarding_save(
+        %EditorState{session: %{application_quit: {:requesting, request_id}}} = state,
+        :completed
+      ) do
+    begin_application_quit_resolution(state, request_id)
+  end
+
+  def resume_application_quit_after_onboarding_save(
+        %EditorState{session: %{application_quit: {:requesting, request_id}}} = state,
+        status
+      )
+      when status in [:failed, :canceled] do
+    prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
+  end
+
+  def resume_application_quit_after_onboarding_save(%EditorState{} = state, _status), do: state
+
   @spec begin_application_quit_resolution(state(), non_neg_integer()) :: state()
   defp begin_application_quit_resolution(state, request_id) do
     after_review_inventory(state, {:application_quit, request_id}, fn current ->
       case current.session.application_quit do
-        {:requesting, ^request_id} -> resolve_application_quit(current, request_id)
-        _retired -> current
+        {:requesting, ^request_id} ->
+          if Interaction.onboarding_save?(current.interaction) do
+            NoticeWorkflow.publish(current, "Waiting for setup save to finish...")
+          else
+            resolve_application_quit(current, request_id)
+          end
+
+        _retired ->
+          current
       end
     end)
   end
@@ -2785,8 +2851,10 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec shutdown_editor(state()) :: state()
   defp shutdown_editor(state) do
-    case FileTreeMutation.require_idle(state) do
-      {:ok, state} -> exit_editor(state, 0)
+    with {:ok, state} <- FileTreeMutation.require_idle(state),
+         {:ok, state} <- require_onboarding_save_idle(state) do
+      exit_editor(state, 0)
+    else
       {_refused, state} -> state
     end
   end

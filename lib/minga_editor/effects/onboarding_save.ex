@@ -10,6 +10,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Writer
   alias Minga.Core.FileIdentity
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
@@ -118,7 +119,9 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {state, outcome}
 
       {:ok, saved_onb, next_state} ->
-        {apply_save_outcome(next_state, saved_onb, request_id, outcome), outcome}
+        applied = apply_save_outcome(next_state, saved_onb, request_id, outcome)
+        resumed = BufferManagement.resume_application_quit_after_onboarding_save(applied, status)
+        {resumed, outcome}
     end
   end
 
