@@ -577,6 +577,15 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.lstat!(gui_link).type == :symlink
       assert band(File.stat!(gui_target).mode, 0o7777) == 0o400
       assert File.read!(gui_target) == original_gui
+
+      # After the user repairs permissions to 0o600, retrying Finish succeeds and preserves :wrap.
+      File.chmod!(gui_target, 0o600)
+      st2 = OnboardingCommands.finish(st, writer_server: writer)
+      assert current_onboarding(st2) == nil
+      assert File.read!(config_target) =~ "set(:theme, :astrodark)"
+      saved_gui = File.read!(gui_target)
+      assert saved_gui =~ "set :wrap, true"
+      refute saved_gui =~ "set :theme"
     end
 
     test "Finish declines unreadable 0o200 gui_settings.exs before touching config.exs or discarding settings" do

@@ -1983,6 +1983,359 @@ defmodule Minga.Config.WriterTest do
       assert flushed20_b =~ "set :font_size, 15"
       refute flushed20_b =~ "set :wrap, true"
     end
+
+    test "pending_clear in WriterHistory preserves queued edits across post-rename restart matched by staged_identity" do
+      root = tmp_dir("writer-pending-clear-recovery")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      original = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+      scope = gui_path
+
+      writer_a =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: scope},
+          id: :w_pclear_a
+        )
+
+      assert :ok = Writer.persist(writer_a, :font_size, 15)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer_a, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_intent, ^token, intent}
+      assert_receive {:clear_receipt, ^token, receipt}
+      :ok = stop_supervised(:w_pclear_a)
+
+      # Simulate Writer exiting after native rename committed on disk but before post-commit history update.
+      WriterHistory.record_snapshot(
+        ledger,
+        scope,
+        receipt.target_path,
+        %{theme: :catppuccin_latte}
+      )
+
+      WriterHistory.record_pending_clear(ledger, scope, %{
+        target_path: receipt.target_path,
+        expected_values: %{font_size: 15},
+        names: [:theme],
+        clear_seq: intent.clear_seq,
+        staged_identity: intent.staged_identity,
+        content_hash: intent.content_hash
+      })
+
+      writer_b =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: scope},
+          id: :w_pclear_b
+        )
+
+      # Roll back disk file to original and sync replacement Writer.
+      File.write!(gui_path, original)
+
+      WriterHistory.finish_restored_snapshot(
+        ledger,
+        scope,
+        receipt.target_path,
+        %{theme: :catppuccin_latte},
+        true
+      )
+
+      assert :ok = Writer.sync_restored_overlay(writer_b, receipt, verified_restored?: true)
+      assert Writer.pending?(writer_b)
+      assert :ok = Writer.flush(writer_b)
+
+      flushed = File.read!(gui_path)
+      assert flushed =~ "set :theme, :catppuccin_latte"
+      assert flushed =~ "set :font_size, 15"
+      :ok = stop_supervised(:w_pclear_b)
+
+      # Negative check: an external file with identical bytes but a mismatched inode must not match pending_clear.
+      gui_spoof = Path.join(root, "gui_spoof.exs")
+      File.write!(gui_spoof, receipt.bytes)
+      File.chmod!(gui_spoof, 0o600)
+      spoof_scope = gui_spoof
+      {:ok, %{target_path: spoof_target}} = Writer.inspect_target(gui_spoof)
+
+      WriterHistory.record_snapshot(
+        ledger,
+        spoof_scope,
+        spoof_target,
+        %{theme: :catppuccin_latte}
+      )
+
+      WriterHistory.record_pending_clear(ledger, spoof_scope, %{
+        target_path: spoof_target,
+        expected_values: %{font_size: 15},
+        names: [:theme],
+        clear_seq: intent.clear_seq,
+        staged_identity: intent.staged_identity,
+        content_hash: intent.content_hash
+      })
+
+      writer_spoof =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_spoof,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: spoof_scope},
+          id: :w_pclear_spoof
+        )
+
+      assert WriterHistory.key_version(ledger, spoof_scope, :font_size) > intent.clear_seq
+
+      spoof_receipt = %{
+        receipt
+        | requested_path: gui_spoof,
+          target_path: spoof_target,
+          history_scope: spoof_scope
+      }
+
+      File.write!(gui_spoof, original)
+
+      WriterHistory.finish_restored_snapshot(
+        ledger,
+        spoof_scope,
+        spoof_target,
+        %{theme: :catppuccin_latte},
+        true
+      )
+
+      assert :ok =
+               Writer.sync_restored_overlay(writer_spoof, spoof_receipt, verified_restored?: true)
+
+      refute Writer.pending?(writer_spoof)
+      assert :ok = Writer.flush(writer_spoof)
+      refute File.read!(gui_spoof) =~ "set :font_size"
+    end
+
+    test "retarget compensation ahead of first flush imports active target before filtering receipt edits" do
+      root = tmp_dir("writer-retarget-before-flush")
+      gui_a = Path.join(root, "gui_a.exs")
+      gui_b = Path.join(root, "gui_b.exs")
+      gui_link = Path.join(root, "gui_settings.exs")
+
+      original_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      original_b = "use Minga.Config\n\nset :wrap, false\n"
+      File.write!(gui_a, original_a)
+      File.write!(gui_b, original_b)
+      File.chmod!(gui_a, 0o600)
+      File.chmod!(gui_b, 0o600)
+      File.ln_s!(gui_a, gui_link)
+
+      writer =
+        start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000},
+          id: :w_rt_no_flush
+        )
+
+      assert :ok = Writer.persist(writer, :wrap, true)
+      assert :ok = Writer.persist(writer, :font_size, 15)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_receipt, ^token, receipt}
+
+      # Retarget symlink to gui_b without any prior Writer.flush/1.
+      File.rm!(gui_link)
+      File.ln_s!(gui_b, gui_link)
+
+      assert :ok = Writer.restore_cleared_overlay(writer, receipt)
+      assert File.read!(gui_a) == original_a
+      assert Writer.pending?(writer)
+      assert :ok = Writer.flush(writer)
+
+      flushed_b = File.read!(gui_b)
+      assert flushed_b =~ "set :wrap, false"
+      assert flushed_b =~ "set :font_size, 15"
+      refute flushed_b =~ "set :wrap, true"
+    end
+
+    test "WriterHistory updates snapshot and retires pending_restore atomically in one ETS record" do
+      root = tmp_dir("writer-history-atomic-snapshot")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      original = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+
+      writer_a =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_path},
+          id: :w_atomic_a
+        )
+
+      assert :ok = Writer.persist(writer_a, :font_size, 15)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer_a, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_receipt, ^token, receipt}
+      :ok = stop_supervised(:w_atomic_a)
+
+      target_path = receipt.target_path
+
+      WriterHistory.record_pending_restore(
+        ledger,
+        gui_path,
+        target_path,
+        %{theme: :catppuccin_latte}
+      )
+
+      File.write!(gui_path, original)
+
+      WriterHistory.finish_restored_snapshot(
+        ledger,
+        gui_path,
+        target_path,
+        %{theme: :catppuccin_latte},
+        true
+      )
+
+      assert [{{:snapshot_state, ^gui_path}, snapshot_state}] =
+               :ets.lookup(ledger, {:snapshot_state, gui_path})
+
+      assert snapshot_state.pending_restore == nil
+      assert snapshot_state.pending_clear == nil
+      assert snapshot_state.loaded == {target_path, %{theme: :catppuccin_latte}}
+      assert :ets.lookup(ledger, {:pending_restore, gui_path}) == []
+      assert :ets.lookup(ledger, {:loaded_snapshot, gui_path}) == []
+
+      # Also verify startup consumption retires pending_restore and installs loaded atomically.
+      WriterHistory.record_pending_restore(
+        ledger,
+        gui_path,
+        target_path,
+        %{theme: :catppuccin_latte}
+      )
+
+      writer_b =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_path},
+          id: :w_atomic_b
+        )
+
+      assert [{{:snapshot_state, ^gui_path}, after_startup}] =
+               :ets.lookup(ledger, {:snapshot_state, gui_path})
+
+      assert after_startup.pending_restore == nil
+      assert after_startup.loaded == {target_path, %{theme: :catppuccin_latte}}
+      assert :ok = Writer.sync_restored_overlay(writer_b, receipt, verified_restored?: true)
+      assert :ok = Writer.flush(writer_b)
+      assert File.read!(gui_path) =~ "set :font_size, 15"
+    end
+
+    test "fresh preflight_clear revalidates and reloads repaired 0o400 and 0o200 overlays while refusing mid-save changes" do
+      root = tmp_dir("writer-repair-preflight")
+
+      # Case 1: Loaded at mode 0o400 -> refused -> chmod 0o600 -> fresh preflight succeeds, mid-save change refused.
+      gui_400 = Path.join(root, "gui_400.exs")
+      original_400 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui_400, original_400)
+      File.chmod!(gui_400, 0o400)
+
+      writer_400 =
+        start_supervised!({Writer, name: nil, path: gui_400, debounce_ms: 10_000},
+          id: :w_400_repair
+        )
+
+      assert {:error, :eacces} = Writer.preflight_clear(writer_400, [:theme], gui_400)
+
+      File.chmod!(gui_400, 0o600)
+      assert {:ok, preflight_400} = Writer.preflight_clear(writer_400, [:theme], gui_400)
+      assert preflight_400.expected_bytes =~ "set :wrap, true"
+      refute preflight_400.expected_bytes =~ "set :theme"
+
+      # A change during that save is still refused.
+      File.chmod!(gui_400, 0o640)
+
+      assert {:error, :write_target_changed} =
+               Writer.clear_options(
+                 writer_400,
+                 [:theme],
+                 expected_target: preflight_400.target_info,
+                 expected_stamp: preflight_400.expected_stamp,
+                 expected_content_hash: preflight_400.expected_content_hash
+               )
+
+      assert File.read!(gui_400) == original_400
+
+      # Case 2: Clean retry after 0o400 -> 0o600 repair commits cleanly and preserves :wrap.
+      gui_400_ok = Path.join(root, "gui_400_ok.exs")
+      File.write!(gui_400_ok, original_400)
+      File.chmod!(gui_400_ok, 0o400)
+
+      writer_400_ok =
+        start_supervised!({Writer, name: nil, path: gui_400_ok, debounce_ms: 10_000},
+          id: :w_400_ok
+        )
+
+      assert {:error, :eacces} = Writer.preflight_clear(writer_400_ok, [:theme], gui_400_ok)
+      File.chmod!(gui_400_ok, 0o600)
+      assert {:ok, preflight_ok} = Writer.preflight_clear(writer_400_ok, [:theme], gui_400_ok)
+
+      assert :ok =
+               Writer.clear_options(
+                 writer_400_ok,
+                 [:theme],
+                 expected_target: preflight_ok.target_info,
+                 expected_stamp: preflight_ok.expected_stamp,
+                 expected_content_hash: preflight_ok.expected_content_hash
+               )
+
+      saved_400 = File.read!(gui_400_ok)
+      assert saved_400 =~ "set :wrap, true"
+      refute saved_400 =~ "set :theme"
+
+      # Case 3: Loaded at unreadable mode 0o200 -> refused -> chmod 0o600 -> fresh preflight reloads and succeeds.
+      gui_200 = Path.join(root, "gui_200.exs")
+      File.write!(gui_200, original_400)
+      File.chmod!(gui_200, 0o200)
+      on_exit(fn -> File.chmod(gui_200, 0o600) end)
+
+      writer_200 =
+        start_supervised!({Writer, name: nil, path: gui_200, debounce_ms: 10_000},
+          id: :w_200_repair
+        )
+
+      assert {:error, :eacces} = Writer.preflight_clear(writer_200, [:theme], gui_200)
+      File.chmod!(gui_200, 0o600)
+      assert {:ok, preflight_200} = Writer.preflight_clear(writer_200, [:theme], gui_200)
+
+      assert :ok =
+               Writer.clear_options(
+                 writer_200,
+                 [:theme],
+                 expected_target: preflight_200.target_info,
+                 expected_stamp: preflight_200.expected_stamp,
+                 expected_content_hash: preflight_200.expected_content_hash
+               )
+
+      saved_200 = File.read!(gui_200)
+      assert saved_200 =~ "set :wrap, true"
+      refute saved_200 =~ "set :theme"
+    end
   end
 
   defp tmp_dir(prefix) do
