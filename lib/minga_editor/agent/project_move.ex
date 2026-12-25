@@ -9462,6 +9462,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec drain_pending_tool_move(EditorState.t(), String.t(), pid()) :: EditorState.t()
   defp drain_pending_tool_move(state, session_id, session_pid) do
+    if Map.has_key?(state.agent_connection.concurrent_tool_prepare_refs, session_id) do
+      state
+    else
+      do_drain_pending_tool_move(state, session_id, session_pid)
+    end
+  end
+
+  @spec do_drain_pending_tool_move(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp do_drain_pending_tool_move(state, session_id, session_pid) do
     case pop_pending_tool_move(state, session_id) do
       {nil, state} ->
         state

@@ -464,14 +464,17 @@ defmodule MingaEditor.State.AgentConnection do
   def clear_preparing_project_move(%__MODULE__{} = connection, _session_id, _ref, _session_pid),
     do: connection
 
-  @doc "Records the latest concurrent tool-prepare request ref for `session_id` without replacing the in-flight request identity."
+  @doc "Records the latest concurrent tool-prepare request ref for `session_id` without replacing the in-flight request identity, clearing any superseded queued move or confirmation."
   @spec start_concurrent_tool_prepare(t(), String.t(), reference()) :: t()
   def start_concurrent_tool_prepare(%__MODULE__{} = connection, session_id, ref)
       when is_binary(session_id) and is_reference(ref) do
     %{
       connection
       | concurrent_tool_prepare_refs:
-          Map.put(connection.concurrent_tool_prepare_refs, session_id, ref)
+          Map.put(connection.concurrent_tool_prepare_refs, session_id, ref),
+        pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
+        pending_project_move_confirms:
+          Map.delete(connection.pending_project_move_confirms, session_id)
     }
   end
 
@@ -1970,10 +1973,12 @@ defmodule MingaEditor.State.AgentConnection do
   defp reconcile_preparing_on_restart(connection, session_id, old_pid) do
     case Map.get(connection.preparing_project_moves, session_id) do
       {ref, ^old_pid, input, :tool} ->
+        current_concurrent? = current_concurrent_tool_prepare?(connection, session_id, ref)
+
         should_queue? =
-          (current_project_move?(connection, session_id, ref) or
-             current_concurrent_tool_prepare?(connection, session_id, ref)) and
-            not Map.has_key?(connection.pending_project_moves, session_id)
+          current_concurrent? or
+            (current_project_move?(connection, session_id, ref) and
+               not Map.has_key?(connection.pending_project_moves, session_id))
 
         connection = %{
           connection

@@ -2349,6 +2349,161 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_tool_moves(final_state) == %{}
     end
 
+    test "supersedes an already queued move when a newer concurrent tool preparation is pending, across both ordinary settlement and session restart",
+         %{tmp_dir: dir} do
+      for mode <- [:ordinary_settle, :restart] do
+        session_id = "session-queued-then-c-#{mode}-#{System.unique_integer([:positive])}"
+
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        File.mkdir_p!(scratch_dir)
+        File.write!(Path.join(scratch_dir, "notes.ex"), "from scratch #{mode}\n")
+
+        proj_a = Path.join(dir, "queued-then-c-a-#{mode}")
+        proj_b = Path.join(dir, "queued-then-c-b-#{mode}")
+        proj_c = Path.join(dir, "queued-then-c-c-#{mode}")
+        File.mkdir_p!(Path.join(proj_a, ".git"))
+        File.mkdir_p!(Path.join(proj_b, ".git"))
+        File.mkdir_p!(Path.join(proj_c, ".git"))
+        {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+        {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+        {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
+
+        parent = self()
+        old_session = spawn(fn -> deferred_cwf_session_loop(parent, scratch, 0, nil) end)
+        on_exit(fn -> send(old_session, :stop) end)
+
+        state_0 =
+          make_state(dir)
+          |> attach_session(session_id, old_session)
+          |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+
+        # Move A (:prompt) opens confirmation and starts executing in scratch -> proj_a.
+        prompted_a =
+          state_0
+          |> ProjectMove.submit_target(canon_a)
+          |> await_event()
+
+        assert {:prompt,
+                %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_a}}}} =
+                 prompted_a.shell_runtime.state.modal
+
+        send(old_session, :hold_next_cwf)
+
+        executing_a =
+          MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a), %{
+            pending: pending_a
+          })
+
+        assert_receive {:cwf_held, {:project, ^canon_a}}
+
+        # Tool Move B prepares and queues in pending_project_moves while Move A is executing.
+        after_b_queued =
+          executing_a
+          |> ProjectMove.handle_tool_request(session_id, canon_b, false)
+          |> await_event()
+
+        assert ProjectMove.pending_tool_moves(after_b_queued) == %{session_id => canon_b}
+
+        # Tool Move C arrives while Move A is still executing and holds in preparing_project_moves.
+        send(old_session, :hold_fences)
+
+        after_c_started =
+          ProjectMove.handle_tool_request(after_b_queued, session_id, canon_c, false)
+
+        assert_receive {:fence_held, from_c}
+
+        # Starting C concurrently must immediately clear superseded B from the queue.
+        assert ProjectMove.pending_tool_moves(after_c_started) == %{}
+
+        assert {ref_c, ^old_session, ^canon_c, :tool} =
+                 after_c_started.agent_connection.preparing_project_moves[session_id]
+
+        assert after_c_started.agent_connection.concurrent_tool_prepare_refs[session_id] == ref_c
+
+        case mode do
+          :ordinary_settle ->
+            # Move A settles ordinarily before C's preparation reply arrives; B must not drain.
+            send(old_session, :release_held_cwf)
+            after_a_settled = await_event(after_c_started)
+
+            assert ProjectMove.pending_tool_moves(after_a_settled) == %{}
+
+            assert {^ref_c, ^old_session, ^canon_c, :tool} =
+                     after_a_settled.agent_connection.preparing_project_moves[session_id]
+
+            assert after_a_settled.agent_connection.concurrent_tool_prepare_refs[session_id] ==
+                     ref_c
+
+            # Release C's held preparation -> C re-prepares from canon_a and commits canon_c.
+            send(old_session, :release_fences)
+            send(old_session, {:reply_fence, from_c})
+
+            final_state =
+              after_a_settled
+              |> await_event()
+              |> await_event()
+              |> await_event()
+
+            assert GenServer.call(old_session, :working_folder) == {:project, canon_c}
+            assert ProjectMove.pending_tool_moves(final_state) == %{}
+            assert File.read!(Path.join(canon_a, "notes.ex")) == "from scratch #{mode}\n"
+            refute File.exists?(Path.join(canon_b, "notes.ex"))
+
+          :restart ->
+            # Session is replaced while Move A is in flight and Move C is preparing (superseding B).
+            new_session =
+              spawn(fn -> deferred_cwf_session_loop(parent, scratch, 0, nil) end)
+
+            on_exit(fn -> send(new_session, :stop) end)
+
+            restarted =
+              after_c_started
+              |> Conversations.update(
+                session_id,
+                &Conversation.refresh_session_pid(&1, old_session, new_session)
+              )
+              |> ProjectMove.session_restarted(session_id, old_session, new_session)
+
+            # Restart recovery must retain C (not B) in pending_project_moves.
+            assert ProjectMove.pending_tool_moves(restarted) == %{session_id => canon_c}
+            assert restarted.agent_connection.preparing_project_moves == %{}
+            assert restarted.agent_connection.concurrent_tool_prepare_refs == %{}
+
+            send(old_session, :release_fences)
+            send(old_session, {:reply_fence, from_c})
+
+            # Move A fails on the dead session, old C prepare is ignored, and reconcile drains C onto new_session.
+            send(old_session, {:fail_held_cwf, {:error, :session_busy}})
+
+            after_reconciled_c =
+              restarted
+              |> await_event()
+              |> await_event()
+              |> await_event()
+              |> await_event()
+
+            assert {:prompt,
+                    %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_c}}}} =
+                     after_reconciled_c.shell_runtime.state.modal
+
+            assert {:existing, ^canon_c} = pending_c.target
+
+            final_state =
+              MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(after_reconciled_c), %{
+                pending: pending_c
+              })
+              |> await_event()
+
+            assert GenServer.call(new_session, :working_folder) == {:project, canon_c}
+            assert final_state.workspace.file_tree.project_root == canon_c
+            assert File.read!(Path.join(canon_c, "notes.ex")) == "from scratch #{mode}\n"
+            refute File.exists?(Path.join(canon_b, "notes.ex"))
+        end
+      end
+    end
+
     defp deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence? \\ false) do
       receive do
         :hold_next_cwf ->
@@ -2392,6 +2547,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
         {:"$gen_call", from, :display_status} ->
           GenServer.reply(from, :idle)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
+
+        {:"$gen_call", from, :editor_snapshot} ->
+          GenServer.reply(from, %{display_status: :idle})
           deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, :move_eligibility_fence} ->
