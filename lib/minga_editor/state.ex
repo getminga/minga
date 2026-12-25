@@ -738,6 +738,16 @@ defmodule MingaEditor.State do
   def has_pending_folder_resync?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_pending_folder_resync?(state.agent_connection, session_id)
 
+  @doc "Clears any pending folder resync entry tracked for `session_id`."
+  @spec clear_pending_folder_resync(t(), String.t()) :: t()
+  def clear_pending_folder_resync(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_pending_folder_resync(state.agent_connection, session_id)
+    }
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

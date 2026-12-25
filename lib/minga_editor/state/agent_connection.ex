@@ -311,8 +311,7 @@ defmodule MingaEditor.State.AgentConnection do
           Map.delete(connection.pending_project_move_confirms, session_id),
         preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
         restart_pending_project_moves:
-          Map.delete(connection.restart_pending_project_moves, session_id),
-        pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+          Map.delete(connection.restart_pending_project_moves, session_id)
     }
   end
 
@@ -662,6 +661,16 @@ defmodule MingaEditor.State.AgentConnection do
   def has_pending_folder_resync?(%__MODULE__{} = connection, session_id)
       when is_binary(session_id),
       do: Map.has_key?(connection.pending_folder_resyncs, session_id)
+
+  @doc "Clears any pending folder resync entry tracked for `session_id`."
+  @spec clear_pending_folder_resync(t(), String.t()) :: t()
+  def clear_pending_folder_resync(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+    }
+  end
 
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::

@@ -288,6 +288,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       {:ok, windows} ->
         %{state | workspace: SessionState.set_windows(state.workspace, windows)}
         |> Layout.fit_windows()
+        |> ProjectMove.retire_confirm_prompt()
 
       :error ->
         state

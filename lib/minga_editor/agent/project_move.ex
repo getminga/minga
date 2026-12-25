@@ -181,11 +181,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   def confirm_scratch_move(state, pending, move_files?) when is_boolean(move_files?) do
     request_id = Map.get(pending, :request_id)
 
-    if is_reference(request_id) and
-         not EditorState.current_project_move?(state, pending.session_id, request_id) do
-      state
-    else
-      execute_confirmed_scratch_move(state, pending, move_files?, request_id)
+    cond do
+      is_reference(request_id) and
+          not EditorState.current_project_move?(state, pending.session_id, request_id) ->
+        state
+
+      resolve_local_session(state, pending.session_id) != nil and
+          not active_conversation?(state, pending.session_id) ->
+        state
+        |> ModalWorkflow.dismiss()
+        |> EditorState.put_pending_project_move_confirm(pending.session_id, pending)
+
+      true ->
+        execute_confirmed_scratch_move(state, pending, move_files?, request_id)
     end
   end
 
@@ -534,9 +542,10 @@ defmodule MingaEditor.Agent.ProjectMove do
       case resolve_local_session(state, session_id) do
         live_session when is_pid(live_session) ->
           task_supervisor = Keyword.get(opts, :task_supervisor, Minga.Eval.TaskSupervisor)
+          max_retries = Keyword.get(opts, :max_reconcile_retries, 1)
 
           state
-          |> EditorState.clear_restart_reconcile_retries(session_id)
+          |> EditorState.put_restart_reconcile_retries(session_id, max_retries)
           |> start_restart_reconcile(session_id, live_session, task_supervisor)
 
         nil ->
@@ -1048,6 +1057,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, canonical, created?, move_files?} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
+        |> EditorState.clear_pending_folder_resync(session_id)
         |> maybe_clear_stale_early_exit_scratch_check(session_id, ref, canonical, move_files?)
         |> EditorState.note_conversation_folder_event(session_id)
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
@@ -1058,6 +1068,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:committed_with_error, canonical, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
+        |> EditorState.clear_pending_folder_resync(session_id)
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
           activate_if_active?: true
@@ -1280,6 +1291,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, canonical, _created?, move_files?}
        ) do
     state
+    |> EditorState.clear_pending_folder_resync(session_id)
     |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
     |> EditorState.note_conversation_folder_event(session_id)
     |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
@@ -1297,6 +1309,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_post_commit_error(canonical, reason)
 
     state
+    |> EditorState.clear_pending_folder_resync(session_id)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
       activate_if_active?: false
@@ -1688,14 +1701,25 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp record_unresolved_folder_resync(
          state,
          session_id,
-         {:retired_executing, retired_ref, _source, target_path, move_files?}
+         {:retired_executing, retired_ref, source, target_path, move_files?}
        ) do
-    state
-    |> EditorState.put_pending_folder_resync(
-      session_id,
-      {:retired_executing, retired_ref, target_path, move_files?}
-    )
-    |> publish_unresolved_retired_notice(target_path, move_files?)
+    case pop_resolved_watch(state, retired_ref) do
+      {{:resolved, watch_result, published?}, state} ->
+        state =
+          if published?,
+            do: state,
+            else: publish_watched_scratch_outcome(state, target_path, source, watch_result)
+
+        EditorState.put_pending_folder_resync(state, session_id, :folder_only)
+
+      {_none_or_pending, state} ->
+        state
+        |> EditorState.put_pending_folder_resync(
+          session_id,
+          {:retired_executing, retired_ref, target_path, move_files?}
+        )
+        |> publish_unresolved_retired_notice(target_path, move_files?)
+    end
   end
 
   defp record_unresolved_folder_resync(
