@@ -66,12 +66,14 @@ package enum NativeMenuTextRouter {
     package static func perform(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
+        fallbackAllowed: Bool = true,
         application: NSApplication = NSApp,
         fallback: (OutboundActionEncoding) -> Void
     ) {
         route(
             command,
             encoder: encoder,
+            fallbackAllowed: fallbackAllowed,
             responder: application.keyWindow?.firstResponder
         ) { selector, target in
             application.sendAction(selector, to: target, from: nil)
@@ -83,11 +85,13 @@ package enum NativeMenuTextRouter {
     package static func isAvailable(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
+        fallbackAvailable: Bool = true,
         application: NSApplication = NSApp
     ) -> Bool {
         isAvailable(
             command,
             encoder: encoder,
+            fallbackAvailable: fallbackAvailable,
             responder: application.keyWindow?.firstResponder
         ) { selector, responder in
             application.target(forAction: selector, to: responder, from: nil)
@@ -97,6 +101,7 @@ package enum NativeMenuTextRouter {
     package static func route(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
+        fallbackAllowed: Bool = true,
         responder: NSResponder?,
         sendNative: (Selector, NSResponder) -> Bool,
         fallback: (OutboundActionEncoding) -> Void
@@ -105,19 +110,20 @@ package enum NativeMenuTextRouter {
             _ = NativeTextCommandRouter.route(command, to: responder, send: sendNative)
             return
         }
-        guard let encoder else { return }
+        guard fallbackAllowed, let encoder else { return }
         fallback(encoder)
     }
 
     package static func isAvailable(
         _ command: NativeTextCommandRouter.Command,
         encoder: OutboundActionEncoding?,
+        fallbackAvailable: Bool = true,
         responder: NSResponder?,
         target: (Selector, NSResponder) -> Any?
     ) -> Bool {
         if NativeTextCommandRouter.handles(responder) {
             return NativeTextCommandRouter.isAvailable(command, to: responder, target: target)
         }
-        return encoder != nil
+        return encoder != nil && fallbackAvailable
     }
 }

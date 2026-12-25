@@ -9,10 +9,11 @@
 /// context. Windowed tests exercise that route and its layer invalidation.
 
 import MingaCore
-@testable import MingaUI
+@_spi(FocusPolicy) @testable import MingaUI
 import Testing
 import Foundation
 import AppKit
+import SwiftUI
 import MingaProtocol
 
 private enum FileTreeNavigationTestConstants {
@@ -66,10 +67,10 @@ struct KeyboardInputTests {
     }
 
     @MainActor
-    private func makeRequiredView(spy: SpyEncoder, guiState: GUIState? = nil) -> EditorNSView? {
+    private func makeRequiredView(spy: SpyEncoder, guiState: GUIState? = nil, dispatcher: CommandDispatcher? = nil) -> EditorNSView? {
         let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
         let guiState = guiState ?? GUIState()
-        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let disp = dispatcher ?? CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
         var factories = NativeRenderFactories.production
         factories.makeLibrary = { device in
             (try? device.makeDefaultLibrary(bundle: NativeRenderFactories.shaderBundle))
@@ -1281,6 +1282,693 @@ struct KeyboardInputTests {
             #expect(EditorFocusPolicy.shouldYieldSystemCommandShortcut(event),
                     "expected \(chord.modifiers) \(chord.char) to yield to AppKit")
         }
+    }
+
+    @Test("New Project modal intercepts menu shortcuts without yielding them to AppKit menus or Find pasteboard")
+    @MainActor func newProjectModalGatesMenuShortcuts() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeRequiredView(spy: spy))
+        view.dispatcher.guiState.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: "~/code/app"))
+
+        let gated: [(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, char: String)] = [
+            (45, [.command, .shift], "n"),
+            (45, .command, "n"),
+            (11, .command, "b"),
+            (5, .command, "g")
+        ]
+
+        for chord in gated {
+            let event = try #require(keyEvent(
+                keyCode: chord.keyCode,
+                modifiers: chord.modifiers,
+                characters: chord.char,
+                charactersIgnoringModifiers: chord.char
+            ))
+            #expect(view.performKeyEquivalent(with: event))
+        }
+
+        // None of the gated shortcuts emitted .executeCommand, .togglePanel, or .findPasteboardSearch.
+        #expect(spy.actions.count == 4)
+        #expect(spy.keyPressCalls.count == 4)
+        #expect(spy.actions.allSatisfy {
+            if case .keyPress = $0 { return true }
+            return false
+        })
+
+        // System Quit/Hide/Minimize, Paste, and Zoom still yield to AppKit.
+        let allowed: [(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, char: String)] = [
+            (12, .command, "q"),
+            (9, .command, "v"),
+            (24, .command, "=")
+        ]
+        for chord in allowed {
+            let event = try #require(keyEvent(
+                keyCode: chord.keyCode,
+                modifiers: chord.modifiers,
+                characters: chord.char,
+                charactersIgnoringModifiers: chord.char
+            ))
+            #expect(EditorNSView.shouldYieldModalSystemShortcut(event))
+        }
+
+        // Space in the New Project modal is literal text, not a CUA space-leader gesture.
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+        let space = try spaceEvent()
+        view.keyDown(with: space)
+        #expect(spaceLeaderTraffic(spy) == [.space])
+        #expect(spy.keyPressCalls.last?.codepoint == 32)
+    }
+
+    @Test("Opening New Project from an active mounted Find field transfers first responder and routes Escape to the modal")
+    @MainActor func findFieldHandsFocusToNewProjectModal() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        // Keep the test window offscreen (without ordering front) so EditorFocusPolicy
+        // treats it as eligible (!window.isVisible) without needing app activation.
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        var dismissed = false
+        let style = InlineEditFieldStyle(
+            textColor: .white, selectionBackgroundColor: .blue,
+            selectionForegroundColor: .white, insertionPointColor: .white
+        )
+        let host = NSHostingView(
+            rootView: SearchQueryField(
+                searchState: searchState,
+                style: style,
+                sendAction: { action in
+                    if case .dismiss = action { dismissed = true }
+                }
+            )
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 240, height: 28)
+        container.addSubview(host)
+        host.layoutSubtreeIfNeeded()
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        for _ in 0..<100 where !(window.firstResponder is NSText) {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(window.firstResponder is NSText)
+
+        // New Project opens on the BEAM while Find is editing: focus moves to EditorNSView.
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === view)
+        #expect(!view.focusPolicy.pendingOwnerApply)
+
+        // Typing and Escape reach EditorNSView -> BEAM, not SearchQueryField.
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(escape)
+        #expect(!dismissed)
+        #expect(spy.keyPressCalls.last?.codepoint == 27)
+
+        // Closing New Project restores Find focus when the BEAM re-emits searchQuery.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.firstResponder is NSText)
+    }
+
+    @Test("Opening New Project from a focused Replace field in SearchToolbar transfers first responder and routes input to the modal")
+    @MainActor func replaceFieldHandsFocusToNewProjectModal() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        searchState.update(
+            active: true,
+            matchCount: 1,
+            currentIndex: 1,
+            flags: SearchFlags.replaceMode,
+            query: "find",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        var dismissed = false
+        let host = NSHostingView(
+            rootView: SearchToolbar(
+                searchState: searchState,
+                sendAction: { action in
+                    if case .dismiss = action { dismissed = true }
+                }
+            )
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 640, height: 72)
+        container.addSubview(host)
+
+        func findReplaceField(in root: NSView) -> SearchReplaceNSTextField? {
+            if let field = root as? SearchReplaceNSTextField { return field }
+            return root.subviews.lazy.compactMap { findReplaceField(in: $0) }.first
+        }
+
+        var replaceField: SearchReplaceNSTextField?
+        for _ in 0..<100 where replaceField == nil {
+            host.layoutSubtreeIfNeeded()
+            replaceField = findReplaceField(in: host)
+            if replaceField == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(replaceField)
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.makeFirstResponder(field))
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        fieldEditor.string = "replacement"
+
+        // New Project opens on the BEAM while Replace is focused: focus moves to EditorNSView.
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === view)
+        #expect(!view.focusPolicy.pendingOwnerApply)
+
+        let letterA = try #require(keyEvent(
+            keyCode: 0,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            windowNumber: window.windowNumber
+        ))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(!dismissed)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(field.stringValue == "replacement")
+    }
+
+    @Test("Opening New Project from a composing Search field preserves marked text until IME commit then suspends and hands off")
+    @MainActor func composingSearchFieldPreservesMarkedTextUntilCommit() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        let searchState = SearchState()
+        searchState.update(
+            active: true,
+            matchCount: 0,
+            currentIndex: 0,
+            flags: SearchFlags.replaceMode,
+            query: "",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        var sentQueries: [String] = []
+        let host = NSHostingView(
+            rootView: SearchToolbar(
+                searchState: searchState,
+                sendAction: { action in
+                    if case .query(_, _, let query, _) = action {
+                        sentQueries.append(query)
+                    }
+                }
+            )
+            .environment(\.themeColors, ThemeColors())
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 640, height: 72)
+        container.addSubview(host)
+
+        func findSearchField(in root: NSView) -> SearchNSTextField? {
+            if let field = root as? SearchNSTextField { return field }
+            return root.subviews.lazy.compactMap { findSearchField(in: $0) }.first
+        }
+
+        var searchField: SearchNSTextField?
+        for _ in 0..<100 where searchField == nil {
+            host.layoutSubtreeIfNeeded()
+            searchField = findSearchField(in: host)
+            if searchField == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(searchField)
+
+        let searchOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.searchQuery.rawValue, surface: 11, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        #expect(window.makeFirstResponder(field))
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        fieldEditor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(fieldEditor.hasMarkedText())
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+
+        #expect(window.firstResponder === fieldEditor)
+        #expect(!view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(field.isEnabled)
+        #expect(field.isEditable)
+        #expect(fieldEditor.hasMarkedText())
+
+        // Committing the IME text completes composition, transfers focus, and suspends the toolbar.
+        fieldEditor.unmarkText()
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+        await view.focusPolicy.deferredReclaimSettled()
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+
+        #expect(window.firstResponder === view)
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(!field.isEnabled)
+        #expect(sentQueries.isEmpty)
+        #expect(field.stringValue == "に")
+
+        // A stale authoritative query while New Project is open must not discard the committed IME text.
+        searchState.update(
+            active: true,
+            matchCount: 0,
+            currentIndex: 0,
+            flags: SearchFlags.replaceMode,
+            query: "",
+            sessionID: 1,
+            acknowledgedEditSeq: 0
+        )
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        #expect(field.stringValue == "に")
+
+        // Dismissing New Project flushes and preserves the committed query.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(searchOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        await view.focusPolicy.deferredReclaimSettled()
+
+        #expect(field.stringValue == "に")
+        #expect(searchState.query == "に")
+        #expect(sentQueries == ["に"])
+    }
+
+    @Test("New Project receives ordinary typing ahead of a retained editing subagent pane")
+    @MainActor func newProjectRoutesTypingAheadOfEditingSubagentPeek() throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        let rect = Wire.SubagentPeek.Rect(row: 0, col: 0, width: 40, height: 24)
+        let sibling = Wire.SubagentPeek.Sibling(token: "exact-child", title: "Child", state: 1)
+        let pane = Wire.SubagentPeek.Pane(
+            windowID: 8, parentRect: rect, peekRect: rect, token: sibling.token,
+            parent: "Parent", title: sibling.title, state: 1, elapsed: "1s",
+            index: 1, siblings: [sibling], brief: "Inspect", result: "", prompt: "draft",
+            cursorRow: 0, cursorColumn: 5, flags: 3, notice: ""
+        )
+        gui.subagentPeekState.publish(metadata: .init(parentWindowID: 7, steps: [], pane: pane))
+        gui.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "", prompt: "parent",
+            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 6, promptMode: .insert,
+            promptVisibleRows: 1, promptCompletion: nil, promptPresentation: 201, promptFocused: true
+        )
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a"))
+        let slash = try #require(keyEvent(keyCode: 44, characters: "/", charactersIgnoringModifiers: "/"))
+        view.keyDown(with: letterA)
+        view.keyDown(with: slash)
+
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.insertText("日本", replacementRange: notFound)
+
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x61, 0x2F, 0x65E5, 0x672C])
+        #expect(!spy.actions.contains { action in
+            if case .subagentPeek = action { return true }
+            return false
+        })
+    }
+
+    @Test("Prompt owner bypasses painted Act menu/Tasks offers, file-tree preview, and composer offer")
+    @MainActor func promptOwnerBypassesPaintedOffersAndLocalEditorPreviews() throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let disp = harness.makeDispatcher(guiState: gui)
+        let entries = [
+            keyboardFileTreeEntry(pathHash: 1, isSelected: true, isFocused: true, id: "/project/a", path: "/project/a", name: "a", relPath: "a"),
+            keyboardFileTreeEntry(pathHash: 2, isFocused: true, id: "/project/b", path: "/project/b", name: "b", relPath: "b")
+        ]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: disp, coreOnly: CoreFrameHarness.fileTree(
+            treeFlags: FileTreeNavigationTestConstants.visibleFlag |
+                FileTreeNavigationTestConstants.focusedFlag |
+                FileTreeNavigationTestConstants.localNavigationFlag,
+            treeState: FileTreeNavigationTestConstants.readyState,
+            selectedId: "/project/a",
+            rootPath: "/project",
+            entries: entries
+        ))
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui, dispatcher: disp))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        window.contentView = view
+        let probe = NSView(frame: NSRect(x: 8, y: 8, width: 12, height: 12))
+        view.addSubview(probe)
+
+        // Retain painted bound Act Menu and Tasks Drawer offers from before the prompt opened.
+        gui.actMenuState.update(.init(
+            offerID: 82, role: .minga, anchorRow: .max, anchorColumn: .max,
+            selectedID: 0, title: "Menu", query: "", lead: [], rows: [], boundKeys: true
+        ))
+        gui.actMenuState.keyboardPresentation.keyboardPresentationDidDraw(
+            82, in: window, probe: probe, epoch: gui.actMenuState.keyboardPresentation.keyboardPresentationEpoch
+        )
+        gui.tasksDrawerState.update(.init(
+            visible: true, focused: true, name: "*minga-tasks*", title: "Minga Tasks",
+            note: "", counts: [], hints: [], rows: [], keyOffer: 81
+        ))
+        gui.tasksDrawerState.keyboardPresentation.keyboardPresentationDidDraw(
+            81, in: window, probe: probe, epoch: gui.tasksDrawerState.keyboardPresentation.keyboardPresentationEpoch
+        )
+
+        // Populate a non-zero draftAttachmentOffer behind New Project.
+        gui.agentChatState.update(
+            visible: true, status: .idle, model: "", thinkingLevel: "", prompt: "parent",
+            promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 6, promptMode: .insert,
+            promptVisibleRows: 1, promptCompletion: nil, draftAttachmentOffer: 42,
+            promptPresentation: 201, promptFocused: true
+        )
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        view.inputMethodEventHandlerForTesting = { [weak view] event in
+            view?.insertText(event.characters ?? "", replacementRange: NSRange(location: NSNotFound, length: 0))
+            return true
+        }
+
+        let keyJ = try #require(keyEvent(keyCode: 38, characters: "j", charactersIgnoringModifiers: "j"))
+        let keyF = try #require(keyEvent(keyCode: 3, characters: "f", charactersIgnoringModifiers: "f"))
+        let keyReturn = try #require(keyEvent(keyCode: 36, characters: "\r", charactersIgnoringModifiers: "\r"))
+        view.keyDown(with: keyJ)
+        view.keyDown(with: keyF)
+        view.keyDown(with: keyReturn)
+
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        view.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: notFound)
+        view.insertText("日本", replacementRange: notFound)
+
+        #expect(gui.fileTreeState.selectedIndex == 0)
+        #expect(spy.keyPressCalls.map(\.codepoint) == [0x6A, 0x66, 13, 0x65E5, 0x672C])
+        #expect(!spy.actions.contains { action in
+            switch action {
+            case .tasksDrawerKey, .actMenuKey, .actMenuFilterText:
+                return true
+            case .keyPress(_, _, _, let composerOffer):
+                return composerOffer != 0
+            default:
+                return false
+            }
+        })
+    }
+
+    @Test("Opening New Project from File Tree InlineEditField hands off without submitting a partial rename and preserves draft")
+    @MainActor func inlineEditFieldHandsOffWithoutSubmittingPartialRename() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        var commits: [String] = []
+        var cancels = 0
+        let style = InlineEditFieldStyle(textColor: .white, selectionBackgroundColor: .blue, selectionForegroundColor: .white, insertionPointColor: .blue)
+        let host = NSHostingView(
+            rootView: InlineEditField(
+                initialText: "old.ex",
+                selectStem: true,
+                style: style,
+                onCommit: { commits.append($0) },
+                onCancel: { cancels += 1 }
+            )
+            .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 220, height: 24)
+        container.addSubview(host)
+
+        func findTextField(in root: NSView) -> NSTextField? {
+            if let field = root as? NSTextField { return field }
+            return root.subviews.lazy.compactMap { findTextField(in: $0) }.first
+        }
+
+        var found: NSTextField?
+        for _ in 0..<100 where found == nil {
+            host.layoutSubtreeIfNeeded()
+            found = findTextField(in: host)
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let field = try #require(found)
+
+        let inlineOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.inlineEdit.rawValue, surface: 8, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(inlineOwner)
+        await view.focusPolicy.deferredReclaimSettled()
+        let fieldEditor = try #require(window.firstResponder as? NSTextView)
+        #expect(fieldEditor.delegate === field)
+        fieldEditor.string = "partial.ex"
+
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+
+        #expect(window.firstResponder === view)
+        #expect(commits.isEmpty)
+        #expect(cancels == 0)
+        #expect(field.stringValue == "partial.ex")
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a", windowNumber: window.windowNumber))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(commits.isEmpty)
+        #expect(field.stringValue == "partial.ex")
+
+        // Closing the prompt restores focus and keeps the field active so the user can still finish or cancel.
+        gui.newProjectModalState.hide()
+        view.focusPolicy.focusOwnerDidChange(inlineOwner)
+        try await Task.sleep(for: .milliseconds(20))
+        host.layoutSubtreeIfNeeded()
+        await view.focusPolicy.deferredReclaimSettled()
+        #expect(window.firstResponder === field || (window.firstResponder as? NSTextView)?.delegate === field)
+        window.endEditing(for: field)
+        #expect(commits == ["partial.ex"])
+    }
+
+    @Test("Opening New Project from Git Status commit editor hands off focus while preserving draft and IME composition")
+    @MainActor func gitCommitEditorHandsOffAndPreservesDraftAndComposition() async throws {
+        let spy = SpyEncoder()
+        let gui = GUIState()
+        let view = try #require(makeRequiredView(spy: spy, guiState: gui))
+        view.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: view.bounds)
+        container.addSubview(view)
+        window.contentView = container
+        defer {
+            view.focusPolicy.detach()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        view.focusPolicy.attach(to: window)
+
+        var draft = "wip: keep me"
+        let binding = Binding(get: { draft }, set: { draft = $0 })
+        let host = NSHostingView(
+            rootView: GitCommitTextEditor(text: binding, textColor: .white, insertionPointColor: .blue)
+                .environment(\.editorFocusPolicy, view.focusPolicy)
+        )
+        host.frame = NSRect(x: 16, y: 16, width: 260, height: 72)
+        container.addSubview(host)
+
+        func findCommitView(in root: NSView) -> GitCommitTextView? {
+            if let textView = root as? GitCommitTextView { return textView }
+            return root.subviews.lazy.compactMap { findCommitView(in: $0) }.first
+        }
+
+        var found: GitCommitTextView?
+        for _ in 0..<100 where found == nil {
+            host.layoutSubtreeIfNeeded()
+            found = findCommitView(in: host)
+            if found == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let textView = try #require(found)
+
+        let editorOwner = Wire.FocusOwner(responder: Wire.FocusOwner.Responder.editorView.rawValue, surface: 0, windowID: 1, generation: 1)
+        view.focusPolicy.focusOwnerDidChange(editorOwner)
+        #expect(window.makeFirstResponder(textView))
+        #expect(GitStatusView.isCommitEditorResponder(window.firstResponder))
+
+        // Active IME composition defers handoff and suspension until commit.
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        gui.newProjectModalState.update(snapshot: NewProjectModalSnapshot(pathText: ""))
+        let promptOwner = Wire.FocusOwner(
+            responder: Wire.FocusOwner.Responder.editorView.rawValue,
+            surface: Wire.FocusOwner.promptSurface,
+            windowID: 1,
+            generation: 0
+        )
+        view.focusPolicy.focusOwnerDidChange(promptOwner)
+        #expect(window.firstResponder === textView)
+        #expect(!view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(textView.hasMarkedText())
+
+        // Once composition finishes, focus transfers to EditorNSView and the draft remains intact.
+        textView.unmarkText()
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView)
+        await view.focusPolicy.deferredReclaimSettled()
+
+        #expect(window.firstResponder === view)
+        #expect(view.focusPolicy.focusOwnerState.promptControlsSuspended)
+        #expect(draft == "wip: keep meに")
+        #expect(textView.string == "wip: keep meに")
+
+        let letterA = try #require(keyEvent(keyCode: 0, characters: "a", charactersIgnoringModifiers: "a", windowNumber: window.windowNumber))
+        let escape = try #require(keyEvent(keyCode: 53, windowNumber: window.windowNumber))
+        window.sendEvent(letterA)
+        window.sendEvent(escape)
+        #expect(spy.keyPressCalls.map(\.codepoint).suffix(2) == [0x61, 27])
+        #expect(draft == "wip: keep meに")
     }
 }
 

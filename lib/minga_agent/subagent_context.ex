@@ -14,7 +14,8 @@ defmodule MingaAgent.SubagentContext do
           model: String.t() | nil,
           thinking_level: String.t() | nil,
           active_skill_names: [String.t()],
-          project_root: String.t() | nil
+          project_root: String.t() | nil,
+          working_folder: MingaAgent.WorkingFolder.t() | nil
         }
 
   @enforce_keys [:provider_module, :provider_name, :provider_id, :provider_source]
@@ -25,6 +26,7 @@ defmodule MingaAgent.SubagentContext do
     :provider_source,
     :thinking_level,
     :project_root,
+    working_folder: nil,
     model: nil,
     active_skill_names: []
   ]
@@ -46,7 +48,8 @@ defmodule MingaAgent.SubagentContext do
       model: nil,
       thinking_level: nil,
       active_skill_names: [],
-      project_root: nil
+      project_root: nil,
+      working_folder: nil
     )
   end
 end

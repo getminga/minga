@@ -512,7 +512,6 @@ defmodule Minga.Config.OnboardingWriter do
   @spec preview_lines(options_map(), :keys | :appearance) :: [ConfigPreviewLine.t()]
   def preview_lines(options, active_step) when is_map(options) do
     entries = preview_entries(options, active_step)
-    total = length(entries)
 
     [
       %ConfigPreviewLine{
@@ -530,7 +529,7 @@ defmodule Minga.Config.OnboardingWriter do
           %ConfigPreviewLine{
             line_number: line_number,
             is_active_step?: step == active_step,
-            twist_kind: preview_twist_kind(line_number - 1, total),
+            twist_kind: :none,
             tokens: tokens
           }
         end)
@@ -714,12 +713,6 @@ defmodule Minga.Config.OnboardingWriter do
   defp value_tone(value) when is_binary(value), do: :syntax_string
   defp value_tone(value) when is_integer(value) or is_float(value), do: :syntax_number
   defp value_tone(_value), do: :syntax_constant
-
-  @spec preview_twist_kind(pos_integer(), pos_integer()) :: ConfigPreviewLine.twist_kind()
-  defp preview_twist_kind(_idx, 1), do: :single
-  defp preview_twist_kind(1, _total), do: :head
-  defp preview_twist_kind(idx, total) when idx == total, do: :last
-  defp preview_twist_kind(_idx, _total), do: :body
 
   @spec format_value_str(term()) :: String.t()
   defp format_value_str(value), do: Writer.format_value(value)

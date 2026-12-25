@@ -688,6 +688,9 @@ fn build_code_lines_box(
         .spacing(2)
         .build();
     let lig_class = ligature_css_class(ligatures_enabled);
+    let has_twist = lines
+        .iter()
+        .any(|l| l.twist_kind != OnboardingTwistKind::None);
     for line in lines {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -697,7 +700,9 @@ fn build_code_lines_box(
         if dim_inactive && line.is_active_step == 0 {
             row.add_css_class("minga-onboarding-code-row-inactive");
         }
-        row.append(&build_twist_gutter(line.twist_kind));
+        if has_twist {
+            row.append(&build_twist_gutter(line.twist_kind));
+        }
         let num = gtk::Label::builder()
             .label(line.line_number.to_string())
             .xalign(1.0)
@@ -1137,6 +1142,9 @@ impl OnboardingSurface {
             .orientation(gtk::Orientation::Horizontal)
             .spacing(14)
             .valign(gtk::Align::Center)
+            .build();
+        let footer_spacer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
             .hexpand(true)
             .build();
         let footer_btns = gtk::Box::builder()
@@ -1163,9 +1171,10 @@ impl OnboardingSurface {
             .valign(gtk::Align::Center)
             .build();
         next_btn.set_child(Some(&next_box));
-        footer_btns.append(&back_btn);
         footer_btns.append(&next_btn);
+        footer_inner.append(&back_btn);
         footer_inner.append(&footer_hints);
+        footer_inner.append(&footer_spacer);
         footer_inner.append(&footer_btns);
         footer_outer.append(&footer_inner);
 
@@ -2705,6 +2714,7 @@ impl OnboardingInner {
         }
 
         let show_back = nav.can_back != 0;
+        self.footer_hints.set_visible(!show_back);
         self.back_btn.set_visible(show_back);
         if show_back {
             clear_box(&self.back_box);

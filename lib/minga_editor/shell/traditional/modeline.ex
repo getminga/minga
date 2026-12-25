@@ -85,6 +85,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:conversation_focus?) => boolean(),
           optional(:source_caret?) => boolean(),
           optional(:prompt_focus?) => boolean(),
+          optional(:onboarding_step_label) => String.t() | nil,
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
@@ -153,7 +154,37 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
         data,
         theme \\ MingaEditor.UI.Theme.get!(MingaEditor.UI.Theme.default()),
         modeline_segments_table \\ ModelineSegments
-      ) do
+      )
+
+  def gui_segments(%{onboarding_step_label: label} = data, theme, _modeline_segments_table)
+      when is_binary(label) do
+    ctx = context(data, theme)
+
+    left =
+      (mode_segment(ctx) ++
+         needs_you_segment(ctx) ++
+         conversation_title_segment(ctx) ++
+         config_segment(ctx) ++
+         onboarding_lsp_problem(ctx) ++
+         onboarding_parser_problem(ctx) ++
+         remote_hosts_segment(ctx))
+      |> ensure_mcp_control(ctx)
+
+    right = [
+      %Segment{
+        id: :position,
+        text: label,
+        fg: ctx.info_fg,
+        bg: ctx.bar_bg,
+        drop: @never,
+        label: "Step #{label}"
+      }
+    ]
+
+    %{left: left, right: right, inspection_key: ""}
+  end
+
+  def gui_segments(data, theme, modeline_segments_table) do
     ctx = context(data, theme)
 
     {left_names, right_names} =
@@ -195,6 +226,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   def cursor_shape(:search_prompt), do: :beam
   def cursor_shape(:replace), do: :underline
   def cursor_shape(_mode), do: :block
+
+  @spec onboarding_lsp_problem(context()) :: [Segment.t()]
+  defp onboarding_lsp_problem(%{data: %{lsp_status: :error}} = ctx), do: lsp_segment(ctx)
+  defp onboarding_lsp_problem(_ctx), do: []
+
+  @spec onboarding_parser_problem(context()) :: [Segment.t()]
+  defp onboarding_parser_problem(%{data: %{parser_status: :unavailable}} = ctx),
+    do: parser_segment(ctx)
+
+  defp onboarding_parser_problem(_ctx), do: []
 
   @spec context(modeline_data(), Theme.t()) :: context()
   defp context(data, theme) do

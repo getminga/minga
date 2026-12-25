@@ -1103,6 +1103,33 @@ struct StatusBarViewViewTests {
         #expect(narrowVisible.kinds == ["mode", "needs_you"])
     }
 
+    @Test("Onboarding overflow reserves the step count, drops covered More, and reports hidden warnings")
+    @MainActor func onboardingModelineOverflowReservesStepCount() throws {
+        let left: [Wire.StatusBarSegment] = [
+            segment(0, "NORMAL", kind: "mode", label: "Normal mode"),
+            segment(1, "1 needs you", kind: "needs_you", compact: "1", state: .needsYou, label: "1 agent needs you"),
+            segment(2, "Welcome", kind: "filename", label: "Welcome"),
+            segment(3, "config: defaults", kind: "problem", command: "open_config", label: "Config did not load", icon: "problem"),
+            segment(4, "elixir-ls failed", kind: "problem", command: "lsp_info", compact: "LSP failed", label: "elixir-ls failed", icon: "problem"),
+            segment(5, "Parser failed", kind: "problem", command: "parser_restart", label: "Parser failed", icon: "problem"),
+            segment(6, "dev-gpu: upgrade required", kind: "problem", command: "agent_start_session_picker", state: .failed, label: "dev-gpu: upgrade required", icon: "problem")
+        ]
+        let right: [Wire.StatusBarSegment] = [
+            segment(7, "1 of 2", kind: "position", label: "Step 1 of 2")
+        ]
+        let state = statusBarState(leftSegments: left, rightSegments: right)
+        let view = StatusBarView(state: state, onboardingVisible: true, sendAction: nil)
+        let fit = view.rowFit(width: 400)
+
+        #expect(fit.moreTarget == nil)
+        #expect(fit.segments.right.map(\.segment.text) == ["1 of 2"])
+        #expect(fit.segments.left.map(\.segment.kind).prefix(2) == ["mode", "needs_you"])
+        #expect(!fit.overflowSegments.isEmpty)
+        #expect(fit.overflowSegments.contains { $0.text == "dev-gpu: upgrade required" })
+        #expect(!fit.overflowSegments.contains { $0.text == "1 of 2" })
+        #expect(StatusBarView.onboardingOverflowSegments(for: state, width: 400) == fit.overflowSegments)
+    }
+
     @Test("More opens Inspect modeline even with an overlong identity and pending keys")
     @MainActor func modelineOverflowAction() throws {
         let spy = SpyEncoder()
@@ -4100,6 +4127,366 @@ struct HomeHubViewTests {
         let strings = try textStrings(in: EmptyStateView(state: state, sendAction: nil).environment(\.themeColors, ThemeColors()))
         #expect(strings.contains(largeDraft))
         #expect(strings.filter { $0 == "All sessions" }.count == 1)
+    }
+
+    @Test("Composer longer than six lines keeps its tail anchored in view")
+    @MainActor func longComposerAnchorsTail() async throws {
+        let initialLines = (1...8).map { "Line \($0)" }.joined(separator: "\n")
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            composerFocused: true,
+            composerText: initialLines,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(sectionId: EmptyStateSectionKind.recentChats.rawValue, title: "Recent chats", items: [
+                    EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-agent_session_history", label: "All sessions", detail: "", jumpKey: "", chord: "SPC '", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.sessions.rawValue),
+                ])
+            ]
+        ))
+
+        let host = NSHostingView(
+            rootView: EmptyStateView(state: state, sendAction: nil)
+                .environment(\.themeColors, PreviewFixtures.theme())
+                .environment(\.displayScale, 2)
+        )
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1000, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        func allScrollViews(in view: NSView) -> [NSScrollView] {
+            var result: [NSScrollView] = []
+            if let scroll = view as? NSScrollView {
+                result.append(scroll)
+            }
+            for child in view.subviews {
+                result.append(contentsOf: allScrollViews(in: child))
+            }
+            return result
+        }
+
+        func composerScrollView() -> NSScrollView? {
+            allScrollViews(in: host).first { scroll in
+                guard let doc = scroll.documentView else { return false }
+                let contentH = scroll.contentView.bounds.height
+                return contentH > 60 && contentH < 140 && doc.bounds.height > contentH + 10
+            }
+        }
+
+        func isAnchoredAtBottom(_ scroll: NSScrollView) -> Bool {
+            guard let doc = scroll.documentView else { return false }
+            let visible = scroll.contentView.bounds
+            if doc.isFlipped {
+                return abs(visible.maxY - doc.bounds.maxY) < 2.0
+            } else {
+                return abs(visible.minY - doc.bounds.minY) < 2.0
+            }
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let scroll = composerScrollView(), isAnchoredAtBottom(scroll) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let scroll = try #require(composerScrollView())
+        #expect(isAnchoredAtBottom(scroll))
+
+        // Append additional lines past the initial 8 lines and confirm the newest tail stays in view.
+        state.composerText = initialLines + "\nLine 9\nLine 10\nNewest tail line"
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if isAnchoredAtBottom(scroll) && (scroll.documentView?.bounds.height ?? 0) > 200 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(isAnchoredAtBottom(scroll))
+    }
+
+    @Test("Long Recent chats list scrolls inside its card with All sessions visible below it")
+    @MainActor func longRecentChatsScrollsInsideCardWithPinnedFooter() async throws {
+        let chats: [EmptyStateItemModel] = (1...50).map { i in
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.recentChat.rawValue,
+                itemId: "task-session-\(i)",
+                label: "Chat \(i)",
+                detail: "Completed step \(i)",
+                jumpKey: i <= 9 ? "\(i)" : "",
+                chord: "",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.chat.rawValue,
+                group: EmptyStateChatGroup.earlier.rawValue
+            )
+        } + [
+            EmptyStateItemModel(
+                kind: EmptyStateItemKind.action.rawValue,
+                itemId: "action-agent_session_history",
+                label: "All sessions",
+                detail: "",
+                jumpKey: "",
+                chord: "SPC '",
+                icon: "",
+                iconColor: nil,
+                iconKind: EmptyStateIconKind.sessions.rawValue
+            )
+        ]
+
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            composerFocused: true,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recent.rawValue,
+                    title: "Recent files",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-1", label: "a.ex", detail: "lib", jumpKey: "1", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue),
+                    ]
+                ),
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: chats
+                )
+            ]
+        ))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let host = NSHostingView(
+            rootView: EmptyStateView(state: state, sendAction: nil)
+                .environment(\.themeColors, PreviewFixtures.theme())
+                .environment(\.displayScale, 2)
+        )
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1000, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        func allScrollViews(in view: NSView) -> [NSScrollView] {
+            var result: [NSScrollView] = []
+            if let scroll = view as? NSScrollView {
+                result.append(scroll)
+            }
+            for child in view.subviews {
+                result.append(contentsOf: allScrollViews(in: child))
+            }
+            return result
+        }
+
+        func chatsCardFrame() -> CGRect? {
+            recorder.frames.first { $0.name == "home.chatsCard" }?.frame
+        }
+
+        func allSessionsFrame() -> CGRect? {
+            recorder.frames.first { $0.name == "home.allSessions" }?.frame
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let card = chatsCardFrame(), let footer = allSessionsFrame(),
+               card.height >= HomeMetrics.chatsMinHeight - 1,
+               card.height < 600,
+               footer.maxY <= 640 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let card = try #require(chatsCardFrame())
+        let footer = try #require(allSessionsFrame())
+        #expect(card.height >= HomeMetrics.chatsMinHeight - 1)
+        #expect(card.height < 600)
+        #expect(footer.minY >= card.minY && footer.maxY <= card.maxY)
+        #expect(footer.maxY <= 640)
+
+        let overflowingChatsScroll = allScrollViews(in: host).first { scroll in
+            guard let doc = scroll.documentView else { return false }
+            let visibleH = scroll.contentView.bounds.height
+            return visibleH > 200 && visibleH < card.height && doc.bounds.height > visibleH + 500
+        }
+        #expect(overflowingChatsScroll != nil)
+    }
+
+    @Test("Focused All sessions footer exposes selected accessibility state only when list-focused")
+    @MainActor func focusedAllSessionsFooterState() throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            focusedId: "action-agent_session_history",
+            composerFocused: false,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: [
+                        EmptyStateItemModel(
+                            kind: EmptyStateItemKind.action.rawValue,
+                            itemId: "action-agent_session_history",
+                            label: "All sessions",
+                            detail: "",
+                            jumpKey: "",
+                            chord: "SPC '",
+                            icon: "",
+                            iconColor: nil,
+                            iconKind: EmptyStateIconKind.sessions.rawValue
+                        )
+                    ],
+                    empty: "No conversations in this folder yet."
+                )
+            ]
+        ))
+
+        let focusedSut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let focusedButton = try focusedSut.inspect().find(ViewType.Button.self) {
+            (try? $0.find(text: "All sessions")) != nil
+        }
+        let focusedTraits = try focusedButton.accessibilityTraits()
+        #expect(focusedTraits.contains(.isSelected))
+
+        state.composerFocused = true
+        let composerFocusedSut = EmptyStateView(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+        let unfocusedButton = try composerFocusedSut.inspect().find(ViewType.Button.self) {
+            (try? $0.find(text: "All sessions")) != nil
+        }
+        let unfocusedTraits = try unfocusedButton.accessibilityTraits()
+        #expect(!unfocusedTraits.contains(.isSelected))
+    }
+
+    @Test("Narrow Home scrolls All sessions footer into view when keyboard focus reaches it")
+    @MainActor func narrowHomeRevealsFocusedAllSessionsFooter() async throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            focusedId: "",
+            composerFocused: true,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.next.rawValue,
+                    title: "Next",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "⌘P", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "⌘B", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.tree.rawValue),
+                    ]
+                ),
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recent.rawValue,
+                    title: "Recent files",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-1", label: "a.ex", detail: "lib", jumpKey: "1", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-2", label: "b.ex", detail: "lib", jumpKey: "2", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue),
+                    ]
+                ),
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-1", label: "First chat", detail: "Done", jumpKey: "3", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.chat.rawValue, group: EmptyStateChatGroup.earlier.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-agent_session_history", label: "All sessions", detail: "", jumpKey: "", chord: "⇧⌘'", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.sessions.rawValue),
+                    ]
+                )
+            ]
+        ))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let host = NSHostingView(
+            rootView: EmptyStateView(state: state, sendAction: nil)
+                .environment(\.themeColors, PreviewFixtures.theme())
+                .environment(\.displayScale, 2)
+        )
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 430, height: 440),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        func footerFrame() -> CGRect? {
+            recorder.frames.first { $0.name == "home.allSessions" }?.frame
+        }
+
+        func outerScrollView() -> NSScrollView? {
+            func find(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView {
+                    return scroll
+                }
+                return view.subviews.lazy.compactMap(find(in:)).first
+            }
+            return find(in: host)
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let footer = footerFrame(), footer.maxY > 440 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let initialFooter = try #require(footerFrame())
+        #expect(initialFooter.maxY > 440, "Footer starts below the 440pt narrow viewport")
+
+        // Simulate Tab out of composer, then Down navigation to All sessions.
+        state.composerFocused = false
+        for id in ["recent-1", "recent-2", "task-1", "action-project_find_file", "action-toggle_file_tree", "action-agent_session_history"] {
+            state.focusedId = id
+            host.layoutSubtreeIfNeeded()
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let footer = footerFrame(),
+               footer.minY >= -0.5,
+               footer.maxY <= 440.5 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let revealedFooter = try #require(footerFrame())
+        #expect(revealedFooter.minY >= -0.5)
+        #expect(revealedFooter.maxY <= 440.5)
+
+        let outerScroll = try #require(outerScrollView())
+        let visibleMinY = outerScroll.contentView.bounds.minY
+        #expect(visibleMinY > 0 || (outerScroll.documentView?.isFlipped == false))
     }
 }
 
