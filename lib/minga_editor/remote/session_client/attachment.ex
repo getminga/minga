@@ -19,6 +19,7 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
           | {:continue, {String.t(), String.t()}}
           | {:stop, MingaAgent.Session.stop_target()}
           | {:volatile_follow_up, String.t() | [ReqLLM.Message.ContentPart.t()]}
+          | {:recall_volatile, reference()}
           | {:question, MingaAgent.Question.Target.t(), MingaAgent.Question.response()}
           | {:composer, MingaAgent.Session.remote_composer_operation()}
           | {:approve, MingaAgent.Session.approval_target(),
@@ -297,6 +298,10 @@ defmodule MingaEditor.Remote.SessionClient.Attachment do
   defp perform(%{session: session, id: id}, {:composer, operation}, receipt)
        when is_binary(receipt),
        do: SessionClient.composer({session, id}, {self(), receipt}, operation)
+
+  defp perform(%{session: session, id: id}, {:recall_volatile, conversation}, receipt)
+       when is_binary(receipt) and is_reference(conversation),
+       do: SessionClient.recall_volatile({session, id}, {self(), receipt}, conversation)
 
   defp perform(%{session: session}, {:continue, target}, receipt)
        when is_binary(receipt),

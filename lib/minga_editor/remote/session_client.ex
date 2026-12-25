@@ -329,6 +329,19 @@ defmodule MingaEditor.Remote.SessionClient do
     end
   end
 
+  @doc "Recalls volatile queued input through the broker using the captured driver receipt."
+  @spec recall_volatile({pid(), String.t()}, {pid(), binary()}, reference()) ::
+          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
+  def recall_volatile({session, id}, {driver, receipt} = authority, conversation)
+      when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
+             is_reference(conversation) do
+    remote_node = node(session)
+
+    with {:ok, token} <- session_token(remote_node, id) do
+      erpc(remote_node, :recall_volatile, [session, token, authority, id, conversation], 10_000)
+    end
+  end
+
   @doc "Runs an exact saved-composer operation through the authenticated original remote Session."
   @spec composer({pid(), String.t()}, {pid(), binary()}, Session.remote_composer_operation()) ::
           Session.composer_result()

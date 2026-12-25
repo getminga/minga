@@ -398,6 +398,21 @@ defmodule MingaAgent.RemoteAPI do
     end
   end
 
+  @doc "Recalls volatile queued input only as the driver attached to the original Session."
+  @spec recall_volatile(pid(), String.t(), {pid(), binary()}, String.t(), reference()) ::
+          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
+  def recall_volatile(session, token, {driver, receipt} = authority, id, conversation)
+      when is_pid(session) and is_binary(token) and is_pid(driver) and is_binary(receipt) and
+             is_binary(id) and is_reference(conversation) do
+    with :ok <- authorize(id, token),
+         {:ok, ^session} <- SessionManager.get_session(id) do
+      Session.recall_volatile_as(session, authority, conversation)
+    else
+      {:ok, _replacement} -> {:error, :stale_target}
+      {:error, _reason} = error -> error
+    end
+  end
+
   @doc "Resolves the exact displayed approval as an authorized attached driver."
   @spec approve(
           String.t(),

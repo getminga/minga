@@ -20,6 +20,7 @@ defmodule MingaEditor.Commands.Agent do
   alias MingaAgent.Session
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaAgent.SessionStore
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.ProvenanceJump
   alias MingaEditor.Agent.SlashCommand
@@ -1377,19 +1378,31 @@ defmodule MingaEditor.Commands.Agent do
         NoticeWorkflow.publish(state, "No agent session to restart")
 
       session ->
-        case Session.restart_provider(session) do
-          :ok ->
-            NoticeWorkflow.publish(
-              state,
-              "Agent provider restarted"
-            )
-
-          {:error, reason} ->
-            NoticeWorkflow.publish(
-              state,
-              "Agent restart failed: #{inspect(reason)}"
-            )
+        if ProjectMove.moving_session?(state, session) do
+          NoticeWorkflow.publish(
+            state,
+            "Wait for the project move to finish before restarting the agent provider."
+          )
+        else
+          do_restart_agent_provider(state, session)
         end
+    end
+  end
+
+  @spec do_restart_agent_provider(state(), pid()) :: state()
+  defp do_restart_agent_provider(state, session) do
+    case Session.restart_provider(session) do
+      :ok ->
+        NoticeWorkflow.publish(
+          state,
+          "Agent provider restarted"
+        )
+
+      {:error, reason} ->
+        NoticeWorkflow.publish(
+          state,
+          "Agent restart failed: #{inspect(reason)}"
+        )
     end
   catch
     :exit, _ ->

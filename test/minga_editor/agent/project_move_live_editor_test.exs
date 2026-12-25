@@ -236,6 +236,13 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^session, :receive,
                       {:"$gen_cast", {:recall_volatile_queue, ^editor, _conv, ^session_id}}}
+
+      _ = send_keys_sync(ctx, "<C-c>")
+
+      assert Call.state(editor).shell_runtime.state.notice.message ==
+               "Wait for the project move to finish before restarting the agent provider."
+
+      refute_receive {:trace, ^session, :receive, {:"$gen_call", _, :restart_provider}}, 0
     after
       :erlang.trace(session, false, [:receive])
     end

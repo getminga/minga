@@ -41,6 +41,7 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
   alias MingaEditor.Agent.DraftSave
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.EffectScheduler
@@ -1372,6 +1373,127 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert cursor >= remote.last_seen_event_id
     refute Enum.any?(pending, &(&1.id == marker.id))
     assert SessionClient.driver(restored, session) != driver
+  end
+
+  test "recalls volatile queued prompts on a remote peer for both agent_dequeue and provider errors",
+       %{server: server} do
+    assert {:ok, %{session_id: id, pid: session}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    refute Session.persist?(session)
+    register_connected_peer("fixture", server)
+    editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
+
+    # Start tracing editor before attaching so we know when the remote question receipt is live.
+    :erlang.trace(editor.editor, true, [:receive])
+
+    {state, driver} =
+      try do
+        Call.replace_state(
+          editor.editor,
+          &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+        )
+
+        state =
+          wait_until(
+            editor,
+            fn editor_state ->
+              Conversations.focused_id(editor_state) == id and
+                match?(
+                  %Attachment{session: ^session},
+                  SessionClient.driver(editor_state, session)
+                ) and
+                match?(
+                  %{target: %{session: ^session}},
+                  editor_state.workspace.agent_ui.connection
+                )
+            end,
+            message: "expected the remote volatile Session to attach"
+          )
+
+        driver = SessionClient.driver(state, session)
+        endpoint = driver.pid
+
+        assert_receive {:trace, _, :receive, {:remote_agent_authority_ready, ^endpoint, ^session}}
+        {state, driver}
+      after
+        :erlang.trace(editor.editor, false, [:receive])
+      end
+
+    assert state.workspace.agent_ui.connection.persistent_drafts? == false
+
+    assert :ok = SessionClient.drive(driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "remote queued step"})
+
+    assert {[], ["remote queued step"]} = Session.get_queued_messages(session)
+
+    Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+
+    dequeued =
+      wait_until(
+        editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) == "remote queued step"
+        end,
+        message: "expected agent_dequeue to recall remote volatile queued input"
+      )
+
+    assert {[], []} = Session.get_queued_messages(session)
+
+    assert dequeued.shell_runtime.state.notice.message ==
+             "Restored 1 queued message to editor"
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "queued before error"})
+
+    assert {[], ["queued before error"]} = Session.get_queued_messages(session)
+
+    send(editor.editor, {:remote_agent_event, driver.pid, session, {:error, "remote failure"}})
+
+    errored =
+      wait_until(
+        editor,
+        fn editor_state ->
+          PromptBuffer.prompt_text(editor_state.workspace.agent_ui) ==
+            "queued before error\n\nremote queued step"
+        end,
+        message: "expected provider error recall to prepend remote volatile queued input"
+      )
+
+    assert {[], []} = Session.get_queued_messages(session)
+
+    assert AgentState.status(
+             MingaEditor.Shell.Traditional.State.agent(errored.shell_runtime.state)
+           ) == :error
+
+    # When the remote driver is missing, neither path raises FunctionClauseError and the queue stays intact.
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "keep when unavailable"})
+
+    disconnected =
+      Call.replace_state(editor.editor, fn editor_state ->
+        editor_state
+        |> Conversations.update(id, fn conv -> %{conv | remote_driver: nil} end)
+        |> MingaEditor.Commands.Agent.dequeue_to_editor()
+      end)
+
+    assert disconnected.shell_runtime.state.notice.message ==
+             "Queued input could not be recalled. The queue and current draft were kept."
+
+    errored_without_driver =
+      Call.replace_state(editor.editor, fn editor_state ->
+        SessionEventWorkflow.error(editor_state, "remote failure without driver")
+      end)
+
+    assert MingaEditor.Shell.Traditional.State.agent(errored_without_driver.shell_runtime.state).error ==
+             "remote failure without driver"
+
+    assert {[], ["keep when unavailable"]} = Session.get_queued_messages(session)
   end
 
   defp register_connected_peer(name, node) do

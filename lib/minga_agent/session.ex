@@ -2164,6 +2164,13 @@ defmodule MingaAgent.Session do
     GenServer.cast(session, message)
   end
 
+  @doc "Recalls volatile queued input as the driver of the exact broker attachment."
+  @spec recall_volatile_as(GenServer.server(), {pid(), binary()}, reference()) ::
+          {:ok, [String.t() | [ReqLLM.Message.ContentPart.t()]]} | {:error, term()}
+  def recall_volatile_as(session, {driver, receipt} = authority, conversation)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation),
+      do: GenServer.call(session, {:recall_volatile_as, authority, conversation}, 10_000)
+
   @doc "Clears both queues without returning their contents."
   @spec clear_queues(GenServer.server()) :: :ok | {:error, term()}
   def clear_queues(session) do
@@ -2978,6 +2985,33 @@ defmodule MingaAgent.Session do
       {:reply, queues, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
     end
   end
+
+  defp session_call(
+         {:recall_volatile_as, {_driver, _receipt} = authority, conversation},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      Persistence.enabled?(state.persistence) ->
+        {:reply, {:error, :saved_draft_required}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+
+        {:reply, {:ok, steering ++ follow_up},
+         broadcast(%{state | turn_execution: execution}, :queues_recalled)}
+    end
+  end
+
+  defp session_call({:recall_volatile_as, _authority, _conversation}, _from, state),
+    do: {:reply, {:error, :not_driver}, state}
 
   defp session_call(:clear_queues, _from, state) do
     candidate = %{state | turn_execution: TurnExecution.clear_queues(state.turn_execution)}
