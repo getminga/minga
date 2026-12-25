@@ -3285,6 +3285,7 @@ defmodule Minga.Protocol.Encode do
       encode_onboarding_nav(Map.fetch!(model, :nav), command, [:nav | path]),
       encode_onboarding_ai_section(Map.fetch!(model, :ai), command, [:ai | path]),
       encode_onboarding_finish_result(Map.fetch!(model, :finish), command, [:finish | path]),
+      (fn value -> validate_uint!(command, [:font_selection_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :font_selection_seq)),
     ]
   end
 

@@ -612,6 +612,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
+         {:surface_action_payload, 194, 1, "set_font_family", 0, aux_id, payload}
+       )
+       when aux_id in 0..0xFFFF_FFFF do
+    if aux_id == 0 do
+      Commands.Onboarding.set_font_family(state, payload)
+    else
+      Commands.Onboarding.set_font_family(state, payload, aux_id)
+    end
+  end
+
+  defp dispatch_action(
+         state,
          {:surface_action_payload, 194, 1, action_id, 0, 0, payload}
        ) do
     case action_id do
@@ -620,9 +632,6 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
       "set_theme" ->
         Commands.Onboarding.set_theme(state, payload)
-
-      "set_font_family" ->
-        Commands.Onboarding.set_font_family(state, payload)
 
       "custom_font_change" ->
         Commands.Onboarding.set_custom_font_change(state, payload)

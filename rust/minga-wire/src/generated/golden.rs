@@ -1789,6 +1789,7 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Nav", golden_onboarding_nav(&value.nav)),
         ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("Finish", golden_onboarding_finish_result(&value.finish)),
+        ("FontSelectionSeq", GoldenValue::Int(u64::from(value.font_selection_seq))),
     ])
 }
 

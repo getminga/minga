@@ -2130,10 +2130,12 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_surface_action_payload?(194, "select_step", row_id, aux_id, payload),
     do: row_id == 0 and aux_id == 0 and byte_size(payload) in 1..255
 
+  defp valid_surface_action_payload?(194, "set_font_family", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id in 0..0xFFFF_FFFF
+
   defp valid_surface_action_payload?(194, action_id, row_id, aux_id, _payload)
        when action_id in [
               "set_theme",
-              "set_font_family",
               "custom_font_change",
               "set_available_fonts"
             ],

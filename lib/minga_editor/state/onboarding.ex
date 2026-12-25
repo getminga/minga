@@ -90,6 +90,7 @@ defmodule MingaEditor.State.Onboarding do
           custom_font_status: custom_font_status(),
           font_size: pos_integer(),
           font_ligatures?: boolean(),
+          font_selection_seq: non_neg_integer(),
           saving?: boolean(),
           save_request_id: reference() | nil,
           save_error: String.t(),
@@ -179,6 +180,7 @@ defmodule MingaEditor.State.Onboarding do
             custom_font_status: :empty,
             font_size: 13,
             font_ligatures?: true,
+            font_selection_seq: 0,
             saving?: false,
             save_request_id: nil,
             save_error: "",
@@ -722,7 +724,13 @@ defmodule MingaEditor.State.Onboarding do
 
   @doc "Selects a font option by name, or enters custom-font mode when `family` is `\"\"`."
   @spec set_font_family(t(), String.t()) :: t()
-  def set_font_family(%__MODULE__{} = state, "") do
+  def set_font_family(%__MODULE__{} = state, family) when is_binary(family) do
+    set_font_family(state, family, state.font_selection_seq)
+  end
+
+  @doc "Selects a font option by name (or `\"\"` for custom-font mode) and records the frontend `font_selection_seq`."
+  @spec set_font_family(t(), String.t(), non_neg_integer()) :: t()
+  def set_font_family(%__MODULE__{} = state, "", seq) when is_integer(seq) and seq >= 0 do
     if finish_running?(state) do
       state
     else
@@ -732,26 +740,29 @@ defmodule MingaEditor.State.Onboarding do
         state
         | custom_font_selected?: true,
           custom_font_status: compute_font_status(text, state.available_fonts),
-          touched_options: MapSet.put(state.touched_options, :font_family)
+          touched_options: MapSet.put(state.touched_options, :font_family),
+          font_selection_seq: seq
       }
     end
   end
 
-  def set_font_family(%__MODULE__{} = state, family) when is_binary(family) do
+  def set_font_family(%__MODULE__{} = state, family, seq)
+      when is_binary(family) and is_integer(seq) and seq >= 0 do
     if finish_running?(state) do
       state
     else
       trimmed = String.trim(family)
 
       if trimmed == "" do
-        set_font_family(state, "")
+        set_font_family(state, "", seq)
       else
         %{
           state
           | font_family: trimmed,
             custom_font_selected?: false,
             custom_font_focused?: false,
-            touched_options: MapSet.put(state.touched_options, :font_family)
+            touched_options: MapSet.put(state.touched_options, :font_family),
+            font_selection_seq: seq
         }
       end
     end

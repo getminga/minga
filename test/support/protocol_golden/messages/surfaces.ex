@@ -2438,7 +2438,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_next_label: ""
       },
       ai: inactive_ai,
-      finish: inactive_finish
+      finish: inactive_finish,
+      font_selection_seq: 0
     }
 
     keys_vim_macos = %{
@@ -2503,7 +2504,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_next_label: "next"
       },
       ai: inactive_ai,
-      finish: inactive_finish
+      finish: inactive_finish,
+      font_selection_seq: 0
     }
 
     keys_cua_linux = %{

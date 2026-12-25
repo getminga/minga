@@ -267,7 +267,7 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
            ) ==
              {:error, :malformed}
 
-    for verb <- ["set_theme", "set_font_family", "custom_font_change", "set_available_fonts"] do
+    for verb <- ["set_theme", "custom_font_change", "set_available_fonts"] do
       assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 0, "val")) ==
                {:ok, {:gui_action, {:surface_action_payload, 194, 1, verb, 0, 0, "val"}}}
 
@@ -277,6 +277,23 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
       assert Protocol.decode_event(encode_payload.(194, 1, verb, 0, 1, "val")) ==
                {:error, :malformed}
     end
+
+    for seq <- [0, 1, 0xFFFF_FFFF] do
+      assert Protocol.decode_event(
+               encode_payload.(194, 1, "set_font_family", 0, seq, "Fira Code")
+             ) ==
+               {:ok,
+                {:gui_action,
+                 {:surface_action_payload, 194, 1, "set_font_family", 0, seq, "Fira Code"}}}
+    end
+
+    assert Protocol.decode_event(encode_payload.(194, 1, "set_font_family", 1, 0, "Fira Code")) ==
+             {:error, :malformed}
+
+    assert Protocol.decode_event(
+             encode_payload.(194, 1, "set_font_family", 0, 0x1_0000_0000, "Fira Code")
+           ) ==
+             {:error, :malformed}
 
     for offer <- [0, 2] do
       assert Protocol.decode_event(encode.(192, offer, "composer_submit", 0)) ==
