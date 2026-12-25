@@ -478,15 +478,19 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.read!(path) == original
     end
 
-    test "deletes newly created file on rollback" do
+    test "leaves newly created file in place and reports incomplete rollback with target path" do
       path = tmp_path("new/config.exs")
 
       assert {:ok, :missing} = OnboardingWriter.snapshot(path)
       assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
       assert File.exists?(path)
+      {:ok, %{target_path: resolved_path}} = Minga.Config.Writer.resolve_target_location(path)
 
-      assert :ok = OnboardingWriter.restore(path, :missing)
-      refute File.exists?(path)
+      assert {:error, {:incomplete_rollback, ^resolved_path}} =
+               OnboardingWriter.restore(path, :missing)
+
+      assert File.exists?(path)
+      assert File.read!(path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
     end
 
     test "preserves relative, chained, and dangling symlinks and restrictive permissions on write and restore" do
@@ -536,12 +540,15 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert band(File.stat!(chain_target).mode, 0o7777) == 0o640
       assert File.read!(chain_target) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
 
-      # Dangling symlink: creates target while preserving link, and rollback deletes only target
+      # Dangling symlink: creates target while keeping link; rollback leaves it in place.
       dangling_target = Path.join(dotfiles, "dangling_target.exs")
       dangling_link = Path.join(config_dir, "dangling_config.exs")
       File.ln_s!(dangling_target, dangling_link)
 
-      assert {:ok, {:missing_target, _resolved_target} = dangling_snap} =
+      {:ok, %{target_path: resolved_dangling}} =
+        Minga.Config.Writer.resolve_target_location(dangling_link)
+
+      assert {:ok, {:missing_target, ^resolved_dangling} = dangling_snap} =
                OnboardingWriter.snapshot(dangling_link)
 
       assert :ok =
@@ -551,9 +558,11 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.exists?(dangling_target)
       assert File.read!(dangling_link) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
 
-      assert :ok = OnboardingWriter.restore(dangling_link, dangling_snap)
+      assert {:error, {:incomplete_rollback, ^resolved_dangling}} =
+               OnboardingWriter.restore(dangling_link, dangling_snap)
+
       assert File.lstat!(dangling_link).type == :symlink
-      refute File.exists?(dangling_target)
+      assert File.exists?(dangling_target)
     end
 
     test "declines unsupported targets before making changes" do
@@ -725,11 +734,12 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.read!(missing_target) == "keep me\n"
     end
 
-    test "restore/3 for :missing and {:missing_target, _} refuses and preserves a file replaced right before removal" do
+    test "restore/3 for :missing and {:missing_target, _} refuses conflicts and leaves unreplaced created files in place" do
       root = tmp_dir("onboarding-missing-concurrent-replace")
 
-      # Regular file created during Setup then replaced right before rollback removal.
+      # Unreplaced regular file created during Setup is left in place with {:incomplete_rollback, target_path}.
       path = Path.join(root, "config.exs")
+      {:ok, %{target_path: resolved_path}} = Minga.Config.Writer.resolve_target_location(path)
       assert {:ok, :missing} = OnboardingWriter.snapshot(path)
 
       assert {:ok, receipt} =
@@ -739,20 +749,22 @@ defmodule Minga.Config.OnboardingWriterTest do
                  expected_snapshot: :missing
                )
 
+      assert {:error, {:incomplete_rollback, ^resolved_path}} =
+               OnboardingWriter.restore(path, :missing, expected_receipt: receipt)
+
+      assert File.read!(path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      # Externally replaced file returns :rollback_conflict and preserves newer content.
       newer = "use Minga.Config\n# concurrent external save\nset :theme, :nord\n"
+      {:ok, info} = Minga.Config.Writer.inspect_target(path)
+      :ok = Minga.Config.Writer.write_target_preserving(info, newer)
 
       assert {:error, :rollback_conflict} =
-               OnboardingWriter.restore(path, :missing,
-                 expected_receipt: receipt,
-                 before_commit: fn ->
-                   {:ok, info} = Minga.Config.Writer.inspect_target(path)
-                   :ok = Minga.Config.Writer.write_target_preserving(info, newer)
-                 end
-               )
+               OnboardingWriter.restore(path, :missing, expected_receipt: receipt)
 
       assert File.read!(path) == newer
 
-      # Dangling symlink target created during Setup then replaced right before rollback removal.
+      # Dangling symlink target created during Setup is left in place when unreplaced and preserves newer replacements.
       target = Path.join(root, "real_config.exs")
       link = Path.join(root, "link_config.exs")
       File.ln_s!(target, link)
@@ -768,16 +780,17 @@ defmodule Minga.Config.OnboardingWriterTest do
                  expected_snapshot: link_snap
                )
 
+      assert {:error, {:incomplete_rollback, ^resolved_target}} =
+               OnboardingWriter.restore(link, link_snap, expected_receipt: link_receipt)
+
+      assert File.read!(resolved_target) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
       newer_link = "use Minga.Config\n# concurrent symlink save\nset :theme, :doom_one\n"
+      {:ok, link_info} = Minga.Config.Writer.inspect_target(resolved_target)
+      :ok = Minga.Config.Writer.write_target_preserving(link_info, newer_link)
 
       assert {:error, :rollback_conflict} =
-               OnboardingWriter.restore(link, link_snap,
-                 expected_receipt: link_receipt,
-                 before_commit: fn ->
-                   {:ok, info} = Minga.Config.Writer.inspect_target(resolved_target)
-                   :ok = Minga.Config.Writer.write_target_preserving(info, newer_link)
-                 end
-               )
+               OnboardingWriter.restore(link, link_snap, expected_receipt: link_receipt)
 
       assert File.read!(resolved_target) == newer_link
     end
@@ -1183,6 +1196,32 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert msg_missing =~ "no space left on device"
       assert msg_missing =~ "permission denied"
       assert msg_missing =~ "Recovery: remove /tmp/config.exs"
+
+      msg_incomplete =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          {:incomplete_rollback, "/tmp/config.exs"},
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_incomplete =~ "incomplete rollback"
+      assert msg_incomplete =~ "left in place"
+      assert msg_incomplete =~ "Recovery: inspect /tmp/config.exs (left in place)"
+
+      msg_incomplete_dangling =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:missing_target, "/tmp/dotfiles/config.exs"},
+          {:incomplete_rollback, "/tmp/dotfiles/config.exs"},
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_incomplete_dangling =~ "incomplete rollback"
+      assert msg_incomplete_dangling =~ "Recovery: inspect /tmp/dotfiles/config.exs"
+      assert msg_incomplete_dangling =~ "linked from /tmp/config.exs"
 
       msg_conflict_missing =
         OnboardingWriter.format_rollback_error(

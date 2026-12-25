@@ -248,7 +248,7 @@ defmodule Minga.Config.Writer do
   end
 
   @doc "Returns sorted option keys captured in `clear_receipt`'s pre-clear queued edits."
-  @spec queued_edit_keys(clear_receipt() | nil) :: [option_name()]
+  @spec queued_edit_keys(map() | nil) :: [option_name()]
   def queued_edit_keys(clear_receipt) when is_map(clear_receipt) do
     dirty_keys = clear_receipt |> Map.get(:pre_dirty_values, %{}) |> Map.keys()
 
@@ -2867,15 +2867,10 @@ defmodule Minga.Config.Writer do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
     blocked = opts |> Keyword.get(:blocked_config_paths, []) |> MapSet.new()
 
-    with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
-         :ok <- verify_target_not_shared_config_target(current, blocked),
-         :ok <- ensure_writable_parent(current),
-         :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
-      record_pending_restore(clear_receipt, %{}, opts)
-      remove_verified_created_overlay(target_path, clear_receipt, direct_receipt, opts)
-    else
-      {:ok, _other} -> {:error, :write_target_changed}
-      {:error, reason} -> {:error, reason}
+    # shortcut: pure Elixir cannot unlink by inode/fd, upgrade if minga-atomic-save grows conditional remove
+    with {:ok, current} <- inspect_target(target_path),
+         :ok <- verify_target_not_shared_config_target(current, blocked) do
+      leave_created_overlay_in_place(current, direct_receipt, clear_receipt, opts)
     end
   end
 
@@ -4112,56 +4107,25 @@ defmodule Minga.Config.Writer do
   defp verify_expected_writer_instance(current, current), do: :ok
   defp verify_expected_writer_instance(_current, _expected), do: {:error, :writer_restarted}
 
-  @spec remove_verified_created_overlay(
-          String.t(),
+  @spec leave_created_overlay_in_place(
+          target_info(),
           clear_receipt(),
           clear_receipt(),
           keyword()
         ) :: :ok | {:error, term()}
-  defp remove_verified_created_overlay(target_path, clear_receipt, direct_receipt, opts) do
-    with :ok <- run_before_commit(opts),
-         {:ok, %{exists?: true} = latest} <- inspect_target(target_path),
-         :ok <- check_clear_receipt_on_disk(latest, direct_receipt) do
-      do_remove_created_overlay(latest.target_path, clear_receipt, opts)
-    else
-      {:ok, _other} ->
-        clear_pending_restore(clear_receipt, opts)
-        {:error, :write_target_changed}
-
-      {:error, reason} ->
-        clear_pending_restore(clear_receipt, opts)
-        {:error, reason}
-    end
+  defp leave_created_overlay_in_place(%{exists?: false}, _direct_receipt, clear_receipt, opts) do
+    finish_restored_snapshot(clear_receipt, %{}, opts)
+    :ok
   end
 
-  @spec do_remove_created_overlay(String.t(), clear_receipt(), keyword()) ::
-          :ok | {:error, term()}
-  defp do_remove_created_overlay(target_path, clear_receipt, opts) do
-    case File.rm(target_path) do
-      result when result in [:ok, {:error, :enoent}] ->
-        confirm_created_overlay_removed(target_path, clear_receipt, opts)
-
-      {:error, reason} ->
-        clear_pending_restore(clear_receipt, opts)
-        {:error, reason}
-    end
-  end
-
-  @spec confirm_created_overlay_removed(String.t(), clear_receipt(), keyword()) ::
-          :ok | {:error, term()}
-  defp confirm_created_overlay_removed(target_path, clear_receipt, opts) do
-    case File.lstat(target_path) do
-      {:error, :enoent} ->
-        finish_restored_snapshot(clear_receipt, %{}, opts)
-        :ok
-
-      {:ok, _stat} ->
-        clear_pending_restore(clear_receipt, opts)
-        {:error, :write_target_changed}
-
-      {:error, reason} ->
-        clear_pending_restore(clear_receipt, opts)
-        {:error, reason}
+  defp leave_created_overlay_in_place(
+         %{exists?: true} = current,
+         direct_receipt,
+         _clear_receipt,
+         _opts
+       ) do
+    with :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
+      {:error, {:incomplete_rollback, current.target_path}}
     end
   end
 

@@ -1240,8 +1240,10 @@ defmodule Minga.Config.WriterTest do
       assert {:error, :write_target_changed} = Writer.restore_cleared_overlay(writer3, receipt3)
       assert File.exists?(gui3)
 
-      # When disk matches clear_receipt, conditional restore deletes the created file.
+      # When disk matches clear_receipt for a newly created overlay, rollback leaves it in place
+      # and reports incomplete rollback with the exact target path.
       gui4 = Path.join(root, "gui4.exs")
+      {:ok, %{target_path: resolved_gui4}} = Writer.resolve_target_location(gui4)
       writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w_r4)
       assert :ok = Writer.persist(writer4, :wrap, true)
       token4 = make_ref()
@@ -1249,8 +1251,11 @@ defmodule Minga.Config.WriterTest do
       assert_receive {:clear_receipt, ^token4, receipt4}
       assert File.exists?(gui4)
 
-      assert :ok = Writer.restore_cleared_overlay(writer4, receipt4)
-      refute File.exists?(gui4)
+      assert {:error, {:incomplete_rollback, ^resolved_gui4}} =
+               Writer.restore_cleared_overlay(writer4, receipt4)
+
+      assert File.exists?(gui4)
+      assert File.read!(gui4) =~ "set :wrap, true"
 
       # Subcase 4: Verified no-op clear emits noop? receipt and fails verify_clear_receipt if retargeted.
       gui5 = Path.join(root, "gui5.exs")
@@ -1425,8 +1430,10 @@ defmodule Minga.Config.WriterTest do
       assert flushed2 =~ "set :tab_width, 4"
 
       # Subcase C: Originally missing overlay with wrap: true queued before clear_options ->
-      # restore_cleared_overlay deletes the created file and requeues wrap: true for subsequent flush.
+      # restore_cleared_overlay leaves the created file in place (already holding wrap: true)
+      # and returns {:incomplete_rollback, target_path}.
       gui3 = Path.join(root, "gui3.exs")
+      {:ok, %{target_path: resolved_gui3}} = Writer.resolve_target_location(gui3)
       writer3 = start_supervised!({Writer, name: nil, path: gui3, debounce_ms: 10_000}, id: :w_p3)
       assert :ok = Writer.persist(writer3, :wrap, true)
       token3 = make_ref()
@@ -1435,10 +1442,10 @@ defmodule Minga.Config.WriterTest do
       assert receipt3.created?
       refute receipt3.pre_exists?
 
-      assert :ok = Writer.restore_cleared_overlay(writer3, receipt3)
-      refute File.exists?(gui3)
-      assert Writer.pending?(writer3)
-      assert :ok = Writer.flush(writer3)
+      assert {:error, {:incomplete_rollback, ^resolved_gui3}} =
+               Writer.restore_cleared_overlay(writer3, receipt3)
+
+      assert File.exists?(gui3)
       assert File.read!(gui3) =~ "set :wrap, true"
 
       # Subcase D: Queued change to a setup-managed key (:theme) BEFORE clear_options is dropped
@@ -2795,9 +2802,10 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(gui_path) =~ "set :theme, :catppuccin_latte"
     end
 
-    test "restore_cleared_overlay_target for newly-created overlay refuses concurrent replacement before unlink" do
+    test "restore_cleared_overlay_target for newly-created overlay leaves file in place with incomplete rollback and preserves newer replacements" do
       root = tmp_dir("writer-restore-created-race")
       gui_path = Path.join(root, "gui_settings.exs")
+      {:ok, %{target_path: resolved_gui}} = Writer.resolve_target_location(gui_path)
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
 
       assert :ok = Writer.persist(writer, :wrap, true)
@@ -2805,16 +2813,16 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.clear_options(writer, [:theme], commit_observer: {self(), token})
       assert_receive {:clear_receipt, ^token, %{pre_exists?: false, created?: true} = receipt}
 
+      assert {:error, {:incomplete_rollback, ^resolved_gui}} =
+               Writer.restore_cleared_overlay_target(receipt)
+
+      assert File.read!(gui_path) =~ "set :wrap, true"
+
       newer = "use Minga.Config\n\nset :font_size, 19\n"
+      {:ok, info} = Writer.inspect_target(gui_path)
+      :ok = Writer.write_target_preserving(info, newer)
 
-      assert {:error, :write_target_changed} =
-               Writer.restore_cleared_overlay_target(receipt,
-                 before_commit: fn ->
-                   {:ok, info} = Writer.inspect_target(gui_path)
-                   :ok = Writer.write_target_preserving(info, newer)
-                 end
-               )
-
+      assert {:error, :write_target_changed} = Writer.restore_cleared_overlay_target(receipt)
       assert File.read!(gui_path) == newer
     end
 

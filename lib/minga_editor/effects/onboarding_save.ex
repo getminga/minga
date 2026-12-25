@@ -1549,21 +1549,16 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp maybe_put_opt(opts, _key, nil), do: opts
   defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
-  @spec preflight_edits_snapshot(Writer.preflight_result()) :: map() | nil
+  @spec preflight_edits_snapshot(Writer.preflight_result()) :: map()
   defp preflight_edits_snapshot(gui_preflight) do
-    if is_integer(Map.get(gui_preflight, :writer_instance)) or
-         Writer.queued_edit_keys(gui_preflight) != [] do
-      Map.take(gui_preflight, [
-        :pre_dirty_values,
-        :pre_pending_options,
-        :clear_seq,
-        :writer_instance,
-        :history_epoch,
-        :history_scope
-      ])
-    else
-      nil
-    end
+    Map.take(gui_preflight, [
+      :pre_dirty_values,
+      :pre_pending_options,
+      :clear_seq,
+      :writer_instance,
+      :history_epoch,
+      :history_scope
+    ])
   end
 
   @spec clear_uncommitted_pending_clear(save_context(), map() | nil) :: :ok
@@ -1706,8 +1701,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp blocked_config_paths(ctx, %{target_path: target_path}) when is_binary(target_path) do
     Enum.uniq([ctx.config_path, target_path])
   end
-
-  defp blocked_config_paths(ctx, _receipt), do: [ctx.config_path]
 
   @spec active_gui_shares_config_target?(String.t(), [String.t()]) :: boolean()
   defp active_gui_shares_config_target?(gui_settings_path, blocked_paths) do

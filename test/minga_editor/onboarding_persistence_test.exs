@@ -444,33 +444,58 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(config_path) == original
     end
 
-    test "Finish deletes newly created config.exs when clear_options fails" do
+    test "Finish refuses preflight failure without creating config.exs, and leaves newly created config.exs in place with incomplete rollback when clear_options fails" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
 
       blocker = Path.join(dir, "not_a_dir")
       File.write!(blocker, "file")
-      gui_path = Path.join(blocker, "gui_settings.exs")
-      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      bad_gui_path = Path.join(blocker, "gui_settings.exs")
+      bad_writer = start_supervised!({Writer, name: nil, path: bad_gui_path, debounce_ms: 10_000})
 
       ctx = start_editor("")
 
-      st =
+      st_preflight_fail =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: bad_gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: bad_writer)
+
+      assert %Onboarding{} = onb_preflight = current_onboarding(st_preflight_fail)
+      assert onb_preflight.save_error =~ "parent path is not a directory"
+      refute File.exists?(config_path)
+
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      File.chmod!(gui_path, 0o600)
+      gated = start_gated_writer(self(), gui_path)
+
+      setup_state =
         OnboardingCommands.open(sync_state(ctx),
           origin: :setup,
           config_path: config_path,
           gui_settings_path: gui_path
         )
         |> OnboardingCommands.set_theme(:astrodark)
-        |> OnboardingCommands.finish(writer_server: writer)
 
+      task = Task.async(fn -> OnboardingCommands.finish(setup_state, writer_server: gated) end)
+      assert_receive {:clear_options_called, ^gated}
+      send(gated, {:reply_clear, {:error, :eacces}})
+
+      st = Task.await(task, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
       assert %Onboarding{} = onb = current_onboarding(st)
-      assert onb.save_error != ""
-      refute File.exists?(config_path)
+      assert onb.save_error =~ "incomplete rollback"
+      assert onb.save_error =~ "left in place"
+      assert onb.save_error =~ Path.basename(config_path)
+      assert onb.save_error =~ "Recovery: inspect"
+      assert File.exists?(config_path)
 
       st = OnboardingCommands.cancel(st)
       assert current_onboarding(st) == nil
-      refute File.exists?(config_path)
+      assert File.exists?(config_path)
     end
 
     test "Finish preserves existing symlinks and restrictive permissions on config.exs and gui_settings.exs" do

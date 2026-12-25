@@ -174,26 +174,22 @@ defmodule Minga.Config.OnboardingWriter do
 
   def restore(path, :missing, opts) when is_binary(path) and is_list(opts) do
     receipt = Keyword.get(opts, :expected_receipt)
-    before_commit = Keyword.get(opts, :before_commit)
 
+    # shortcut: pure Elixir cannot unlink by inode/fd, upgrade if minga-atomic-save grows conditional remove
     with {:ok, target_info} <- Writer.inspect_target(path),
-         :ok <- Writer.ensure_writable_parent(target_info),
-         :ok <- verify_restore_missing(target_info, receipt),
-         :ok <- run_before_remove(before_commit) do
-      remove_verified_created(path, target_info.target_path, false, receipt)
+         :ok <- verify_restore_missing(target_info, receipt) do
+      handle_created_config_rollback(target_info)
     end
   end
 
   def restore(path, {:missing_target, expected_target_path}, opts)
       when is_binary(path) and is_binary(expected_target_path) and is_list(opts) do
     receipt = Keyword.get(opts, :expected_receipt)
-    before_commit = Keyword.get(opts, :before_commit)
 
+    # shortcut: pure Elixir cannot unlink by inode/fd, upgrade if minga-atomic-save grows conditional remove
     with {:ok, target_info} <- Writer.inspect_target(path),
-         :ok <- Writer.ensure_writable_parent(target_info),
-         :ok <- verify_restore_missing_target(target_info, expected_target_path, receipt),
-         :ok <- run_before_remove(before_commit) do
-      remove_verified_created(path, expected_target_path, true, receipt)
+         :ok <- verify_restore_missing_target(target_info, expected_target_path, receipt) do
+      handle_created_config_rollback(target_info)
     end
   end
 
@@ -634,67 +630,12 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec run_before_remove((-> term()) | nil) :: :ok | {:error, term()}
-  defp run_before_remove(fun) when is_function(fun, 0) do
-    case fun.() do
-      {:error, _reason} = error -> error
-      _other -> :ok
-    end
-  end
+  @spec handle_created_config_rollback(Writer.target_info()) ::
+          :ok | {:error, {:incomplete_rollback, String.t()}}
+  defp handle_created_config_rollback(%{exists?: false}), do: :ok
 
-  defp run_before_remove(_other), do: :ok
-
-  @spec remove_verified_created(String.t(), String.t(), boolean(), write_receipt() | nil) ::
-          :ok | {:error, term()}
-  defp remove_verified_created(path, expected_target_path, expected_symlink?, nil) do
-    case Writer.inspect_target(path) do
-      {:ok, %{exists?: false, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} ->
-        :ok
-
-      {:ok, %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} ->
-        remove_created(expected_target_path)
-
-      {:ok, _changed} ->
-        {:error, :write_target_changed}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp remove_verified_created(path, expected_target_path, expected_symlink?, receipt) do
-    with {:ok, %{exists?: true, target_path: ^expected_target_path, symlink?: ^expected_symlink?}} <-
-           Writer.inspect_target(path),
-         :ok <- verify_receipt_revision(expected_target_path, receipt) do
-      remove_created_checked(expected_target_path)
-    else
-      {:ok, _changed} -> {:error, :rollback_conflict}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  @spec remove_created_checked(String.t()) :: :ok | {:error, term()}
-  defp remove_created_checked(path) do
-    case File.rm(path) do
-      result when result in [:ok, {:error, :enoent}] ->
-        case File.lstat(path) do
-          {:error, :enoent} -> :ok
-          {:ok, _stat} -> {:error, :rollback_conflict}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  @spec remove_created(String.t()) :: :ok | {:error, term()}
-  defp remove_created(path) do
-    case File.rm(path) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
+  defp handle_created_config_rollback(%{exists?: true, target_path: target_path}) do
+    {:error, {:incomplete_rollback, target_path}}
   end
 
   @doc """
@@ -1387,6 +1328,21 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
+  defp rollback_recovery_message(
+         snapshot,
+         {:incomplete_rollback, target_path},
+         config_display,
+         gui_display
+       ) do
+    case snapshot do
+      {:missing_target, _target} ->
+        "Recovery: inspect #{bounded_display_path(target_path)} (linked from #{config_display}, left in place) and remove or revert it manually; #{gui_display} was not updated."
+
+      _missing ->
+        "Recovery: inspect #{bounded_display_path(target_path)} (left in place) and remove or revert it manually; #{gui_display} was not updated."
+    end
+  end
+
   defp rollback_recovery_message(snapshot, _rollback_reason, config_display, gui_display) do
     case snapshot do
       :missing ->
@@ -1546,6 +1502,16 @@ defmodule Minga.Config.OnboardingWriter do
        )
        when rollback_reason in [:rollback_conflict, :write_target_changed] do
     "Recovery: original target #{target_display} contains newer changes that were preserved; review and keep or merge those changes manually. #{gui_display} still holds your previous settings."
+  end
+
+  defp retargeted_recovery_message(
+         target_display,
+         :missing,
+         {:incomplete_rollback, _path},
+         gui_display,
+         :not_restored
+       ) do
+    "Recovery: inspect original target #{target_display} (left in place) and remove or revert it manually; #{gui_display} still holds your previous settings."
   end
 
   defp retargeted_recovery_message(
@@ -1726,6 +1692,7 @@ defmodule Minga.Config.OnboardingWriter do
          gui_comp
        )
        when reason not in [:rollback_conflict, :write_target_changed] and
+              not (is_tuple(reason) and elem(reason, 0) == :incomplete_rollback) and
               (gui_comp == :not_written or
                  (is_tuple(gui_comp) and tuple_size(gui_comp) == 2 and
                     elem(gui_comp, 0) == :restored)) do
@@ -2030,6 +1997,14 @@ defmodule Minga.Config.OnboardingWriter do
 
   defp error_detail(:rollback_conflict),
     do: "config file was modified externally while saving; newer changes were preserved"
+
+  defp error_detail({:incomplete_rollback, path}) when is_binary(path) do
+    "incomplete rollback: could not safely remove newly created #{bounded_display_path(path)}; file left in place"
+  end
+
+  defp error_detail(:incomplete_rollback) do
+    "incomplete rollback: newly created file left in place"
+  end
 
   defp error_detail(:shared_config_target),
     do: "config.exs and gui_settings.exs resolve to the same target file"
