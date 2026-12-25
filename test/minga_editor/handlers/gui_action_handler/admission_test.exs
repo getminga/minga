@@ -195,6 +195,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
              {:surface_action_payload, 194, 1, "set_theme", 0, 0, "catppuccin_frappe"}
            )
 
+    assert Admission.admits?(
+             with_onboarding,
+             {:surface_action_payload, 194, 1, "set_font_family", 0, 42, "JetBrains Mono"}
+           )
+
     assert Admission.admits?(with_onboarding, :onboarding_oauth_start)
     assert Admission.admits?(with_onboarding, {:onboarding_toggle_ai_plugin, "claude", true})
     assert Admission.admits?(with_onboarding, :onboarding_open_home)

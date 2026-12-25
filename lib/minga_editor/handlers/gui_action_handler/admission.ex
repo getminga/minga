@@ -105,7 +105,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope(:onboarding_retry_failed), do: {:modal, :onboarding}
   def action_scope(:onboarding_open_home), do: {:modal, :onboarding}
   def action_scope({:surface_action, 194, 1, _, _}), do: {:modal, :onboarding}
-  def action_scope({:surface_action_payload, 194, 1, _, 0, 0, _}), do: {:modal, :onboarding}
+  def action_scope({:surface_action_payload, 194, 1, _, _, _, _}), do: {:modal, :onboarding}
 
   def action_scope(%Target{surface: :command_completion}), do: {:modal, :minibuffer_choice}
 
