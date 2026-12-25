@@ -55,7 +55,8 @@ defmodule MingaAgent.ProviderRegistry do
   @type state :: %{
           entries: %{String.t() => Entry.t()},
           reporters: %{String.t() => Reporter.t()},
-          events: Minga.Events.registry() | nil
+          events: Minga.Events.registry() | nil,
+          table: :ets.table()
         }
 
   @doc "Starts the provider registry."
@@ -132,6 +133,53 @@ defmodule MingaAgent.ProviderRegistry do
     end
   end
 
+  @doc "Looks up an enabled provider from ETS without messaging the registry."
+  @spec cached_lookup(String.t()) :: {:ok, Entry.t()} | {:error, :not_found | :disabled}
+  @spec cached_lookup(server(), String.t()) :: {:ok, Entry.t()} | {:error, :not_found | :disabled}
+  def cached_lookup(id), do: cached_lookup(__MODULE__, id)
+
+  def cached_lookup(server, id) when is_atom(server) and not is_nil(server) and is_binary(id) do
+    case :ets.lookup(server, :entries) do
+      [{:entries, entries}] ->
+        case Map.fetch(entries, id) do
+          {:ok, %Entry{enabled?: true} = entry} -> {:ok, entry}
+          {:ok, %Entry{enabled?: false}} -> {:error, :disabled}
+          :error -> {:error, :not_found}
+        end
+
+      [] ->
+        {:error, :not_found}
+    end
+  rescue
+    ArgumentError -> {:error, :not_found}
+  end
+
+  def cached_lookup(server, id) when is_binary(id) do
+    lookup(server, id)
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
+  @doc "Lists all registered provider entries from ETS without messaging the registry."
+  @spec cached_all() :: [Entry.t()]
+  @spec cached_all(server()) :: [Entry.t()]
+  def cached_all, do: cached_all(__MODULE__)
+
+  def cached_all(server) when is_atom(server) and not is_nil(server) do
+    case :ets.lookup(server, :entries) do
+      [{:entries, entries}] -> entries |> Map.values() |> Enum.sort_by(& &1.spec.id)
+      [] -> []
+    end
+  rescue
+    ArgumentError -> []
+  end
+
+  def cached_all(server) do
+    all(server)
+  catch
+    :exit, _reason -> []
+  end
+
   @doc "Looks up an enabled provider by id."
   @spec lookup(String.t()) :: {:ok, Entry.t()} | {:error, :not_found | :disabled}
   @spec lookup(server(), String.t()) :: {:ok, Entry.t()} | {:error, :not_found | :disabled}
@@ -180,8 +228,18 @@ defmodule MingaAgent.ProviderRegistry do
   @impl true
   @spec init(keyword()) :: {:ok, state()}
   def init(opts) do
-    maybe_register_cleanup_callback(Keyword.get(opts, :name, __MODULE__))
-    {:ok, %{entries: %{}, reporters: %{}, events: Keyword.get(opts, :events)}}
+    name = Keyword.get(opts, :name, __MODULE__)
+    maybe_register_cleanup_callback(name)
+
+    table =
+      if is_atom(name) and not is_nil(name) do
+        :ets.new(name, [:set, :protected, :named_table, read_concurrency: true])
+      else
+        :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
+      end
+
+    :ets.insert(table, {:entries, %{}})
+    {:ok, %{entries: %{}, reporters: %{}, events: Keyword.get(opts, :events), table: table}}
   end
 
   @impl true
@@ -197,6 +255,7 @@ defmodule MingaAgent.ProviderRegistry do
             reporters: Map.put(state.reporters, spec.id, reporter)
         }
 
+        sync_entries(next)
         publish_status(next.events, spec.id, spec.display_name, entry.status)
         {:reply, {:ok, reporter}, next}
 
@@ -210,6 +269,7 @@ defmodule MingaAgent.ProviderRegistry do
       {{:ok, entry}, {:ok, ^reporter}} ->
         updated = %{entry | status: status}
         next = %{state | entries: Map.put(state.entries, id, updated)}
+        sync_entries(next)
         warn_if_newly_unavailable(next.events, entry.spec, entry.status, status)
         publish_status(next.events, id, entry.spec.display_name, status)
         {:reply, :ok, next}
@@ -227,6 +287,7 @@ defmodule MingaAgent.ProviderRegistry do
       {{:ok, entry}, {:ok, ^reporter}} ->
         updated = %{entry | models: models}
         next = %{state | entries: Map.put(state.entries, id, updated)}
+        sync_entries(next)
         publish_status(next.events, id, entry.spec.display_name, entry.status)
         {:reply, :ok, next}
 
@@ -268,6 +329,7 @@ defmodule MingaAgent.ProviderRegistry do
     case Map.fetch(state.entries, id) do
       {:ok, entry} ->
         next = %{state | entries: Map.put(state.entries, id, %{entry | enabled?: enabled?})}
+        sync_entries(next)
         {:reply, :ok, next}
 
       :error ->
@@ -282,18 +344,23 @@ defmodule MingaAgent.ProviderRegistry do
     removed_ids = Enum.map(removed, fn {id, _entry} -> id end)
     {:ok, gone} = Status.new({:unavailable, :unregistered, "Provider was removed."})
 
-    Enum.each(removed, fn {id, entry} ->
-      publish_status(state.events, id, entry.spec.display_name, gone)
-    end)
-
     next = %{
       state
       | entries: Map.new(kept),
         reporters: Map.drop(state.reporters, removed_ids)
     }
 
+    sync_entries(next)
+
+    Enum.each(removed, fn {id, entry} ->
+      publish_status(state.events, id, entry.spec.display_name, gone)
+    end)
+
     {:reply, :ok, next}
   end
+
+  @spec sync_entries(state()) :: true
+  defp sync_entries(state), do: :ets.insert(state.table, {:entries, state.entries})
 
   @spec default_events(server()) :: Minga.Events.registry() | nil
   defp default_events(__MODULE__), do: Minga.Events.default_registry()

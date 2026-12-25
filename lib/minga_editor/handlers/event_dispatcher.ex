@@ -210,6 +210,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> AgentModelSource.shared_discovery_changed()
       |> Launchpad.refresh_readiness()
+      |> MingaEditor.Commands.Launchpad.resume_pending_submit()
 
     if next == state and is_nil(next.workspace.launchpad),
       do: state,
@@ -284,7 +285,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> Renderer.render_or_async()
     else
       if option_source_matches?(source, state.interaction.options_server) and
-           name in [:agent_model, :agent_thinking_level, :agent_provider] and
+           name in [
+             :agent_model,
+             :agent_thinking_level,
+             :agent_provider,
+             :agent_thinking_level_model_overrides
+           ] and
            not is_nil(state.workspace.launchpad) do
         state
         |> Launchpad.refresh_readiness()

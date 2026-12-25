@@ -3,6 +3,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
   # Keeping them separate prevents extension registrations from leaking into async tests.
   use Minga.Test.EditorCase, async: false
 
+  alias Minga.Config.Options
   alias Minga.Test.Call
   alias MingaEditor.State.Launchpad
 
@@ -427,6 +428,277 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_credentials()
     assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured(model_spec)
+  end
+
+  test "Home readiness, pick_model, and Send do not wait on a busy ProviderRegistry", ctx do
+    ext_id = "ext-busy-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: Minga.Test.StubProvider,
+        display_name: "Busy Extension"
+      )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_status(
+        reporter,
+        {:unavailable, :auth_required, "Run busy login"}
+      )
+
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
+
+    editor =
+      open_home(ctx,
+        options_server: options,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _ -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: :"busy_routes_#{System.unique_integer([:positive])}",
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    :sys.replace_state(editor.editor, fn st ->
+      home =
+        Launchpad.select_model(st.workspace.launchpad, {:provider, ext_id, "Busy Extension"})
+
+      %{st | workspace: MingaEditor.Session.State.set_launchpad(st.workspace, home)}
+    end)
+
+    registry_pid = GenServer.whereis(MingaAgent.ProviderRegistry)
+    :sys.suspend(registry_pid)
+
+    try do
+      st = Launchpad.refresh_readiness(editor_state(editor))
+      assert home_empty_state(st).provider_status == :none
+      refute Launchpad.any_provider_ready?(st)
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      send_keys_sync(editor, "<Esc>")
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep draft while busy"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      after_submit = editor_state(editor)
+      assert after_submit.workspace.launchpad.composer_text == "Keep draft while busy"
+      assert after_submit.conversations == %{}
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}} =
+               after_submit.shell_runtime.state.modal
+    after
+      :sys.resume(registry_pid)
+    end
+  end
+
+  test "Home waits for exact ModelResolver outcome during rebuild instead of falling back to fuzzy picker matching",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("openai", "sk-rebuild-test")
+
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    first = Enum.find(candidates, &(&1.selection.route.request_provider == :openai))
+    assert first != nil
+
+    {:ok, _} =
+      Minga.Config.Options.set(:agent_model, MingaAgent.ModelSelection.id(first.selection))
+
+    drain_shared_discovery_events()
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+    :sys.suspend(discovery_pid)
+
+    try do
+      # Change :agent_model to an exact ms2 reference with a wrong route suffix while discovery is blocked.
+      ambiguous_or_wrong_suffix = MingaAgent.ModelSelection.id(first.selection) <> ":wrong-route"
+      {:ok, _} = Minga.Config.Options.set(:agent_model, ambiguous_or_wrong_suffix)
+
+      waiting_state = editor_state(editor)
+      assert home_empty_state(waiting_state).provider_status == :installing
+      assert Launchpad.discovery_loading?(waiting_state)
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Wait during rebuild"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      queued = editor_state(editor)
+      assert queued.workspace.launchpad.pending_submit?
+      assert queued.workspace.launchpad.composer_text == "Wait during rebuild"
+      assert queued.conversations == %{}
+    after
+      :sys.resume(discovery_pid)
+    end
+
+    assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+    _ = MingaAgent.ModelDiscovery.await_shared()
+
+    settled = editor_state(editor)
+    assert home_empty_state(settled).provider_status == :none
+    refute Launchpad.discovery_loading?(settled)
+    assert settled.workspace.launchpad.composer_text == "Wait during rebuild"
+    assert settled.conversations == %{}
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+             settled.shell_runtime.state.modal
+  end
+
+  test "cold launch exposes loading state, opens model picker, preserves draft, and sends once discovery settles",
+       ctx do
+    test_pid = self()
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("openai", "sk-cold-launch-test")
+
+    candidate =
+      [
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :file}, nil),
+        apple_discovery: {:error, :unsupported}
+      ]
+      |> MingaAgent.ModelResolver.candidates()
+      |> Enum.find(&(&1.selection.route.request_provider == :openai))
+
+    assert candidate != nil
+    model_id = candidate.selection.route.model_id
+    model_spec = MingaAgent.ModelSelection.id(candidate.selection)
+    {:ok, _} = Minga.Config.Options.set(:agent_model, model_spec)
+
+    {:ok, discovery_pid} =
+      DynamicSupervisor.start_child(
+        MingaAgent.ModelDiscovery.Supervisor,
+        MingaAgent.ModelDiscovery
+      )
+
+    :sys.replace_state(discovery_pid, fn state ->
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+      state
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          config: %MingaAgent.Config{tool_approval: :none},
+          max_retries: 0,
+          llm_client: fn model, _messages, _opts ->
+            send(test_pid, {:cold_launch_llm_request, model.id})
+            stream_text_reply("Cold launch reply")
+          end
+        ]
+      )
+
+    cold_state = editor_state(editor)
+    cold_model = home_empty_state(cold_state)
+    assert cold_model.provider_status == :installing
+    assert cold_model.installing_label == "Checking models…"
+    assert Launchpad.discovery_loading?(cold_state)
+
+    # Clicking the model selector while discovery loads opens AgentModelSource, not AgentConnectionSource.
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+             editor_state(editor).shell_runtime.state.modal
+
+    send_keys_sync(editor, "<Esc>")
+    assert editor_state(editor).shell_runtime.state.modal == :none
+
+    # Sending on cold launch preserves the draft without opening provider setup and continues when ready.
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold launch prompt"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    pending_state = editor_state(editor)
+    assert pending_state.workspace.launchpad.composer_text == "Cold launch prompt"
+    assert pending_state.workspace.launchpad.pending_submit?
+    assert pending_state.shell_runtime.state.modal == :none
+    assert pending_state.conversations == %{}
+
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    assert_receive {:cold_launch_llm_request, ^model_id}
+
+    sent_state = editor_state(editor)
+    id = MingaEditor.State.Conversations.focused_id(sent_state)
+    assert is_binary(id)
+    refute MingaEditor.Input.EmptyState.showing_home?(sent_state)
+    assert sent_state.workspace.launchpad.composer_text == ""
+    refute sent_state.workspace.launchpad.pending_submit?
+    assert {:ok, conv} = MingaEditor.State.Conversations.fetch(sent_state, id)
+    assert conv.ui.panel.model_name == candidate.selection.route.display_name
+  end
+
+  defp setup_clean_shared_discovery do
+    terminate_shared = fn ->
+      case Process.whereis(MingaAgent.ModelDiscovery) do
+        pid when is_pid(pid) ->
+          _ = DynamicSupervisor.terminate_child(MingaAgent.ModelDiscovery.Supervisor, pid)
+          :ok
+
+        nil ->
+          :ok
+      end
+    end
+
+    terminate_shared.()
+
+    prev_model = Options.get(:agent_model)
+    prev_thinking = Options.get(:agent_thinking_level)
+    credentials_path = MingaAgent.Credentials.credentials_path([])
+    had_credentials? = File.exists?(credentials_path)
+    prev_credentials = if had_credentials?, do: File.read!(credentials_path), else: nil
+
+    cleanup = fn ->
+      {:ok, _} = Options.set(:agent_model, prev_model)
+      {:ok, _} = Options.set(:agent_thinking_level, prev_thinking)
+
+      if had_credentials? do
+        File.write!(credentials_path, prev_credentials)
+      else
+        File.rm(credentials_path)
+      end
+
+      terminate_shared.()
+    end
+
+    {credentials_path, cleanup}
   end
 
   defp await_shared_configured(model_spec, effort) do

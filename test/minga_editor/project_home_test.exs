@@ -2789,6 +2789,104 @@ defmodule MingaEditor.ProjectHomeTest do
       assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
                route_after.shell_runtime.state.modal
     end
+
+    test "returning to Home displays Home's configured default instead of the previous chat's changed model and sends on it",
+         ctx do
+      test_pid = self()
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, _} = Minga.Config.Options.set(options, :agent_model, "openai:gpt-first")
+
+      resolver_opts = [
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :env}, nil),
+        models: [
+          native_test_model("gpt-first", "GPT First", ["low", "high"]),
+          native_test_model("gpt-second", "GPT Second", ["low", "high"])
+        ],
+        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+      ]
+
+      editor =
+        open_home(ctx,
+          options_server: options,
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            credential_opts: [
+              env: %{"OPENAI_API_KEY" => "fixture-openai-key"},
+              credentials_reader: fn _path -> {:ok, %{}} end
+            ],
+            model_resolver_opts: resolver_opts,
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn model, _messages, _opts ->
+              send(test_pid, {:llm_request, model.id})
+              stream_text_reply("Reply from #{model.id}")
+            end
+          ]
+        )
+
+      assert home_empty_state(editor_state(editor)).model_label == "GPT First"
+
+      # Send the first conversation on the configured default, then switch that conversation to GPT Second.
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "First chat"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:llm_request, "gpt-first"}
+
+      wait_until(editor, fn st ->
+        st.shell_runtime.state.agent_surfaces.presentation.runtime.status == :idle
+      end)
+
+      send_keys_sync(editor, "<Space>mm")
+      await_picker_fetch(editor)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {second_idx, _idx, _item} =
+        Enum.find(pui.activation_offer.items, fn {_id, _idx, item} ->
+          item.label == "GPT Second"
+        end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, pui.activation_offer.generation, second_idx}}}
+      )
+
+      assert {:picker,
+              %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelLevelSource} = lpui}} =
+               editor_state(editor).shell_runtime.state.modal
+
+      {low_idx, _idx, _item} =
+        Enum.find(lpui.activation_offer.items, fn {_id, _idx, item} -> item.id == "low" end)
+
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:picker_item_activate, lpui.activation_offer.generation, low_idx}}}
+      )
+
+      wait_until(editor, fn st ->
+        st.workspace.agent_ui.panel.model_name == "GPT Second"
+      end)
+
+      # Returning to Home must show Home's choice (GPT First) and send the new chat with GPT First.
+      send_keys_sync(editor, "<Space>ph")
+      assert showing_home?(editor)
+      assert home_empty_state(editor_state(editor)).model_label == "GPT First"
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Second chat"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert_receive {:llm_request, "gpt-first"}
+    end
   end
 
   defp registry_or_name(name), do: name

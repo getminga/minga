@@ -172,6 +172,11 @@ defmodule MingaEditor.Commands.Launchpad do
       trimmed == "" ->
         state
 
+      Launchpad.discovery_loading?(state, home) ->
+        state
+        |> put_home(Launchpad.mark_pending_submit(home))
+        |> NoticeWorkflow.publish("Checking available models…")
+
       provider_status(state, home) == :none ->
         reason = Launchpad.unavailable_reason(state)
 
@@ -191,6 +196,23 @@ defmodule MingaEditor.Commands.Launchpad do
 
   def submit_composer(state), do: state
 
+  @doc "Resumes a Home submit that waited for initial shared model discovery to settle."
+  @spec resume_pending_submit(state()) :: state()
+  def resume_pending_submit(
+        %{workspace: %{launchpad: %Launchpad{pending_submit?: true} = home}} = state
+      ) do
+    if MingaEditor.Input.EmptyState.showing_home?(state) and
+         not Launchpad.discovery_loading?(state, home) do
+      state
+      |> put_home(Launchpad.clear_pending_submit(home))
+      |> submit_composer()
+    else
+      state
+    end
+  end
+
+  def resume_pending_submit(state), do: state
+
   @doc "Records the explicit model or provider choice selected on `*home*`."
   @spec select_model(state(), Launchpad.model_choice() | nil) :: state()
   def select_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state, choice) do
@@ -203,8 +225,8 @@ defmodule MingaEditor.Commands.Launchpad do
 
   @doc "Returns `AgentSession.start_conversation/2` options for the model chosen on `*home*`."
   @spec selected_model_opts(state()) :: keyword()
-  def selected_model_opts(%{workspace: %{launchpad: %Launchpad{model_choice: choice}}}) do
-    case choice do
+  def selected_model_opts(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    case Launchpad.resolved_model_choice(state) do
       %MingaAgent.ModelSelection{} = selection ->
         [model: selection, provider_id: "native"]
 
@@ -227,7 +249,8 @@ defmodule MingaEditor.Commands.Launchpad do
     state = Launchpad.refresh_readiness(state)
     home = state.workspace.launchpad
 
-    if Launchpad.any_provider_ready?(state) or provider_status(state, home) != :none do
+    if Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or
+         provider_status(state, home) != :none do
       MingaEditor.UI.Picker.AgentModelSource.open_home(state)
     else
       open_provider_setup(state, home.composer_text)

@@ -88,6 +88,34 @@ defmodule MingaAgent.ModelDiscovery do
   @spec cached_shared() :: snapshot() | :unavailable
   def cached_shared, do: cached(:shared)
 
+  @doc "Returns true when shared Home discovery is starting or rebuilding in the background."
+  @spec shared_loading?() :: boolean()
+  def shared_loading? do
+    case :ets.lookup(@table, :shared_status) do
+      [{:shared_status, :loading}] ->
+        true
+
+      [{:shared_status, :ready}] ->
+        false
+
+      [] ->
+        Application.get_env(:minga, :agent_catalog_preload, true) and
+          cached_shared() == :unavailable
+    end
+  rescue
+    ArgumentError ->
+      Application.get_env(:minga, :agent_catalog_preload, true)
+  end
+
+  @doc "Returns true when the shared Home discovery context settled successfully."
+  @spec shared_ready?() :: boolean()
+  def shared_ready? do
+    Process.whereis(__MODULE__) != nil and
+      :ets.lookup(@table, :shared_status) == [{:shared_status, :ready}]
+  rescue
+    ArgumentError -> false
+  end
+
   @doc "Reads the resident shared credential snapshot without touching files or messaging the discovery process."
   @spec cached_shared_credentials() :: {:ok, Credentials.Snapshot.t()} | :unavailable
   def cached_shared_credentials do
@@ -614,6 +642,7 @@ defmodule MingaAgent.ModelDiscovery do
         {:noreply,
          state
          |> accept(key, operation, version, result)
+         |> tap_sync_shared_status(key)
          |> reply_route_waiters({key, operation, version})
          |> reply_waiters(key)}
     end
@@ -630,6 +659,7 @@ defmodule MingaAgent.ModelDiscovery do
         {:noreply,
          state
          |> accept(key, operation, version, {:error, :request_failed})
+         |> tap_sync_shared_status(key)
          |> reply_route_waiters({key, operation, version})
          |> reply_waiters(key)}
     end
@@ -714,11 +744,14 @@ defmodule MingaAgent.ModelDiscovery do
         route_guards: %{},
         dirty?: false,
         ready?: false,
+        build_failed?: false,
         route_revision: route_revision(opts),
         route_version: 0
       }
 
-      put_context(state, key, context)
+      state = put_context(state, key, context)
+      sync_shared_status(state, key)
+      state
     end
   end
 
@@ -782,6 +815,7 @@ defmodule MingaAgent.ModelDiscovery do
     }
 
     state = state |> put_context(key, context) |> publish_context(key)
+    sync_shared_status(state, key)
     start_job(state, key, :credentials, fn -> snapshot(context) end)
   end
 
@@ -937,7 +971,8 @@ defmodule MingaAgent.ModelDiscovery do
           notice: notice,
           route_version: route_version,
           route_guards: route_guards,
-          ready?: true
+          ready?: true,
+          build_failed?: false
       })
       |> publish_context(key)
     end
@@ -950,7 +985,8 @@ defmodule MingaAgent.ModelDiscovery do
         configured: nil,
         notice: "Could not prepare available models.",
         route_version: revision_value(context.route_revision),
-        ready?: true
+        ready?: true,
+        build_failed?: true
     }
 
     state |> put_context(key, context) |> publish_context(key)
@@ -1158,7 +1194,9 @@ defmodule MingaAgent.ModelDiscovery do
         state
 
       running?(state, key, :build) ->
-        put_context(state, key, %{context | dirty?: true})
+        state = put_context(state, key, %{context | dirty?: true})
+        sync_shared_status(state, key)
+        state
 
       true ->
         state = put_context(state, key, %{context | dirty?: false})
@@ -1286,6 +1324,7 @@ defmodule MingaAgent.ModelDiscovery do
 
   @spec publish_context(state(), term()) :: state()
   defp publish_context(state, :shared) do
+    sync_shared_status(state, :shared)
     context = Map.fetch!(state.contexts, :shared)
     configured_changed? = write_shared_configured(context)
 
@@ -1434,12 +1473,50 @@ defmodule MingaAgent.ModelDiscovery do
 
       context = Map.fetch!(state.contexts, key)
 
-      %{
+      next = %{
         state
         | jobs: Map.put(state.jobs, task.ref, {key, operation, job_version(context, operation)})
       }
+
+      sync_shared_status(next, key)
+      next
     end
   end
+
+  @spec tap_sync_shared_status(state(), term()) :: state()
+  defp tap_sync_shared_status(state, key) do
+    sync_shared_status(state, key)
+    state
+  end
+
+  @spec sync_shared_status(state(), term()) :: :ok
+  defp sync_shared_status(state, :shared) do
+    case Map.fetch(state.contexts, :shared) do
+      {:ok, context} ->
+        status =
+          cond do
+            not context.ready? or context.dirty? or
+              running?(state, :shared, :credentials) or
+                running?(state, :shared, :build) ->
+              :loading
+
+            Map.get(context, :build_failed?, false) ->
+              :error
+
+            true ->
+              :ready
+          end
+
+        :ets.insert(@table, {:shared_status, status})
+
+      :error ->
+        :ok
+    end
+
+    :ok
+  end
+
+  defp sync_shared_status(_state, _key), do: :ok
 
   @spec running?(state(), term(), term()) :: boolean()
   defp running?(state, key, operation) do
