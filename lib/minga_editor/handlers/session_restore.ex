@@ -172,7 +172,6 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
     state =
       state
-      |> record_snapshot_cursors(session)
       |> maybe_install_snapshot_pins(session)
 
     state = Enum.reduce(session.buffers, state, &restore_session_buffer/2)
@@ -180,6 +179,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
     # Resolve every reopened file before showing the focused one.
     opened = opened_buffers(state)
+    state = record_snapshot_cursors(state, session, opened)
     {layout, focus, indices} = surviving_layout(session, opened, conversations)
 
     state =
@@ -195,11 +195,11 @@ defmodule MingaEditor.Handlers.SessionRestore do
     {state, restored}
   end
 
-  @spec record_snapshot_cursors(state(), Snapshot.t()) :: state()
-  defp record_snapshot_cursors(state, %Snapshot{} = session) do
+  @spec record_snapshot_cursors(state(), Snapshot.t(), %{String.t() => pid()}) :: state()
+  defp record_snapshot_cursors(state, %Snapshot{} = session, opened) do
     buffer_entries =
       for %{file: file, cursor_line: line} <- session.buffers,
-          is_binary(file) and file != "" and is_integer(line) and line >= 0,
+          Map.has_key?(opened, file) and is_integer(line) and line >= 0,
           do: {file, line}
 
     pane_entries =
@@ -209,7 +209,7 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
         layout ->
           for %Pane{file: file, cursor_line: line} <- Layout.panes(layout),
-              is_binary(file) and file != "" and is_integer(line) and line >= 0,
+              is_binary(file) and Map.has_key?(opened, file) and is_integer(line) and line >= 0,
               do: {file, line}
       end
 

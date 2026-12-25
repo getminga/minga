@@ -324,7 +324,108 @@ defmodule MingaEditor.State.LaunchpadTest do
       updated_outside = Launchpad.accept_git(outside, file_event)
 
       assert updated_outside.project_git == %{
-               "/work/minga" => %{branch: "main", changed: 3}
+               "/work/minga" => %{branch: "main", changed: 2}
+             }
+    end
+
+    test "counts distinct changed file paths when a file has staged and unstaged entries across whole-repo and nested targets" do
+      entries = [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :deleted, staged: false}
+      ]
+
+      repo_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: entries
+      }
+
+      whole_header = home(project_root: "/mono", recents: []) |> Launchpad.accept_git(repo_event)
+      assert whole_header.git == %{branch: "main", changed: 2}
+
+      nested_header =
+        home(project_root: "/mono/apps/a", recents: []) |> Launchpad.accept_git(repo_event)
+
+      assert nested_header.git == %{branch: "main", changed: 1}
+
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b"]
+        )
+        |> Launchpad.accept_git(repo_event)
+
+      assert outside.project_git == %{
+               "/mono" => %{branch: "main", changed: 2},
+               "/mono/apps/a" => %{branch: "main", changed: 1},
+               "/mono/apps/b" => %{branch: "main", changed: 1}
+             }
+    end
+
+    test "parent GitStatusEvent does not overwrite a nested git repository's Project Home header or recent project row",
+         %{tmp_dir: dir} do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(Path.join(parent, ".git"))
+      File.mkdir_p!(Path.join(nested, ".git"))
+      File.mkdir_p!(Path.join(nested, "lib"))
+
+      nested_event = %Minga.Events.GitStatusEvent{
+        git_root: nested,
+        entry_base_path: nested,
+        branch: "topic",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/nested.ex", status: :modified, staged: false}
+        ]
+      }
+
+      parent_event = %Minga.Events.GitStatusEvent{
+        git_root: parent,
+        entry_base_path: parent,
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "README.md", status: :modified, staged: false}
+        ]
+      }
+
+      nested_home =
+        Launchpad.new(project_root: nested, place: :project, git: nil, recents: ["lib/nested.ex"])
+        |> Launchpad.accept_git(nested_event)
+        |> Launchpad.accept_git(parent_event)
+
+      assert nested_home.git == %{branch: "topic", changed: 1}
+      assert nested_home.git_statuses == %{Path.join(nested, "lib/nested.ex") => "M"}
+
+      # Even before the nested repo publishes, a parent update must not claim a nested .git directory.
+      unseeded_nested =
+        Launchpad.new(project_root: nested, place: :project, git: nil, recents: ["lib/nested.ex"])
+        |> Launchpad.accept_git(parent_event)
+
+      assert unseeded_nested.git == nil
+      assert unseeded_nested.git_statuses == %{}
+
+      outside =
+        Launchpad.new(
+          project_root: nil,
+          place: :outside,
+          projects: [parent, nested]
+        )
+        |> Launchpad.accept_git(nested_event)
+        |> Launchpad.accept_git(parent_event)
+
+      assert outside.project_git == %{
+               parent => %{branch: "main", changed: 1},
+               nested => %{branch: "topic", changed: 1}
              }
     end
 

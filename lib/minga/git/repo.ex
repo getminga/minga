@@ -210,6 +210,15 @@ defmodule Minga.Git.Repo do
     end
   end
 
+  @doc "Returns the longest tracked git root containing `path` directly from Registry ETS without calling any repo process."
+  @spec tracked_git_root_for_path(String.t()) :: String.t() | nil
+  def tracked_git_root_for_path(path) when is_binary(path) do
+    case tracked_repo_entry_for_path(path) do
+      {git_root, _pid, _value} -> git_root
+      nil -> nil
+    end
+  end
+
   @doc "Returns cached entries, their path base, and branch metadata in one read."
   @spec status_snapshot(GenServer.server()) :: status_snapshot()
   def status_snapshot(server) do

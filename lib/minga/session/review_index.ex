@@ -124,7 +124,13 @@ defmodule Minga.Session.ReviewIndex do
   @spec running?(String.t(), [option()]) :: boolean()
   def running?(root, opts \\ []) when is_binary(root) do
     registry = Keyword.get(opts, :registry, @registry)
-    is_pid(Process.whereis(registry)) and lookup(key(root), opts) != nil
+
+    with reg when is_pid(reg) <- Process.whereis(registry),
+         {pid, _table} when is_pid(pid) <- lookup(key(root), opts) do
+      Process.alive?(pid)
+    else
+      _stopped -> false
+    end
   end
 
   @doc "Finds the most specific started review index containing a file, without filesystem or Git calls."
