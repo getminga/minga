@@ -913,7 +913,10 @@ defmodule MingaEditor.State.Launchpad do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
         {:ok, git} ->
           statuses = git_statuses_from_entries(snapshot.entries, scope_root)
-          status_roots = Map.new(Map.keys(statuses), &{&1, snapshot.git_root})
+
+          {statuses, status_roots} =
+            merge_header_event_statuses({%{}, %{}}, statuses, snapshot.git_root, git_canonical)
+
           {git, statuses, status_roots, snapshot.git_root}
 
         :ignore ->
@@ -976,6 +979,7 @@ defmodule MingaEditor.State.Launchpad do
         candidates,
         primary,
         root,
+        canonical_root,
         header_git_root,
         registry,
         acc
@@ -990,10 +994,19 @@ defmodule MingaEditor.State.Launchpad do
           String.t(),
           String.t(),
           String.t() | nil,
+          String.t() | nil,
           Minga.Events.registry(),
           map()
         ) :: map()
-  defp seed_recent_candidates(candidates, primary, root, header_git_root, registry, acc) do
+  defp seed_recent_candidates(
+         candidates,
+         primary,
+         root,
+         canonical_root,
+         header_git_root,
+         registry,
+         acc
+       ) do
     case resident_git_status(primary) do
       {:ok, %{git_root: file_git_root} = snapshot} ->
         apply_recent_snapshot(
@@ -1007,7 +1020,13 @@ defmodule MingaEditor.State.Launchpad do
         )
 
       :not_tracked ->
-        maybe_request_nested_git(Path.dirname(primary), root, registry, acc)
+        maybe_request_nested_git(
+          Path.dirname(primary),
+          root,
+          canonical_root || canonical(root),
+          registry,
+          acc
+        )
 
       :pending ->
         acc
@@ -1043,7 +1062,13 @@ defmodule MingaEditor.State.Launchpad do
         merge_recent_snapshot_statuses(candidates, snapshot, file_git_root, acc)
       end
     else
-      maybe_request_nested_git(Path.dirname(primary), file_git_root, registry, acc)
+      maybe_request_nested_git(
+        Path.dirname(primary),
+        file_git_root,
+        git_canonical,
+        registry,
+        acc
+      )
     end
   end
 
@@ -1095,18 +1120,28 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec maybe_request_nested_git(String.t(), String.t(), Minga.Events.registry(), map()) :: map()
-  defp maybe_request_nested_git(dir, stop_root, registry, acc) do
-    case nearest_dot_git_dir(Path.expand(dir), Path.expand(stop_root)) do
+  @spec maybe_request_nested_git(
+          String.t(),
+          String.t(),
+          String.t(),
+          Minga.Events.registry(),
+          map()
+        ) :: map()
+  defp maybe_request_nested_git(dir, stop_root, stop_canonical, registry, acc) do
+    nested_root =
+      nearest_dot_git_dir(Path.expand(dir), Path.expand(stop_root)) ||
+        nearest_dot_git_dir(canonical(dir), stop_canonical)
+
+    case nested_root do
       nil ->
         acc
 
-      nested_root ->
-        if MapSet.member?(acc.requested, nested_root) do
+      found ->
+        if MapSet.member?(acc.requested, found) do
           acc
         else
-          request_git_status(nested_root, registry)
-          %{acc | requested: MapSet.put(acc.requested, nested_root)}
+          request_git_status(found, registry)
+          %{acc | requested: MapSet.put(acc.requested, found)}
         end
     end
   end

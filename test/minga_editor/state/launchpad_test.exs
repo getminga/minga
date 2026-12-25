@@ -783,4 +783,67 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert after_parent.git_statuses[Path.join(canonical_parent, "README.md")] == "A"
     assert after_parent.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
   end
+
+  test "symlinked parent Home discovers and requests untracked nested Git repo for recent files",
+       %{tmp_dir: dir} do
+    real_parent = Path.join(dir, "real-parent")
+    link_parent = Path.join(dir, "link-parent")
+    nested = Path.join(real_parent, "nested")
+    File.mkdir_p!(Path.join(real_parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(real_parent, "mix.exs"), "")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+    File.ln_s!(real_parent, link_parent)
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(real_parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    registry = :"symlink_nested_git_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_parent, canonical_parent)
+    Minga.Git.Stub.set_branch(canonical_parent, "main")
+    Minga.Git.Stub.set_status(canonical_parent, [])
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, parent_repo} = Minga.Git.Repo.ensure_started(canonical_parent)
+    :ok = Minga.Git.Repo.await_refresh(parent_repo)
+
+    on_exit(fn ->
+      for root <- [canonical_nested, canonical_parent] do
+        if pid = Minga.Git.Repo.lookup(root) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(root)
+      end
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: link_parent,
+        place: :project,
+        recents: ["nested/lib/a.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_nested,
+                      branch: "topic"
+                    } = nested_event}
+
+    updated = Launchpad.accept_git(lp, nested_event)
+    assert updated.git == %{branch: "main", changed: 0}
+    assert updated.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+  end
 end
