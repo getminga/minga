@@ -3050,6 +3050,61 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  false
              end)
 
+      # A subsequent ordinary save whose checkpoint removal still fails with :eacces must
+      # preserve settled_move_token so the committed project never reverts to an interrupted
+      # move on reopen.
+      assert :ok =
+               SessionStore.save(
+                 %{reopened_record | title: "Ordinary save after cleanup failure"},
+                 store_dir,
+                 fault_injector: injector
+               )
+
+      assert File.exists?(rollback_checkpoint)
+
+      assert {:ok, post_save_record} = SessionStore.load_recoverable(session_id, store_dir)
+
+      assert post_save_record.title == "Ordinary save after cleanup failure"
+
+      assert post_save_record.stored_working_folder ==
+               WorkingFolder.stored({:project, canon_target})
+
+      # Same preservation holds for rolled_back_move_token across ordinary saves when checkpoint
+      # removal keeps failing after a clean rollback.
+      rb_id = "session-rb-cleanup-fail-#{System.unique_integer([:positive])}"
+      {:scratch, rb_scratch_dir} = rb_scratch = WorkingFolder.scratch(rb_id)
+      on_exit(fn -> File.rm_rf(rb_scratch_dir) end)
+
+      rb_record =
+        reopened_record
+        |> Map.put(:id, rb_id)
+        |> Map.put(:working_folder, rb_scratch)
+        |> Map.delete(:stored_working_folder)
+
+      assert :ok = SessionStore.save(rb_record, store_dir)
+
+      assert {:ok, {:staged, rb_token}} = SessionStore.stage_folder_rollback(rb_id, store_dir)
+      assert :ok = SessionStore.mark_folder_rollback_in_progress(rb_id, store_dir)
+
+      assert :ok =
+               SessionStore.save(
+                 rb_record,
+                 store_dir,
+                 rolled_back_move_token: rb_token,
+                 fault_injector: injector
+               )
+
+      assert :ok =
+               SessionStore.save(
+                 %{rb_record | title: "Ordinary save after rollback"},
+                 store_dir,
+                 fault_injector: injector
+               )
+
+      assert {:ok, post_rb_save} = SessionStore.load_recoverable(rb_id, store_dir)
+      assert post_rb_save.title == "Ordinary save after rollback"
+      assert post_rb_save.stored_working_folder == WorkingFolder.stored(rb_scratch)
+
       :ok = GenServer.stop(session)
 
       reopened =
@@ -4810,6 +4865,54 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session_mid) ==
                {:unavailable, {:interrupted_move, scratch_mid, canon_mid}}
+
+      # Case 4: dst replaced in the window between install rename(stage, dst) and post-rename
+      # verification preserves src and returns :retain_target_failure without pinning replacement.
+      session_id_win = "session-exdev-post-install-swap-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_win} = scratch_win_folder = WorkingFolder.scratch(session_id_win)
+      on_exit(fn -> File.rm_rf(scratch_win) end)
+      File.write!(Path.join(scratch_win, "a.txt"), "keep source during install swap")
+
+      dest_win = Path.join(dir, "exdev-post-install-swap")
+      File.mkdir_p!(Path.join(dest_win, ".git"))
+      {:ok, binding_win} = MoveBinding.pin(dest_win)
+      canon_win = binding_win.canonical_path
+
+      session_win =
+        start_session(
+          session_id: session_id_win,
+          provider_opts: [working_folder: scratch_win_folder, project_root: scratch_win]
+        )
+
+      install_then_swap = fn stage, dst ->
+        :ok = File.rename(stage, dst)
+        File.rm!(dst)
+        File.write!(dst, "replacement installed in post-rename window")
+        :ok
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, _, :destination_entry_changed},
+               ^canon_win}} =
+               ProjectMove.execute_move_io(
+                 session_win,
+                 scratch_win_folder,
+                 binding_win.target,
+                 true,
+                 move_binding: binding_win,
+                 session_id: session_id_win,
+                 move_fn: move_exdev,
+                 cp_r_fn: &File.cp_r/2,
+                 install_fn: install_then_swap
+               )
+
+      assert File.read!(Path.join(scratch_win, "a.txt")) == "keep source during install swap"
+
+      assert File.read!(Path.join(canon_win, "a.txt")) ==
+               "replacement installed in post-rename window"
+
+      assert Session.working_folder(session_win) ==
+               {:unavailable, {:interrupted_move, scratch_win, canon_win}}
     end
   end
 end

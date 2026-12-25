@@ -1274,13 +1274,14 @@ defmodule MingaAgent.SessionStore do
   @spec encode_snapshot(session_data(), {map() | nil, presentation()}, map(), keyword()) ::
           {:ok, {String.t(), [Reference.t()], String.t()}} | {:error, term()}
   defp encode_snapshot(data, {encoded_presentation, presentation}, previous, opts \\ []) do
+    prev_conv = record_conversation(previous)
+
     conversation =
       data
       |> serialize()
-      |> carry_user_metadata(record_conversation(previous))
+      |> carry_user_metadata(prev_conv)
       |> put_folder_commit_pending(Keyword.get(opts, :folder_commit_pending))
-      |> put_settled_move_token(data, opts)
-      |> put_rolled_back_move_token(data, opts)
+      |> put_move_tokens(data, prev_conv, opts)
 
     references = conversation_references(conversation)
 
@@ -1544,35 +1545,62 @@ defmodule MingaAgent.SessionStore do
 
   defp put_folder_commit_pending(conversation, _token), do: conversation
 
-  @spec put_settled_move_token(map(), session_data(), keyword()) :: map()
-  defp put_settled_move_token(conversation, data, opts) do
-    token = Keyword.get(opts, :supersede_folder_rollback)
+  @spec put_move_tokens(map(), session_data(), map() | nil, keyword()) :: map()
+  defp put_move_tokens(conversation, data, prev_conv, opts) do
     pending? = is_binary(Keyword.get(opts, :folder_commit_pending))
-
-    rollback_write? =
-      is_binary(Keyword.get(opts, :rolled_back_move_token)) or
-        is_binary(Keyword.get(opts, :folder_rollback_write_token))
+    write_only? = is_binary(Keyword.get(opts, :folder_rollback_write_token))
 
     interrupted? =
       match?({:unavailable, {:interrupted_move, _, _}}, Map.get(data, :working_folder))
 
-    if is_binary(token) and token != "" and not pending? and not rollback_write? and
-         not interrupted?,
-       do: Map.put(conversation, "settled_move_token", token),
-       else: Map.delete(conversation, "settled_move_token")
+    rolled_back = Keyword.get(opts, :rolled_back_move_token)
+    settled = Keyword.get(opts, :supersede_folder_rollback)
+
+    cond do
+      pending? or interrupted? or write_only? ->
+        clear_move_tokens(conversation)
+
+      is_binary(rolled_back) and rolled_back != "" ->
+        conversation
+        |> Map.delete("settled_move_token")
+        |> Map.put("rolled_back_move_token", rolled_back)
+
+      is_binary(settled) and settled != "" ->
+        conversation
+        |> Map.delete("rolled_back_move_token")
+        |> Map.put("settled_move_token", settled)
+
+      true ->
+        carry_previous_move_tokens(conversation, prev_conv)
+    end
   end
 
-  @spec put_rolled_back_move_token(map(), session_data(), keyword()) :: map()
-  defp put_rolled_back_move_token(conversation, data, opts) do
-    token = Keyword.get(opts, :rolled_back_move_token)
-    pending? = is_binary(Keyword.get(opts, :folder_commit_pending))
+  @spec clear_move_tokens(map()) :: map()
+  defp clear_move_tokens(conversation) do
+    conversation
+    |> Map.delete("settled_move_token")
+    |> Map.delete("rolled_back_move_token")
+  end
 
-    interrupted? =
-      match?({:unavailable, {:interrupted_move, _, _}}, Map.get(data, :working_folder))
+  @spec carry_previous_move_tokens(map(), map() | nil) :: map()
+  defp carry_previous_move_tokens(conversation, %{} = prev_conv) do
+    if Map.get(prev_conv, "working_folder") == Map.get(conversation, "working_folder") do
+      conversation
+      |> maybe_carry_move_token(prev_conv, "settled_move_token")
+      |> maybe_carry_move_token(prev_conv, "rolled_back_move_token")
+    else
+      clear_move_tokens(conversation)
+    end
+  end
 
-    if is_binary(token) and token != "" and not pending? and not interrupted?,
-      do: Map.put(conversation, "rolled_back_move_token", token),
-      else: Map.delete(conversation, "rolled_back_move_token")
+  defp carry_previous_move_tokens(conversation, _prev_conv), do: clear_move_tokens(conversation)
+
+  @spec maybe_carry_move_token(map(), map(), String.t()) :: map()
+  defp maybe_carry_move_token(conversation, prev_conv, key) do
+    case Map.get(prev_conv, key) do
+      token when is_binary(token) and token != "" -> Map.put(conversation, key, token)
+      _other -> Map.delete(conversation, key)
+    end
   end
 
   @spec validate_artifact_opts(term(), [atom()]) :: :ok | {:error, :invalid_artifact_options}

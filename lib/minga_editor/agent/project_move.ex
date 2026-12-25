@@ -82,6 +82,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep transfer_ops :: %{
            move_fn: (String.t(), String.t() ->
                        :ok | {:error, term()} | {:error, term(), binary()}),
+           install_fn: (String.t(), String.t() ->
+                          :ok | {:error, term()} | {:error, term(), binary()}),
            restore_fn: (String.t(), String.t() ->
                           :ok | {:error, term()} | {:error, term(), binary()}),
            cp_r_fn: (String.t(), String.t() -> {:ok, [binary()]} | {:error, term(), binary()}),
@@ -1326,6 +1328,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp transfer_ops_from_opts(opts) do
     %{
       move_fn: Keyword.get(opts, :move_fn, &File.rename/2),
+      install_fn: Keyword.get(opts, :install_fn, &File.rename/2),
       restore_fn: Keyword.get(opts, :restore_fn, &File.rename/2),
       cp_r_fn: Keyword.get(opts, :cp_r_fn, &File.cp_r/2),
       rm_rf_fn: Keyword.get(opts, :rm_rf_fn, &File.rm_rf/1)
@@ -1613,34 +1616,76 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, moved_entry()} | {:error, term()}
   defp copy_staged_entry(src, stage, dst, src_id, ctx) do
     with :ok <- normalize_file_result(ctx.ops.cp_r_fn.(src, stage)),
-         :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
-         :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
-         :ok <- ensure_absent(dst, {:collision, dst}),
-         :ok <- normalize_file_result(File.rename(stage, dst)) do
-      capture_installed_copy(src, dst, src_id, ctx)
+         {:ok, staged_id} <- capture_entry_identity(stage),
+         :ok <- verify_staged_and_rename(stage, staged_id, dst, ctx) do
+      verify_installed_copy(src, dst, src_id, staged_id, ctx)
     else
-      {:error, reason} ->
-        case cleanup_staged_copy(stage, ctx) do
-          :ok ->
-            {:error, reason}
+      {:error, {:stage_cleanup_check, staged_id, reason}} ->
+        cleanup_failed_stage(src, stage, staged_id, reason, ctx)
 
-          {:error, _cleanup_err} ->
-            outer = stage_failure_outer_reason(src, reason)
-            {:error, {:retain_target_failure, {:staged_cleanup_failed, stage, outer}}}
-        end
+      {:error, reason} ->
+        cleanup_failed_stage(src, stage, nil, reason, ctx)
     end
   end
 
-  @spec capture_installed_copy(String.t(), String.t(), FileIdentity.t(), transfer_ctx()) ::
-          {:ok, moved_entry()} | {:error, term()}
-  defp capture_installed_copy(src, dst, src_id, ctx) do
-    with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
-         {:ok, dst_id} <- capture_entry_identity(dst) do
-      {:ok, {:copied, src, dst, src_id, dst_id}}
+  @spec verify_staged_and_rename(
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          transfer_ctx()
+        ) :: :ok | {:error, {:stage_cleanup_check, FileIdentity.t(), term()}}
+  defp verify_staged_and_rename(stage, staged_id, dst, ctx) do
+    with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
+         :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
+         {:ok, ^staged_id} <- capture_entry_identity(stage),
+         :ok <- ensure_absent(dst, {:collision, dst}),
+         :ok <- normalize_file_result(ctx.ops.install_fn.(stage, dst)) do
+      :ok
     else
+      {:ok, _mismatched_id} ->
+        {:error, {:stage_cleanup_check, staged_id, :destination_entry_changed}}
+
       {:error, reason} ->
-        outer = stage_failure_outer_reason(dst, reason)
-        {:error, {:retain_target_failure, outer}}
+        {:error, {:stage_cleanup_check, staged_id, reason}}
+    end
+  end
+
+  @spec verify_installed_copy(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          FileIdentity.t(),
+          transfer_ctx()
+        ) :: {:ok, moved_entry()} | {:error, term()}
+  defp verify_installed_copy(src, dst, src_id, staged_id, ctx) do
+    with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
+         {:ok, ^staged_id} <- capture_entry_identity(dst) do
+      {:ok, {:copied, src, dst, src_id, staged_id}}
+    else
+      {:ok, _mismatched_id} ->
+        {:error,
+         {:retain_target_failure, stage_failure_outer_reason(dst, :destination_entry_changed)}}
+
+      {:error, reason} ->
+        {:error, {:retain_target_failure, stage_failure_outer_reason(dst, reason)}}
+    end
+  end
+
+  @spec cleanup_failed_stage(
+          String.t(),
+          String.t(),
+          FileIdentity.t() | nil,
+          term(),
+          transfer_ctx()
+        ) :: {:error, term()}
+  defp cleanup_failed_stage(src, stage, staged_id, reason, ctx) do
+    case cleanup_staged_copy(stage, staged_id, ctx) do
+      :ok ->
+        {:error, reason}
+
+      {:error, _cleanup_err} ->
+        outer = stage_failure_outer_reason(src, reason)
+        {:error, {:retain_target_failure, {:staged_cleanup_failed, stage, outer}}}
     end
   end
 
@@ -1649,20 +1694,32 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp stage_failure_outer_reason(_src, {:collision, _} = collision), do: collision
   defp stage_failure_outer_reason(src, reason), do: {:file_move_failed, src, reason}
 
-  @spec cleanup_staged_copy(String.t(), transfer_ctx()) :: :ok | {:error, term()}
-  defp cleanup_staged_copy(stage, ctx) do
+  @spec cleanup_staged_copy(String.t(), FileIdentity.t() | nil, transfer_ctx()) ::
+          :ok | {:error, term()}
+  defp cleanup_staged_copy(stage, staged_id, ctx) do
     case File.lstat(stage) do
       {:error, :enoent} ->
         :ok
 
-      {:ok, _stat} ->
-        with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity) do
+      {:ok, stat} ->
+        with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
+             :ok <- verify_optional_entry_identity(stat, staged_id) do
           normalize_file_result(ctx.ops.rm_rf_fn.(stage))
         end
 
       {:error, _reason} = err ->
         err
     end
+  end
+
+  @spec verify_optional_entry_identity(File.Stat.t(), FileIdentity.t() | nil) ::
+          :ok | {:error, :stage_entry_changed}
+  defp verify_optional_entry_identity(_stat, nil), do: :ok
+
+  defp verify_optional_entry_identity(stat, expected_id) do
+    if FileIdentity.from_stat(stat) == expected_id,
+      do: :ok,
+      else: {:error, :stage_entry_changed}
   end
 
   @spec delete_exdev_sources([moved_entry()], transfer_ctx()) :: :ok | {:error, move_error()}
