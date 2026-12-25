@@ -1596,17 +1596,9 @@ defmodule MingaAgent.ModelDiscovery do
 
         status =
           cond do
-            not context.ready? or context.dirty? or
-              running?(state, :shared, :credentials) or
-              running?(state, :shared, :build) or
-                (is_nil(context.apple) and running?(state, :shared, :apple)) ->
-              :loading
-
-            Map.get(context, :build_failed?, false) ->
-              :error
-
-            true ->
-              :ready
+            shared_loading_context?(state, context) -> :loading
+            Map.get(context, :build_failed?, false) -> :error
+            true -> :ready
           end
 
         :ets.insert(@table, {:shared_status, status})
@@ -1619,10 +1611,33 @@ defmodule MingaAgent.ModelDiscovery do
 
   defp sync_shared_status(_state, _key), do: false
 
+  @spec shared_loading_context?(state(), context()) :: boolean()
+  defp shared_loading_context?(state, context) do
+    not context.ready? or context.dirty? or
+      running?(state, :shared, :credentials) or
+      running?(state, :shared, :build) or
+      (is_nil(context.apple) and running?(state, :shared, :apple)) or
+      running_initial_route_probe?(state, context)
+  end
+
   @spec running?(state(), term(), term()) :: boolean()
   defp running?(state, key, operation) do
     version = job_version(Map.fetch!(state.contexts, key), operation)
     Enum.any?(state.jobs, fn {_ref, job} -> job == {key, operation, version} end)
+  end
+
+  @spec running_initial_route_probe?(state(), context()) :: boolean()
+  defp running_initial_route_probe?(state, context) do
+    Enum.any?(state.jobs, fn {_ref, job} ->
+      case job do
+        {:shared, {:route, _id, _reg} = op, version} ->
+          version == job_version(context, op) and
+            not Map.has_key?(context.verified_routes, op)
+
+        _other ->
+          false
+      end
+    end)
   end
 
   @spec job_version(context(), term()) :: {:atomics.atomics_ref(), integer(), integer()}

@@ -1092,12 +1092,16 @@ defmodule MingaEditor.State.Launchpad do
     choice = home_model_choice(home)
     apple_choice? = match?(%ModelSelection{route: %{request_provider: :apple}}, choice)
 
+    contributed_pending? =
+      match?(%ModelSelection{route: %{origin: {:contributed, _, _}}}, choice) and
+        route_selection_readiness(choice, provider_opts) == :pending
+
     waiting_on_unconfigured? =
       is_nil(configured_model) and is_nil(choice) and not native?
 
     waiting_on_selection? =
       match?(%ModelSelection{}, choice) and
-        (apple_choice? or ModelDiscovery.cached_shared() == :unavailable)
+        (apple_choice? or contributed_pending? or ModelDiscovery.cached_shared() == :unavailable)
 
     not llm_override? and ModelDiscovery.shared_loading?() and
       (waiting_on_unconfigured? or waiting_on_selection?)
@@ -1338,12 +1342,17 @@ defmodule MingaEditor.State.Launchpad do
           ModelSelection.t(),
           Minga.Config.Options.server(),
           keyword()
-        ) :: {:ok, ModelSelection.t()} | {:error, term()}
+        ) :: configured_resolution()
   defp verify_resolved_selection(selection, options_server, provider_opts) do
-    if selection_route_ready?(selection, provider_opts) do
-      {:ok, apply_configured_thinking(selection, options_server)}
-    else
-      {:error, {:route_unavailable, route_unavailable_message(selection, provider_opts)}}
+    case route_selection_readiness(selection, provider_opts) do
+      :ready ->
+        {:ok, apply_configured_thinking(selection, options_server)}
+
+      :pending ->
+        {:pending, :discovery}
+
+      :unavailable ->
+        {:error, {:route_unavailable, route_unavailable_message(selection, provider_opts)}}
     end
   end
 
@@ -1362,21 +1371,27 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec selection_route_ready?(ModelSelection.t(), keyword()) :: boolean()
-  defp selection_route_ready?(
+  @spec route_selection_readiness(ModelSelection.t(), keyword()) ::
+          :ready | :pending | :unavailable
+  defp route_selection_readiness(
          %ModelSelection{route: %{origin: {:contributed, route_id, _}}, credential: cred},
          provider_opts
        ) do
     case Map.get(cached_route_statuses(provider_opts), route_id) do
       %InferenceRouteStatus{availability: {:ready, account}} ->
-        match?(%RouteOwned{account_ref: ^account}, cred)
+        if match?(%RouteOwned{account_ref: ^account}, cred), do: :ready, else: :unavailable
+
+      %InferenceRouteStatus{availability: :unknown} ->
+        if not isolated_provider_opts?(provider_opts) and ModelDiscovery.shared_loading?(),
+          do: :pending,
+          else: :unavailable
 
       _other ->
-        false
+        :unavailable
     end
   end
 
-  defp selection_route_ready?(%ModelSelection{}, _provider_opts), do: true
+  defp route_selection_readiness(%ModelSelection{}, _provider_opts), do: :ready
 
   @spec route_unavailable_message(ModelSelection.t(), keyword()) :: String.t()
   defp route_unavailable_message(selection, provider_opts) do

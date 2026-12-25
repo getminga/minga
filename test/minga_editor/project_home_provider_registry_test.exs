@@ -1404,6 +1404,128 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute MingaAgent.ModelDiscovery.shared_loading?()
   end
 
+  test "cold contributed Native route keeps first Send pending during delayed initial probe and sends once",
+       ctx do
+    {credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    uniq = System.unique_integer([:positive])
+    route_id = "delayed-route-#{uniq}"
+    route_source = {:extension, String.to_atom(route_id)}
+    model_id = "delayed-model-#{uniq}"
+
+    {:ok, _script} =
+      MingaAgent.Test.FixtureInferenceRoute.script(
+        model_id,
+        [{:events, [{:text, "Delayed route reply"}, {:finish, :stop}]}],
+        self()
+      )
+
+    route_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: model_id,
+        display_name: "Delayed Model",
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, _reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        MingaAgent.InferenceRouteRegistry,
+        [
+          source: route_source,
+          id: route_id,
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Delayed Route"
+        ],
+        config: [models: [route_model]]
+      )
+
+    on_exit(fn -> MingaAgent.InferenceRouteRegistry.unregister_source(route_source) end)
+
+    File.mkdir_p!(Path.dirname(credentials_path))
+
+    File.write!(
+      credentials_path,
+      JSON.encode!(%{
+        "routes" => %{
+          route_id => %{
+            "env" => %{
+              "FIXTURE_AVAILABILITY" => "hang",
+              "FIXTURE_PROBE_CONTROL" =>
+                MingaAgent.Test.FixtureInferenceRoute.observer_env(self())
+            }
+          }
+        }
+      })
+    )
+
+    {:ok, _} = Options.set(:agent_model, "#{route_id}:#{model_id}")
+
+    # Trigger cold shared discovery while the route's initial availability probe hangs.
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert_receive {:fixture_availability_worker, ^route_id, worker_pid}
+
+    # Wait until the initial :build settles while {:route, route_id, _} is still in flight.
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    assert nil !=
+             Stream.repeatedly(fn -> Call.state(discovery_pid) end)
+             |> Stream.take(2_000)
+             |> Enum.find(fn state ->
+               ctx_shared = Map.fetch!(state.contexts, :shared)
+
+               ctx_shared.ready? and
+                 not Enum.any?(state.jobs, fn {_ref, {k, op, _}} ->
+                   k == :shared and op == :build
+                 end)
+             end)
+
+    assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    assert MingaAgent.ModelDiscovery.shared_loading?()
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Delayed route draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    waiting = editor_state(editor)
+    assert waiting.workspace.launchpad.pending_submit?
+    assert home_empty_state(waiting).provider_status == :installing
+    assert Launchpad.discovery_loading?(waiting)
+    assert waiting.workspace.launchpad.composer_text == "Delayed route draft"
+    assert waiting.shell_runtime.state.modal == :none
+    assert waiting.conversations == %{}
+    refute_receive {:fixture_route_request, ^model_id, _}, 50
+
+    # Release the delayed probe as ready: Home settles and forwards the draft to the route once.
+    send(worker_pid, {:fixture_release_probe, {:ready, "delayed@example.com"}})
+
+    assert_receive {:fixture_route_request, ^model_id, request}
+
+    assert Enum.any?(request.messages, fn msg ->
+             inspect(msg) =~ "Delayed route draft"
+           end)
+
+    wait_until(editor, fn st ->
+      is_binary(MingaEditor.State.Conversations.focused_id(st)) and
+        not st.workspace.launchpad.pending_submit?
+    end)
+
+    settled = editor_state(editor)
+    assert settled.workspace.launchpad.composer_text == ""
+    refute settled.workspace.launchpad.pending_submit?
+    refute_receive {:fixture_route_request, ^model_id, _}, 100
+  end
+
   defp hold_shared_cold_discovery(opts) do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)

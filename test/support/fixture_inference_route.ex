@@ -94,6 +94,7 @@ defmodule MingaAgent.Test.FixtureInferenceRoute do
     end
 
     receive do
+      {:fixture_release_probe, availability} -> availability
       :never -> {:ready, "never"}
     end
   end

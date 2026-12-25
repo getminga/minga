@@ -171,6 +171,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> EditorState.record_inference_route_status(event)
       |> AgentModelSource.route_status_changed()
       |> Launchpad.refresh_readiness()
+      |> MingaEditor.Commands.Launchpad.resume_pending_submit()
 
     if next.agent_connection.route_usage == state.agent_connection.route_usage and
          is_nil(next.workspace.launchpad),
