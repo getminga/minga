@@ -1287,13 +1287,14 @@ fn child() {
         }))
     );
 
-    // VIEW_DIFF with a non-empty prompt must still check `diff_title_box` against the viewport.
+    // VIEW_DIFF with a non-empty pinned prompt stays actionable when `diff_title_box` scrolls out
+    // of the viewport, while empty-prompt VIEW_DIFF still gates on `diff_title_box`.
     short_drawer.set_drawer(Some(&diff_drawer()), Some(&frappe.roles));
     short_drawer.set_available_height(720);
     settle(&short_win);
     assert!(
         short_drawer.request_visible(81),
-        "tall VIEW_DIFF fits its full header and marks offer 81 visible"
+        "tall VIEW_DIFF fits pinned prompt and marks offer 81 visible"
     );
 
     let mut diff_title_labels = Vec::new();
@@ -1349,25 +1350,25 @@ fn child() {
     assert!(
         f64::from(diff_last_after.y() + diff_last_after.height())
             > diff_adj.value() + diff_adj.page_size() + 0.5,
-        "VIEW_DIFF header must overflow viewport in clipped drawer"
+        "VIEW_DIFF header overflows viewport in clipped drawer"
     );
     assert!(
-        !short_drawer.request_visible(81),
-        "clipped VIEW_DIFF header must withhold request_visible(81) even when prompt is visible"
+        short_drawer.request_visible(81),
+        "VIEW_DIFF with visible pinned prompt stays actionable even when scrollable header overflows"
     );
 
-    let clipped_diff_yes: gtk::Button =
+    let prompt_visible_diff_yes: gtk::Button =
         find_descendant(&short_drawer.widget(), &|b: &gtk::Button| {
             b.has_css_class("minga-tasks-hint-btn")
                 && find_descendant(b, &|l: &gtk::Label| l.text().as_str() == "y").is_some()
         })
-        .expect("clipped diff y button");
-    clipped_diff_yes.emit_clicked();
+        .expect("VIEW_DIFF y button");
+    prompt_visible_diff_yes.emit_clicked();
     assert_eq!(
         sent.borrow().last(),
         Some(&Outbound::GuiAction(GuiAction::TasksDrawerAction {
             offer: 81,
-            target_visible: false,
+            target_visible: true,
             input: TasksDrawerInput::Click {
                 row_id: Vec::new(),
                 action: b"y".to_vec(),
@@ -1375,6 +1376,21 @@ fn child() {
         }))
     );
 
+    let mut empty_prompt_diff = diff_drawer();
+    empty_prompt_diff.prompt = Vec::new();
+    empty_prompt_diff.view_title =
+        b"Needs you \xc2\xb7 Write file\npath/line 1\nscope/line 2\ndetail/line 3\ndetail/line 4\ndetail/line 5"
+            .to_vec();
+    let empty_prompt_avail_h = (f64::from(MINIMUM_HEIGHT_PX) / DEFAULT_SHARE).round() as i32;
+    short_drawer.set_drawer(Some(&empty_prompt_diff), Some(&frappe.roles));
+    short_drawer.set_available_height(empty_prompt_avail_h);
+    settle(&short_win);
+    assert!(
+        !short_drawer.request_visible(81),
+        "empty-prompt VIEW_DIFF with clipped header must withhold request_visible(81)"
+    );
+
+    short_drawer.set_drawer(Some(&diff_drawer()), Some(&frappe.roles));
     short_drawer.set_available_height(720);
     settle(&short_win);
     assert!(short_drawer.request_visible(81));

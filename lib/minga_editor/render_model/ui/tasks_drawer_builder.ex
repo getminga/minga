@@ -829,8 +829,13 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp question(:edit, preview), do: "Edit #{preview.summary}?"
   defp question(:change, preview), do: "Change #{preview.summary}?"
   defp question(:run, _preview), do: "Run this command?"
-  defp question(:move_create, preview), do: "Create #{preview.summary} and move chat?"
-  defp question(:move_existing, preview), do: "Move chat to #{preview.summary}?"
+
+  defp question(:move_create, preview),
+    do: "Create and git init #{preview.summary}, then move chat?"
+
+  defp question(:move_existing, preview),
+    do: "Move chat to existing directory #{preview.summary}?"
+
   defp question(:move_refused, preview), do: "Deny unavailable move to #{preview.summary}?"
   defp question({:use, name}, _preview), do: "Allow #{name}?"
 

@@ -635,7 +635,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
 
     assert diff.view_title =~ dest
     assert diff.view_title =~ "creates directory and initializes with git init"
-    assert diff.prompt == "Create #{dest} and move chat?"
+    assert diff.prompt == "Create and git init #{dest}, then move chat?"
 
     assert diff.hints == [
              {"y", "once"},
@@ -693,7 +693,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
         nil
       )
 
-    assert diff_existing.prompt == "Move chat to #{canon_existing}?"
+    assert diff_existing.prompt == "Move chat to existing directory #{canon_existing}?"
 
     # Refused target carries :move_refused structured status rather than falling back to :move_existing.
     file_target = Path.join(root, "not-a-directory")

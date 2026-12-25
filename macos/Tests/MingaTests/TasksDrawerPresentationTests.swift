@@ -360,9 +360,9 @@ struct TasksDrawerPresentationTests {
         #expect(sink.values.last == .rowAction(rowID: "move-request", action: "y", offer: 91, targetVisible: false))
     }
 
-    @Test("Diff view with a prompt still requires the full approval header to fit before publishing the offer")
-    func diffViewWithPromptRequiresFullHeaderInViewport() async throws {
-        let diffModel = Wire.TasksDrawer(
+    @Test("Diff view keeps the pinned bottom prompt actionable when the header scrolls away, and gates empty-prompt diffs on the header")
+    func diffViewWithPromptUsesPinnedPromptViewportProbe() async throws {
+        let moveDiffModel = Wire.TasksDrawer(
             visible: true,
             focused: true,
             name: "*minga-approval*",
@@ -373,26 +373,28 @@ struct TasksDrawerPresentationTests {
             rows: [],
             view: .diff,
             viewTitle: "Needs you · Move conversation to project\n/Users/example/projects/acme\nWill create and initialize with git init",
-            viewLines: ["+project root"],
-            viewLineNumbers: [1],
+            viewLines: (1...40).map { "+line \($0)" },
+            viewLineNumbers: Array(1...40),
             viewOffset: 0,
-            prompt: "Move chat to /Users/example/projects/acme?",
+            prompt: "Create and git init /Users/example/projects/acme, then move chat?",
             empty: nil,
             keyOffer: 92
         )
-        let state = TasksDrawerState(drawer: diffModel)
+        let state = TasksDrawerState(drawer: moveDiffModel)
         let sink = Actions()
         let theme = PreviewFixtures.theme()
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
 
-        func drawerView(availableHeight: CGFloat) -> some View {
-            TasksDrawerView(state: state, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
+        func drawerView(availableHeight: CGFloat, targetState: TasksDrawerState) -> some View {
+            TasksDrawerView(state: targetState, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
                 .environment(\.themeColors, theme)
         }
 
-        let host = NSHostingView(rootView: drawerView(availableHeight: 800))
+        // Shrink the drawer so the scrollable approval header overflows the viewport while the
+        // pinned bottom prompt stays fully visible: the offer must remain actionable (`targetVisible: true`).
+        let host = NSHostingView(rootView: drawerView(availableHeight: 800, targetState: state))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 320),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -407,13 +409,6 @@ struct TasksDrawerPresentationTests {
         }
         #expect(state.requestPresentation.visibleOffer == 92)
 
-        let tallButtons = try drawerView(availableHeight: 800).inspect().findAll(ViewType.Button.self)
-        let tallAllowOnce = try #require(tallButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
-        try tallAllowOnce.tap()
-        #expect(sink.values.last == .rowAction(rowID: "", action: "y", offer: 92, targetVisible: true))
-
-        // Measure the header bottom vs prompt bar height, then shrink so the prompt stays visible
-        // while the last approval header line ("Will create and initialize with git init") is clipped.
         let tallHeader = try #require(recorder.frames.last { $0.name == "drawer.header" })
         let tallPrompt = try #require(recorder.frames.last { $0.name == "drawer.prompt" })
         let approvalTargets = recorder.frames.filter { $0.name == "approval.target" }
@@ -427,44 +422,75 @@ struct TasksDrawerPresentationTests {
         )
         let clippedAvailableHeight = ceil(clippedHeight / ListDrawerMetrics.defaultShare)
 
-        let shortState = TasksDrawerState(drawer: diffModel)
-        let shortRecorder = AnatomyPartRecorder()
-        AnatomyPartRecorder.shared = shortRecorder
-        let shortHost = NSHostingView(
-            rootView: TasksDrawerView(state: shortState, sendAction: { sink.values.append($0) },
-                                      availableHeight: clippedAvailableHeight)
-                .environment(\.themeColors, theme)
+        let shortPromptState = TasksDrawerState(drawer: moveDiffModel)
+        let shortPromptRecorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = shortPromptRecorder
+        let shortPromptHost = NSHostingView(
+            rootView: drawerView(availableHeight: clippedAvailableHeight, targetState: shortPromptState)
         )
-        let shortWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: clippedHeight),
-                                   styleMask: [.borderless], backing: .buffered, defer: false)
-        shortWindow.contentView = shortHost
-        shortWindow.makeKeyAndOrderFront(nil)
-        defer { shortWindow.orderOut(nil); shortWindow.contentView = nil }
+        let shortPromptWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: clippedHeight),
+                                         styleMask: [.borderless], backing: .buffered, defer: false)
+        shortPromptWindow.contentView = shortPromptHost
+        shortPromptWindow.makeKeyAndOrderFront(nil)
+        defer { shortPromptWindow.orderOut(nil); shortPromptWindow.contentView = nil }
 
         for _ in 0..<10 {
-            shortHost.layoutSubtreeIfNeeded()
-            shortWindow.displayIfNeeded()
+            shortPromptHost.layoutSubtreeIfNeeded()
+            shortPromptWindow.displayIfNeeded()
+            if shortPromptState.requestPresentation.visibleOffer == 92 { break }
             await Task.yield()
         }
 
-        let shortHeader = try #require(shortRecorder.frames.last { $0.name == "drawer.header" })
-        let shortPrompt = try #require(shortRecorder.frames.last { $0.name == "drawer.prompt" })
-        let shortApprovalHeader = try #require(shortRecorder.frames.last { $0.name == "approval.header" })
-        let shortTargets = shortRecorder.frames.filter { $0.name == "approval.target" }
-        let shortLastTarget = try #require(shortTargets.last)
+        let shortPrompt = try #require(shortPromptRecorder.frames.last { $0.name == "drawer.prompt" })
+        let shortLastTarget = try #require(shortPromptRecorder.frames.filter { $0.name == "approval.target" }.last)
         #expect(shortPrompt.frame.height > 0)
-        #expect(shortApprovalHeader.frame.minY >= shortHeader.frame.maxY - 0.5)
         #expect(shortLastTarget.frame.maxY > shortPrompt.frame.minY + 0.5)
-        #expect(shortState.requestPresentation.visibleOffer == nil)
+        #expect(shortPromptState.requestPresentation.visibleOffer == 92)
 
-        let shortButtons = try TasksDrawerView(state: shortState, sendAction: { sink.values.append($0) },
-                                               availableHeight: clippedAvailableHeight)
-            .environment(\.themeColors, theme)
+        let allowOnceButtons = try drawerView(availableHeight: clippedAvailableHeight, targetState: shortPromptState)
             .inspect()
             .findAll(ViewType.Button.self)
-        let shortAllowOnce = try #require(shortButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
-        try shortAllowOnce.tap()
-        #expect(sink.values.last == .rowAction(rowID: "", action: "y", offer: 92, targetVisible: false))
+        let allowOnce = try #require(allowOnceButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try allowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "", action: "y", offer: 92, targetVisible: true))
+
+        // When a diff has NO prompt, clipping the approval header itself withholds the offer.
+        let emptyPromptHeight = ListDrawerMetrics.minimumHeight
+        let emptyPromptAvailableHeight = ceil(emptyPromptHeight / ListDrawerMetrics.defaultShare)
+        let emptyPromptDiff = Wire.TasksDrawer(
+            visible: true,
+            focused: true,
+            name: "*minga-approval*",
+            title: "Move conversation to project",
+            note: "",
+            counts: [(.needsYou, 1)],
+            hints: [.init(key: "y", label: "Allow once"), .init(key: "n", label: "Deny")],
+            rows: [],
+            view: .diff,
+            viewTitle: "Needs you · Move conversation to project\n/Users/example/projects/acme\nLine 3\nLine 4\nLine 5\nWill create and initialize with git init",
+            viewLines: (1...40).map { "+line \($0)" },
+            viewLineNumbers: Array(1...40),
+            viewOffset: 0,
+            prompt: "",
+            empty: nil,
+            keyOffer: 93
+        )
+        let emptyPromptState = TasksDrawerState(drawer: emptyPromptDiff)
+        let emptyPromptHost = NSHostingView(
+            rootView: drawerView(availableHeight: emptyPromptAvailableHeight, targetState: emptyPromptState)
+        )
+        let emptyPromptWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: emptyPromptHeight),
+                                         styleMask: [.borderless], backing: .buffered, defer: false)
+        emptyPromptWindow.contentView = emptyPromptHost
+        emptyPromptWindow.makeKeyAndOrderFront(nil)
+        defer { emptyPromptWindow.orderOut(nil); emptyPromptWindow.contentView = nil }
+
+        for _ in 0..<10 {
+            emptyPromptHost.layoutSubtreeIfNeeded()
+            emptyPromptWindow.displayIfNeeded()
+            await Task.yield()
+        }
+        #expect(emptyPromptState.requestPresentation.visibleOffer == nil)
     }
 
     @Test("Tasks focus dims the source without changing its frame or mouse recipient")

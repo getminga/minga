@@ -653,6 +653,7 @@ struct ViewportFitProbe {
     body_scroll: glib::WeakRef<gtk::ScrolledWindow>,
     body_box: glib::WeakRef<gtk::Box>,
     target: Option<glib::WeakRef<gtk::Box>>,
+    prompt: Option<glib::WeakRef<gtk::Label>>,
     is_diff: bool,
 }
 
@@ -663,22 +664,42 @@ impl ViewportFitProbe {
             body_scroll: ctx.body_scroll.downgrade(),
             body_box: ctx.body_box.downgrade(),
             target: target.map(glib::object::ObjectExt::downgrade),
+            prompt: None,
             is_diff,
         }
     }
 
+    fn for_prompt(frame: &TasksDrawerFrame, prompt: &gtk::Label) -> Self {
+        Self {
+            frame: frame.downgrade(),
+            body_scroll: glib::WeakRef::new(),
+            body_box: glib::WeakRef::new(),
+            target: None,
+            prompt: Some(prompt.downgrade()),
+            is_diff: false,
+        }
+    }
+
     fn fits(&self) -> bool {
-        let (Some(frame), Some(body_scroll), Some(body_box), Some(target_weak)) = (
-            self.frame.upgrade(),
+        let Some(frame) = self.frame.upgrade() else {
+            return false;
+        };
+        if !frame.is_visible() || !frame.is_mapped() {
+            return false;
+        }
+        if let Some(prompt_weak) = self.prompt.as_ref() {
+            let Some(prompt) = prompt_weak.upgrade() else {
+                return false;
+            };
+            return prompt_fits_frame(&frame, &prompt);
+        }
+        let (Some(body_scroll), Some(body_box), Some(target_weak)) = (
             self.body_scroll.upgrade(),
             self.body_box.upgrade(),
             self.target.as_ref(),
         ) else {
             return false;
         };
-        if !frame.is_visible() || !frame.is_mapped() {
-            return false;
-        }
         let Some(target) = target_weak.upgrade() else {
             return false;
         };
@@ -962,12 +983,12 @@ impl TasksDrawer {
         let Some(drawer) = state.drawer.as_ref() else {
             return false;
         };
-        if drawer.view == VIEW_LIST
+        if matches!(drawer.view, VIEW_LIST | VIEW_DIFF)
             && !drawer.prompt.is_empty()
             && drawer.focused != 0
             && self.prompt_label.is_visible()
         {
-            return drawer.key_offer == offer;
+            return drawer.key_offer == offer && prompt_fits_frame(&self.frame, &self.prompt_label);
         }
         if drawer.view == VIEW_DIFF {
             if drawer.key_offer != offer || drawer.view_title.is_empty() {
@@ -1176,18 +1197,6 @@ fn render_drawer_widgets(
     };
     let compact = width < COMPACT_HEADER_WIDTH_PX;
 
-    let (cols, selected_detail_box, diff_title_box) =
-        render_body(frame, body_scroll, body_box, drawer, roles, width, sink);
-    let diff_probe = diff_title_box.as_ref().map(|title_box| {
-        let ctx = ViewportContext {
-            frame,
-            body_scroll,
-            body_box,
-        };
-        ViewportFitProbe::for_widget(&ctx, Some(title_box), true)
-    });
-    render_header(header_box, drawer, compact, sink, diff_probe.as_ref());
-
     let prompt = checked_text(&drawer.prompt);
     if prompt.is_empty() {
         prompt_label.set_visible(false);
@@ -1196,6 +1205,22 @@ fn render_drawer_widgets(
         prompt_label.set_label(prompt.as_ref());
         prompt_label.set_visible(true);
     }
+
+    let (cols, selected_detail_box, diff_title_box) =
+        render_body(frame, body_scroll, body_box, drawer, roles, width, sink);
+    let diff_probe = if drawer.view == VIEW_DIFF && !prompt.is_empty() {
+        Some(ViewportFitProbe::for_prompt(frame, prompt_label))
+    } else {
+        diff_title_box.as_ref().map(|title_box| {
+            let ctx = ViewportContext {
+                frame,
+                body_scroll,
+                body_box,
+            };
+            ViewportFitProbe::for_widget(&ctx, Some(title_box), true)
+        })
+    };
+    render_header(header_box, drawer, compact, sink, diff_probe.as_ref());
 
     frame.set_visible(true);
     RenderedDrawer {
@@ -2192,6 +2217,46 @@ fn build_view_body(drawer: &GuiTasksDrawer) -> (gtk::Box, Option<gtk::Box>) {
 
     let diff_title_box = (drawer.view == VIEW_DIFF && !title_str.is_empty()).then_some(title_box);
     (container, diff_title_box)
+}
+
+fn prompt_fits_frame(frame: &TasksDrawerFrame, prompt_label: &gtk::Label) -> bool {
+    if !prompt_label.is_visible() || !prompt_label.is_mapped() {
+        return false;
+    }
+    let frame_h = frame.height();
+    if frame_h <= 0 {
+        return false;
+    }
+    if let Some(bounds) = prompt_label.compute_bounds(frame)
+        && bounds.height() > 0.0
+    {
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        return top >= -0.5 && bottom <= f64::from(frame_h) + 0.5;
+    }
+    let frame_w = {
+        let w = frame.width();
+        if w > 0 {
+            w
+        } else if frame.last_width() > 0 {
+            frame.last_width()
+        } else {
+            DEFAULT_MEASURE_WIDTH_PX
+        }
+    }
+    .max(1);
+    let (_, prompt_h, _, _) = prompt_label.measure(gtk::Orientation::Vertical, frame_w);
+    if prompt_h <= 0 {
+        return false;
+    }
+    let header_h = prompt_label
+        .parent()
+        .and_then(|column| column.first_child())
+        .map_or(0, |header| {
+            let (_, h, _, _) = header.measure(gtk::Orientation::Vertical, frame_w);
+            h
+        });
+    header_h + prompt_h <= frame_h
 }
 
 fn widget_fits_viewport(

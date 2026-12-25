@@ -90,8 +90,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep moved_entry ::
            {:renamed, String.t(), String.t(), FileIdentity.t()}
-           | {:copied, String.t(), String.t(), FileIdentity.t()}
-           | {:delete_failed, String.t(), String.t(), FileIdentity.t()}
+           | {:copied, String.t(), String.t(), FileIdentity.t(), FileIdentity.t()}
+           | {:delete_failed, String.t(), String.t(), FileIdentity.t(), FileIdentity.t()}
 
   @typep transfer_manifest :: %{
            required(:source_dir) => String.t(),
@@ -676,6 +676,12 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     target_identity = created_identity || binding.identity
 
+    destination_binding = %{
+      source_dir: WorkingFolder.root(source),
+      target_dir: canonical,
+      target_identity: target_identity
+    }
+
     with :ok <- verify_directory_identity(canonical, target_identity),
          {:ok, manifest} <-
            freeze_transfer_manifest(source, canonical, move_files?, target_identity),
@@ -689,6 +695,7 @@ defmodule MingaEditor.Agent.ProjectMove do
              Keyword.merge(call_opts,
                move_binding: binding,
                created_identity: created_identity,
+               destination_binding: destination_binding,
                transfer_manifest: manifest,
                before_commit: fn ->
                  finalize_bound_scratch_after_move(
@@ -1369,10 +1376,20 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp sync_copied_destinations(moved, ctx) do
     result =
       Enum.reduce_while(moved, :ok, fn
-        {:copied, _src, dst, _id}, :ok ->
-          case sync_transferred_tree(dst) do
-            :ok -> {:cont, :ok}
-            {:error, reason} -> {:halt, {:error, {:file_move_failed, dst, reason}}}
+        {:copied, _src, dst, _src_id, dst_id}, :ok ->
+          with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
+               {:ok, ^dst_id} <- capture_entry_identity(dst),
+               :ok <- sync_transferred_tree(dst) do
+            {:cont, :ok}
+          else
+            {:error, :move_target_changed} ->
+              {:halt, {:error, :move_target_changed}}
+
+            {:ok, _mismatched_id} ->
+              {:halt, {:error, {:file_move_failed, dst, :destination_entry_changed}}}
+
+            {:error, reason} ->
+              {:halt, {:error, {:file_move_failed, dst, reason}}}
           end
 
         {:renamed, _src, _dst, _id}, :ok ->
@@ -1600,7 +1617,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
          :ok <- ensure_absent(dst, {:collision, dst}),
          :ok <- normalize_file_result(File.rename(stage, dst)) do
-      {:ok, {:copied, src, dst, src_id}}
+      capture_installed_copy(src, dst, src_id, ctx)
     else
       {:error, reason} ->
         case cleanup_staged_copy(stage, ctx) do
@@ -1611,6 +1628,19 @@ defmodule MingaEditor.Agent.ProjectMove do
             outer = stage_failure_outer_reason(src, reason)
             {:error, {:retain_target_failure, {:staged_cleanup_failed, stage, outer}}}
         end
+    end
+  end
+
+  @spec capture_installed_copy(String.t(), String.t(), FileIdentity.t(), transfer_ctx()) ::
+          {:ok, moved_entry()} | {:error, term()}
+  defp capture_installed_copy(src, dst, src_id, ctx) do
+    with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
+         {:ok, dst_id} <- capture_entry_identity(dst) do
+      {:ok, {:copied, src, dst, src_id, dst_id}}
+    else
+      {:error, reason} ->
+        outer = stage_failure_outer_reason(dst, reason)
+        {:error, {:retain_target_failure, outer}}
     end
   end
 
@@ -1645,38 +1675,75 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp do_delete_exdev_sources([{:renamed, _src, _dst, _id} = entry | rest], done, ctx),
     do: do_delete_exdev_sources(rest, [entry | done], ctx)
 
-  defp do_delete_exdev_sources([{:copied, src, dst, src_id} | rest], done, ctx) do
+  defp do_delete_exdev_sources([{:copied, src, dst, src_id, dst_id} | rest], done, ctx) do
+    entry = {:copied, src, dst, src_id, dst_id}
+
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
-         {:ok, ^src_id} <- capture_entry_identity(src),
-         {:ok, dst_id} <- capture_entry_identity(dst),
-         :ok <- normalize_file_result(ctx.ops.rm_rf_fn.(src)) do
+         :ok <- verify_copied_entry_identities(src, src_id, dst, dst_id),
+         :ok <- delete_exdev_source_file(src, ctx) do
       do_delete_exdev_sources(rest, [{:renamed, src, dst, dst_id} | done], ctx)
     else
       {:error, :move_target_changed} ->
-        case rollback_transfer(Enum.reverse(done, [{:copied, src, dst, src_id} | rest]), ctx) do
-          :ok -> {:error, :move_target_changed}
-          :retain_target -> {:error, {:retain_target_failure, :move_target_changed}}
-        end
+        rollback_delete_exdev_error(done, [entry | rest], ctx, :move_target_changed)
 
-      {:ok, _mismatched_id} ->
-        failure = {:file_move_failed, src, :source_changed}
+      {:error, {:entry_changed, path, reason}} ->
+        rollback_delete_exdev_error(done, [entry | rest], ctx, {:file_move_failed, path, reason})
 
-        case rollback_transfer(Enum.reverse(done, [{:copied, src, dst, src_id} | rest]), ctx) do
-          :ok -> {:error, failure}
-          :retain_target -> {:error, {:retain_target_failure, failure}}
-        end
+      {:error, {:delete_failed, reason}} ->
+        delete_failed = {:delete_failed, src, dst, src_id, dst_id}
 
-      {:error, reason} ->
-        failure = {:file_move_failed, src, reason}
+        rollback_delete_exdev_error(
+          done,
+          [delete_failed | rest],
+          ctx,
+          {:file_move_failed, src, reason}
+        )
+    end
+  end
 
-        case rollback_transfer(
-               Enum.reverse(done, [{:delete_failed, src, dst, src_id} | rest]),
-               ctx
-             ) do
-          :ok -> {:error, failure}
-          :retain_target -> {:error, {:retain_target_failure, failure}}
-        end
+  @spec delete_exdev_source_file(String.t(), transfer_ctx()) ::
+          :ok | {:error, {:delete_failed, term()}}
+  defp delete_exdev_source_file(src, ctx) do
+    case normalize_file_result(ctx.ops.rm_rf_fn.(src)) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:delete_failed, reason}}
+    end
+  end
+
+  @spec rollback_delete_exdev_error(
+          [moved_entry()],
+          [moved_entry()],
+          transfer_ctx(),
+          move_error()
+        ) ::
+          {:error, move_error()}
+  defp rollback_delete_exdev_error(done, pending, ctx, failure) do
+    case rollback_transfer(Enum.reverse(done, pending), ctx) do
+      :ok -> {:error, failure}
+      :retain_target -> {:error, {:retain_target_failure, failure}}
+    end
+  end
+
+  @spec verify_copied_entry_identities(
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t()
+        ) :: :ok | {:error, {:entry_changed, String.t(), term()}}
+  defp verify_copied_entry_identities(src, src_id, dst, dst_id) do
+    with :ok <- verify_entry_identity(src, src_id, :source_changed) do
+      verify_entry_identity(dst, dst_id, :destination_entry_changed)
+    end
+  end
+
+  @spec verify_entry_identity(String.t(), FileIdentity.t(), atom()) ::
+          :ok | {:error, {:entry_changed, String.t(), term()}}
+  defp verify_entry_identity(path, expected_id, mismatch_reason) do
+    case capture_entry_identity(path) do
+      {:ok, ^expected_id} -> :ok
+      {:ok, _mismatched_id} -> {:error, {:entry_changed, path, mismatch_reason}}
+      {:error, reason} -> {:error, {:entry_changed, path, reason}}
     end
   end
 
@@ -1717,32 +1784,40 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp rollback_single_entry({:copied, src, dst, src_id}, ctx) do
+  defp rollback_single_entry({:copied, src, dst, src_id, dst_id}, ctx) do
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
          {:ok, ^src_id} <- capture_entry_identity(src),
-         :ok <- remove_copied_dst_if_present(dst, ctx.ops) do
+         :ok <- remove_verified_copied_dst_if_present(dst, dst_id, ctx.ops) do
       :ok
     else
       _other -> :retain_target
     end
   end
 
-  defp rollback_single_entry({:delete_failed, src, dst, src_id}, ctx) do
+  defp rollback_single_entry({:delete_failed, src, dst, src_id, dst_id}, ctx) do
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity) do
-      restore_or_prune_delete_failed(src, dst, src_id, ctx.ops)
+      restore_or_prune_delete_failed(src, dst, src_id, dst_id, ctx.ops)
     else
       _other -> :retain_target
     end
   end
 
-  @spec remove_copied_dst_if_present(String.t(), transfer_ops()) :: :ok | {:error, term()}
-  defp remove_copied_dst_if_present(dst, ops) do
+  @spec remove_verified_copied_dst_if_present(String.t(), FileIdentity.t(), transfer_ops()) ::
+          :ok | {:error, term()}
+  defp remove_verified_copied_dst_if_present(dst, expected_dst_id, ops) do
     case File.lstat(dst) do
-      {:ok, _dst_stat} -> normalize_file_result(ops.rm_rf_fn.(dst))
-      {:error, :enoent} -> :ok
-      {:error, _reason} = err -> err
+      {:ok, dst_stat} ->
+        if FileIdentity.from_stat(dst_stat) == expected_dst_id,
+          do: normalize_file_result(ops.rm_rf_fn.(dst)),
+          else: {:error, :destination_entry_changed}
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, _reason} = err ->
+        err
     end
   end
 
@@ -1775,30 +1850,41 @@ defmodule MingaEditor.Agent.ProjectMove do
        else: :retain_target
   end
 
-  @spec restore_or_prune_delete_failed(String.t(), String.t(), FileIdentity.t(), transfer_ops()) ::
+  @spec restore_or_prune_delete_failed(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          FileIdentity.t(),
+          transfer_ops()
+        ) ::
           :ok | :retain_target
-  defp restore_or_prune_delete_failed(src, dst, src_id, ops) do
+  defp restore_or_prune_delete_failed(src, dst, src_id, dst_id, ops) do
     case File.lstat(src) do
       {:error, :enoent} ->
-        restore_delete_failed_missing_src(dst, src, ops)
+        restore_delete_failed_missing_src(dst, src, dst_id, ops)
 
       {:ok, %File.Stat{type: :directory} = stat} ->
         if FileIdentity.from_stat(stat) == src_id,
-          do: restore_partial_directory_from_copy(dst, src, ops),
+          do: restore_partial_directory_from_copy(dst, src, dst_id, ops),
           else: :retain_target
 
       {:ok, %File.Stat{} = stat} ->
-        prune_verified_non_dir(dst, stat, src_id, ops)
+        prune_verified_non_dir(dst, stat, src_id, dst_id, ops)
 
       {:error, _reason} ->
         :retain_target
     end
   end
 
-  @spec restore_delete_failed_missing_src(String.t(), String.t(), transfer_ops()) ::
+  @spec restore_delete_failed_missing_src(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          transfer_ops()
+        ) ::
           :ok | :retain_target
-  defp restore_delete_failed_missing_src(dst, src, ops) do
-    with {:ok, _dst_stat} <- File.lstat(dst),
+  defp restore_delete_failed_missing_src(dst, src, dst_id, ops) do
+    with {:ok, ^dst_id} <- capture_entry_identity(dst),
          :ok <- restore_renamed_entry(dst, src, ops) do
       :ok
     else
@@ -1806,25 +1892,37 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec prune_verified_non_dir(String.t(), File.Stat.t(), FileIdentity.t(), transfer_ops()) ::
+  @spec prune_verified_non_dir(
+          String.t(),
+          File.Stat.t(),
+          FileIdentity.t(),
+          FileIdentity.t(),
+          transfer_ops()
+        ) ::
           :ok | :retain_target
-  defp prune_verified_non_dir(dst, stat, src_id, ops) do
+  defp prune_verified_non_dir(dst, stat, src_id, dst_id, ops) do
     if FileIdentity.from_stat(stat) == src_id and
-         normalize_file_result(ops.rm_rf_fn.(dst)) == :ok,
+         remove_verified_copied_dst_if_present(dst, dst_id, ops) == :ok,
        do: :ok,
        else: :retain_target
   end
 
-  @spec restore_partial_directory_from_copy(String.t(), String.t(), transfer_ops()) ::
+  @spec restore_partial_directory_from_copy(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          transfer_ops()
+        ) ::
           :ok | :retain_target
-  defp restore_partial_directory_from_copy(dst, src, ops) do
-    with :ok <- merge_missing_tree(dst, src, ops),
+  defp restore_partial_directory_from_copy(dst, src, dst_id, ops) do
+    with {:ok, ^dst_id} <- capture_entry_identity(dst),
+         :ok <- merge_missing_tree(dst, src, ops),
          :ok <- sync_transferred_tree(src),
          :ok <- sync_directory(Path.dirname(src)),
          :ok <- normalize_file_result(ops.rm_rf_fn.(dst)) do
       :ok
     else
-      {:error, _reason} -> :retain_target
+      _mismatch_or_error -> :retain_target
     end
   end
 

@@ -3534,6 +3534,94 @@ defmodule MingaAgent.SessionStoreTest do
                "target" => canon_target
              }
     end
+
+    test "destination_binding settles only with matching token and identity, and rollback_in_progress blocks destination until rolled_back_move_token persists",
+         %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch-dest-only")
+      target_dir = Path.join(dir, "target-dest-only")
+      aside_dir = Path.join(dir, "aside-dest-only")
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+      {:ok, target_stat} = File.lstat(canon_target)
+      target_id = Minga.Core.FileIdentity.from_stat(target_stat)
+
+      id = "dest-binding-only-check"
+      initial = sample_data(id) |> Map.put(:working_folder, {:scratch, scratch_dir})
+      moved = Map.put(initial, :working_folder, {:project, canon_target})
+      assert :ok = SessionStore.save(initial, dir)
+
+      assert {:ok, {:staged, token}} =
+               SessionStore.stage_folder_rollback(id, dir,
+                 destination_binding: %{
+                   source_dir: scratch_dir,
+                   target_dir: canon_target,
+                   target_identity: target_id
+                 }
+               )
+
+      assert :ok =
+               SessionStore.save(moved, dir,
+                 keep_folder_rollback: true,
+                 supersede_folder_rollback: token
+               )
+
+      assert {:ok, settled} = SessionStore.load_recoverable(id, dir)
+      assert settled.stored_working_folder == %{"kind" => "project", "root" => canon_target}
+
+      # Marking rollback_in_progress blocks destination settlement even when primary holds noticed.
+      assert :ok = SessionStore.mark_folder_rollback_in_progress(id, dir)
+      assert {:ok, recovering} = SessionStore.load_recoverable(id, dir)
+
+      assert recovering.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => canon_target
+             }
+
+      # Persisting restored prior folder with rolled_back_move_token supersedes rollback_in_progress
+      # even if deleting the checkpoint file fails afterward.
+      assert :ok =
+               SessionStore.save(initial, dir,
+                 keep_folder_rollback: true,
+                 rolled_back_move_token: token
+               )
+
+      assert {:ok, rolled_back} = SessionStore.load_recoverable(id, dir)
+      assert rolled_back.stored_working_folder == %{"kind" => "scratch", "root" => scratch_dir}
+
+      # Even without rollback_in_progress, swapping destination before checkpoint cleanup recovers.
+      id2 = "dest-binding-swap-check"
+      initial2 = sample_data(id2) |> Map.put(:working_folder, {:scratch, scratch_dir})
+      moved2 = Map.put(initial2, :working_folder, {:project, canon_target})
+      assert :ok = SessionStore.save(initial2, dir)
+
+      assert {:ok, {:staged, token2}} =
+               SessionStore.stage_folder_rollback(id2, dir,
+                 destination_binding: %{
+                   source_dir: scratch_dir,
+                   target_dir: canon_target,
+                   target_identity: target_id
+                 }
+               )
+
+      assert :ok =
+               SessionStore.save(moved2, dir,
+                 keep_folder_rollback: true,
+                 supersede_folder_rollback: token2
+               )
+
+      File.rename!(canon_target, aside_dir)
+      File.mkdir_p!(Path.join(canon_target, ".git"))
+
+      assert {:ok, swapped} = SessionStore.load_recoverable(id2, dir)
+
+      assert swapped.stored_working_folder == %{
+               "kind" => "interrupted_move",
+               "root" => scratch_dir,
+               "target" => canon_target
+             }
+    end
   end
 
   @spec start_faulted_store(
