@@ -1706,20 +1706,27 @@ defmodule MingaEditor.State.LaunchpadTest do
       end
 
       options = start_supervised!({Minga.Config.Options, name: nil})
+      provider_registry = :"launchpad_provider_registry_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.ProviderRegistry, name: provider_registry})
       other_id = "other-ext-#{System.unique_integer([:positive])}"
       other_source = {:extension, String.to_atom(other_id)}
 
       assert {:ok, reporter} =
-               MingaAgent.ProviderRegistry.register_with_reporter(
+               MingaAgent.ProviderRegistry.register_with_reporter(provider_registry,
                  id: other_id,
                  source: other_source,
                  module: Minga.Test.StubProvider,
                  display_name: "Other Ext"
                )
 
-      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(other_source) end)
-      :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
-      {:ok, other_entry} = MingaAgent.ProviderRegistry.cached_lookup(other_id)
+      :ok =
+        MingaAgent.ProviderRegistry.report_status(
+          provider_registry,
+          reporter,
+          {:ready, "signed in"}
+        )
+
+      {:ok, other_entry} = MingaAgent.ProviderRegistry.cached_lookup(provider_registry, other_id)
 
       {:ok, _} = Minga.Config.Options.set(options, :agent_provider, "missing-ext")
 
