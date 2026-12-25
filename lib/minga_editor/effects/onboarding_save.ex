@@ -9,6 +9,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Writer
+  alias Minga.Config.WriterHistory
   alias Minga.Core.FileIdentity
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
@@ -86,9 +87,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
     keys = OnboardingWriter.managed_keys()
 
     with {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
-         {:ok, gui_target_info} <- inspect_gui_target(gui_settings_path),
-         :ok <- reject_shared_target(config_target_info, gui_target_info, gui_settings_path),
-         {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path) do
+         :ok <- reject_shared_target_early(config_target_info, gui_settings_path),
+         {:ok, gui_preflight} <- preflight_gui_settings(writer_server, keys, gui_settings_path),
+         :ok <-
+           reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
       ctx = %{
         config_path: config_path,
         gui_settings_path: gui_settings_path,
@@ -265,28 +267,19 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
-  @spec inspect_gui_target(String.t()) ::
-          {:ok, Writer.target_info()} | {:error, {:save_error, String.t()}}
-  defp inspect_gui_target(gui_settings_path) do
-    case Writer.inspect_target(gui_settings_path) do
-      {:ok, target_info} ->
-        {:ok, target_info}
-
-      {:error, reason} ->
-        {:error, {:save_error, OnboardingWriter.format_error(gui_settings_path, reason)}}
+  @spec reject_shared_target_early(Writer.target_info(), String.t()) ::
+          :ok | {:error, {:save_error, String.t()}}
+  defp reject_shared_target_early(config_info, gui_settings_path) do
+    case Writer.resolve_target_location(gui_settings_path) do
+      {:ok, gui_loc} -> reject_shared_target(config_info, gui_loc, gui_settings_path)
+      {:error, _reason} -> :ok
     end
   end
 
   @spec reject_shared_target(Writer.target_info(), Writer.target_info(), String.t()) ::
           :ok | {:error, {:save_error, String.t()}}
   defp reject_shared_target(config_info, gui_info, gui_settings_path) do
-    same_path? = config_info.target_path == gui_info.target_path
-
-    same_inode? =
-      config_info.exists? and gui_info.exists? and
-        FileIdentity.from_stat(config_info.stat) == FileIdentity.from_stat(gui_info.stat)
-
-    if same_path? or same_inode? do
+    if Writer.targets_match?(config_info, gui_info) do
       {:error,
        {:save_error, OnboardingWriter.format_error(gui_settings_path, :shared_config_target)}}
     else
@@ -487,6 +480,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
       Writer.clear_options(
         writer_server,
         keys,
+        blocked_config_paths: blocked_config_paths(ctx, receipt),
         expected_target: gui_preflight.target_info,
         expected_stamp: gui_preflight.expected_stamp,
         expected_content_hash: gui_preflight.expected_content_hash,
@@ -918,8 +912,25 @@ defmodule MingaEditor.Effects.OnboardingSave do
           :ok | {:error, term()}
         ) :: {:error, {:save_error, String.t()}}
   defp compensate_diverged_pair(ctx, receipt, clear_receipt, config_status, gui_status) do
-    gui_comp = compensate_overlay_target(ctx, clear_receipt)
-    compensate_diverged_pair_with_gui_comp(ctx, receipt, gui_comp, config_status, gui_status)
+    blocked_paths = blocked_config_paths(ctx, receipt)
+    shared_target_now? = active_gui_shares_config_target?(ctx.gui_settings_path, blocked_paths)
+
+    if shared_target_now? and ctx.writer_server != nil do
+      Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths)
+    end
+
+    gui_comp = compensate_overlay_target(ctx, clear_receipt, blocked_paths)
+
+    effective_gui_status =
+      if shared_target_now?, do: {:error, :shared_config_target}, else: gui_status
+
+    compensate_diverged_pair_with_gui_comp(
+      ctx,
+      receipt,
+      gui_comp,
+      config_status,
+      effective_gui_status
+    )
   end
 
   @spec compensate_diverged_pair_with_gui_comp(
@@ -1005,15 +1016,23 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
-  @spec compensate_overlay_target(save_context(), Writer.clear_receipt() | nil) ::
+  @spec compensate_overlay_target(
+          save_context(),
+          Writer.clear_receipt() | nil,
+          [String.t()]
+        ) ::
           OnboardingWriter.pair_gui_comp()
-  defp compensate_overlay_target(_ctx, nil), do: :unconfirmed_commit
-  defp compensate_overlay_target(_ctx, %{noop?: true}), do: :not_written
+  defp compensate_overlay_target(_ctx, nil, _blocked_paths), do: :unconfirmed_commit
+  defp compensate_overlay_target(_ctx, %{noop?: true}, _blocked_paths), do: :not_written
 
-  defp compensate_overlay_target(ctx, %{target_path: target_path} = clear_receipt) do
+  defp compensate_overlay_target(ctx, %{target_path: target_path} = clear_receipt, blocked_paths) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
     restore_token = make_ref()
-    history_opts = Keyword.take(ctx.config_write_opts, [:history_ledger])
+
+    history_opts =
+      ctx.config_write_opts
+      |> Keyword.take([:history_ledger])
+      |> Keyword.put(:blocked_config_paths, blocked_paths)
 
     restore_opts = Keyword.put(history_opts, :commit_observer, {self(), restore_token})
 
@@ -1027,7 +1046,16 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case restore_result do
       {:ok, :disk_only} ->
         drain_commit_observer(restore_token)
-        finalize_verified_overlay_restore(ctx.writer_server, clear_receipt)
+        finalize_verified_overlay_restore(ctx.writer_server, clear_receipt, blocked_paths)
+
+      {:error, :shared_config_target} ->
+        drain_commit_observer(restore_token)
+
+        case Writer.verify_restored_overlay(target_path, direct_receipt, :committed) do
+          :restored -> {:restored, target_path}
+          :not_restored -> {:not_restored, target_path, :shared_config_target}
+          :ambiguous -> {:ambiguous, target_path, :shared_config_target}
+        end
 
       {:error, {:sync_failed, sync_reason, lost_keys}} ->
         drain_commit_observer(restore_token)
@@ -1040,7 +1068,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           reason,
           clear_receipt,
           direct_receipt,
-          history_opts
+          history_opts,
+          blocked_paths
         )
 
       other ->
@@ -1050,7 +1079,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           ctx.writer_server,
           clear_receipt,
           direct_receipt,
-          false
+          false,
+          blocked_paths
         )
     end
   end
@@ -1061,7 +1091,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           Writer.clear_receipt(),
           Writer.clear_receipt(),
-          keyword()
+          keyword(),
+          [String.t()]
         ) :: OnboardingWriter.pair_gui_comp()
   defp handle_writer_unavailable_overlay_restore(
          writer_server,
@@ -1069,7 +1100,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
          reason,
          %{target_path: target_path} = clear_receipt,
          direct_receipt,
-         history_opts
+         history_opts,
+         blocked_paths
        ) do
     case take_commit_participant(restore_token) do
       nil ->
@@ -1089,7 +1121,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           writer_server,
           clear_receipt,
           direct_receipt,
-          true
+          true,
+          blocked_paths
         )
 
       worker ->
@@ -1097,9 +1130,14 @@ defmodule MingaEditor.Effects.OnboardingSave do
         drain_commit_observer(restore_token)
 
         case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
-          :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
-          :not_restored -> {:not_restored, target_path, reason}
-          :ambiguous -> {:ambiguous, target_path, reason}
+          :restored ->
+            finalize_verified_overlay_restore(writer_server, clear_receipt, blocked_paths)
+
+          :not_restored ->
+            {:not_restored, target_path, reason}
+
+          :ambiguous ->
+            {:ambiguous, target_path, reason}
         end
     end
   end
@@ -1110,7 +1148,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           GenServer.server() | nil,
           Writer.clear_receipt(),
           Writer.clear_receipt(),
-          boolean()
+          boolean(),
+          [String.t()]
         ) :: OnboardingWriter.pair_gui_comp()
   defp reconcile_overlay_target_restore_result(
          :ok,
@@ -1118,12 +1157,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          %{target_path: target_path} = clear_receipt,
          _direct_receipt,
-         handoff_writer?
+         handoff_writer?,
+         blocked_paths
        ) do
     drain_commit_observer(restore_token)
 
     if handoff_writer?,
-      do: finalize_verified_overlay_restore(writer_server, clear_receipt),
+      do: finalize_verified_overlay_restore(writer_server, clear_receipt, blocked_paths),
       else: {:restored, target_path}
   end
 
@@ -1133,7 +1173,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          %{target_path: target_path} = clear_receipt,
          direct_receipt,
-         _handoff_writer?
+         _handoff_writer?,
+         blocked_paths
        ) do
     status =
       case take_commit_participant(restore_token) do
@@ -1144,7 +1185,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
     drain_commit_observer(restore_token)
 
     case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
-      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
+      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt, blocked_paths)
       :not_restored -> {:not_restored, target_path, :write_outcome_unconfirmed}
       :ambiguous -> {:ambiguous, target_path, :write_outcome_unconfirmed}
     end
@@ -1156,30 +1197,42 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          %{target_path: target_path} = clear_receipt,
          direct_receipt,
-         _handoff_writer?
+         _handoff_writer?,
+         blocked_paths
        ) do
     drain_commit_observer(restore_token)
 
     case Writer.verify_restored_overlay(target_path, direct_receipt, :noproc) do
-      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
+      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt, blocked_paths)
       :not_restored -> {:not_restored, target_path, reason}
       :ambiguous -> {:ambiguous, target_path, reason}
     end
   end
 
-  @spec finalize_verified_overlay_restore(GenServer.server() | nil, Writer.clear_receipt()) ::
+  @spec finalize_verified_overlay_restore(
+          GenServer.server() | nil,
+          Writer.clear_receipt(),
+          [String.t()]
+        ) ::
           OnboardingWriter.pair_gui_comp()
-  defp finalize_verified_overlay_restore(nil, %{target_path: target_path} = clear_receipt) do
+  defp finalize_verified_overlay_restore(
+         nil,
+         %{target_path: target_path} = clear_receipt,
+         _blocked_paths
+       ) do
     sync_failure_result(target_path, :noproc, Writer.queued_edit_keys(clear_receipt))
   end
 
   defp finalize_verified_overlay_restore(
          writer_server,
-         %{target_path: target_path} = clear_receipt
+         %{target_path: target_path} = clear_receipt,
+         blocked_paths
        ) do
     lost_keys = Writer.queued_edit_keys(clear_receipt)
 
-    case Writer.sync_restored_overlay(writer_server, clear_receipt, verified_restored?: true) do
+    sync_opts = [verified_restored?: true, blocked_config_paths: blocked_paths]
+
+    case Writer.sync_restored_overlay(writer_server, clear_receipt, sync_opts) do
       :ok ->
         {:restored, target_path}
 
@@ -1347,9 +1400,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
         else: {config_path, snapshot, nil}
 
     retargeted? = receipt != nil and not target_still_active?(config_path, target_path)
+    clear_intent = get_in(ctx.gui_preflight, [:clear_intent])
+    clear_uncommitted_pending_clear(ctx, clear_intent)
 
     {status_kind, outcome_kind, rollback_reason} =
       run_original_target_restore(ctx, target_path, target_snapshot, target_receipt)
+
+    edits_recovery = recover_uncommitted_clear_edits(ctx, receipt, clear_intent)
 
     report_rollback_outcome(
       status_kind,
@@ -1361,6 +1418,125 @@ defmodule MingaEditor.Effects.OnboardingSave do
       target_path,
       target_snapshot
     )
+    |> maybe_append_lost_edits_note(ctx.gui_settings_path, edits_recovery)
+  end
+
+  @spec clear_uncommitted_pending_clear(save_context(), map() | nil) :: :ok
+  defp clear_uncommitted_pending_clear(_ctx, nil), do: :ok
+
+  defp clear_uncommitted_pending_clear(ctx, %{history_scope: scope}) when scope != nil do
+    ledger = Keyword.get(ctx.config_write_opts, :history_ledger, WriterHistory.default_ledger())
+    WriterHistory.clear_pending_clear(ledger, scope)
+  end
+
+  defp clear_uncommitted_pending_clear(_ctx, _clear_intent), do: :ok
+
+  @spec recover_uncommitted_clear_edits(
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          map() | nil
+        ) :: :ok | {:lost, term(), [Writer.option_name()]}
+  defp recover_uncommitted_clear_edits(ctx, receipt, clear_intent) do
+    blocked_paths = blocked_config_paths(ctx, receipt)
+    shared? = active_gui_shares_config_target?(ctx.gui_settings_path, blocked_paths)
+
+    if shared? and ctx.writer_server != nil do
+      Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths)
+    end
+
+    replay_captured_edits(ctx.writer_server, clear_intent, blocked_paths, shared?)
+  end
+
+  @spec replay_captured_edits(
+          GenServer.server() | nil,
+          map() | nil,
+          [String.t()],
+          boolean()
+        ) :: :ok | {:lost, term(), [Writer.option_name()]}
+  defp replay_captured_edits(_writer_server, nil, _blocked_paths, _shared?), do: :ok
+
+  defp replay_captured_edits(writer_server, clear_intent, blocked_paths, shared?) do
+    keys = Writer.queued_edit_keys(clear_intent)
+
+    cond do
+      keys == [] ->
+        :ok
+
+      shared? ->
+        {:lost, :shared_config_target, keys}
+
+      writer_server == nil ->
+        {:lost, :noproc, keys}
+
+      true ->
+        do_recover_uncommitted_edits(writer_server, clear_intent, blocked_paths, keys)
+    end
+  end
+
+  @spec do_recover_uncommitted_edits(
+          GenServer.server(),
+          map(),
+          [String.t()],
+          [Writer.option_name()]
+        ) :: :ok | {:lost, term(), [Writer.option_name()]}
+  defp do_recover_uncommitted_edits(writer_server, clear_intent, blocked_paths, keys) do
+    case Writer.recover_uncommitted_edits(
+           writer_server,
+           clear_intent,
+           blocked_config_paths: blocked_paths
+         ) do
+      :ok -> :ok
+      {:error, {:sync_failed, reason, lost_keys}} -> {:lost, reason, lost_keys}
+      {:error, reason} -> {:lost, reason, keys}
+    end
+  end
+
+  @spec maybe_append_lost_edits_note(
+          {:error, {:save_error, String.t()}},
+          String.t(),
+          :ok | {:lost, term(), [Writer.option_name()]}
+        ) :: {:error, {:save_error, String.t()}}
+  defp maybe_append_lost_edits_note(result, _gui_settings_path, :ok), do: result
+
+  defp maybe_append_lost_edits_note(
+         {:error, {:save_error, message}},
+         gui_settings_path,
+         {:lost, reason, lost_keys}
+       ) do
+    {:error,
+     {:save_error,
+      OnboardingWriter.append_lost_pending_edits_note(
+        message,
+        gui_settings_path,
+        reason,
+        lost_keys
+      )}}
+  end
+
+  @spec blocked_config_paths(save_context(), OnboardingWriter.write_receipt() | nil) ::
+          [String.t()]
+  defp blocked_config_paths(ctx, nil), do: [ctx.config_path]
+
+  defp blocked_config_paths(ctx, %{target_path: target_path}) when is_binary(target_path) do
+    Enum.uniq([ctx.config_path, target_path])
+  end
+
+  defp blocked_config_paths(ctx, _receipt), do: [ctx.config_path]
+
+  @spec active_gui_shares_config_target?(String.t(), [String.t()]) :: boolean()
+  defp active_gui_shares_config_target?(gui_settings_path, blocked_paths) do
+    case Writer.resolve_target_location(gui_settings_path) do
+      {:ok, gui_loc} -> Enum.any?(blocked_paths, &path_shares_location?(&1, gui_loc))
+      {:error, _reason} -> false
+    end
+  end
+
+  @spec path_shares_location?(String.t(), Writer.target_info()) :: boolean()
+  defp path_shares_location?(cfg_path, gui_loc) do
+    case Writer.resolve_target_location(cfg_path) do
+      {:ok, cfg_loc} -> Writer.targets_match?(gui_loc, cfg_loc)
+      {:error, _reason} -> false
+    end
   end
 
   @spec target_still_active?(String.t(), String.t()) :: boolean()

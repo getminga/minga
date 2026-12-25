@@ -588,6 +588,50 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       refute saved_gui =~ "set :theme"
     end
 
+    test "Finish reloads repaired 0o600 overlay even when Writer started healthy before 0o600 -> 0o400 -> 0o600" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_path, original_gui)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_path, 0o600)
+      config_inode = File.stat!(config_path).inode
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      # Permissions break after Writer loaded cleanly.
+      File.chmod!(gui_path, 0o400)
+      on_exit(fn -> File.chmod(gui_path, 0o600) end)
+
+      st1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb1 = current_onboarding(st1)
+      assert onb1.save_error =~ "permission denied"
+      assert File.stat!(config_path).inode == config_inode
+      assert File.read!(config_path) == original_config
+
+      # Repair permissions back to 0o600: a fresh Finish reloads the repaired overlay and succeeds.
+      File.chmod!(gui_path, 0o600)
+      st2 = OnboardingCommands.finish(st1, writer_server: writer)
+      assert current_onboarding(st2) == nil
+      assert File.read!(config_path) =~ "set(:theme, :astrodark)"
+      saved_gui = File.read!(gui_path)
+      assert saved_gui =~ "set :wrap, true"
+      refute saved_gui =~ "set :theme"
+    end
+
     test "Finish declines unreadable 0o200 gui_settings.exs before touching config.exs or discarding settings" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
@@ -3294,6 +3338,178 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert onb.save_error =~ "could not be re-queued"
       assert File.read!(gui_path) == original_gui
     end
+
+    test "Finish replays or reports clear_intent queued settings after Writer exits without committing" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+
+      # Case 1: Writer exits after emitting clear_intent while helper aborts; replacement Writer replays :font_size.
+      config1 = Path.join(dir, "config1.exs")
+      gui1 = Path.join(dir, "gui1.exs")
+      original_cfg = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(config1, original_cfg)
+      File.write!(gui1, original_gui)
+      File.chmod!(config1, 0o600)
+      File.chmod!(gui1, 0o600)
+
+      {:ok, writer1_a} = GenServer.start(Writer, path: gui1, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer1_a), do: GenServer.stop(writer1_a, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer1_a, :font_size, 15)
+
+      reg1 = :"onboarding_noncommit_replay_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg1})
+      via1 = {:via, Registry, {reg1, :writer}}
+
+      proxy1 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg1, :writer, :ok)
+          proxy_abort_after_intent_with_replacement(writer1_a, reg1, gui1)
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy1), do: Process.exit(proxy1, :kill)
+      end)
+
+      st1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via1)
+
+      assert %Onboarding{} = onb1 = current_onboarding(st1)
+      assert onb1.save_error =~ "settings writer exited"
+      assert File.read!(config1) == original_cfg
+      assert File.read!(gui1) == original_gui
+
+      assert [{replacement1, _}] = Registry.lookup(reg1, :writer)
+      assert Writer.pending?(replacement1)
+      assert :ok = Writer.flush(replacement1)
+      flushed1 = File.read!(gui1)
+      assert flushed1 =~ "set :font_size, 15"
+      assert flushed1 =~ "set :wrap, true"
+      assert flushed1 =~ "set :theme, :catppuccin_latte"
+      if Process.alive?(replacement1), do: GenServer.stop(replacement1, :normal, 1_000)
+
+      # Case 2: No replacement Writer is available after non-commit exit -> lost :font_size is reported explicitly.
+      config2 = Path.join(dir, "config2.exs")
+      gui2 = Path.join(dir, "gui2.exs")
+      File.write!(config2, original_cfg)
+      File.write!(gui2, original_gui)
+      File.chmod!(config2, 0o600)
+      File.chmod!(gui2, 0o600)
+
+      {:ok, writer2} = GenServer.start(Writer, path: gui2, debounce_ms: 10_000)
+
+      on_exit(fn ->
+        if Process.alive?(writer2), do: GenServer.stop(writer2, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.persist(writer2, :font_size, 15)
+
+      reg2 = :"onboarding_noncommit_lost_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg2})
+      via2 = {:via, Registry, {reg2, :writer}}
+
+      proxy2 =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg2, :writer, :ok)
+          proxy_abort_after_intent_without_replacement(writer2)
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy2), do: Process.exit(proxy2, :kill)
+      end)
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via2)
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ ":font_size"
+      assert onb2.save_error =~ "could not be preserved"
+      assert File.read!(config2) == original_cfg
+      assert File.read!(gui2) == original_gui
+    end
+
+    test "compensate_diverged_pair refuses to import or flush onto config.exs when gui_settings.exs retargets to config.exs" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_a = Path.join(dir, "gui_a.exs")
+      gui_link = Path.join(dir, "gui_settings.exs")
+
+      # Even when original config.exs happens to be valid overlay syntax, GUI compensation must never overwrite it.
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_a, original_gui_a)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_a, 0o600)
+      File.ln_s!(gui_a, gui_link)
+
+      writer =
+        start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000},
+          id: :w_shared_retarget
+        )
+
+      assert :ok = Writer.persist(writer, :font_size, 15)
+
+      reg = :"onboarding_shared_retarget_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg})
+      via = {:via, Registry, {reg, :writer}}
+
+      proxy =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg, :writer, :ok)
+
+          proxy_real_writer_clear_loop(
+            writer,
+            fn -> :ok end,
+            fn ->
+              File.rm!(gui_link)
+              File.ln_s!(config_path, gui_link)
+            end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(proxy), do: Process.exit(proxy, :kill)
+      end)
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "same target file"
+      assert onb.save_error =~ ":font_size"
+      assert File.read!(gui_a) == original_gui_a
+      assert File.read!(config_path) == original_config
+
+      refute Writer.pending?(writer)
+      assert :ok = Writer.flush(writer)
+      assert File.read!(config_path) == original_config
+      refute File.read!(config_path) =~ "Generated by Minga's native Settings UI"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
@@ -3474,6 +3690,14 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       {:"$gen_call", from, {:sync_restored_overlay, clear_receipt, opts}} ->
         GenServer.reply(from, Writer.sync_restored_overlay(real_writer, clear_receipt, opts))
         proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:disarm_if_shared_target, config_paths}} ->
+        GenServer.reply(from, Writer.disarm_if_shared_target(real_writer, config_paths))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:recover_uncommitted_edits, clear_intent, opts}} ->
+        GenServer.reply(from, Writer.recover_uncommitted_edits(real_writer, clear_intent, opts))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
     end
   end
 
@@ -3545,6 +3769,116 @@ defmodule MingaEditor.OnboardingPersistenceTest do
         proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
     end
   end
+
+  defp proxy_abort_after_intent_with_replacement(real_writer, reg_name, gui_path) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_abort_after_intent_with_replacement(real_writer, reg_name, gui_path)
+
+      {:"$gen_call", _from, {:clear_options, names, opts}} ->
+        observer = Keyword.get(opts, :commit_observer)
+        state = :sys.get_state(real_writer)
+        {:ok, target_info} = Writer.inspect_target(state.path)
+        bytes = File.read!(target_info.target_path)
+        stamp = Minga.Project.WriteTarget.regular_stamp(target_info.stat)
+        hash = :crypto.hash(:sha256, bytes)
+
+        intent = %{
+          requested_path: state.path,
+          target_info: target_info,
+          bytes: "use Minga.Config\n\nset :wrap, true\n",
+          content_hash: hash,
+          mode: Bitwise.band(target_info.stat.mode, 0o7777),
+          staged_identity: nil,
+          pre_exists?: true,
+          pre_original_bytes: bytes,
+          pre_stamp: stamp,
+          pre_content_hash: hash,
+          pre_dirty_values: state.dirty_values,
+          pre_pending_options: state.pending_options,
+          clear_seq: System.unique_integer([:monotonic, :positive]),
+          writer_instance: state.writer_instance,
+          history_epoch: Minga.Config.WriterHistory.epoch_or_nil(state.history_ledger),
+          history_scope: state.history_scope
+        }
+
+        _ = names
+        send_clear_intent_to_observer(observer, intent)
+        ref = Process.monitor(real_writer)
+        Process.exit(real_writer, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^real_writer, _reason} -> :ok
+        end
+
+        Registry.unregister(reg_name, :writer)
+
+        {:ok, _replacement} =
+          GenServer.start(
+            Writer,
+            [path: gui_path, debounce_ms: 10_000, history_scope: state.history_scope],
+            name: {:via, Registry, {reg_name, :writer}}
+          )
+
+        spawn_simulated_participant(observer, fn -> :aborted end)
+        Process.exit(self(), :kill)
+    end
+  end
+
+  defp proxy_abort_after_intent_without_replacement(real_writer) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_abort_after_intent_without_replacement(real_writer)
+
+      {:"$gen_call", _from, {:clear_options, names, opts}} ->
+        observer = Keyword.get(opts, :commit_observer)
+        state = :sys.get_state(real_writer)
+        {:ok, target_info} = Writer.inspect_target(state.path)
+        bytes = File.read!(target_info.target_path)
+        stamp = Minga.Project.WriteTarget.regular_stamp(target_info.stat)
+        hash = :crypto.hash(:sha256, bytes)
+
+        intent = %{
+          requested_path: state.path,
+          target_info: target_info,
+          bytes: "use Minga.Config\n\nset :wrap, true\n",
+          content_hash: hash,
+          mode: Bitwise.band(target_info.stat.mode, 0o7777),
+          staged_identity: nil,
+          pre_exists?: true,
+          pre_original_bytes: bytes,
+          pre_stamp: stamp,
+          pre_content_hash: hash,
+          pre_dirty_values: state.dirty_values,
+          pre_pending_options: state.pending_options,
+          clear_seq: System.unique_integer([:monotonic, :positive]),
+          writer_instance: state.writer_instance,
+          history_epoch: Minga.Config.WriterHistory.epoch_or_nil(state.history_ledger),
+          history_scope: state.history_scope
+        }
+
+        _ = names
+        send_clear_intent_to_observer(observer, intent)
+        ref = Process.monitor(real_writer)
+        Process.exit(real_writer, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^real_writer, _reason} -> :ok
+        end
+
+        spawn_simulated_participant(observer, fn -> :aborted end)
+        Process.exit(self(), :kill)
+    end
+  end
+
+  defp send_clear_intent_to_observer({pid, token}, intent) when is_pid(pid) do
+    send(pid, {:clear_intent, token, intent})
+    :ok
+  end
+
+  defp send_clear_intent_to_observer(_other, _intent), do: :ok
 
   defp proxy_crash_committed_clear_loop(real_writer, after_commit, forward_receipt? \\ false) do
     receive do

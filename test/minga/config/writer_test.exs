@@ -2336,6 +2336,153 @@ defmodule Minga.Config.WriterTest do
       assert saved_200 =~ "set :wrap, true"
       refute saved_200 =~ "set :theme"
     end
+
+    test "reconcile_cleared_options preserves original clear_seq when replacement starts before clear publication" do
+      root = tmp_dir("writer-reconcile-before-pub")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      original = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+
+      # Subcase A: replacement Writer starts before helper publishes clear, reconciles after publication,
+      # and keeps original clear_seq so rollback + sync preserves pre-clear queued :theme and :font_size.
+      writer_a =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_path},
+          id: :w_prepub_a
+        )
+
+      assert :ok = Writer.persist(writer_a, :theme, :nord)
+      assert :ok = Writer.persist(writer_a, :font_size, 15)
+      assert {:ok, preflight} = Writer.preflight_clear(writer_a, [:theme], gui_path)
+
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer_a, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_intent, ^token, intent}
+      assert_receive {:clear_receipt, ^token, receipt}
+      committed_bytes = File.read!(gui_path)
+      :ok = stop_supervised(:w_prepub_a)
+
+      # Rewind disk + history to pre-publication state (writer_a exited before helper published clear).
+      File.write!(gui_path, original)
+
+      WriterHistory.record_snapshot(ledger, gui_path, receipt.target_path, %{
+        theme: :catppuccin_latte
+      })
+
+      writer_b =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_path,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_path},
+          id: :w_prepub_b
+        )
+
+      # Helper publishes the clear after writer_b already started on pre-clear disk.
+      File.write!(gui_path, committed_bytes)
+      preflight_with_intent = Map.put(preflight, :clear_intent, intent)
+      assert :ok = Writer.reconcile_cleared_options(writer_b, [:theme], preflight_with_intent)
+      assert WriterHistory.key_version(ledger, gui_path, :theme) == intent.clear_seq
+
+      # Roll back overlay and sync replacement Writer: both :theme => :nord and :font_size => 15 survive.
+      File.write!(gui_path, original)
+
+      WriterHistory.finish_restored_snapshot(
+        ledger,
+        gui_path,
+        receipt.target_path,
+        %{theme: :catppuccin_latte},
+        true
+      )
+
+      assert :ok = Writer.sync_restored_overlay(writer_b, receipt, verified_restored?: true)
+      assert Writer.pending?(writer_b)
+      assert :ok = Writer.flush(writer_b)
+      flushed = File.read!(gui_path)
+      assert flushed =~ "set :theme, :nord"
+      assert flushed =~ "set :font_size, 15"
+      :ok = stop_supervised(:w_prepub_b)
+
+      # Subcase B: genuine newer edit to :theme persisted on writer_b before publication is preserved
+      # across reconcile_cleared_options and wins over pre-clear :nord on rollback.
+      gui_b = Path.join(root, "gui_b.exs")
+      File.write!(gui_b, original)
+      File.chmod!(gui_b, 0o600)
+
+      writer_b1 =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_b,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_b},
+          id: :w_prepub_b1
+        )
+
+      assert :ok = Writer.persist(writer_b1, :theme, :nord)
+      assert {:ok, preflight_b} = Writer.preflight_clear(writer_b1, [:theme], gui_b)
+      token_b = make_ref()
+      assert :ok = Writer.clear_options(writer_b1, [:theme], commit_observer: {self(), token_b})
+      assert_receive {:clear_intent, ^token_b, intent_b}
+      assert_receive {:clear_receipt, ^token_b, receipt_b}
+      committed_b = File.read!(gui_b)
+      :ok = stop_supervised(:w_prepub_b1)
+
+      File.write!(gui_b, original)
+
+      WriterHistory.record_snapshot(ledger, gui_b, receipt_b.target_path, %{
+        theme: :catppuccin_latte
+      })
+
+      writer_b2 =
+        start_supervised!(
+          {Writer,
+           name: nil,
+           path: gui_b,
+           debounce_ms: 10_000,
+           history_ledger: ledger,
+           history_scope: gui_b},
+          id: :w_prepub_b2
+        )
+
+      assert :ok = Writer.persist(writer_b2, :theme, :doom_one)
+      File.write!(gui_b, committed_b)
+
+      assert :ok =
+               Writer.reconcile_cleared_options(
+                 writer_b2,
+                 [:theme],
+                 Map.put(preflight_b, :clear_intent, intent_b)
+               )
+
+      assert WriterHistory.key_version(ledger, gui_b, :theme) > intent_b.clear_seq
+
+      File.write!(gui_b, original)
+
+      WriterHistory.finish_restored_snapshot(
+        ledger,
+        gui_b,
+        receipt_b.target_path,
+        %{theme: :catppuccin_latte},
+        true
+      )
+
+      assert :ok = Writer.sync_restored_overlay(writer_b2, receipt_b, verified_restored?: true)
+      assert :ok = Writer.flush(writer_b2)
+      assert File.read!(gui_b) =~ "set :theme, :doom_one"
+    end
   end
 
   defp tmp_dir(prefix) do

@@ -1913,6 +1913,30 @@ defmodule Minga.Config.OnboardingWriter do
     |> Enum.map_join("", fn chunk -> if String.valid?(chunk), do: chunk, else: "?" end)
   end
 
+  @doc "Appends a note listing uncommitted pre-clear settings that could not be replayed after rollback."
+  @spec append_lost_pending_edits_note(
+          String.t(),
+          String.t(),
+          term(),
+          [Writer.option_name()]
+        ) :: String.t()
+  def append_lost_pending_edits_note(message, gui_settings_path, reason, lost_keys)
+      when is_binary(message) and is_binary(gui_settings_path) and is_list(lost_keys) do
+    if lost_keys == [] do
+      message
+    else
+      gui_display = bounded_display_path(gui_settings_path)
+      keys_text = lost_keys |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+
+      note =
+        " Pending changes to #{keys_text} in #{gui_display} could not be preserved (#{error_detail(reason)}); re-apply them manually."
+
+      available = max(@max_save_error_bytes - byte_size(note), 128)
+      bounded_base = Encoding.utf8_prefix_bytes(message, available)
+      cap_wire_error(bounded_base <> note)
+    end
+  end
+
   @spec cap_wire_error(String.t()) :: String.t()
   defp cap_wire_error(message) do
     Encoding.utf8_prefix_bytes(message, @max_save_error_bytes)
