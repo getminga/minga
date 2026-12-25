@@ -1367,18 +1367,49 @@ defmodule MingaAgent.Session do
   @doc """
   Moves an idle, writable conversation to a new working folder in place.
 
-  Rejects active turns (`:session_busy`), read-only restored conversations (`:read_only`), and unavailable targets (`:invalid_folder`). Stops the old provider process, replaces its folder options via `ProviderLifecycle.replace/4`, restarts the provider so sandbox, skills, and MCP servers rebind to the target directory, appends one system notice, persists metadata, and broadcasts `{:working_folder_changed, session_id, folder}`. In-memory conversation history and subscriber connections stay intact.
+  Rejects active turns (`:session_busy`), read-only restored conversations (`:read_only`), and unavailable targets (`:invalid_folder`). Stops the old provider process, replaces its folder options via `ProviderLifecycle.replace/4`, restarts the provider so sandbox, skills, and MCP servers rebind to the target directory, appends one system notice, optionally runs `pre_commit_check` immediately before persisting metadata, persists metadata, and broadcasts `{:working_folder_changed, session_id, folder}`. In-memory conversation history and subscriber connections stay intact.
   """
   @spec change_working_folder(
           GenServer.server(),
           MingaAgent.WorkingFolder.t(),
           timeout(),
-          reference() | nil
+          reference() | nil,
+          (-> :ok | {:error, term()}) | nil
         ) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
-  def change_working_folder(session, folder, timeout \\ 30_000, ref \\ nil)
-      when is_nil(ref) or is_reference(ref) do
-    GenServer.call(session, {:change_working_folder, folder, ref}, timeout)
+  def change_working_folder(
+        session,
+        folder,
+        timeout \\ 30_000,
+        ref \\ nil,
+        pre_commit_check \\ nil
+      )
+      when (is_nil(ref) or is_reference(ref)) and
+             (is_nil(pre_commit_check) or is_function(pre_commit_check, 0)) do
+    GenServer.call(session, {:change_working_folder, folder, ref, pre_commit_check}, timeout)
+  end
+
+  @doc """
+  Restores `previous_folder` only if `expected_ref` is still the last committed working-folder move and the session is idle.
+  """
+  @spec rollback_working_folder_if_current(
+          GenServer.server(),
+          reference(),
+          MingaAgent.WorkingFolder.t(),
+          timeout()
+        ) :: :ok | {:error, :superseded | :session_busy | term()}
+  def rollback_working_folder_if_current(
+        session,
+        expected_ref,
+        previous_folder,
+        timeout \\ 30_000
+      )
+      when is_reference(expected_ref) do
+    GenServer.call(
+      session,
+      {:rollback_working_folder_if_current, expected_ref, previous_folder},
+      timeout
+    )
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -3348,7 +3379,25 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:change_working_folder, new_folder, ref}, _from, state) do
-    change_working_folder_workflow(state, new_folder, ref)
+    change_working_folder_workflow(state, new_folder, ref, nil)
+  end
+
+  defp session_call({:change_working_folder, new_folder, ref, pre_commit_check}, _from, state) do
+    change_working_folder_workflow(state, new_folder, ref, pre_commit_check)
+  end
+
+  defp session_call(
+         {:rollback_working_folder_if_current, expected_ref, previous_folder},
+         _from,
+         state
+       ) do
+    case state.last_working_folder_commit do
+      {^expected_ref, :committed} ->
+        change_working_folder_workflow(state, previous_folder, make_ref(), nil)
+
+      _other ->
+        {:reply, {:error, :superseded}, state}
+    end
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18311,13 +18360,18 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t(), reference() | nil) ::
+  @spec change_working_folder_workflow(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          reference() | nil,
+          (-> :ok | {:error, term()}) | nil
+        ) ::
           {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder, ref) do
+  defp change_working_folder_workflow(state, new_folder, ref, pre_commit_check) do
     with :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
          :ok <- ensure_valid_move_destination(new_folder) do
-      perform_working_folder_change(state, new_folder, ref)
+      perform_working_folder_change(state, new_folder, ref, pre_commit_check)
     else
       {:error, reason} ->
         {:reply, {:error, reason}, %{state | last_working_folder_commit: {ref, :failed}}}
@@ -18335,9 +18389,13 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t(), reference() | nil) ::
-          {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder, ref) do
+  @spec perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          reference() | nil,
+          (-> :ok | {:error, term()}) | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp perform_working_folder_change(state, new_folder, ref, pre_commit_check) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
@@ -18371,7 +18429,8 @@ defmodule MingaAgent.Session do
           previous_provider_running?,
           new_folder,
           new_root,
-          ref
+          ref,
+          pre_commit_check
         )
 
       {failed, {:error, reason}} ->
@@ -18386,9 +18445,59 @@ defmodule MingaAgent.Session do
           boolean(),
           MingaAgent.WorkingFolder.t(),
           String.t(),
-          reference() | nil
+          reference() | nil,
+          (-> :ok | {:error, term()}) | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         ref,
+         pre_commit_check
+       ) do
+    case run_pre_commit_check(pre_commit_check) do
+      :ok ->
+        persist_working_folder_commit(
+          previous,
+          restarted,
+          previous_running?,
+          new_folder,
+          new_root,
+          ref
+        )
+
+      {:error, reason} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
+    end
+  end
+
+  @spec run_pre_commit_check((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
+  defp run_pre_commit_check(nil), do: :ok
+
+  defp run_pre_commit_check(check) when is_function(check, 0) do
+    case check.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      other -> {:error, {:pre_commit_check_failed, {:invalid_result, other}}}
+    end
+  rescue
+    exception -> {:error, {:pre_commit_check_failed, Exception.message(exception)}}
+  catch
+    kind, reason -> {:error, {:pre_commit_check_failed, {kind, reason}}}
+  end
+
+  @spec persist_working_folder_commit(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          reference() | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp persist_working_folder_commit(
          previous,
          restarted,
          previous_running?,

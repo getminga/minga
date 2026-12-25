@@ -1659,7 +1659,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       delete_before_rename = fn
         :before_session_snapshot_rename ->
-          File.rm!(Path.join(canon_target, "a_keep.txt"))
+          _ = File.rm(Path.join(canon_target, "a_keep.txt"))
           :ok
 
         _other ->
@@ -1675,7 +1675,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: folder_deleted, project_root: scratch_deleted]
         )
 
-      assert {:error, {:incomplete_transfer, ^canon_target, retained} = err} =
+      expected_dst_keep = Path.join(canon_target, "a_keep.txt")
+
+      assert {:error, {:file_move_failed, ^src_keep, {:destination_changed, ^expected_dst_keep}}} =
                ProjectMove.execute_move_io(
                  session_deleted,
                  folder_deleted,
@@ -1683,24 +1685,27 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true
                )
 
-      assert Enum.sort(retained) == Enum.sort([src_keep, src_done])
-      assert Session.working_folder(session_deleted) == {:project, canon_target}
+      assert Session.working_folder(session_deleted) == folder_deleted
       assert File.read!(src_keep) == "must-survive"
       assert File.read!(src_done) == "moved-fine"
-      assert File.read!(Path.join(canon_target, "b_done.txt")) == "moved-fine"
+      refute File.exists?(Path.join(canon_target, "b_done.txt"))
       assert File.dir?(scratch_deleted)
 
-      # Editor activates the committed project while publishing the incomplete-transfer warning.
+      # receive_event/2 still activates the committed project and publishes the warning when restore cannot run.
+      incomplete_err = {:incomplete_transfer, canon_target, Enum.sort([src_keep, src_done])}
+
       state =
         make_state(dir)
         |> attach_session(id_deleted, session_deleted)
-        |> ProjectMove.receive_event({:moved, id_deleted, canon_target, :prompt, {:error, err}})
+        |> ProjectMove.receive_event(
+          {:moved, id_deleted, canon_target, :prompt, {:error, incomplete_err}}
+        )
 
       assert state.workspace.file_tree.project_root == canon_target
-      assert state.shell_runtime.state.notice.message == ProjectMove.format_error(err)
+      assert state.shell_runtime.state.notice.message == ProjectMove.format_error(incomplete_err)
       assert state.shell_runtime.state.notice.message =~ "kept 2 scratch entries"
 
-      # Case 2: staged destination file atomically replaced before session commit.
+      # Case 2: staged destination file atomically replaced before session commit restores scratch and keeps both files.
       target_replaced = Path.join(dir, "incomplete-replaced")
       File.mkdir_p!(Path.join(target_replaced, ".git"))
       {:ok, canon_replaced} = Minga.Project.Root.canonical_path(target_replaced)
@@ -1715,9 +1720,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       replace_before_rename = fn
         :before_session_snapshot_rename ->
           dst = Path.join(canon_replaced, "a_replace.txt")
-          tmp = dst <> ".tmp"
-          File.write!(tmp, "external-edit")
-          File.rename!(tmp, dst)
+
+          if File.exists?(dst) and File.read!(dst) == "original-scratch" do
+            tmp = dst <> ".tmp"
+            File.write!(tmp, "external-edit")
+            File.rename!(tmp, dst)
+          end
+
           :ok
 
         _other ->
@@ -1733,7 +1742,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: folder_replaced, project_root: scratch_replaced]
         )
 
-      assert {:error, {:incomplete_transfer, ^canon_replaced, [^src_replaced]}} =
+      expected_dst_replaced = Path.join(canon_replaced, "a_replace.txt")
+
+      assert {:error,
+              {:file_move_failed, ^src_replaced, {:destination_changed, ^expected_dst_replaced}}} =
                ProjectMove.execute_move_io(
                  session_replaced,
                  folder_replaced,
@@ -1741,7 +1753,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true
                )
 
-      assert Session.working_folder(session_replaced) == {:project, canon_replaced}
+      assert Session.working_folder(session_replaced) == folder_replaced
       assert File.read!(src_replaced) == "original-scratch"
       assert File.read!(Path.join(canon_replaced, "a_replace.txt")) == "external-edit"
     end
@@ -2089,7 +2101,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       superseded_session =
         spawn_link(fn ->
           receive do
-            {:"$gen_call", _from_timeout, {:change_working_folder, _folder, ref}} ->
+            {:"$gen_call", _from_timeout,
+             {:change_working_folder, _folder, ref, _pre_commit_check}} ->
               send(test_pid, {:timed_out_ref, ref})
 
               receive do
@@ -2228,6 +2241,187 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         assert File.read!(Path.join(scratch_dir, "proto.ex")) == "proto"
         assert {:ok, _stat} = File.lstat(new_target)
       end
+    end
+
+    test "newly created target refuses to replace a concurrently created empty directory and preserves its identity and mode",
+         %{tmp_dir: dir} do
+      {:ok, canon_dir} = Minga.Project.Root.canonical_path(dir)
+      session_id = "session-empty-dir-race-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "proto")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      new_target = Path.join(dir, "empty-dir-race")
+      canon_target = Path.join(canon_dir, "empty-dir-race")
+      test_pid = self()
+
+      create_empty_target = fn tmp, dst ->
+        File.mkdir!(new_target)
+        File.chmod!(new_target, 0o711)
+        {:ok, stat} = File.lstat(new_target)
+        send(test_pid, {:race_dir_id, Minga.Core.FileIdentity.from_stat(stat)})
+        File.ln(tmp, dst)
+      end
+
+      assert {:error, {:collision, ^canon_target}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 true,
+                 link_fn: create_empty_target
+               )
+
+      assert_receive {:race_dir_id, race_dir_id}
+      {:ok, after_stat} = File.lstat(new_target)
+      assert Minga.Core.FileIdentity.from_stat(after_stat) == race_dir_id
+      assert Bitwise.band(after_stat.mode, 0o777) == 0o711
+      assert File.ls!(new_target) == []
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "proto.ex")) == "proto"
+    end
+
+    test "detects newly added scratch files at the commit boundary and during post-commit cleanup",
+         %{tmp_dir: dir} do
+      # Case 1: file added to scratch before persistence refuses commit and rolls back staged files.
+      id_before = "session-late-before-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_before} = folder_before = WorkingFolder.scratch(id_before)
+      on_exit(fn -> File.rm_rf(scratch_before) end)
+      File.write!(Path.join(scratch_before, "a_first.txt"), "first")
+      late_before = Path.join(scratch_before, "z_late.txt")
+
+      target_before = Path.join(dir, "late-before-target")
+      File.mkdir_p!(target_before)
+      {:ok, canon_before} = Minga.Project.Root.canonical_path(target_before)
+
+      session_before =
+        start_session(
+          session_id: id_before,
+          provider_opts: [working_folder: folder_before, project_root: scratch_before]
+        )
+
+      add_late_during_stage = fn tmp, dst ->
+        result = File.ln(tmp, dst)
+        File.write!(late_before, "added-late")
+        result
+      end
+
+      assert {:error, {:file_move_failed, ^late_before, :source_changed}} =
+               ProjectMove.execute_move_io(
+                 session_before,
+                 folder_before,
+                 {:existing, canon_before},
+                 true,
+                 link_fn: add_late_during_stage
+               )
+
+      assert Session.working_folder(session_before) == folder_before
+      assert File.read!(Path.join(scratch_before, "a_first.txt")) == "first"
+      assert File.read!(late_before) == "added-late"
+      refute File.exists?(Path.join(canon_before, "a_first.txt"))
+
+      # Case 2: file added to scratch during snapshot rename is reported as retained instead of :ok.
+      store_dir = Path.join(dir, "late-after-store")
+      File.mkdir_p!(store_dir)
+      id_after = "session-late-after-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_after} = folder_after = WorkingFolder.scratch(id_after)
+      on_exit(fn -> File.rm_rf(scratch_after) end)
+      File.write!(Path.join(scratch_after, "a_first.txt"), "first")
+      late_after = Path.join(scratch_after, "z_late_after.txt")
+
+      target_after = Path.join(dir, "late-after-target")
+      File.mkdir_p!(Path.join(target_after, ".git"))
+      {:ok, canon_after} = Minga.Project.Root.canonical_path(target_after)
+
+      add_late_before_rename = fn
+        :before_session_snapshot_rename ->
+          File.write!(late_after, "appeared-during-rename")
+          :ok
+
+        _other ->
+          :ok
+      end
+
+      session_after =
+        start_session(
+          session_id: id_after,
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: add_late_before_rename,
+          provider_opts: [working_folder: folder_after, project_root: scratch_after]
+        )
+
+      assert {:error, {:incomplete_transfer, ^canon_after, [^late_after]}} =
+               ProjectMove.execute_move_io(
+                 session_after,
+                 folder_after,
+                 {:existing, canon_after},
+                 true
+               )
+
+      assert File.read!(late_after) == "appeared-during-rename"
+      assert File.dir?(scratch_after)
+    end
+
+    test "Session pre-commit check and conditional rollback protect working folder transitions",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "session-boundary-store")
+      File.mkdir_p!(store_dir)
+      target_a = Path.join(dir, "boundary-a")
+      target_b = Path.join(dir, "boundary-b")
+      File.mkdir_p!(Path.join(target_a, ".git"))
+      File.mkdir_p!(Path.join(target_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+
+      session_id = "session-boundary-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          persist?: true,
+          session_store_dir: store_dir,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      # Failing pre_commit_check refuses before persistence and restores original folder.
+      ref_fail = make_ref()
+
+      assert {:error, :staged_missing} =
+               Session.change_working_folder(
+                 session,
+                 {:project, canon_a},
+                 5_000,
+                 ref_fail,
+                 fn -> {:error, :staged_missing} end
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert :failed = Session.working_folder_commit_status(session, ref_fail)
+
+      # Conditional rollback restores scratch only when the expected ref is still current.
+      ref_a = make_ref()
+      assert :ok = Session.change_working_folder(session, {:project, canon_a}, 5_000, ref_a)
+      assert Session.working_folder(session) == {:project, canon_a}
+
+      ref_b = make_ref()
+      assert :ok = Session.change_working_folder(session, {:project, canon_b}, 5_000, ref_b)
+
+      assert {:error, :superseded} =
+               Session.rollback_working_folder_if_current(session, ref_a, scratch)
+
+      assert Session.working_folder(session) == {:project, canon_b}
+
+      assert :ok = Session.rollback_working_folder_if_current(session, ref_b, scratch)
+      assert Session.working_folder(session) == scratch
     end
 
     test "preserves private permissions during directory and cross-volume file staging",

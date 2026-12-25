@@ -48,11 +48,13 @@ defmodule MingaEditor.Agent.ProjectMove do
            | {:symlink, String.t(), entry_fingerprint()}
            | {:dir, String.t(), entry_fingerprint(), [String.t()]}
 
+  @typep tracked_dir :: {String.t(), FileIdentity.t()}
+
   @typep target_info :: %{
            canonical: String.t(),
            created?: boolean(),
            git_snapshot: [snapshot_entry()] | nil,
-           created_dirs: [String.t()]
+           created_dirs: [tracked_dir()]
          }
 
   @typep entry_fingerprint ::
@@ -457,7 +459,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Worker-safe move execution.
 
-  For `{:create, path}` targets, creates missing parent directories, initializes the new project directory (including `git init`) and stages scratch entries inside a private `0o700` staging directory, syncs files and directories, and publishes the whole directory via `File.rename/2` (which refuses non-empty directories, files, and symlinks, and only replaces an empty directory, losing no data). For `{:existing, path}` targets, checks collisions and stages independent copies inside a private `0o700` staging directory before publishing each entry with a non-replacing link (falling back to exclusive `0o600`-before-write in-place copy when hard links return `:enotsup`, `:eperm`, or `:emlink`). Re-verifies the entire staged set immediately before committing a correlated `Session.change_working_folder/4` call, and rolls back only transfer-owned entries on confirmed failure.
+  For `{:create, path}` targets, creates missing parent directories (recording each directory's `FileIdentity`), initializes the new project directory (including `git init`) and stages scratch entries inside a private `0o700` staging directory, syncs files and directories, creates the target directory with non-replacing `File.mkdir/1` (refusing any existing empty directory, non-empty directory, file, or symlink), and publishes `.git` and scratch entries into it with non-replacing `File.mkdir/1` / `File.ln/2` / `File.ln_s/2` (falling back to exclusive `0o600`-before-write in-place copy when hard links return `:enotsup`, `:eperm`, or `:emlink`). For `{:existing, path}` targets, checks collisions and stages independent copies inside a private `0o700` staging directory before publishing each entry with a non-replacing link. Re-verifies the entire staged set and checks for unlisted scratch entries at the `Session.change_working_folder/5` persistence boundary, safely restores the previous folder if a destination mismatch emerges after persistence and the same move is still current, rechecks each destination right before unlinking its source, and rolls back only identity-verified transfer-owned entries on confirmed failure.
   """
   @spec execute_move_io(
           pid(),
@@ -517,9 +519,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- ensure_target_outside_source({:scratch, scratch_dir}, target_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
          {:ok, staged} <- stage_into_existing_dir(scratch_dir, target_dir, opts),
-         :ok <- cleanup_staged_sources(staged, target_dir) do
+         :ok <- cleanup_moved_scratch(staged, scratch_dir, target_dir) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
+    end
+  end
+
+  @spec cleanup_moved_scratch([staged_item()], String.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp cleanup_moved_scratch(staged, scratch_dir, target_dir) do
+    case cleanup_staged_sources(staged, scratch_dir, target_dir) do
+      :ok ->
+        :ok
+
+      {:error, {:destination_changed, _src, _dst}} ->
+        all_sources = staged |> Enum.map(&staged_src/1) |> Enum.sort()
+        {:error, {:incomplete_transfer, target_dir, all_sources}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -562,8 +580,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
 
   def format_error({:git_init_failed, path, output}),
-    do:
-      "Could not initialize Git repository for #{Project.collapse_home(path)}: #{String.trim(output)}"
+    do: "Could not create #{Project.collapse_home(path)}: git init failed: #{String.trim(output)}"
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -775,20 +792,34 @@ defmodule MingaEditor.Agent.ProjectMove do
     new_folder = WorkingFolder.at(target_info.canonical)
 
     with :ok <- ensure_movable_destination(new_folder),
-         :ok <- verify_all_staged_destinations(staged) do
+         :ok <- verify_commit_boundary(source, staged, move_files?) do
       finish_session_commit(session, new_folder, source, target_info, staged, move_files?, opts)
     else
-      {:error, {:destination_changed, src, dst}} ->
-        rollback_staged(staged)
-        rollback_created_dirs(target_info)
-        {:error, {:file_move_failed, src, {:destination_changed, dst}}}
-
       {:error, reason} ->
         rollback_staged(staged)
         rollback_created_dirs(target_info)
         {:error, reason}
     end
   end
+
+  @spec verify_commit_boundary(WorkingFolder.t(), [staged_item()], boolean()) ::
+          :ok | {:error, move_error()}
+  defp verify_commit_boundary({:scratch, scratch_dir}, staged, true) do
+    with :ok <- map_destination_changed(verify_all_staged_destinations(staged)) do
+      verify_no_unlisted_source_entries(scratch_dir, staged)
+    end
+  end
+
+  defp verify_commit_boundary(_source, staged, _move_files?) do
+    map_destination_changed(verify_all_staged_destinations(staged))
+  end
+
+  @spec map_destination_changed(:ok | {:error, {:destination_changed, String.t(), String.t()}}) ::
+          :ok | {:error, move_error()}
+  defp map_destination_changed(:ok), do: :ok
+
+  defp map_destination_changed({:error, {:destination_changed, src, dst}}),
+    do: {:error, {:file_move_failed, src, {:destination_changed, dst}}}
 
   @spec finish_session_commit(
           pid(),
@@ -800,12 +831,12 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp finish_session_commit(session, new_folder, source, target_info, staged, move_files?, opts) do
-    case call_change_working_folder(session, new_folder, opts) do
-      :ok ->
-        case finalize_source_after_commit(source, staged, target_info.canonical, move_files?) do
-          :ok -> {:ok, target_info.canonical, target_info.created?, move_files?}
-          {:error, reason} -> {:error, reason}
-        end
+    pre_commit_check =
+      if move_files?, do: fn -> verify_commit_boundary(source, staged, true) end, else: nil
+
+    case call_change_working_folder(session, new_folder, opts, pre_commit_check) do
+      {:ok, ref} ->
+        finish_after_session_commit(session, ref, source, target_info, staged, move_files?, opts)
 
       {:error, {:uncertain, reason}} ->
         {:error, reason}
@@ -817,14 +848,69 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec finish_after_session_commit(
+          pid(),
+          reference(),
+          WorkingFolder.t(),
+          target_info(),
+          [staged_item()],
+          boolean(),
+          keyword()
+        ) :: execute_result()
+  defp finish_after_session_commit(session, ref, source, target_info, staged, move_files?, opts) do
+    case finalize_source_after_commit(source, staged, target_info.canonical, move_files?) do
+      :ok ->
+        {:ok, target_info.canonical, target_info.created?, move_files?}
+
+      {:error, {:destination_changed, src, dst}} ->
+        restore_or_keep_both(session, ref, source, target_info, staged, src, dst, opts)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec restore_or_keep_both(
+          pid(),
+          reference(),
+          WorkingFolder.t(),
+          target_info(),
+          [staged_item()],
+          String.t(),
+          String.t(),
+          keyword()
+        ) :: execute_result()
+  defp restore_or_keep_both(session, ref, source, target_info, staged, src, dst, opts) do
+    timeout = Keyword.get(opts, :resolve_timeout, 30_000)
+
+    case call_rollback_if_current(session, ref, source, timeout) do
+      :ok ->
+        rollback_staged(staged)
+        rollback_created_dirs(target_info)
+        {:error, {:file_move_failed, src, {:destination_changed, dst}}}
+
+      {:error, _not_restored} ->
+        all_sources = staged |> Enum.map(&staged_src/1) |> Enum.sort()
+        {:error, {:incomplete_transfer, target_info.canonical, all_sources}}
+    end
+  end
+
+  @spec call_rollback_if_current(pid(), reference(), WorkingFolder.t(), timeout()) ::
+          :ok | {:error, term()}
+  defp call_rollback_if_current(session, ref, source, timeout) do
+    Session.rollback_working_folder_if_current(session, ref, source, timeout)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @spec finalize_source_after_commit(
           WorkingFolder.t(),
           [staged_item()],
           String.t(),
           boolean()
         ) :: :ok | {:error, move_error()}
-  defp finalize_source_after_commit({:scratch, _dir} = scratch, staged, target_dir, true) do
-    case cleanup_staged_sources(staged, target_dir) do
+  defp finalize_source_after_commit({:scratch, scratch_dir} = scratch, staged, target_dir, true) do
+    case cleanup_staged_sources(staged, scratch_dir, target_dir) do
       :ok ->
         _ = WorkingFolder.cleanup_if_empty(scratch)
         :ok
@@ -846,16 +932,20 @@ defmodule MingaEditor.Agent.ProjectMove do
     if WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) ::
-          :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder, opts) do
+  @spec call_change_working_folder(
+          pid(),
+          WorkingFolder.t(),
+          keyword(),
+          (-> :ok | {:error, term()}) | nil
+        ) :: {:ok, reference()} | {:error, term()}
+  defp call_change_working_folder(session, new_folder, opts, pre_commit_check) do
     timeout = Keyword.get(opts, :session_timeout, 30_000)
     ref = make_ref()
 
     try do
-      case Session.change_working_folder(session, new_folder, timeout, ref) do
+      case Session.change_working_folder(session, new_folder, timeout, ref, pre_commit_check) do
         :ok ->
-          :ok
+          {:ok, ref}
 
         {:error, {:snapshot_commit_uncertain, _reason} = uncertain} ->
           {:error, {:uncertain, uncertain}}
@@ -873,13 +963,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec resolve_timeout_outcome(pid(), reference(), keyword(), term()) ::
-          :ok | {:error, term()}
+          {:ok, reference()} | {:error, term()}
   defp resolve_timeout_outcome(session, ref, opts, timeout_reason) do
     resolve_timeout = Keyword.get(opts, :resolve_timeout, 30_000)
 
     case Session.working_folder_commit_status(session, ref, resolve_timeout) do
       :committed ->
-        :ok
+        {:ok, ref}
 
       :uncertain ->
         {:error, {:uncertain, {:snapshot_commit_uncertain, timeout_reason}}}
@@ -1146,11 +1236,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec sync_created_parents([String.t()], sync_dir_fn()) :: :ok | {:error, move_error()}
+  @spec sync_created_parents([tracked_dir()], sync_dir_fn()) :: :ok | {:error, move_error()}
   defp sync_created_parents([], _sync_dir_fn), do: :ok
 
   defp sync_created_parents(created_parents, sync_dir_fn) do
-    dirs_to_sync = [preexisting_parent(created_parents) | created_parents]
+    parent_paths = Enum.map(created_parents, &elem(&1, 0))
+    dirs_to_sync = [preexisting_parent(parent_paths) | parent_paths]
 
     case sync_directories(dirs_to_sync, sync_dir_fn) do
       :ok ->
@@ -1169,7 +1260,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec build_and_publish_leaf(
           String.t(),
           String.t(),
-          [String.t()],
+          [tracked_dir()],
           String.t() | nil,
           link_fn(),
           sync_dir_fn()
@@ -1188,54 +1279,35 @@ defmodule MingaEditor.Agent.ProjectMove do
       staged_leaf = Path.join(stage_dir, Path.basename(canonical))
 
       try do
-        with {:ok, leaf_id, leaf_mode} <- create_staged_leaf(staged_leaf),
+        with {:ok, _leaf_id, leaf_mode} <- create_staged_leaf(staged_leaf),
              :ok <- git_init(staged_leaf),
-             git_snapshot = snapshot_tree(Path.join(staged_leaf, ".git")),
              :ok <- sync_tree_dirs(Path.join(staged_leaf, ".git"), sync_dir_fn),
              {:ok, staged} <-
                maybe_stage_into_leaf(scratch_dir, staged_leaf, canonical, stage_ctx),
              :ok <- sync_leaf_before_rename(staged_leaf, canonical, sync_dir_fn),
              :ok <- verify_leaf_staged(staged, staged_leaf, canonical),
-             :ok <-
-               map_leaf_err(
-                 canonical,
-                 apply_mode_if_identity_matches(staged_leaf, leaf_id, leaf_mode)
-               ),
-             :ok <-
-               publish_staged_leaf(
+             {:ok, canon_id, published_items} <-
+               publish_leaf_noreplace(
                  staged_leaf,
                  canonical,
                  canon_parent,
-                 sync_dir_fn,
-                 git_snapshot,
-                 staged
+                 leaf_mode,
+                 sync_dir_fn
                ) do
-          rebased_staged = rebase_staged_items(staged, staged_leaf, canonical)
-          rebased_snapshot = rebase_snapshot(git_snapshot, staged_leaf, canonical)
+          rebased_staged =
+            update_published_staged_items(staged, staged_leaf, canonical, published_items)
+
+          published_git_snapshot =
+            snapshot_from_published(published_items, Path.join(canonical, ".git"))
 
           {:ok,
            %{
              canonical: canonical,
              created?: true,
-             git_snapshot: rebased_snapshot,
-             created_dirs: [canonical | created_parents]
+             git_snapshot: published_git_snapshot,
+             created_dirs: [{canonical, canon_id} | created_parents]
            }, rebased_staged}
         else
-          {:error, {:published_sync_failed, reason, git_snapshot, staged}} ->
-            rebased_staged = rebase_staged_items(staged, staged_leaf, canonical)
-            rebased_snapshot = rebase_snapshot(git_snapshot, staged_leaf, canonical)
-
-            target_info = %{
-              canonical: canonical,
-              created?: true,
-              git_snapshot: rebased_snapshot,
-              created_dirs: [canonical | created_parents]
-            }
-
-            rollback_staged(rebased_staged)
-            rollback_created_dirs(target_info)
-            {:error, {:file_move_failed, canonical, {:sync_failed, reason}}}
-
           {:error, reason} ->
             {:error, rebase_error(reason, staged_leaf, canonical)}
         end
@@ -1254,7 +1326,11 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- restrict_new_dir(staged_leaf, leaf_id) do
       {:ok, leaf_id, Bitwise.band(mode, 0o7777)}
     else
-      {:error, reason} -> {:error, {:mkdir_failed, staged_leaf, reason}}
+      {:ok, _other} ->
+        {:error, {:mkdir_failed, staged_leaf, {:destination_identity_mismatch, staged_leaf}}}
+
+      {:error, reason} ->
+        {:error, {:mkdir_failed, staged_leaf, reason}}
     end
   end
 
@@ -1298,42 +1374,301 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec publish_staged_leaf(
+  @spec publish_leaf_noreplace(
           String.t(),
           String.t(),
           String.t(),
-          sync_dir_fn(),
-          [snapshot_entry()] | nil,
-          [staged_item()]
-        ) :: :ok | {:error, move_error()}
-  defp publish_staged_leaf(
-         staged_leaf,
-         canonical,
-         canon_parent,
-         sync_dir_fn,
-         git_snapshot,
-         staged
-       ) do
-    case File.rename(staged_leaf, canonical) do
-      :ok ->
-        case sync_dir_fn.(canon_parent) do
-          :ok -> :ok
-          {:error, reason} -> {:error, {:published_sync_failed, reason, git_snapshot, staged}}
-        end
+          non_neg_integer(),
+          sync_dir_fn()
+        ) :: {:ok, FileIdentity.t(), [staged_item()]} | {:error, move_error()}
+  defp publish_leaf_noreplace(staged_leaf, canonical, canon_parent, leaf_mode, sync_dir_fn) do
+    with :ok <- File.mkdir(canonical),
+         {:ok, %File.Stat{type: :directory} = canon_stat} <- File.lstat(canonical) do
+      canon_id = FileIdentity.from_stat(canon_stat)
 
-      {:error, reason} when reason in [:enotempty, :eexist] ->
-        {:error, {:collision, canonical}}
-
-      {:error, :enotdir} ->
-        case File.lstat(canonical) do
-          {:ok, _stat} -> {:error, {:collision, canonical}}
-          _other -> {:error, {:mkdir_failed, canonical, :enotdir}}
-        end
-
-      {:error, reason} ->
-        {:error, {:mkdir_failed, canonical, reason}}
+      populate_published_leaf(
+        staged_leaf,
+        canonical,
+        canon_id,
+        canon_parent,
+        leaf_mode,
+        sync_dir_fn
+      )
+    else
+      {:error, :eexist} -> {:error, {:collision, canonical}}
+      {:ok, _other} -> {:error, {:collision, canonical}}
+      {:error, reason} -> {:error, {:mkdir_failed, canonical, reason}}
     end
   end
+
+  @spec populate_published_leaf(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          non_neg_integer(),
+          sync_dir_fn()
+        ) :: {:ok, FileIdentity.t(), [staged_item()]} | {:error, move_error()}
+  defp populate_published_leaf(
+         staged_leaf,
+         canonical,
+         canon_id,
+         canon_parent,
+         leaf_mode,
+         sync_dir_fn
+       ) do
+    with :ok <- map_leaf_err(canonical, restrict_new_dir(canonical, canon_id)) do
+      case publish_dir_contents(staged_leaf, canonical, [], sync_dir_fn) do
+        {:ok, published_items} ->
+          finalize_published_leaf(
+            canonical,
+            canon_id,
+            canon_parent,
+            leaf_mode,
+            published_items,
+            sync_dir_fn
+          )
+
+        {:error, reason, partial_published} ->
+          rollback_staged(partial_published)
+          rmdir_if_identity_matches(canonical, canon_id)
+          {:error, reason}
+      end
+    end
+  end
+
+  @spec finalize_published_leaf(
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          non_neg_integer(),
+          [staged_item()],
+          sync_dir_fn()
+        ) :: {:ok, FileIdentity.t(), [staged_item()]} | {:error, move_error()}
+  defp finalize_published_leaf(
+         canonical,
+         canon_id,
+         canon_parent,
+         leaf_mode,
+         published_items,
+         sync_dir_fn
+       ) do
+    with :ok <- map_leaf_sync(canonical, sync_dir_fn.(canonical)),
+         :ok <-
+           map_leaf_err(canonical, apply_mode_if_identity_matches(canonical, canon_id, leaf_mode)),
+         :ok <- map_leaf_sync(canonical, sync_dir_fn.(canon_parent)) do
+      {:ok, canon_id, published_items}
+    else
+      {:error, reason} ->
+        rollback_staged(published_items)
+        rmdir_if_identity_matches(canonical, canon_id)
+        {:error, reason}
+    end
+  end
+
+  @spec map_leaf_sync(String.t(), :ok | {:error, term()}) :: :ok | {:error, move_error()}
+  defp map_leaf_sync(_canonical, :ok), do: :ok
+
+  defp map_leaf_sync(canonical, {:error, reason}),
+    do: {:error, {:file_move_failed, canonical, {:sync_failed, reason}}}
+
+  @spec publish_dir_contents(String.t(), String.t(), [staged_item()], sync_dir_fn()) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_dir_contents(src_dir, dst_dir, published, sync_dir_fn) do
+    case File.ls(src_dir) do
+      {:ok, names} ->
+        publish_named_entries(Enum.sort(names), src_dir, dst_dir, published, sync_dir_fn)
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src_dir, reason}, published}
+    end
+  end
+
+  @spec publish_named_entries(
+          [String.t()],
+          String.t(),
+          String.t(),
+          [staged_item()],
+          sync_dir_fn()
+        ) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_named_entries(names, src_dir, dst_dir, published, sync_dir_fn) do
+    Enum.reduce_while(names, {:ok, published}, fn name, {:ok, acc} ->
+      src = Path.join(src_dir, name)
+      dst = Path.join(dst_dir, name)
+
+      case publish_one_entry(src, dst, acc, sync_dir_fn) do
+        {:ok, next} -> {:cont, {:ok, next}}
+        {:error, reason, next} -> {:halt, {:error, reason, next}}
+      end
+    end)
+  end
+
+  @spec publish_one_entry(String.t(), String.t(), [staged_item()], sync_dir_fn()) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_one_entry(src, dst, published, sync_dir_fn) do
+    case File.lstat(src) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        publish_subdirectory(src, dst, stat, published, sync_dir_fn)
+
+      {:ok, %File.Stat{type: :symlink} = stat} ->
+        stage_symlink(src, dst, stat, published)
+
+      {:ok, %File.Stat{type: :regular} = stat} ->
+        publish_regular_entry(src, dst, stat, published)
+
+      {:ok, %File.Stat{type: other_type}} ->
+        {:error, {:file_move_failed, src, {:unsupported_file_type, other_type}}, published}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  @spec publish_subdirectory(
+          String.t(),
+          String.t(),
+          File.Stat.t(),
+          [staged_item()],
+          sync_dir_fn()
+        ) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_subdirectory(src, dst, %File.Stat{mode: mode} = src_stat, published, sync_dir_fn) do
+    src_fp = {:dir, FileIdentity.from_stat(src_stat), mode}
+
+    with :ok <- File.mkdir(dst),
+         {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst) do
+      dst_id = FileIdentity.from_stat(dst_stat)
+      dst_fp = {:dir, dst_id, mode}
+
+      case restrict_new_dir(dst, dst_id) do
+        :ok ->
+          populate_published_subdir(
+            src,
+            dst,
+            dst_id,
+            mode,
+            [{:dir, src, dst, src_fp, dst_fp, mode} | published],
+            sync_dir_fn
+          )
+
+        {:error, reason} ->
+          {:error, {:file_move_failed, src, reason}, published}
+      end
+    else
+      {:ok, _other} ->
+        {:error, {:file_move_failed, src, {:destination_identity_mismatch, dst}}, published}
+
+      {:error, :eexist} ->
+        {:error, {:collision, dst}, published}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  @spec populate_published_subdir(
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          non_neg_integer(),
+          [staged_item()],
+          sync_dir_fn()
+        ) :: {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp populate_published_subdir(src, dst, dst_id, mode, published, sync_dir_fn) do
+    with {:ok, next} <- publish_dir_contents(src, dst, published, sync_dir_fn),
+         :ok <- map_sync_err(src, dst, sync_dir_fn.(dst), next),
+         :ok <- map_mode_err(src, apply_mode_if_identity_matches(dst, dst_id, mode), next) do
+      {:ok, next}
+    end
+  end
+
+  @spec publish_regular_entry(String.t(), String.t(), File.Stat.t(), [staged_item()]) ::
+          {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
+  defp publish_regular_entry(src, dst, %File.Stat{size: size, mode: mode} = src_stat, published) do
+    src_id = FileIdentity.from_stat(src_stat)
+
+    with {:ok, src_sha} <- sha256_file(src),
+         {:ok, dst_fp} <-
+           publish_copied_file(src, src, dst, src_id, src_sha, size, mode, &File.ln/2) do
+      src_fp = {:regular, src_id, size, src_sha}
+      {:ok, [{:entry, src, dst, src_fp, dst_fp} | published]}
+    else
+      {:error, :eexist} -> {:error, {:collision, dst}, published}
+      {:error, reason} -> {:error, {:file_move_failed, src, reason}, published}
+    end
+  end
+
+  @spec update_published_staged_items([staged_item()], String.t(), String.t(), [staged_item()]) ::
+          [staged_item()]
+  defp update_published_staged_items(staged, staged_leaf, canonical, published_items) do
+    dst_fp_by_path =
+      Map.new(published_items, fn item -> {staged_dst(item), staged_dst_fp(item)} end)
+
+    Enum.map(staged, fn
+      {:entry, src, dst, src_fp, old_dst_fp} ->
+        new_dst = rebase_path(dst, staged_leaf, canonical)
+        {:entry, src, new_dst, src_fp, Map.get(dst_fp_by_path, new_dst, old_dst_fp)}
+
+      {:dir, src, dst, src_fp, old_dst_fp, mode} ->
+        new_dst = rebase_path(dst, staged_leaf, canonical)
+        {:dir, src, new_dst, src_fp, Map.get(dst_fp_by_path, new_dst, old_dst_fp), mode}
+    end)
+  end
+
+  @spec snapshot_from_published([staged_item()], String.t()) :: [snapshot_entry()] | nil
+  defp snapshot_from_published(published_items, git_root) do
+    git_items =
+      Enum.filter(published_items, fn item ->
+        dst = staged_dst(item)
+        dst == git_root or String.starts_with?(dst, git_root <> "/")
+      end)
+
+    case git_items do
+      [] ->
+        nil
+
+      items ->
+        children_by_dir = Enum.reduce(items, %{}, &index_published_child(&1, &2, git_root))
+        Enum.map(items, &published_to_snapshot_entry(&1, children_by_dir))
+    end
+  end
+
+  @spec index_published_child(
+          staged_item(),
+          %{optional(String.t()) => [String.t()]},
+          String.t()
+        ) :: %{optional(String.t()) => [String.t()]}
+  defp index_published_child(item, acc, git_root) do
+    dst = staged_dst(item)
+
+    if dst == git_root do
+      acc
+    else
+      Map.update(acc, Path.dirname(dst), [Path.basename(dst)], &[Path.basename(dst) | &1])
+    end
+  end
+
+  @spec published_to_snapshot_entry(staged_item(), %{optional(String.t()) => [String.t()]}) ::
+          snapshot_entry()
+  defp published_to_snapshot_entry({:dir, _src, dst, _src_fp, dst_fp, _mode}, children_by_dir) do
+    children = children_by_dir |> Map.get(dst, []) |> Enum.sort()
+    {:dir, dst, dst_fp, children}
+  end
+
+  defp published_to_snapshot_entry({:entry, _src, dst, _src_fp, {:symlink, _, _} = dst_fp}, _map),
+    do: {:symlink, dst, dst_fp}
+
+  defp published_to_snapshot_entry({:entry, _src, dst, _src_fp, dst_fp}, _map),
+    do: {:file, dst, dst_fp}
+
+  @spec staged_dst(staged_item()) :: String.t()
+  defp staged_dst({:entry, _src, dst, _src_fp, _dst_fp}), do: dst
+  defp staged_dst({:dir, _src, dst, _src_fp, _dst_fp, _mode}), do: dst
+
+  @spec staged_dst_fp(staged_item()) :: entry_fingerprint()
+  defp staged_dst_fp({:entry, _src, _dst, _src_fp, dst_fp}), do: dst_fp
+  defp staged_dst_fp({:dir, _src, _dst, _src_fp, dst_fp, _mode}), do: dst_fp
 
   @spec canonical_or_path(String.t()) :: String.t()
   defp canonical_or_path(path) do
@@ -1391,34 +1726,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     do: {:file_move_failed, rebase_path(path, from_prefix, to_prefix), reason}
 
   defp rebase_error(other, _from_prefix, _to_prefix), do: other
-
-  @spec rebase_staged_items([staged_item()], String.t(), String.t()) :: [staged_item()]
-  defp rebase_staged_items(staged, from_prefix, to_prefix) do
-    Enum.map(staged, fn
-      {:entry, src, dst, src_fp, dst_fp} ->
-        {:entry, src, rebase_path(dst, from_prefix, to_prefix), src_fp, dst_fp}
-
-      {:dir, src, dst, src_fp, dst_fp, mode} ->
-        {:dir, src, rebase_path(dst, from_prefix, to_prefix), src_fp, dst_fp, mode}
-    end)
-  end
-
-  @spec rebase_snapshot([snapshot_entry()] | nil, String.t(), String.t()) ::
-          [snapshot_entry()] | nil
-  defp rebase_snapshot(nil, _from_prefix, _to_prefix), do: nil
-
-  defp rebase_snapshot(snapshot, from_prefix, to_prefix) do
-    Enum.map(snapshot, fn
-      {:file, path, fp} ->
-        {:file, rebase_path(path, from_prefix, to_prefix), fp}
-
-      {:symlink, path, fp} ->
-        {:symlink, rebase_path(path, from_prefix, to_prefix), fp}
-
-      {:dir, path, fp, children} ->
-        {:dir, rebase_path(path, from_prefix, to_prefix), fp, children}
-    end)
-  end
 
   @spec ensure_target_outside_source(WorkingFolder.t(), String.t()) ::
           :ok | {:error, move_error()}
@@ -1497,12 +1804,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec create_tracked_dirs([String.t()]) :: {:ok, [String.t()]} | {:error, move_error()}
+  @spec create_tracked_dirs([String.t()]) :: {:ok, [tracked_dir()]} | {:error, move_error()}
   defp create_tracked_dirs(dirs) do
     Enum.reduce_while(dirs, {:ok, []}, fn dir, {:ok, created} ->
       case File.mkdir(dir) do
         :ok ->
-          {:cont, {:ok, [dir | created]}}
+          record_created_dir(dir, created)
 
         {:error, :eexist} ->
           handle_existing_dir_race(dir, created)
@@ -1514,8 +1821,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
-  @spec handle_existing_dir_race(String.t(), [String.t()]) ::
-          {:cont, {:ok, [String.t()]}} | {:halt, {:error, move_error()}}
+  @spec record_created_dir(String.t(), [tracked_dir()]) ::
+          {:cont, {:ok, [tracked_dir()]}} | {:halt, {:error, move_error()}}
+  defp record_created_dir(dir, created) do
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        {:cont, {:ok, [{dir, FileIdentity.from_stat(stat)} | created]}}
+
+      {:ok, _other} ->
+        rollback_dir_list(created)
+        {:halt, {:error, {:collision, dir}}}
+
+      {:error, reason} ->
+        rollback_dir_list(created)
+        {:halt, {:error, {:mkdir_failed, dir, reason}}}
+    end
+  end
+
+  @spec handle_existing_dir_race(String.t(), [tracked_dir()]) ::
+          {:cont, {:ok, [tracked_dir()]}} | {:halt, {:error, move_error()}}
   defp handle_existing_dir_race(dir, created) do
     case File.stat(dir) do
       {:ok, %File.Stat{type: :directory}} ->
@@ -1533,74 +1857,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp rollback_created_dirs(%{created_dirs: created_dirs, git_snapshot: git_snapshot}) do
     if is_list(git_snapshot), do: rollback_git_snapshot(git_snapshot)
     rollback_dir_list(created_dirs)
-  end
-
-  @spec snapshot_tree(String.t()) :: [snapshot_entry()] | nil
-  defp snapshot_tree(root) do
-    case snapshot_node(root, []) do
-      {:ok, entries} -> entries
-      :error -> nil
-    end
-  end
-
-  @spec snapshot_node(String.t(), [snapshot_entry()]) :: {:ok, [snapshot_entry()]} | :error
-  defp snapshot_node(path, acc) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :directory, mode: mode} = stat} ->
-        snapshot_dir_node(path, stat, mode, acc)
-
-      {:ok, %File.Stat{type: :regular} = stat} ->
-        case fingerprint_regular_from_stat(path, stat) do
-          {:ok, fp} -> {:ok, [{:file, path, fp} | acc]}
-          {:error, _reason} -> :error
-        end
-
-      {:ok, %File.Stat{type: :symlink} = stat} ->
-        case File.read_link(path) do
-          {:ok, target} ->
-            fp = {:symlink, FileIdentity.from_stat(stat), target}
-            {:ok, [{:symlink, path, fp} | acc]}
-
-          {:error, _reason} ->
-            :error
-        end
-
-      _other ->
-        :error
-    end
-  end
-
-  @spec snapshot_dir_node(String.t(), File.Stat.t(), non_neg_integer(), [snapshot_entry()]) ::
-          {:ok, [snapshot_entry()]} | :error
-  defp snapshot_dir_node(path, stat, mode, acc) do
-    case File.ls(path) do
-      {:ok, names} ->
-        sorted = Enum.sort(names)
-        dir_entry = {:dir, path, {:dir, FileIdentity.from_stat(stat), mode}, sorted}
-        snapshot_dir_children(path, sorted, [dir_entry | acc])
-
-      {:error, _reason} ->
-        :error
-    end
-  end
-
-  @spec snapshot_dir_children(String.t(), [String.t()], [snapshot_entry()]) ::
-          {:ok, [snapshot_entry()]} | :error
-  defp snapshot_dir_children(path, names, acc) do
-    Enum.reduce_while(names, {:ok, acc}, fn name, {:ok, cur} ->
-      case snapshot_node(Path.join(path, name), cur) do
-        {:ok, next} -> {:cont, {:ok, next}}
-        :error -> {:halt, :error}
-      end
-    end)
-  end
-
-  @spec fingerprint_regular_from_stat(String.t(), File.Stat.t()) ::
-          {:ok, entry_fingerprint()} | {:error, term()}
-  defp fingerprint_regular_from_stat(path, %File.Stat{size: size} = stat) do
-    with {:ok, sha} <- sha256_file(path) do
-      {:ok, {:regular, FileIdentity.from_stat(stat), size, sha}}
-    end
   end
 
   @spec rollback_git_snapshot([snapshot_entry()]) :: :ok
@@ -1678,9 +1934,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
-  @spec rollback_dir_list([String.t()]) :: :ok
+  @spec rollback_dir_list([tracked_dir()]) :: :ok
   defp rollback_dir_list(dirs) do
-    Enum.each(dirs, &File.rmdir/1)
+    Enum.each(dirs, fn {dir, identity} -> rmdir_if_identity_matches(dir, identity) end)
     :ok
   end
 
@@ -1799,8 +2055,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:error, {:file_move_failed, src, reason}, staged}
       end
     else
-      {:error, :eexist} -> {:error, {:collision, dst}, staged}
-      {:error, reason} -> {:error, {:file_move_failed, src, reason}, staged}
+      {:ok, _other} ->
+        {:error, {:file_move_failed, src, {:destination_identity_mismatch, dst}}, staged}
+
+      {:error, :eexist} ->
+        {:error, {:collision, dst}, staged}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, src, reason}, staged}
     end
   end
 
@@ -1899,7 +2161,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     case :file.open(tmp_file, [:write, :raw, :binary, :exclusive]) do
       {:ok, tmp_fd} ->
-        opened_identity = stat_identity(tmp_file)
+        opened_identity = fd_identity(tmp_fd)
 
         try do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
@@ -1949,7 +2211,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp copy_file_exclusive_in_place(src, dst, expected_size, expected_sha, mode) do
     case :file.open(dst, [:write, :raw, :binary, :exclusive]) do
       {:ok, dst_fd} ->
-        opened_identity = stat_identity(dst)
+        opened_identity = fd_identity(dst_fd)
 
         with {:ok, opened_id} <- require_opened_identity(dst, dst_fd, opened_identity),
              {:ok, sha, size} <- copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode),
@@ -2089,16 +2351,40 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer()
         ) :: {:ok, binary(), non_neg_integer()} | {:error, term()}
   defp copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode) do
-    case apply_mode_if_identity_matches(dst, opened_id, 0o600) do
-      :ok ->
-        with {:ok, sha, size} <- open_src_and_copy(src, dst_fd),
-             :ok <- apply_mode_if_identity_matches(dst, opened_id, mode) do
-          {:ok, sha, size}
-        end
-
+    with :ok <- apply_mode_if_identity_matches(dst, opened_id, 0o600),
+         :ok <- verify_fd_mode_private(dst, dst_fd) do
+      with {:ok, sha, size} <- open_src_and_copy(src, dst_fd),
+           :ok <- apply_mode_if_identity_matches(dst, opened_id, mode) do
+        {:ok, sha, size}
+      end
+    else
       {:error, reason} ->
         _ = :file.close(dst_fd)
         {:error, reason}
+    end
+  end
+
+  @spec verify_fd_mode_private(String.t(), :file.io_device()) ::
+          :ok | {:error, {:destination_identity_mismatch, String.t()}}
+  defp verify_fd_mode_private(path, fd) do
+    case :file.read_file_info(fd, time: :posix) do
+      {:ok, info} ->
+        stat = File.Stat.from_record(info)
+
+        if Bitwise.band(stat.mode, 0o077) == 0,
+          do: :ok,
+          else: {:error, {:destination_identity_mismatch, path}}
+
+      {:error, _reason} ->
+        {:error, {:destination_identity_mismatch, path}}
+    end
+  end
+
+  @spec fd_identity(:file.io_device()) :: {:ok, FileIdentity.t()} | :error
+  defp fd_identity(fd) do
+    case :file.read_file_info(fd, time: :posix) do
+      {:ok, info} -> {:ok, info |> File.Stat.from_record() |> FileIdentity.from_stat()}
+      {:error, _reason} -> :error
     end
   end
 
@@ -2307,23 +2593,60 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
-  @spec cleanup_staged_sources([staged_item()], String.t()) :: :ok | {:error, move_error()}
-  defp cleanup_staged_sources([], _target_dir), do: :ok
+  @spec verify_no_unlisted_source_entries(String.t(), [staged_item()]) ::
+          :ok | {:error, move_error()}
+  defp verify_no_unlisted_source_entries(scratch_dir, staged) do
+    expected_by_dir =
+      Enum.reduce(staged, %{scratch_dir => MapSet.new()}, fn item, acc ->
+        src = staged_src(item)
+        dir = Path.dirname(src)
+        name = Path.basename(src)
+        Map.update(acc, dir, MapSet.new([name]), &MapSet.put(&1, name))
+      end)
 
-  defp cleanup_staged_sources(staged, target_dir) do
+    Enum.reduce_while(expected_by_dir, :ok, fn {dir, expected_names}, :ok ->
+      case File.ls(dir) do
+        {:ok, names} -> check_listed_source_names(dir, names, expected_names)
+        {:error, reason} -> {:halt, {:error, {:file_move_failed, dir, reason}}}
+      end
+    end)
+  end
+
+  @spec check_listed_source_names(String.t(), [String.t()], MapSet.t(String.t())) ::
+          {:cont, :ok} | {:halt, {:error, move_error()}}
+  defp check_listed_source_names(dir, names, expected_names) do
+    case Enum.find(Enum.sort(names), &(not MapSet.member?(expected_names, &1))) do
+      nil -> {:cont, :ok}
+      extra -> {:halt, {:error, {:file_move_failed, Path.join(dir, extra), :source_changed}}}
+    end
+  end
+
+  @spec cleanup_staged_sources([staged_item()], String.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp cleanup_staged_sources(staged, scratch_dir, target_dir) do
     case verify_all_staged_destinations(staged) do
       :ok ->
         chmodded_dirs = unlock_matching_source_dirs(staged)
         retained = unlink_verified_sources(staged, chmodded_dirs)
+        all_retained = add_remaining_scratch_entries(scratch_dir, retained)
 
-        case retained do
+        case all_retained do
           [] -> :ok
-          paths -> {:error, {:incomplete_transfer, target_dir, Enum.sort(paths)}}
+          paths -> {:error, {:incomplete_transfer, target_dir, Enum.uniq(paths) |> Enum.sort()}}
         end
 
-      {:error, {:destination_changed, _src, _dst}} ->
-        all_sources = staged |> Enum.map(&staged_src/1) |> Enum.sort()
-        {:error, {:incomplete_transfer, target_dir, all_sources}}
+      {:error, {:destination_changed, src, dst}} ->
+        {:error, {:destination_changed, src, dst}}
+    end
+  end
+
+  @spec add_remaining_scratch_entries(String.t(), [String.t()]) :: [String.t()]
+  defp add_remaining_scratch_entries(scratch_dir, retained) do
+    case File.ls(scratch_dir) do
+      {:ok, []} -> retained
+      {:ok, names} -> Enum.map(names, &Path.join(scratch_dir, &1)) ++ retained
+      {:error, :enoent} -> retained
+      {:error, _reason} -> [scratch_dir | retained]
     end
   end
 
@@ -2391,8 +2714,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec unlink_one_verified_source(staged_item(), [String.t()], MapSet.t(String.t())) ::
           [String.t()]
-  defp unlink_one_verified_source({:entry, src, _dst, src_fp, _dst_fp}, retained, _chmodded_dirs) do
-    if matches_fingerprint?(src, src_fp) do
+  defp unlink_one_verified_source({:entry, src, dst, src_fp, dst_fp}, retained, _chmodded_dirs) do
+    if matches_fingerprint?(dst, dst_fp) and matches_fingerprint?(src, src_fp) do
       case File.rm(src) do
         :ok -> retained
         {:error, _reason} -> [src | retained]
@@ -2403,11 +2726,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp unlink_one_verified_source(
-         {:dir, src, _dst, src_fp, _dst_fp, mode},
+         {:dir, src, dst, src_fp, dst_fp, mode},
          retained,
          chmodded_dirs
        ) do
-    if MapSet.member?(chmodded_dirs, src) and matches_fingerprint?(src, src_fp) do
+    if MapSet.member?(chmodded_dirs, src) and matches_fingerprint?(dst, dst_fp) and
+         matches_fingerprint?(src, src_fp) do
       case File.rmdir(src) do
         :ok ->
           retained
