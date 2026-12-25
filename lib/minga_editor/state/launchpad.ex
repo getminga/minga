@@ -964,6 +964,17 @@ defmodule MingaEditor.State.Launchpad do
       {:ok, cand, %{git_root: file_git_root} = snapshot} ->
         apply_recent_snapshot(candidates, cand, snapshot, file_git_root, registry, acc)
 
+      {:pending, cand} ->
+        stop_root = tracked_git_root(cand, canonical(cand)) || root
+
+        maybe_request_nested_git(
+          Path.dirname(cand),
+          stop_root,
+          canonical(stop_root),
+          registry,
+          acc
+        )
+
       :not_tracked ->
         maybe_request_nested_git(
           Path.dirname(primary),
@@ -972,23 +983,26 @@ defmodule MingaEditor.State.Launchpad do
           registry,
           acc
         )
-
-      :pending ->
-        acc
     end
   end
 
   @spec find_resident_candidate_status([String.t()]) ::
-          {:ok, String.t(), Minga.Git.Repo.status_snapshot()} | :pending | :not_tracked
+          {:ok, String.t(), Minga.Git.Repo.status_snapshot()}
+          | {:pending, String.t()}
+          | :not_tracked
   defp find_resident_candidate_status(candidates) do
     Enum.reduce_while(candidates, :not_tracked, fn cand, acc ->
       case resident_git_status(cand) do
         {:ok, snapshot} -> {:halt, {:ok, cand, snapshot}}
-        :pending -> {:cont, :pending}
+        :pending -> {:cont, first_pending(acc, cand)}
         :not_tracked -> {:cont, acc}
       end
     end)
   end
+
+  @spec first_pending(:not_tracked | {:pending, String.t()}, String.t()) :: {:pending, String.t()}
+  defp first_pending({:pending, _existing} = pending, _cand), do: pending
+  defp first_pending(_acc, cand), do: {:pending, cand}
 
   @spec apply_recent_snapshot(
           [String.t()],

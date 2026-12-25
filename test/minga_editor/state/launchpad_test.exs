@@ -951,6 +951,88 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert updated.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
   end
 
+  test "discovers and requests untracked nested Git repo while parent repo is still pending initial refresh",
+       %{tmp_dir: dir} do
+    parent = Path.join(dir, "pending-parent")
+    nested = Path.join(parent, "nested")
+    File.mkdir_p!(Path.join(parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(parent, "mix.exs"), "")
+    File.write!(Path.join(parent, "README.md"), "parent\n")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    registry = :"pending_parent_nested_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    test_pid = self()
+
+    pending_parent =
+      spawn_link(fn ->
+        {:ok, _} = Registry.register(Minga.Git.Repo.Registry, canonical_parent, nil)
+        send(test_pid, {:pending_registered, self()})
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    assert_receive {:pending_registered, ^pending_parent}
+
+    on_exit(fn ->
+      send(pending_parent, :stop)
+
+      if pid = Minga.Git.Repo.lookup(canonical_nested) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_nested)
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: canonical_parent,
+        place: :project,
+        recents: ["README.md", "nested/lib/a.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_nested,
+                      branch: "topic"
+                    } = nested_event}
+
+    after_nested = Launchpad.accept_git(lp, nested_event)
+    assert after_nested.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+
+    parent_event = %Minga.Events.GitStatusEvent{
+      git_root: canonical_parent,
+      entry_base_path: canonical_parent,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "README.md", status: :added, staged: true}]
+    }
+
+    after_parent = Launchpad.accept_git(after_nested, parent_event)
+    assert after_parent.git == %{branch: "main", changed: 1}
+    assert after_parent.git_statuses[Path.join(canonical_parent, "README.md")] == "A"
+    assert after_parent.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+  end
+
   test "accept_git/2 filters recent statuses to visible recents and handles 2,500 entries quickly" do
     entries =
       for i <- 1..2_500 do

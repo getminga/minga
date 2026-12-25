@@ -18,6 +18,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectFileSignals
 
   @moduletag :tmp_dir
 
@@ -162,6 +163,90 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
              {"b-git.ex", :modified},
              {"z-git.ex", :unknown},
              {"plain.ex", nil}
+           ]
+  end
+
+  test "candidates preserve git badges and ranking before and after monorepo Git.Repo widens", %{
+    tmp_dir: tmp_dir
+  } do
+    mono = Path.join(tmp_dir, "mono-picker")
+    app_a = Path.join(mono, "apps/a")
+    app_b = Path.join(mono, "apps/b")
+    app_a_extra = Path.join(mono, "apps/a_extra")
+
+    for dir <- [app_a, app_b, app_a_extra] do
+      File.mkdir_p!(Path.join(dir, "lib"))
+    end
+
+    files = ["lib/plain.ex", "lib/target.ex"]
+
+    for f <- files do
+      File.write!(Path.join(app_a, f), "")
+    end
+
+    File.write!(Path.join(app_b, "lib/sibling.ex"), "")
+    File.write!(Path.join(app_a_extra, "lib/adjacent.ex"), "")
+
+    events = :"picker_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    Minga.Events.subscribe(:project_rebuilt, events)
+
+    server =
+      start_supervised!(
+        {Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         file_find_module: SlowFileFind,
+         events_registry: events}
+      )
+
+    {:ok, root} = Root.directory(app_a)
+    {:ok, _snapshot} = Project.activate(server, root)
+    %{rebuild_pid: worker} = Call.state(server)
+    :ok = SlowFileFind.complete(worker, {:ok, files})
+    assert_receive {:minga_event, :project_rebuilt, %{root: ^app_a}}
+
+    GitStub.set_root(mono, mono)
+    GitStub.set_root(app_a, mono)
+    GitStub.set_root(app_b, mono)
+    GitStub.set_branch(mono, "main")
+
+    GitStub.set_status(mono, [
+      %StatusEntry{path: "apps/a/lib/target.ex", status: :modified, staged: false},
+      %StatusEntry{path: "apps/b/lib/sibling.ex", status: :modified, staged: false},
+      %StatusEntry{path: "apps/a_extra/lib/adjacent.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = GitRepo.ensure_started(mono, app_a, events)
+    :ok = GitRepo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = GitRepo.lookup(mono) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [app_b, app_a, mono], do: GitStub.clear(p)
+    end)
+
+    context = TestHelpers.base_state(content: "initial") |> Context.from_editor_state()
+    context = %{context | project_server: server}
+
+    assert ProjectFileSignals.git_status(app_a) == %{"lib/target.ex" => :modified}
+
+    assert Enum.map(FileSource.candidates(context), &{&1.id.path, &1.meta.git}) == [
+             {"lib/target.ex", :modified},
+             {"lib/plain.ex", nil}
+           ]
+
+    {:ok, ^repo_pid} = GitRepo.ensure_started(mono, app_b, events)
+    :ok = GitRepo.await_refresh(repo_pid)
+
+    assert ProjectFileSignals.git_status(app_a) == %{"lib/target.ex" => :modified}
+
+    assert Enum.map(FileSource.candidates(context), &{&1.id.path, &1.meta.git}) == [
+             {"lib/target.ex", :modified},
+             {"lib/plain.ex", nil}
            ]
   end
 
