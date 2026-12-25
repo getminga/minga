@@ -145,11 +145,14 @@ defmodule Minga.Git.Repo do
   """
   @spec lookup(String.t()) :: pid() | nil
   def lookup(git_root) when is_binary(git_root) do
-    if services_running?() do
-      case Registry.lookup(@registry, git_root) do
-        [{pid, _}] -> pid
-        [] -> nil
-      end
+    if services_running?(), do: lookup_alive(git_root)
+  end
+
+  @spec lookup_alive(String.t()) :: pid() | nil
+  defp lookup_alive(git_root) do
+    case Registry.lookup(@registry, git_root) do
+      [{pid, _}] -> if Process.alive?(pid), do: pid
+      [] -> nil
     end
   end
 

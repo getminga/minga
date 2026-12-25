@@ -1175,17 +1175,18 @@ defmodule MingaEditor.State.Launchpad do
         request_git_status_once(target, file_git_root, registry, acc)
 
       in_scope ->
-        acc =
-          Map.update!(
-            acc,
-            :watched,
-            &MapSet.put(
-              &1,
-              {file_git_root, recent_watch_scope(file_git_root, root, canonical_root)}
-            )
-          )
+        watch_scope = recent_watch_scope(file_git_root, root, canonical_root)
+        acc = Map.update!(acc, :watched, &MapSet.put(&1, {file_git_root, watch_scope}))
 
-        merge_complete_in_scope(in_scope, snapshot, file_git_root, scope_root, acc)
+        merge_complete_in_scope(
+          in_scope,
+          snapshot,
+          file_git_root,
+          scope_root,
+          watch_scope || file_git_root,
+          registry,
+          acc
+        )
     end
   end
 
@@ -1196,17 +1197,36 @@ defmodule MingaEditor.State.Launchpad do
       else: nil
   end
 
-  @spec merge_complete_in_scope([String.t()], map(), String.t(), String.t(), map()) :: map()
+  @spec merge_complete_in_scope(
+          [String.t()],
+          map(),
+          String.t(),
+          String.t(),
+          String.t(),
+          Minga.Events.registry(),
+          map()
+        ) :: map()
   defp merge_complete_in_scope(
          _in_scope,
          %{entries_complete?: false},
-         _git_root,
+         file_git_root,
          _scope_root,
+         refresh_target,
+         registry,
          acc
-       ),
-       do: acc
+       ) do
+    request_git_status_once({:refresh, refresh_target}, file_git_root, registry, acc)
+  end
 
-  defp merge_complete_in_scope(in_scope, snapshot, file_git_root, scope_root, acc) do
+  defp merge_complete_in_scope(
+         in_scope,
+         snapshot,
+         file_git_root,
+         scope_root,
+         _refresh_target,
+         _registry,
+         acc
+       ) do
     {entry_statuses, acc} =
       cached_event_statuses(acc, file_git_root, snapshot.entries, scope_root)
 
@@ -1217,15 +1237,15 @@ defmodule MingaEditor.State.Launchpad do
     )
   end
 
-  @spec request_git_status_once(String.t(), String.t(), term(), map()) :: map()
-  defp request_git_status_once(dir, key, _registry, acc) do
+  @spec request_git_status_once(request_item(), String.t(), term(), map()) :: map()
+  defp request_git_status_once(item, key, _registry, acc) do
     if MapSet.member?(acc.requested, key) do
       acc
     else
       %{
         acc
         | requested: MapSet.put(acc.requested, key),
-          request_dirs: [dir | acc.request_dirs]
+          request_dirs: [item | acc.request_dirs]
       }
     end
   end

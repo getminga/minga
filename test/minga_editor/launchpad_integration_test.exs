@@ -839,6 +839,9 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
       Minga.Git.Stub.clear(canonical_root)
     end)
 
+    Minga.Events.subscribe(:git_status_changed, events_registry)
+    Minga.Events.subscribe(:home_git_watched, events_registry)
+
     ctx =
       start_editor("",
         empty: true,
@@ -847,6 +850,17 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
         project_server: project,
         rendering: :disabled
       )
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Minga.Events.HomeGitWatchedEvent{
+                      mode: :add,
+                      repos: [{^canonical_root, _}]
+                    }},
+                   1_000
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{git_root: ^canonical_root, branch: "main"}},
+                   1_000
 
     _ = :sys.get_state(tracker)
     assert is_pid(Minga.Git.Repo.lookup(canonical_root))
@@ -860,6 +874,7 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
 
     live_repo = Minga.Git.Repo.lookup(canonical_root)
     assert is_pid(live_repo)
+    repo_ref = Process.monitor(live_repo)
 
     Minga.Git.Stub.set_status(canonical_root, [
       %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
@@ -875,7 +890,7 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
 
     # Closing the file tree releases the repo watch when no buffer holds it.
     Call.replace_state(ctx.editor, &MingaEditor.Commands.FileTree.close/1)
-    _ = :sys.get_state(tracker)
+    assert_receive {:DOWN, ^repo_ref, :process, ^live_repo, _reason}, 1_000
     assert Minga.Git.Repo.lookup(canonical_root) == nil
   end
 
@@ -931,6 +946,8 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
       Minga.Git.Stub.clear(canonical_root)
     end)
 
+    Minga.Events.subscribe(:home_git_watched, events_registry)
+
     ctx =
       start_editor("",
         empty: true,
@@ -943,11 +960,21 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     # Open an outside file so a buffer is available behind Home without holding canonical_root.
     :ok = MingaEditor.open_file(ctx.editor, canonical_outside)
     Call.replace_state(ctx.editor, &MingaEditor.TabWorkflow.leave_to_home/1)
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Minga.Events.HomeGitWatchedEvent{
+                      mode: :add,
+                      repos: [{^canonical_root, _}]
+                    }},
+                   1_000
+
     _ = :sys.get_state(tracker)
 
     state = editor_state(ctx)
     assert %Launchpad{} = state.workspace.launchpad
-    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+    repo_pid = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(repo_pid)
+    repo_ref = Process.monitor(repo_pid)
 
     scope_id = "test-scope"
     {:ok, snapshot} = MingaEditor.Control.Inspect.inspect(state, scope_id)
@@ -984,7 +1011,7 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
       MingaEditor.Commands.Movement.execute(s, :split_vertical)
     end)
 
-    _ = :sys.get_state(tracker)
+    assert_receive {:DOWN, ^repo_ref, :process, ^repo_pid, _reason}, 1_000
     assert editor_state(ctx).workspace.launchpad == nil
     assert Minga.Git.Repo.lookup(canonical_root) == nil
   end
@@ -1067,13 +1094,15 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
 
     flush_state = :sys.get_state(tracker)
     assert map_size(flush_state.home_watches) == 1
-    assert is_pid(Minga.Git.Repo.lookup(canonical_root))
+    repo_pid = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(repo_pid)
+    repo_ref = Process.monitor(repo_pid)
 
     updated = Launchpad.accept_git(home, event)
     assert updated.project_git[canonical_root] == %{branch: "develop", changed: 1}
 
     :ok = Launchpad.maybe_release_git_watches(updated, nil, events_registry)
-    _ = :sys.get_state(tracker)
+    assert_receive {:DOWN, ^repo_ref, :process, ^repo_pid, _reason}, 1_000
     assert Minga.Git.Repo.lookup(canonical_root) == nil
   end
 
@@ -1162,6 +1191,125 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert map_size(:sys.get_state(tracker).home_watches) == 1
     updated = Launchpad.accept_git(home, event)
     assert updated.project_git[canonical_root] == %{branch: "feature/incomplete", changed: 1}
+  end
+
+  test "Folder Home and nested repo recent files refresh an incomplete resident snapshot and restore badges",
+       %{tmp_dir: tmp} do
+    repo_root = Path.join(tmp, "folder-incomplete-repo")
+    docs_dir = Path.join(repo_root, "docs")
+    nested_repo = Path.join(repo_root, "nested")
+    File.mkdir_p!(docs_dir)
+    File.mkdir_p!(Path.join(nested_repo, ".git"))
+    File.mkdir_p!(Path.join(nested_repo, "lib"))
+    doc_file = Path.join(docs_dir, "guide.md")
+    nested_file = Path.join(nested_repo, "lib/item.ex")
+    File.write!(doc_file, "# Guide\n")
+    File.write!(nested_file, "defmodule Item, do: :ok\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo_root)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs_dir)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested_repo)
+    {:ok, canonical_doc_file} = Minga.Project.Root.canonical_path(doc_file)
+    {:ok, canonical_nested_file} = Minga.Project.Root.canonical_path(nested_file)
+
+    events_registry = :"folder_incomplete_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"folder_incomplete_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+    Minga.Git.Stub.set_status_error(canonical_repo, "parent status failed once")
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+    Minga.Git.Stub.set_status_error(canonical_nested, "nested status failed once")
+
+    {:ok, parent_pid} =
+      Minga.Git.Repo.ensure_started(canonical_repo, canonical_docs, events_registry)
+
+    {:ok, nested_pid} =
+      Minga.Git.Repo.ensure_started(canonical_nested, canonical_nested, events_registry)
+
+    :ok = Minga.Git.Repo.await_refresh(parent_pid)
+    :ok = Minga.Git.Repo.await_refresh(nested_pid)
+    assert %{entries_complete?: false} = Minga.Git.Repo.status_snapshot(parent_pid)
+    assert %{entries_complete?: false} = Minga.Git.Repo.status_snapshot(nested_pid)
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_docs,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      for root <- [canonical_nested, canonical_repo] do
+        if pid = Minga.Git.Repo.lookup(root) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(root)
+      end
+
+      Minga.Git.Stub.clear(canonical_docs)
+    end)
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/guide.md", status: :modified, staged: false}
+    ])
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/item.ex", status: :modified, staged: false}
+    ])
+
+    Minga.Events.subscribe(:git_status_changed, events_registry)
+
+    home =
+      Launchpad.new(
+        place: :folder,
+        project_root: canonical_docs,
+        projects: [],
+        recents: [canonical_doc_file, canonical_nested_file],
+        events_registry: events_registry
+      )
+
+    assert home.git_statuses == %{}
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entries_complete?: true
+                    } = parent_event},
+                   1_000
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_nested,
+                      entries_complete?: true
+                    } = nested_event},
+                   1_000
+
+    watches = :sys.get_state(tracker).home_watches[{self(), :home}].repos
+    assert Map.has_key?(watches, canonical_repo)
+    assert Map.has_key?(watches, canonical_nested)
+
+    updated = home |> Launchpad.accept_git(parent_event) |> Launchpad.accept_git(nested_event)
+    assert updated.git_statuses[canonical_doc_file] == "M"
+    assert updated.git_statuses[canonical_nested_file] == "M"
   end
 
   defp initial_state(buffer, tmp) do
