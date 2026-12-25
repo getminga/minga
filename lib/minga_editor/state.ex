@@ -777,6 +777,11 @@ defmodule MingaEditor.State do
     {entry, %{state | agent_connection: connection}}
   end
 
+  @doc "Returns true when `session_id` confirmed a newer folder after the watch for `ref` started."
+  @spec folder_changed_since_watch?(t(), String.t(), reference()) :: boolean()
+  def folder_changed_since_watch?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.folder_changed_since_watch?(state.agent_connection, session_id, ref)
+
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
   @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
           {:ok, {reference(), String.t(), MingaAgent.WorkingFolder.t() | nil, String.t()}}
@@ -806,7 +811,7 @@ defmodule MingaEditor.State do
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
-              term(), boolean()}
+              term(), boolean(), boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
     {entries, connection} =

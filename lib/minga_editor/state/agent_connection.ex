@@ -74,6 +74,7 @@ defmodule MingaEditor.State.AgentConnection do
               {String.t(), reference() | nil, WorkingFolder.t() | nil, String.t(),
                :pending | {:resolved, term(), boolean()}}
           },
+          scratch_watch_folder_generations: %{optional(reference()) => non_neg_integer()},
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           },
@@ -114,6 +115,7 @@ defmodule MingaEditor.State.AgentConnection do
             preparing_project_moves: %{},
             restart_pending_project_moves: %{},
             scratch_transfer_watches: %{},
+            scratch_watch_folder_generations: %{},
             conversation_event_generations: %{},
             unattached_restart_pids: %{},
             restart_reconcile_retries: %{},
@@ -705,7 +707,27 @@ defmodule MingaEditor.State.AgentConnection do
            | nil, t()}
   def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
     {entry, remaining} = Map.pop(connection.scratch_transfer_watches, ref)
-    {entry, %{connection | scratch_transfer_watches: remaining}}
+
+    {entry,
+     %{
+       connection
+       | scratch_transfer_watches: remaining,
+         scratch_watch_folder_generations:
+           Map.delete(connection.scratch_watch_folder_generations, ref)
+     }}
+  end
+
+  @doc "Returns true when `session_id` recorded a newer folder confirmation after the watch for `ref` was recorded."
+  @spec folder_changed_since_watch?(t(), String.t(), reference()) :: boolean()
+  def folder_changed_since_watch?(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    {_status_gen, current_folder_gen} =
+      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+
+    case Map.fetch(connection.scratch_watch_folder_generations, ref) do
+      {:ok, captured_folder_gen} -> current_folder_gen != captured_folder_gen
+      :error -> false
+    end
   end
 
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
@@ -757,7 +779,7 @@ defmodule MingaEditor.State.AgentConnection do
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, WorkingFolder.t() | nil, String.t(), term(),
-              boolean()}
+              boolean(), boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
@@ -771,11 +793,20 @@ defmodule MingaEditor.State.AgentConnection do
       Enum.map(
         matching,
         fn {ref, {_id, mon, source, target_path, {:resolved, result, published?}}} ->
-          {ref, mon, source, target_path, result, published?}
+          {ref, mon, source, target_path, result, published?,
+           folder_changed_since_watch?(connection, session_id, ref)}
         end
       )
 
-    {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
+    popped_refs = Enum.map(matching, &elem(&1, 0))
+
+    {entries,
+     %{
+       connection
+       | scratch_transfer_watches: Map.new(remaining),
+         scratch_watch_folder_generations:
+           Map.drop(connection.scratch_watch_folder_generations, popped_refs)
+     }}
   end
 
   @doc "Retires an in-flight move when `session_id` stops: watches executing workers or returns reconcile monitor for demonitoring."
@@ -787,9 +818,9 @@ defmodule MingaEditor.State.AgentConnection do
       {{ref, _pid, monitor_ref, source, target_path, move_files?, :executing}, remaining} ->
         watch_source = if move_files?, do: source, else: nil
 
-        watches =
+        next_connection =
           put_pending_watch(
-            connection.scratch_transfer_watches,
+            %{connection | in_flight_project_moves: remaining},
             ref,
             session_id,
             monitor_ref,
@@ -797,8 +828,7 @@ defmodule MingaEditor.State.AgentConnection do
             target_path
           )
 
-        {{:executing, target_path, move_files?}, nil,
-         %{connection | in_flight_project_moves: remaining, scratch_transfer_watches: watches}}
+        {{:executing, target_path, move_files?}, nil, next_connection}
 
       {{_ref, _pid, monitor_ref, _source, target_path, move_files?, {:crash_reconciling, _}},
        remaining} ->
@@ -927,7 +957,15 @@ defmodule MingaEditor.State.AgentConnection do
         {ref, mon, source, target_path, state}
       end)
 
-    {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
+    popped_refs = Enum.map(matching, &elem(&1, 0))
+
+    {entries,
+     %{
+       connection
+       | scratch_transfer_watches: Map.new(remaining),
+         scratch_watch_folder_generations:
+           Map.drop(connection.scratch_watch_folder_generations, popped_refs)
+     }}
   end
 
   @doc "Advances the monotonic status event generation for `session_id`."
@@ -1121,9 +1159,9 @@ defmodule MingaEditor.State.AgentConnection do
         remaining_requests =
           delete_matching_request(connection.project_move_requests, session_id, ref)
 
-        {demonitor_ref, watches} =
+        {demonitor_ref, connection} =
           watch_executing_move_on_restart(
-            connection.scratch_transfer_watches,
+            connection,
             phase,
             ref,
             session_id,
@@ -1157,7 +1195,6 @@ defmodule MingaEditor.State.AgentConnection do
            | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id),
              project_move_requests: remaining_requests,
              restart_pending_project_moves: restart_pending,
-             scratch_transfer_watches: watches,
              early_exit_scratch_checks: early_checks,
              restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
          }}
@@ -1168,7 +1205,7 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   @spec watch_executing_move_on_restart(
-          map(),
+          t(),
           :executing | {:crash_reconciling, term()},
           reference(),
           String.t(),
@@ -1176,9 +1213,9 @@ defmodule MingaEditor.State.AgentConnection do
           WorkingFolder.t(),
           String.t(),
           boolean()
-        ) :: {reference() | nil, map()}
+        ) :: {reference() | nil, t()}
   defp watch_executing_move_on_restart(
-         watches,
+         connection,
          :executing,
          ref,
          session_id,
@@ -1188,11 +1225,12 @@ defmodule MingaEditor.State.AgentConnection do
          move_files?
        ) do
     watch_source = if move_files?, do: source, else: nil
-    {nil, put_pending_watch(watches, ref, session_id, monitor_ref, watch_source, target_path)}
+
+    {nil, put_pending_watch(connection, ref, session_id, monitor_ref, watch_source, target_path)}
   end
 
   defp watch_executing_move_on_restart(
-         watches,
+         connection,
          _phase,
          _ref,
          _session_id,
@@ -1201,20 +1239,33 @@ defmodule MingaEditor.State.AgentConnection do
          _target_path,
          _move_files?
        ) do
-    {monitor_ref, watches}
+    {monitor_ref, connection}
   end
 
   @spec put_pending_watch(
-          map(),
+          t(),
           reference(),
           String.t(),
           reference(),
           WorkingFolder.t() | nil,
           String.t()
-        ) ::
-          map()
-  defp put_pending_watch(watches, ref, session_id, monitor_ref, source, target_path),
-    do: Map.put(watches, ref, {session_id, monitor_ref, source, target_path, :pending})
+        ) :: t()
+  defp put_pending_watch(connection, ref, session_id, monitor_ref, source, target_path) do
+    {_status_gen, folder_gen} =
+      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+
+    %{
+      connection
+      | scratch_transfer_watches:
+          Map.put(
+            connection.scratch_transfer_watches,
+            ref,
+            {session_id, monitor_ref, source, target_path, :pending}
+          ),
+        scratch_watch_folder_generations:
+          Map.put(connection.scratch_watch_folder_generations, ref, folder_gen)
+    }
+  end
 
   @spec delete_matching_request(map(), String.t(), reference()) :: map()
   defp delete_matching_request(requests, session_id, ref) do
