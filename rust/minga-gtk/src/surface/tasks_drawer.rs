@@ -542,12 +542,8 @@ mod frame_imp {
                 }
                 gtk::Orientation::Vertical => {
                     let (c_min, c_nat, _, _) = content.measure(orientation, for_size);
-                    let avail = self.available_height.get();
-                    if avail > 0 {
-                        let share = self.height_share.get().clamp(MINIMUM_SHARE, MAXIMUM_SHARE);
-                        let target = ((f64::from(avail) * share).round() as i32)
-                            .max(MINIMUM_HEIGHT_PX)
-                            .min(avail);
+                    let target = self.obj().target_height();
+                    if target > 0 {
                         let min_h = MINIMUM_HEIGHT_PX
                             .min(target)
                             .min(c_min.max(MINIMUM_HEIGHT_PX));
@@ -615,6 +611,18 @@ impl TasksDrawerFrame {
         self.imp().height_share.get()
     }
 
+    pub fn target_height(&self) -> i32 {
+        let avail = self.available_height();
+        if avail > 0 {
+            let share = self.height_share().clamp(MINIMUM_SHARE, MAXIMUM_SHARE);
+            ((f64::from(avail) * share).round() as i32)
+                .max(MINIMUM_HEIGHT_PX)
+                .min(avail)
+        } else {
+            0
+        }
+    }
+
     pub fn last_width(&self) -> i32 {
         self.imp().last_width.get()
     }
@@ -650,6 +658,7 @@ struct ViewportContext<'a> {
 #[derive(Clone)]
 struct ViewportFitProbe {
     frame: glib::WeakRef<TasksDrawerFrame>,
+    header_box: glib::WeakRef<gtk::Box>,
     body_scroll: glib::WeakRef<gtk::ScrolledWindow>,
     body_box: glib::WeakRef<gtk::Box>,
     target: Option<glib::WeakRef<gtk::Box>>,
@@ -661,6 +670,7 @@ impl ViewportFitProbe {
     fn for_widget(ctx: &ViewportContext<'_>, target: Option<&gtk::Box>, is_diff: bool) -> Self {
         Self {
             frame: ctx.frame.downgrade(),
+            header_box: glib::WeakRef::new(),
             body_scroll: ctx.body_scroll.downgrade(),
             body_box: ctx.body_box.downgrade(),
             target: target.map(ObjectExt::downgrade),
@@ -669,9 +679,10 @@ impl ViewportFitProbe {
         }
     }
 
-    fn for_prompt(frame: &TasksDrawerFrame, prompt: &gtk::Label) -> Self {
+    fn for_prompt(frame: &TasksDrawerFrame, header_box: &gtk::Box, prompt: &gtk::Label) -> Self {
         Self {
             frame: frame.downgrade(),
+            header_box: header_box.downgrade(),
             body_scroll: glib::WeakRef::new(),
             body_box: glib::WeakRef::new(),
             target: None,
@@ -688,10 +699,12 @@ impl ViewportFitProbe {
             return false;
         }
         if let Some(prompt_weak) = self.prompt.as_ref() {
-            let Some(prompt) = prompt_weak.upgrade() else {
+            let (Some(header_box), Some(prompt)) =
+                (self.header_box.upgrade(), prompt_weak.upgrade())
+            else {
                 return false;
             };
-            return prompt_fits_frame(&frame, &prompt);
+            return prompt_fits_frame(&frame, &header_box, &prompt);
         }
         let (Some(body_scroll), Some(body_box), Some(target_weak)) = (
             self.body_scroll.upgrade(),
@@ -988,7 +1001,8 @@ impl TasksDrawer {
             && drawer.focused != 0
             && self.prompt_label.is_visible()
         {
-            return drawer.key_offer == offer && prompt_fits_frame(&self.frame, &self.prompt_label);
+            return drawer.key_offer == offer
+                && prompt_fits_frame(&self.frame, &self.header_box, &self.prompt_label);
         }
         if drawer.view == VIEW_DIFF {
             if drawer.key_offer != offer || drawer.view_title.is_empty() {
@@ -1209,7 +1223,11 @@ fn render_drawer_widgets(
     let (cols, selected_detail_box, diff_title_box) =
         render_body(frame, body_scroll, body_box, drawer, roles, width, sink);
     let diff_probe = if drawer.view == VIEW_DIFF && !prompt.is_empty() {
-        Some(ViewportFitProbe::for_prompt(frame, prompt_label))
+        Some(ViewportFitProbe::for_prompt(
+            frame,
+            header_box,
+            prompt_label,
+        ))
     } else {
         diff_title_box.as_ref().map(|title_box| {
             let ctx = ViewportContext {
@@ -2219,15 +2237,23 @@ fn build_view_body(drawer: &GuiTasksDrawer) -> (gtk::Box, Option<gtk::Box>) {
     (container, diff_title_box)
 }
 
-fn prompt_fits_frame(frame: &TasksDrawerFrame, prompt_label: &gtk::Label) -> bool {
+fn prompt_fits_frame(
+    frame: &TasksDrawerFrame,
+    header_box: &gtk::Box,
+    prompt_label: &gtk::Label,
+) -> bool {
     if !frame.is_visible() || !prompt_label.is_visible() {
         return false;
     }
-    let frame_h = frame.height();
+    let frame_h = {
+        let h = frame.height();
+        if h > 0 { h } else { frame.target_height() }
+    };
     if frame_h <= 0 {
         return false;
     }
     if prompt_label.is_mapped()
+        && prompt_label.height() > 0
         && let Some(bounds) = prompt_label.compute_bounds(frame)
         && bounds.height() > 0.0
     {
@@ -2246,17 +2272,14 @@ fn prompt_fits_frame(frame: &TasksDrawerFrame, prompt_label: &gtk::Label) -> boo
         }
     }
     .max(1);
-    let (_, prompt_h, _, _) = prompt_label.measure(gtk::Orientation::Vertical, frame_w);
+    let (p_min_w, _, _, _) = prompt_label.measure(gtk::Orientation::Horizontal, -1);
+    let (_, prompt_h, _, _) =
+        prompt_label.measure(gtk::Orientation::Vertical, frame_w.max(p_min_w));
     if prompt_h <= 0 {
         return false;
     }
-    let header_h = prompt_label
-        .parent()
-        .and_then(|column| column.first_child())
-        .map_or(0, |header| {
-            let (_, h, _, _) = header.measure(gtk::Orientation::Vertical, frame_w);
-            h
-        });
+    let (h_min_w, _, _, _) = header_box.measure(gtk::Orientation::Horizontal, -1);
+    let (_, header_h, _, _) = header_box.measure(gtk::Orientation::Vertical, frame_w.max(h_min_w));
     header_h + prompt_h <= frame_h
 }
 
