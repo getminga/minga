@@ -130,14 +130,16 @@ fn theme_cmd(roles: &RoleColors) -> Command {
 fn stage_chrome(
     model: &mut Model,
     chrome: &Chrome,
-    seq: u32,
+    seq: &mut u32,
     roles: &RoleColors,
     onboarding: GuiOnboarding,
 ) -> Chrome {
+    *seq += 1;
+    let current = *seq;
     let rf = ReferenceFrame::committed(
         1,
-        seq,
-        seq.saturating_sub(1),
+        current,
+        current.saturating_sub(1),
         vec![theme_cmd(roles), Command::GuiOnboarding(onboarding)],
     );
     let (status, staged) = model.handle_checked(&delivery_from_reference(&rf), |next, frame| {
@@ -765,6 +767,7 @@ fn child() {
 
     let mut model = Model::new();
     let chrome = Chrome::default();
+    let mut frame_seq = 0u32;
 
     // 1. Step 1 CUA with zero command glyphs + synchronous route_key_press check.
     let step1 = build_payload(
@@ -772,7 +775,7 @@ fn child() {
         b"",
         sample_appearance(14, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 1, &frappe.roles, step1);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &frappe.roles, step1);
     surface.present(&chrome);
     settle(&window);
 
@@ -820,7 +823,13 @@ fn child() {
             not_found_msg,
         ),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 2, &frappe.roles, step2_off);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step2_off,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -880,7 +889,13 @@ fn child() {
         ),
     );
     stale_step2.appearance.custom_font_focused = 1;
-    let chrome = stage_chrome(&mut model, &chrome, 3, &latte.roles, stale_step2);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        stale_step2,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -911,7 +926,13 @@ fn child() {
         b"",
         sample_appearance(14, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 4, &astro.roles, astro_step2);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &astro.roles,
+        astro_step2,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -964,7 +985,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        5,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", missing_default),
     );
@@ -1005,7 +1026,13 @@ fn child() {
     ];
     let mut reconciled_payload = build_payload(1, b"", reconciled_first_run);
     reconciled_payload.font_selection_seq = seq_dejavu;
-    let chrome = stage_chrome(&mut model, &chrome, 6, &frappe.roles, reconciled_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        reconciled_payload,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -1049,7 +1076,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        7,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", reopened_custom),
     );
@@ -1081,7 +1108,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        8,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", zero_font_fallback),
     );
@@ -1108,7 +1135,13 @@ fn child() {
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     reopen_hide.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 9, &frappe.roles, reopen_hide);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        reopen_hide,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -1132,7 +1165,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        10,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", non_ascii_reopen.clone()),
     );
@@ -1153,7 +1186,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 11, &frappe.roles, step1_cua);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step1_cua,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1232,7 +1271,13 @@ fn child() {
     step1_vim.keys.options[0].selected = 1;
     step1_vim.keys.options[1].selected = 0;
     step1_vim.keys.preview_badge = b"Vim".to_vec();
-    let chrome = stage_chrome(&mut model, &chrome, 12, &frappe.roles, step1_vim);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step1_vim,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1292,7 +1337,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 13, &frappe.roles, step2_frappe);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step2_frappe,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1365,7 +1416,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        14,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", latte_appearance),
     );
@@ -1403,7 +1454,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        15,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", multi_font_latte),
     );
@@ -1472,7 +1523,13 @@ fn child() {
     ];
     let mut delayed_payload = build_payload(1, b"", delayed_installed_font);
     delayed_payload.font_selection_seq = seq_fira;
-    let chrome = stage_chrome(&mut model, &chrome, 16, &latte.roles, delayed_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        delayed_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1520,7 +1577,13 @@ fn child() {
     ];
     let mut discovery_payload = build_payload(1, b"", discovery_update);
     discovery_payload.font_selection_seq = seq_fira;
-    let chrome = stage_chrome(&mut model, &chrome, 17, &latte.roles, discovery_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        discovery_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1546,7 +1609,13 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     beam_custom_echo.font_selection_seq = seq_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 18, &latte.roles, beam_custom_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        beam_custom_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1575,7 +1644,13 @@ fn child() {
     ];
     let mut repeat_init = build_payload(1, b"", repeat_base.clone());
     repeat_init.font_selection_seq = seq_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 19, &latte.roles, repeat_init);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        repeat_init,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!WidgetExt::is_visible(&custom_entry));
@@ -1597,7 +1672,7 @@ fn child() {
     repeat_frame1_custom.font_options[0].selected = 0;
     let mut repeat_p1 = build_payload(1, b"", repeat_frame1_custom);
     repeat_p1.font_selection_seq = seq_r1;
-    let chrome = stage_chrome(&mut model, &chrome, 20, &latte.roles, repeat_p1);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p1);
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1611,7 +1686,7 @@ fn child() {
     repeat_frame2_named.font_options[1].selected = 1;
     let mut repeat_p2 = build_payload(1, b"", repeat_frame2_named);
     repeat_p2.font_selection_seq = seq_r2;
-    let chrome = stage_chrome(&mut model, &chrome, 21, &latte.roles, repeat_p2);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p2);
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1637,7 +1712,7 @@ fn child() {
     repeat_frame3_custom.font_options[0].selected = 0;
     let mut repeat_p3 = build_payload(1, b"", repeat_frame3_custom);
     repeat_p3.font_selection_seq = seq_r3;
-    let chrome = stage_chrome(&mut model, &chrome, 22, &latte.roles, repeat_p3);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p3);
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1658,7 +1733,13 @@ fn child() {
     coalesced_custom.font_options[0].selected = 0;
     let mut coalesced_payload = build_payload(1, b"", coalesced_custom);
     coalesced_payload.font_selection_seq = seq_coal2;
-    let chrome = stage_chrome(&mut model, &chrome, 23, &latte.roles, coalesced_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        coalesced_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1675,7 +1756,13 @@ fn child() {
     post_coal_reply.font_options[1].selected = 1;
     let mut post_coal_payload = build_payload(1, b"", post_coal_reply);
     post_coal_payload.font_selection_seq = seq_after_coal;
-    let chrome = stage_chrome(&mut model, &chrome, 24, &latte.roles, post_coal_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        post_coal_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(dropdown.selected(), 1);
@@ -1693,7 +1780,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        25,
+        &mut frame_seq,
         &latte.roles,
         custom_settled_payload,
     );
@@ -1731,7 +1818,13 @@ fn child() {
     earlier_blur_frame.font_options[0].selected = 0;
     let mut earlier_blur_payload = build_payload(1, b"", earlier_blur_frame);
     earlier_blur_payload.font_selection_seq = seq_c_base;
-    let chrome = stage_chrome(&mut model, &chrome, 26, &latte.roles, earlier_blur_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        earlier_blur_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1745,7 +1838,13 @@ fn child() {
     delayed_named_reply.font_options[1].selected = 1;
     let mut delayed_named_payload = build_payload(1, b"", delayed_named_reply);
     delayed_named_payload.font_selection_seq = seq_b1;
-    let chrome = stage_chrome(&mut model, &chrome, 27, &latte.roles, delayed_named_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        delayed_named_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1771,7 +1870,13 @@ fn child() {
     final_custom_reply.font_options[0].selected = 0;
     let mut final_custom_payload = build_payload(1, b"", final_custom_reply);
     final_custom_payload.font_selection_seq = seq_b2;
-    let chrome = stage_chrome(&mut model, &chrome, 28, &latte.roles, final_custom_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        final_custom_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1887,7 +1992,13 @@ fn child() {
         sample_appearance(14, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     selection_only_frame.font_selection_seq = seq_reselect;
-    let chrome = stage_chrome(&mut model, &chrome, 29, &latte.roles, selection_only_frame);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        selection_only_frame,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1903,7 +2014,13 @@ fn child() {
     );
     late_focus_echo.font_selection_seq = seq_reselect;
     late_focus_echo.appearance.custom_font_focused = 1;
-    let chrome = stage_chrome(&mut model, &chrome, 30, &latte.roles, late_focus_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        late_focus_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1918,7 +2035,13 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     late_blur_echo.font_selection_seq = seq_reselect;
-    let chrome = stage_chrome(&mut model, &chrome, 31, &latte.roles, late_blur_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        late_blur_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1957,13 +2080,7 @@ fn child() {
             sample_appearance(size_pt, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
         );
         replay.appearance.custom_font_focused = focused_byte;
-        let chrome = stage_chrome(
-            &mut model,
-            &chrome,
-            32 + seq_offset as u32,
-            &latte.roles,
-            replay,
-        );
+        let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, replay);
         surface.present(&chrome);
         flush_events();
         assert!(
@@ -1980,7 +2097,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        32,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", no_fonts_appearance),
     );
@@ -2025,7 +2142,13 @@ fn child() {
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     hidden_payload.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 33, &latte.roles, hidden_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        hidden_payload,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -2047,7 +2170,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 34, &latte.roles, reopen_custom);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        reopen_custom,
+    );
     surface.present(&chrome);
     flush_events();
     custom_entry.grab_focus();
@@ -2070,7 +2199,13 @@ fn child() {
         ),
     );
     cancel_hide.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 35, &latte.roles, cancel_hide);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        cancel_hide,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!surface.owns_input());
@@ -2080,7 +2215,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 36, &latte.roles, named_reopen);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        named_reopen,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!WidgetExt::is_visible(&custom_entry));
@@ -2107,7 +2248,13 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     fresh_custom_reply.font_selection_seq = seq_reopen_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 37, &latte.roles, fresh_custom_reply);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        fresh_custom_reply,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(custom_entry.text().as_str(), "");
@@ -2119,7 +2266,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        38,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_waiting, OnboardingFinishResult::default()),
     );
@@ -2257,7 +2404,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        39,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_oauth_idle.clone(), OnboardingFinishResult::default()),
     );
@@ -2281,7 +2428,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        40,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_oauth_waiting, OnboardingFinishResult::default()),
     );
@@ -2303,7 +2450,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        41,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_oauth_failed, OnboardingFinishResult::default()),
     );
@@ -2332,7 +2479,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        42,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
     );
@@ -2381,7 +2528,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        43,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
     );
@@ -2466,7 +2613,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        44,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_verified.clone(), OnboardingFinishResult::default()),
     );
@@ -2499,7 +2646,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        45,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_plugin_toggled, OnboardingFinishResult::default()),
     );
@@ -2542,7 +2689,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        46,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_model_toggled, OnboardingFinishResult::default()),
     );
@@ -2588,7 +2735,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        47,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), finish_restart),
     );
@@ -2615,7 +2762,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        48,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_failed.clone(), finish_failed),
     );
@@ -2652,13 +2799,19 @@ fn child() {
         visible: 0,
         ..GuiOnboarding::default()
     };
-    let chrome = stage_chrome(&mut model, &chrome, 49, &frappe.roles, hidden_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        hidden_payload,
+    );
     surface.present(&chrome);
     flush_events();
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        50,
+        &mut frame_seq,
         &frappe.roles,
         build_step3_payload(ai_failed, OnboardingFinishResult::default()),
     );
