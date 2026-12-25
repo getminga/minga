@@ -17,6 +17,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.WorkspaceStatus
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
@@ -414,6 +415,8 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
   end
 
   @spec hover_controls(row_entry()) :: [Control.t()]
+  defp hover_controls(%{session_id: nil}), do: []
+
   defp hover_controls(entry) do
     archive_action = if entry.archived?, do: "restore", else: "archive"
     archive_label = if entry.archived?, do: "Restore session", else: "Archive session"
@@ -586,9 +589,74 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
         [parent_row | child_rows]
 
+      %{item: %Starting{} = start} ->
+        [starting_row_entry(state, start, saved_by_id, project_root, project_name, now)]
+
       _other ->
         []
     end)
+  end
+
+  @spec starting_row_entry(
+          EditorState.t(),
+          Starting.t(),
+          %{optional(String.t() | nil) => map()},
+          String.t(),
+          String.t(),
+          integer()
+        ) :: row_entry()
+  defp starting_row_entry(
+         state,
+         %Starting{} = start,
+         saved_by_id,
+         project_root,
+         project_name,
+         now
+       ) do
+    state_kind = Starting.state(start)
+    session_id = if is_binary(start.id), do: start.id, else: nil
+    conv = session_id && Map.get(state.conversations, session_id)
+    saved_meta = session_id && Map.get(saved_by_id, session_id)
+
+    {entry_project_path, entry_project_name, cross?, ro?} =
+      entry_project(conv, saved_meta, project_root, project_name)
+
+    key = if is_binary(session_id), do: "session:#{session_id}", else: "starting:#{start.seq}"
+    sort_at = start.started_at || now
+    words = Starting.words(start)
+    subtitle = if cross?, do: "#{words} · #{entry_project_name}", else: words
+
+    title =
+      if is_binary(start.title) and start.title != "", do: start.title, else: "Starting agent"
+
+    meta = if is_integer(start.started_at), do: relative_time(start.started_at, now), else: ""
+
+    %{
+      key: key,
+      kind: :session,
+      row_id: 1,
+      title: title,
+      project: entry_project_name,
+      project_path: entry_project_path,
+      cross_project?: cross?,
+      read_only?: ro?,
+      archived?: false,
+      state: state_kind,
+      session_id: session_id,
+      pid: nil,
+      approval: nil,
+      approval_offer: 0,
+      unreviewed?: false,
+      child_count: 0,
+      parent_key: nil,
+      depth: 0,
+      subtitle: subtitle,
+      detail: "",
+      meta: meta,
+      icon: if(ro?, do: "lock", else: ""),
+      bucket: :attention,
+      sort_at: sort_at
+    }
   end
 
   @spec live_archived?(Entry.t(), %{optional(String.t() | nil) => map()}) :: boolean()

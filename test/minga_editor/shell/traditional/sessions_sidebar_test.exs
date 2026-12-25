@@ -2921,4 +2921,122 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert top_sidebar.selected_key == "session:#{parent_id}"
     assert SessionsSidebar.armed?(top_sidebar, 2_100)
   end
+
+  test "failed background launches (Tasks.Starting) appear in Sessions Failed group and advance offer",
+       ctx do
+    now = System.os_time(:millisecond)
+    ref = make_ref()
+    state0 = editor_state(ctx)
+
+    {started, _seq} =
+      MingaEditor.State.start_agent_task(state0, ref, "Build release", now - 5_000)
+
+    opened = SessionsSidebarWorkflow.open(started, now: now, saved_sessions: [])
+    old_offer = SessionsSidebarWorkflow.state(opened).offer
+
+    failed =
+      MingaEditor.Agent.TaskWorkflow.start_failed(
+        opened,
+        {:prompt, "Build release", ref},
+        "Provider crashed on launch"
+      )
+
+    assert SessionsSidebarWorkflow.state(failed).offer > old_offer
+
+    list = SessionsSidebarBuilder.build_for_editor(failed, true, now: now, saved_sessions: [])
+    row = Enum.find(list.rows, &(&1.title == "Build release"))
+    refute is_nil(row)
+    assert row.glyph == :failed
+    assert row.tone == :error
+    assert row.subtitle =~ "Provider crashed on launch"
+    assert row.actions == []
+  end
+
+  test "surviving row stays clickable after another live task stops via TaskWorkflow.stopped",
+       ctx do
+    now = System.os_time(:millisecond)
+    id1 = "stopping-task-1"
+    id2 = "surviving-task-2"
+    pid1 = spawn(fn -> Process.sleep(:infinity) end)
+    pid2 = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [pid1, pid2], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    root = base.workspace.file_tree.project_root
+
+    conv1 =
+      id1
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid1)
+      |> MingaEditor.State.Conversation.in_project(root)
+
+    conv2 =
+      id2
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid2)
+      |> MingaEditor.State.Conversation.in_project(root)
+
+    state0 =
+      %{base | conversations: %{id1 => conv1, id2 => conv2}}
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        pid1 => %Entry{
+          pid: pid1,
+          seq: 1,
+          task_id: id1,
+          title: "First working task",
+          started_at: now - 2_000,
+          changed_at: now - 100,
+          status: :thinking
+        },
+        pid2 => %Entry{
+          pid: pid2,
+          seq: 2,
+          task_id: id2,
+          title: "Surviving working task",
+          started_at: now - 3_000,
+          changed_at: now - 500,
+          status: :thinking
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now)
+
+    old_offer = SessionsSidebarWorkflow.state(state0).offer
+    after_stop = MingaEditor.Agent.TaskWorkflow.stopped(state0, pid1)
+    assert SessionsSidebarWorkflow.state(after_stop).offer > old_offer
+
+    list2 = SessionsSidebarBuilder.build_for_editor(after_stop, true, now: now)
+    surviving_row = Enum.find(list2.rows, &(&1.title == "Surviving working task"))
+    refute is_nil(surviving_row)
+    assert Enum.find(list2.rows, &(&1.title == "First working task")) == nil
+
+    # Clicking with the stale pre-stop offer is ignored.
+    stale_click =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_stop,
+        old_offer,
+        "visit",
+        surviving_row.id,
+        now: now
+      )
+
+    assert stale_click == after_stop
+
+    # Clicking with the refreshed offer selects and opens the surviving session.
+    clicked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_stop,
+        list2.offer,
+        "visit",
+        surviving_row.id,
+        now: now
+      )
+
+    assert SessionsSidebarWorkflow.state(clicked).selected_key == "session:#{id2}"
+
+    assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
+             id2
+  end
 end

@@ -131,8 +131,10 @@ defmodule MingaEditor.Agent.TaskWorkflow do
   @doc "Admits a named task and its background conversation without changing presentation."
   @spec admit(EditorState.t(), String.t(), keyword()) :: {EditorState.t(), String.t(), String.t()}
   def admit(%EditorState{} = state, goal, opts) when is_binary(goal) do
+    before = state.agent_connection.tasks
     id = make_ref()
     {state, seq} = EditorState.start_agent_task(state, id, goal, task_time(state))
+    state = MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(state, before)
 
     follow_up =
       case Keyword.fetch(opts, :receipt) do
@@ -383,47 +385,73 @@ defmodule MingaEditor.Agent.TaskWorkflow do
   @doc "Turns a starting task into the task of the session that bound for it."
   @spec bound(EditorState.t(), reference(), pid()) :: EditorState.t()
   def bound(%EditorState{} = state, id, session) when is_pid(session) do
+    before = state.agent_connection.tasks
+
     state
     |> EditorState.bind_agent_task(id, session, task_time(state))
-    |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(
-      state.agent_connection.tasks,
-      session
-    )
+    |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
   @doc "Shows that a drawer-started task could not start, for a start whose follow-up was that task's goal."
   @spec start_failed(EditorState.t(), term(), String.t()) :: EditorState.t()
-  def start_failed(%EditorState{} = state, {:prompt, _goal, id}, message) when is_reference(id),
-    do: EditorState.fail_agent_task_start(state, id, message)
+  def start_failed(%EditorState{} = state, {:prompt, _goal, id}, message) when is_reference(id) do
+    before = state.agent_connection.tasks
 
-  def start_failed(%EditorState{} = state, {:attached_task, _goal, id, _snapshots}, message),
-    do: EditorState.fail_agent_task_start(state, id, message)
+    state
+    |> EditorState.fail_agent_task_start(id, message)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
+  end
+
+  def start_failed(%EditorState{} = state, {:attached_task, _goal, id, _snapshots}, message) do
+    before = state.agent_connection.tasks
+
+    state
+    |> EditorState.fail_agent_task_start(id, message)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
+  end
 
   def start_failed(%EditorState{} = state, {:task_prompt, _goal, id, handle, _launch}, message) do
+    before = state.agent_connection.tasks
+
     state
     |> EditorState.fail_agent_task_start(id, message)
     |> refuse_receipt(handle, :failed, message)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
   def start_failed(%EditorState{} = state, _follow_up, _message), do: state
 
   @doc "Carries a task over to the session that replaced its crashed one."
   @spec restarted(EditorState.t(), pid(), pid()) :: EditorState.t()
-  def restarted(%EditorState{} = state, old, new) when is_pid(old) and is_pid(new),
-    do: EditorState.replace_agent_task_session(state, old, new, task_time(state))
+  def restarted(%EditorState{} = state, old, new) when is_pid(old) and is_pid(new) do
+    before = state.agent_connection.tasks
+
+    state
+    |> EditorState.replace_agent_task_session(old, new, task_time(state))
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
+  end
 
   @doc "Stops following a session that ended or was detached, withdrawing its alert first: a detached session lives on."
   @spec stopped(EditorState.t(), pid()) :: EditorState.t()
   def stopped(%EditorState{} = state, session) when is_pid(session) do
+    before = state.agent_connection.tasks
+
     state
     |> withdraw_alert(session)
     |> EditorState.forget_agent_task(session)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
   @doc "Stops following every task on a remote node that disconnected."
   @spec node_disconnected(EditorState.t(), node()) :: EditorState.t()
-  def node_disconnected(%EditorState{} = state, node) when is_atom(node),
-    do: EditorState.forget_agent_node_tasks(state, node)
+  def node_disconnected(%EditorState{} = state, node) when is_atom(node) do
+    before = state.agent_connection.tasks
+
+    state
+    |> EditorState.forget_agent_node_tasks(node)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
+  end
 
   @doc "Answers only the exact pending request captured by the presented control."
   @spec answer_presented(EditorState.t(), pid(), MingaAgent.ToolApproval.Target.t(), decision()) ::

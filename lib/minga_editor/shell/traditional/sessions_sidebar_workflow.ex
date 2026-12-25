@@ -14,6 +14,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias MingaEditor.Agent.SessionOrganization
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.Agent.Tasks.Entry
+  alias MingaEditor.Agent.Tasks.Starting
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
@@ -1342,25 +1343,36 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  @spec live_order_signature(Tasks.t()) :: [tuple()]
-  defp live_order_signature(%Tasks{entries: entries}) do
-    entries
-    |> Enum.map(fn {pid, %Entry{} = entry} ->
-      state_kind = Entry.state(entry)
+  @spec live_order_signature(Tasks.t()) :: {[tuple()], [tuple()]}
+  defp live_order_signature(%Tasks{entries: entries, starting: starting}) do
+    entry_sig =
+      entries
+      |> Enum.map(fn {pid, %Entry{} = entry} ->
+        state_kind = Entry.state(entry)
 
-      approval_offer =
-        case entry.approval do
-          %{offer: offer} when is_integer(offer) -> offer
-          _other -> 0
-        end
+        approval_offer =
+          case entry.approval do
+            %{offer: offer} when is_integer(offer) -> offer
+            _other -> 0
+          end
 
-      sort_at = entry.changed_at || entry.started_at || 0
-      attention_rank = if state_kind in [:needs_you, :working, :failed], do: 0, else: 1
-      sort_key = {attention_rank, live_urgency_rank(state_kind), -sort_at, entry.seq}
-      {sort_key, {pid, entry.task_id, state_kind, approval_offer, entry.parent}}
-    end)
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.map(&elem(&1, 1))
+        sort_at = entry.changed_at || entry.started_at || 0
+        attention_rank = if state_kind in [:needs_you, :working, :failed], do: 0, else: 1
+        sort_key = {attention_rank, live_urgency_rank(state_kind), -sort_at, entry.seq}
+        {sort_key, {pid, entry.task_id, state_kind, approval_offer, entry.parent}}
+      end)
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(&elem(&1, 1))
+
+    starting_sig =
+      starting
+      |> Map.values()
+      |> Enum.map(fn %Starting{} = start ->
+        {start.seq, start.id, start.title, start.failure}
+      end)
+      |> Enum.sort_by(&elem(&1, 0))
+
+    {entry_sig, starting_sig}
   end
 
   @spec live_urgency_rank(atom()) :: non_neg_integer()
