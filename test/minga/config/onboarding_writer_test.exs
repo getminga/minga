@@ -405,6 +405,22 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
+
+    test "ignores markers separated by continuation-backslash lines inside parenthesized unary expressions" do
+      existing =
+        "(\n# BEGIN minga onboarding\n\\\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n\\\n)"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "Minga.Config.set(:tab_width, 6)"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

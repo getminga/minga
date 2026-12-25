@@ -3784,6 +3784,32 @@ defmodule Minga.Config.LoaderTest do
         assert Options.get(options, :font_size) == 17
       end
     end
+
+    test "preserves parenthesized unary expression with continuation-backslash lines and no trailing newline through Loader" do
+      initial =
+        "(\n# BEGIN minga onboarding\n\\\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n\\\n)"
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{editing_model: :cua, theme: :astrodark, font_size: 16}
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "Minga.Config.set(:tab_width, 6)"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 16
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
