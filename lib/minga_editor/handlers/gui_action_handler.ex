@@ -511,7 +511,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
-    if EmptyStateBuilder.home_displayed?(state) do
+    if EmptyStateBuilder.home_actionable?(state) do
       case {action_id, row_id} do
         {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
         {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
@@ -530,7 +530,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}
        ) do
-    if EmptyStateBuilder.home_displayed?(state) do
+    if EmptyStateBuilder.home_actionable?(state) do
       Commands.Launchpad.change_composer(state, text)
     else
       state

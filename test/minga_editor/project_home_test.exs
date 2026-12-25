@@ -640,6 +640,32 @@ defmodule MingaEditor.ProjectHomeTest do
     end
   end
 
+  test "delayed surface 192 actions are ignored while a covering modal is open over Home", ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep draft"}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep draft"
+
+    covered = MingaEditor.Commands.Onboarding.open(editor_state(editor), origin: :setup)
+    assert {:onboarding, _onboarding} = covered.shell_runtime.state.modal
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(covered)
+    refute MingaEditor.RenderModel.UI.EmptyStateBuilder.home_actionable?(covered)
+
+    for action <- [
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Overwritten"},
+          {:surface_action, 192, 1, "composer_submit", 0},
+          {:surface_action, 192, 1, "pick_model", 0},
+          {:surface_action, 192, 1, "review", 0}
+        ] do
+      assert MingaEditor.Handlers.GuiActionHandler.dispatch(covered, action) == covered
+    end
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 

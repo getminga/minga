@@ -79,6 +79,17 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   def home_displayed?(_other), do: false
 
+  @doc """
+  Returns true when Home is both the active displayed window and not covered by a modal (such as `:onboarding` or `:new_project`).
+  """
+  @spec home_actionable?(Context.t() | EditorState.t()) :: boolean()
+  def home_actionable?(state), do: home_displayed?(state) and no_covering_modal?(state)
+
+  @spec no_covering_modal?(map()) :: boolean()
+  defp no_covering_modal?(%{shell_runtime: %{state: %{modal: :none}}}), do: true
+  defp no_covering_modal?(%{shell_runtime: %{state: %{modal: _modal}}}), do: false
+  defp no_covering_modal?(_state), do: true
+
   @spec active_home_window?(Windows.t()) :: boolean()
   defp active_home_window?(windows),
     do: match?(%{content: {:empty, :semantic}}, Windows.active_struct(windows))
