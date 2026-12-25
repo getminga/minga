@@ -48,11 +48,17 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     @impl MingaAgent.Provider
     defdelegate get_available_models(pid), to: SessionSlowMockProvider
+
+    @impl MingaAgent.Provider
+    def set_thinking_level(_pid, _level), do: :ok
+
+    @impl MingaAgent.Provider
+    def cycle_thinking_level(_pid), do: {:ok, %{"level" => "high"}}
   end
 
   @moduletag :tmp_dir
 
-  test "editor keeps processing input including tool-row toggle and g p pin while review validation scan is held open",
+  test "editor keeps processing input including tool-row toggle, g p pin, and thinking selection while review validation scan is held open",
        %{tmp_dir: dir} = ctx do
     source_proj = Path.join(dir, "live-source")
     target_proj = Path.join(dir, "live-target")
@@ -167,7 +173,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     assert_receive {:validation_scan_held, ^shim_buf}
 
     # While Session is blocked waiting on the held validation scan, tool-row toggle, g p pin,
-    # and subsequent editor input must all run without stalling MingaEditor.
+    # thinking selection, and subsequent editor input must all run without stalling MingaEditor.
     :erlang.trace(session, true, [:receive])
 
     initial_tree_visibility = Call.state(editor).workspace.file_tree.visibility
@@ -182,15 +188,20 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^session, :receive, {:"$gen_cast", {:toggle_pin, pinned_id}}}
       assert is_integer(pinned_id) and pinned_id > 0
+
+      send_gui_action_sync(ctx, {:execute_command, "agent_thinking_high"})
+
+      assert_receive {:trace, ^session, :receive,
+                      {:"$gen_cast", {:set_thinking_level, "high", ^editor}}}
     after
       :erlang.trace(session, false, [:receive])
     end
 
-    # Prove the editor GenServer still processes another input after g p while validation stays held.
+    # Prove the editor GenServer still processes another input after thinking selection while scan stays held.
     send_gui_action_sync(ctx, {:toggle_panel, 0})
     assert Call.state(editor).workspace.file_tree.visibility != initial_tree_visibility
 
-    # Release the held validation scan and verify move, toggle collapse, and pin all complete.
+    # Release the held validation scan and verify move, toggle collapse, pin, and thinking level all complete.
     :erlang.trace(editor, true, [:receive])
 
     try do
@@ -198,6 +209,9 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^editor, :receive,
                       {:project_move_event, {:moved, ^session_id, _, _, _}}}
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:agent_event, ^session, {:thinking_level_result, {:set, "high", :ok}}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -214,6 +228,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert tc_after.collapsed == false
     assert MapSet.size(Session.pinned_ids(session)) == 1
+    assert editor_state.workspace.agent_ui.panel.thinking_level == "high"
 
     expected_notice = "Moved chat to #{Project.collapse_home(canon_target)}."
     assert editor_state.shell_runtime.state.notice.message == expected_notice

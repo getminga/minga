@@ -27,6 +27,7 @@ defmodule Minga.Project.MoveCoordinatorTest do
 
     refute_received :rollback_ran
     assert File.dir?(target)
+    assert :ok = MoveCoordinator.mark_adopted(target, nil, :missing_move_coordinator_server)
   end
 
   test "timed-out lock waiter cancels cleanly and never wedges subsequent callers",
@@ -154,5 +155,67 @@ defmodule Minga.Project.MoveCoordinatorTest do
 
     refute_received :rollback_ran
     assert File.dir?(target)
+    assert :ok = MoveCoordinator.mark_adopted(target, nil, :missing_move_coordinator_server)
+  end
+
+  test "rollback_if_unadopted executes cleanup inside MoveCoordinator and fails closed if coordinator stops",
+       %{tmp_dir: dir} do
+    target = Path.join(dir, "inside-coord-target")
+    File.mkdir_p!(target)
+    {:ok, %File.Stat{} = stat} = File.lstat(target)
+    identity = FileIdentity.from_stat(stat)
+    test_pid = self()
+
+    server = start_supervised!({MoveCoordinator, name: nil}, id: :coord_inside)
+
+    claim =
+      MoveCoordinator.with_lock(
+        target,
+        fn -> MoveCoordinator.record_created_claim(target, identity, self(), server) end,
+        server
+      )
+
+    assert :rolled_back ==
+             MoveCoordinator.rollback_if_unadopted(
+               target,
+               claim,
+               identity,
+               fn ->
+                 send(test_pid, {:rollback_process, self()})
+                 File.rmdir!(target)
+               end,
+               server
+             )
+
+    assert_receive {:rollback_process, ^server}
+    refute File.dir?(target)
+
+    # If the coordinator dies while executing rollback, caller fails closed as :retained.
+    target_2 = Path.join(dir, "crash-coord-target")
+    File.mkdir_p!(target_2)
+    {:ok, %File.Stat{} = stat_2} = File.lstat(target_2)
+    identity_2 = FileIdentity.from_stat(stat_2)
+
+    {:ok, ephemeral_server} = GenServer.start(MoveCoordinator, :ok)
+
+    claim_2 =
+      MoveCoordinator.with_lock(
+        target_2,
+        fn ->
+          MoveCoordinator.record_created_claim(target_2, identity_2, self(), ephemeral_server)
+        end,
+        ephemeral_server
+      )
+
+    assert :retained ==
+             MoveCoordinator.rollback_if_unadopted(
+               target_2,
+               claim_2,
+               identity_2,
+               fn -> Process.exit(self(), :kill) end,
+               ephemeral_server
+             )
+
+    assert File.dir?(target_2)
   end
 end

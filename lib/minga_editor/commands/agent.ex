@@ -1647,25 +1647,8 @@ defmodule MingaEditor.Commands.Agent do
         NoticeWorkflow.publish(state, "No agent session")
 
       session ->
-        case Session.cycle_thinking_level(session) do
-          {:ok, %{"level" => level}} when is_binary(level) ->
-            apply_thinking_level(state, session, level)
-
-          {:queued, %{"level" => level}} when is_binary(level) ->
-            queued_thinking_level(state, level)
-
-          {:ok, nil} ->
-            NoticeWorkflow.publish(
-              state,
-              "Model does not support thinking levels"
-            )
-
-          {:error, reason} ->
-            NoticeWorkflow.publish(
-              state,
-              "Error: #{inspect(reason)}"
-            )
-        end
+        Session.request_cycle_thinking_level(session, self())
+        state
     end
   end
 
@@ -1713,21 +1696,37 @@ defmodule MingaEditor.Commands.Agent do
         NoticeWorkflow.publish(state, "No agent session")
 
       session ->
-        case Session.set_thinking_level(session, level) do
-          :ok ->
-            apply_thinking_level(state, session, level)
-
-          :queued ->
-            queued_thinking_level(state, level)
-
-          {:error, reason} ->
-            NoticeWorkflow.publish(
-              state,
-              "Error: #{inspect(reason)}"
-            )
-        end
+        Session.request_set_thinking_level(session, level, self())
+        state
     end
   end
+
+  @doc "Applies an asynchronous thinking-level result returned by the active Session."
+  @spec apply_thinking_level_result(state(), pid(), term()) :: state()
+  def apply_thinking_level_result(state, session, {:set, level, :ok}),
+    do: apply_thinking_level(state, session, level)
+
+  def apply_thinking_level_result(state, _session, {:set, level, :queued}),
+    do: queued_thinking_level(state, level)
+
+  def apply_thinking_level_result(state, _session, {:set, _level, {:error, reason}}),
+    do: NoticeWorkflow.publish(state, "Error: #{inspect(reason)}")
+
+  def apply_thinking_level_result(state, session, {:cycle, {:ok, %{"level" => level}}})
+      when is_binary(level),
+      do: apply_thinking_level(state, session, level)
+
+  def apply_thinking_level_result(state, _session, {:cycle, {:queued, %{"level" => level}}})
+      when is_binary(level),
+      do: queued_thinking_level(state, level)
+
+  def apply_thinking_level_result(state, _session, {:cycle, {:ok, nil}}),
+    do: NoticeWorkflow.publish(state, "Model does not support thinking levels")
+
+  def apply_thinking_level_result(state, _session, {:cycle, {:error, reason}}),
+    do: NoticeWorkflow.publish(state, "Error: #{inspect(reason)}")
+
+  def apply_thinking_level_result(state, _session, _other), do: state
 
   @doc "Opens a picker for selecting the agent thinking level."
   @spec pick_thinking_level(state()) :: state()

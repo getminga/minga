@@ -16,12 +16,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias Minga.Session.ReviewIndex
   alias Minga.Session.Swap.Recovery
   alias MingaAgent.Session
+  alias MingaAgent.SessionStore
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.Tasks
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.PromptUI
+  alias MingaEditor.Session.State, as: EditorSessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -34,6 +36,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @busy_message "Stop the current turn before moving this chat."
   @pending_key :pending_project_moves
+  @idle_gen_key :project_move_idle_gen
+  @prep_gen_key :project_move_prep_gen
   @before_commit_timeout_ms 2_500
 
   @typedoc "Where a move request originated."
@@ -207,7 +211,9 @@ defmodule MingaEditor.Agent.ProjectMove do
       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
     case Conversations.id_for_session(state, session_pid) do
       session_id when is_binary(session_id) ->
-        run_pending_for_session(state, session_id, session_pid)
+        state
+        |> bump_idle_generation(session_id)
+        |> run_pending_for_session(session_id, session_pid)
 
       _unknown ->
         state
@@ -243,8 +249,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
+    {prep_gen, state} = pop_prep_generation(state, session_id)
+
     if prepared_origin_current?(state, session_id, session, origin) do
-      apply_prepared_result(state, session_id, session, input, origin, result)
+      apply_prepared_result(state, session_id, session, input, origin, result, prep_gen)
     else
       state
     end
@@ -259,7 +267,14 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> MingaEditor.schedule_render(16)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, target_path, origin)
+        handle_busy_move(
+          state,
+          session_id,
+          resolve_local_session(state, session_id),
+          target_path,
+          origin,
+          nil
+        )
 
       {:error, reason} ->
         state
@@ -313,14 +328,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           String.t(),
           origin(),
-          prepare_result()
+          prepare_result(),
+          non_neg_integer() | nil
         ) :: EditorState.t()
-  defp apply_prepared_result(state, session_id, session, input, origin, result) do
+  defp apply_prepared_result(state, session_id, session, input, origin, result, prep_gen) do
     case result do
       {:ready, source, target} ->
         cond do
           conversation_busy?(state, session_id) ->
-            handle_busy_move(state, session_id, elem(target, 1), origin)
+            handle_busy_move(state, session_id, session, elem(target, 1), origin, prep_gen)
 
           unreviewed_edits?(state, session_id) ->
             state
@@ -334,7 +350,14 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:prompt_scratch_confirm, pending} ->
         cond do
           conversation_busy?(state, session_id) ->
-            handle_busy_move(state, session_id, elem(pending.target, 1), origin)
+            handle_busy_move(
+              state,
+              session_id,
+              session,
+              elem(pending.target, 1),
+              origin,
+              prep_gen
+            )
 
           unreviewed_edits?(state, session_id) ->
             state
@@ -359,7 +382,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, input, origin)
+        handle_busy_move(state, session_id, session, input, origin, prep_gen)
 
       {:error, reason} ->
         state
@@ -675,6 +698,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp start_prepare(state, session_id, session, input, origin) do
     editor = self()
     review_context = capture_review_context(state, session_id)
+    state = put_prep_generation(state, session_id, idle_generation(state, session_id))
 
     work = fn ->
       result = prepare_move(session_id, session, input, origin, review_context)
@@ -887,12 +911,37 @@ defmodule MingaEditor.Agent.ProjectMove do
     ]
 
     # Check open buffers before scanning persisted swap records so a buffer that saves and closes
-    # right before its open check returns :noproc is still found in the subsequent swap scan.
-    if scope_blocks?(session_id, review_context.buffers, opts) do
-      {:error, {:unreviewed_edits, project_label(source)}}
-    else
-      check_persisted_inventory(session_id, source, review_context.acquire_opts, opts)
+    # right before its open check returns :noproc is still found in the subsequent swap scan,
+    # then re-verify open buffers so edits added to an already-checked buffer mid-scan cannot slip by.
+    with :ok <- check_open_buffers(session_id, source, review_context.buffers, opts),
+         :ok <- check_persisted_inventory(session_id, source, review_context.acquire_opts, opts) do
+      reverify_open_buffers(session_id, source, review_context, opts)
     end
+  end
+
+  @spec check_open_buffers(String.t(), WorkingFolder.t(), [pid()], [TaskReject.option()]) ::
+          :ok | {:error, {:unreviewed_edits, String.t()}}
+  defp check_open_buffers(session_id, source, buffers, opts) do
+    if scope_blocks?(session_id, buffers, opts),
+      do: {:error, {:unreviewed_edits, project_label(source)}},
+      else: :ok
+  end
+
+  @spec reverify_open_buffers(
+          String.t(),
+          WorkingFolder.t(),
+          review_context(),
+          [TaskReject.option()]
+        ) :: :ok | {:error, {:unreviewed_edits, String.t()}}
+  defp reverify_open_buffers(session_id, source, review_context, opts) do
+    current_buffers =
+      if Map.get(review_context, :merge_live_buffers?, false) do
+        Enum.uniq(review_context.buffers ++ live_registered_buffers_in(source))
+      else
+        review_context.buffers
+      end
+
+    check_open_buffers(session_id, source, current_buffers, opts)
   end
 
   @spec check_persisted_inventory(String.t(), WorkingFolder.t(), keyword(), [TaskReject.option()]) ::
@@ -1462,8 +1511,33 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, ^new_folder} ->
         {:ok, canonical, created?}
 
+      :unavailable ->
+        reconcile_uncertain_commit_from_store(new_folder, canonical, created?, reason, opts)
+
       _still_not_moved ->
         {:error, uncertain_commit_error(reason)}
+    end
+  end
+
+  @spec reconcile_uncertain_commit_from_store(
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          term(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp reconcile_uncertain_commit_from_store(new_folder, canonical, created?, reason, opts) do
+    session_id = Keyword.get(opts, :session_id)
+    store_dir = Keyword.get(opts, :session_store_dir)
+    stored_new = WorkingFolder.stored(new_folder)
+
+    if is_binary(session_id) and (is_binary(store_dir) or is_nil(store_dir)) do
+      case SessionStore.load(session_id, store_dir) do
+        {:ok, %{stored_working_folder: ^stored_new}} -> {:ok, canonical, created?}
+        _unconfirmed -> {:error, uncertain_commit_error(reason)}
+      end
+    else
+      {:error, uncertain_commit_error(reason)}
     end
   end
 
@@ -1607,10 +1681,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp merge_live_registered_buffers(opts, source) do
     case Keyword.get(opts, :review_context) do
       %{} = context ->
-        updated = %{
+        updated =
           context
-          | buffers: Enum.uniq(context.buffers ++ live_registered_buffers_in(source))
-        }
+          |> Map.put(:buffers, Enum.uniq(context.buffers ++ live_registered_buffers_in(source)))
+          |> Map.put(:merge_live_buffers?, true)
 
         Keyword.put(opts, :review_context, updated)
 
@@ -1986,6 +2060,31 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec handle_busy_move(
+          EditorState.t(),
+          String.t(),
+          pid() | nil,
+          String.t(),
+          origin(),
+          non_neg_integer() | nil
+        ) :: EditorState.t()
+  defp handle_busy_move(state, session_id, session, target_path, :tool, prep_gen)
+       when is_integer(prep_gen) and is_pid(session) do
+    if idle_generation(state, session_id) > prep_gen and
+         not conversation_busy?(state, session_id) and
+         resolve_local_session(state, session_id) == session do
+      start_prepare(state, session_id, session, target_path, :tool)
+    else
+      put_pending_tool_move(state, session_id, target_path)
+    end
+  end
+
+  defp handle_busy_move(state, session_id, _session, target_path, :tool, _prep_gen),
+    do: put_pending_tool_move(state, session_id, target_path)
+
+  defp handle_busy_move(state, _session_id, _session, _target_path, :prompt, _prep_gen),
+    do: NoticeWorkflow.publish(state, @busy_message)
+
   @spec handle_busy_move(EditorState.t(), String.t(), String.t(), origin()) :: EditorState.t()
   defp handle_busy_move(state, session_id, target_path, :tool),
     do: put_pending_tool_move(state, session_id, target_path)
@@ -2152,5 +2251,63 @@ defmodule MingaEditor.Agent.ProjectMove do
       end
 
     {canonical_path, %{state | workspace: workspace}}
+  end
+
+  @spec idle_generation(EditorState.t(), String.t()) :: non_neg_integer()
+  defp idle_generation(state, session_id) do
+    state
+    |> feature_map(@idle_gen_key)
+    |> Map.get(session_id, 0)
+  end
+
+  @spec bump_idle_generation(EditorState.t(), String.t()) :: EditorState.t()
+  defp bump_idle_generation(state, session_id) do
+    updated =
+      state
+      |> feature_map(@idle_gen_key)
+      |> Map.update(session_id, 1, &(&1 + 1))
+
+    put_feature_map(state, @idle_gen_key, updated)
+  end
+
+  @spec put_prep_generation(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  defp put_prep_generation(state, session_id, gen) do
+    updated =
+      state
+      |> feature_map(@prep_gen_key)
+      |> Map.put(session_id, gen)
+
+    put_feature_map(state, @prep_gen_key, updated)
+  end
+
+  @spec pop_prep_generation(EditorState.t(), String.t()) ::
+          {non_neg_integer() | nil, EditorState.t()}
+  defp pop_prep_generation(state, session_id) do
+    {gen, remaining} =
+      state
+      |> feature_map(@prep_gen_key)
+      |> Map.pop(session_id)
+
+    {gen, put_feature_map(state, @prep_gen_key, remaining)}
+  end
+
+  @spec feature_map(EditorState.t(), atom()) :: map()
+  defp feature_map(state, key) do
+    case EditorSessionState.get_feature_state(state.workspace, :builtin, key) do
+      map when is_map(map) -> map
+      _ -> %{}
+    end
+  end
+
+  @spec put_feature_map(EditorState.t(), atom(), map()) :: EditorState.t()
+  defp put_feature_map(state, key, map) do
+    workspace =
+      if map == %{} do
+        EditorSessionState.drop_feature_state(state.workspace, :builtin, key)
+      else
+        EditorSessionState.put_feature_state(state.workspace, :builtin, key, map)
+      end
+
+    %{state | workspace: workspace}
   end
 end

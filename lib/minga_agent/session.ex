@@ -1663,11 +1663,23 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:set_thinking_level, level})
   end
 
+  @doc "Requests setting the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_set_thinking_level(GenServer.server(), String.t(), pid() | nil) :: :ok
+  def request_set_thinking_level(session, level, reply_to \\ self()) when is_binary(level) do
+    GenServer.cast(session, {:set_thinking_level, level, reply_to})
+  end
+
   @doc "Cycles to the next thinking level; `{:queued, _}` while a turn runs, as `set_thinking_level/2`."
   @spec cycle_thinking_level(GenServer.server()) ::
           {:ok, term()} | {:queued, term()} | {:error, term()}
   def cycle_thinking_level(session) do
     GenServer.call(session, :cycle_thinking_level, 10_000)
+  end
+
+  @doc "Requests cycling the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_cycle_thinking_level(GenServer.server(), pid() | nil) :: :ok
+  def request_cycle_thinking_level(session, reply_to \\ self()) do
+    GenServer.cast(session, {:cycle_thinking_level, reply_to})
   end
 
   @doc "Cycles to the next model in the configured rotation."
@@ -3702,17 +3714,11 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  defp session_call({:set_thinking_level, level}, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_set_thinking_level(state, level)
-  end
+  defp session_call({:set_thinking_level, level}, _from, state),
+    do: handle_set_thinking_level_request(state, level)
 
-  defp session_call(:cycle_thinking_level, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_cycle_thinking_level(state)
-  end
+  defp session_call(:cycle_thinking_level, _from, state),
+    do: handle_cycle_thinking_level_request(state)
 
   defp session_call(
          :cycle_model,
@@ -6845,6 +6851,18 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:add_system_message_for_id, _expected_session_id, _text, _level}, state) do
     {:noreply, state}
+  end
+
+  def handle_cast({:set_thinking_level, level, reply_to}, state) do
+    {:reply, result, updated} = handle_set_thinking_level_request(state, level)
+    maybe_send_thinking_result(reply_to, {:set, level, result})
+    {:noreply, updated}
+  end
+
+  def handle_cast({:cycle_thinking_level, reply_to}, state) do
+    {:reply, result, updated} = handle_cycle_thinking_level_request(state)
+    maybe_send_thinking_result(reply_to, {:cycle, result})
+    {:noreply, updated}
   end
 
   def handle_cast({:toggle_pin, message_id}, state) do
@@ -18532,16 +18550,61 @@ defmodule MingaAgent.Session do
     notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
     moved_state = append_system_message(restarted, notice, :info)
 
-    before_rename = fn ->
-      with :ok <- ensure_move_deadline(deadline_ms) do
-        run_before_commit(before_commit)
+    case CancellationGate.begin_task_halt(restarted.session_id) do
+      {:ok, halt} ->
+        try do
+          run_fenced_working_folder_commit(
+            previous,
+            restarted,
+            moved_state,
+            previous_running?,
+            new_folder,
+            deadline_ms,
+            before_commit,
+            halt
+          )
+        after
+          CancellationGate.end_task_halt(halt)
+        end
+
+      {:error, :busy} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :stale_move}, restored}
+    end
+  end
+
+  @spec run_fenced_working_folder_commit(
+          state(),
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          CancellationGate.task_halt() | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp run_fenced_working_folder_commit(
+         previous,
+         restarted,
+         moved_state,
+         previous_running?,
+         new_folder,
+         deadline_ms,
+         before_commit,
+         halt
+       ) do
+    validate = fn ->
+      with :ok <- ensure_move_deadline(deadline_ms),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder),
+           :ok <- run_before_commit(before_commit),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder) do
+        ensure_move_deadline(deadline_ms)
       end
     end
 
-    with :ok <- ensure_move_deadline(deadline_ms),
-         :ok <- run_before_commit(before_commit),
+    with :ok <- validate.(),
          {:ok, persisted} <-
-           persist_session_transition(moved_state, before_rename: before_rename) do
+           persist_session_transition(moved_state, before_rename: validate) do
       finish_moved_session(persisted, new_folder)
     else
       {:error, {:snapshot_commit_uncertain, save_reason}} ->
@@ -18559,6 +18622,37 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec ensure_no_pending_file_commit(
+          CancellationGate.task_halt() | nil,
+          MingaAgent.WorkingFolder.t()
+        ) ::
+          :ok | {:error, :stale_move}
+  defp ensure_no_pending_file_commit(halt, _new_folder) do
+    if CancellationGate.file_commit_pending?(halt), do: {:error, :stale_move}, else: :ok
+  end
+
+  @spec handle_set_thinking_level_request(state(), String.t()) :: {:reply, term(), state()}
+  defp handle_set_thinking_level_request(state, level) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_set_thinking_level(state, level)
+  end
+
+  @spec handle_cycle_thinking_level_request(state()) :: {:reply, term(), state()}
+  defp handle_cycle_thinking_level_request(state) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_cycle_thinking_level(state)
+  end
+
+  @spec maybe_send_thinking_result(pid() | nil, term()) :: :ok
+  defp maybe_send_thinking_result(reply_to, payload) when is_pid(reply_to) do
+    send(reply_to, {:agent_event, self(), {:thinking_level_result, payload}})
+    :ok
+  end
+
+  defp maybe_send_thinking_result(_reply_to, _payload), do: :ok
+
   @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
   defp finish_moved_session(persisted, new_folder) do
     mark_project_destination_adopted(new_folder)
@@ -18574,6 +18668,8 @@ defmodule MingaAgent.Session do
   @spec mark_project_destination_adopted(MingaAgent.WorkingFolder.t()) :: :ok
   defp mark_project_destination_adopted({:project, root}) when is_binary(root) do
     Minga.Project.MoveCoordinator.mark_adopted(root)
+  catch
+    :exit, _reason -> :ok
   end
 
   defp mark_project_destination_adopted(_other), do: :ok

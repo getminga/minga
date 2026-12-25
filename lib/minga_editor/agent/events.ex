@@ -205,6 +205,20 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
+        session_pid,
+        {:thinking_level_result, payload}
+      ) do
+    if session_pid == MingaEditor.State.Conversations.session(state) do
+      state
+      |> MingaEditor.Commands.Agent.apply_thinking_level_result(session_pid, payload)
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  def dispatch(
+        %EditorState{} = state,
         _session_pid,
         {:working_folder_changed, _session_id, _folder}
       ),

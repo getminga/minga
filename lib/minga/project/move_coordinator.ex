@@ -118,6 +118,8 @@ defmodule Minga.Project.MoveCoordinator do
       end,
       server
     )
+  catch
+    :exit, _reason -> :ok
   end
 
   @doc "Releases an active destination claim without removing anything on disk."
@@ -140,7 +142,7 @@ defmodule Minga.Project.MoveCoordinator do
     )
   end
 
-  @doc "Runs `rollback_fn` under `canonical`'s lock only if no other claim or adoption protects `identity`."
+  @doc "Runs `rollback_fn` inside the coordinator under `canonical`'s lock only if `claim_ref` is live and unadopted."
   @spec rollback_if_unadopted(
           String.t(),
           reference() | nil,
@@ -153,19 +155,13 @@ defmodule Minga.Project.MoveCoordinator do
     with_lock(
       canonical,
       fn ->
-        proceed? =
-          if server_available?(server) do
-            GenServer.call(
-              server,
-              {:begin_rollback, canonical, claim_ref, dir_identity(canonical), identity}
-            ) == :proceed_rollback
-          else
-            false
-          end
-
-        if proceed? do
-          _ = rollback_fn.()
-          :rolled_back
+        if server_available?(server) do
+          GenServer.call(
+            server,
+            {:execute_rollback, canonical, claim_ref, dir_identity(canonical), identity,
+             rollback_fn},
+            30_000
+          )
         else
           :retained
         end
@@ -277,13 +273,14 @@ defmodule Minga.Project.MoveCoordinator do
   end
 
   def handle_call(
-        {:begin_rollback, canonical, claim_ref, current_identity, expected_identity},
+        {:execute_rollback, canonical, claim_ref, current_identity, expected_identity,
+         rollback_fn},
         _from,
         state
       ) do
     case Map.get(state.destinations, canonical) do
       nil ->
-        {:reply, :retain, state}
+        {:reply, :retained, state}
 
       entry ->
         has_claim? = is_reference(claim_ref) and MapSet.member?(entry.claims, claim_ref)
@@ -298,12 +295,15 @@ defmodule Minga.Project.MoveCoordinator do
             is_tuple(expected_identity) and current_identity == expected_identity
 
         next_entry =
-          if can_rollback?,
-            do: %{updated | identity: nil, adopted?: false},
-            else: updated
+          if can_rollback? do
+            _ = safe_run_rollback(rollback_fn)
+            %{updated | identity: nil, adopted?: false}
+          else
+            updated
+          end
 
         next_state = put_or_prune_entry(%{state | monitors: monitors}, canonical, next_entry)
-        {:reply, if(can_rollback?, do: :proceed_rollback, else: :retain), next_state}
+        {:reply, if(can_rollback?, do: :rolled_back, else: :retained), next_state}
     end
   end
 
@@ -470,6 +470,16 @@ defmodule Minga.Project.MoveCoordinator do
         else: Map.put(state.destinations, canonical, entry)
 
     %{state | destinations: destinations}
+  end
+
+  @spec safe_run_rollback((-> term())) :: :ok
+  defp safe_run_rollback(rollback_fn) do
+    _ = rollback_fn.()
+    :ok
+  rescue
+    _exception -> :ok
+  catch
+    _kind, _reason -> :ok
   end
 
   @spec dir_identity(String.t()) :: FileIdentity.t() | nil

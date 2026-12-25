@@ -204,6 +204,26 @@ defmodule Minga.Test.StubServer do
     {:noreply, state}
   end
 
+  def handle_cast({:set_thinking_level, level, reply_to}, state) do
+    reply = Map.get(state, :thinking_reply, :ok)
+
+    if is_pid(reply_to) do
+      send(reply_to, {:agent_event, self(), {:thinking_level_result, {:set, level, reply}}})
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:cycle_thinking_level, reply_to}, state) do
+    reply = Map.get(state, :cycle_thinking_reply, {:ok, %{"level" => "medium"}})
+
+    if is_pid(reply_to) do
+      send(reply_to, {:agent_event, self(), {:thinking_level_result, {:cycle, reply}}})
+    end
+
+    {:noreply, state}
+  end
+
   def handle_cast({:toggle_pin, id}, state) do
     {:noreply, do_toggle_pin(state, id)}
   end

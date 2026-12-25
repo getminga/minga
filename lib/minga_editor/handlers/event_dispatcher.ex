@@ -510,6 +510,24 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     drain_background_pending_move(state, id, :idle)
   end
 
+  def background_conversation_event(state, id, {:thinking_level_result, {:set, level, :ok}})
+      when is_binary(level) do
+    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+      Conversation.set_ui(entry, UIState.set_thinking_level(ui, level))
+    end)
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        {:thinking_level_result, {:cycle, {:ok, %{"level" => level}}}}
+      )
+      when is_binary(level) do
+    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+      Conversation.set_ui(entry, UIState.set_thinking_level(ui, level))
+    end)
+  end
+
   def background_conversation_event(
         state,
         _id,

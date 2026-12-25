@@ -801,33 +801,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   end
 
   defp do_thinking(state, level) do
-    level = String.trim(level)
-
-    case Conversations.session(state) do
-      nil -> NoticeWorkflow.publish(state, "No agent session")
-      session -> set_thinking_level(state, session, level)
-    end
-  end
-
-  @spec set_thinking_level(state(), pid(), String.t()) :: state()
-  defp set_thinking_level(state, session, level) do
-    case Session.set_thinking_level(session, level) do
-      :ok ->
-        state =
-          TraditionalWorkflow.install_agent_ui(
-            state,
-            UIState.set_thinking_level(state.workspace.agent_ui, level)
-          )
-
-        Session.add_system_message(session, "Thinking: #{level}")
-        NoticeWorkflow.publish(state, "Thinking: #{level}")
-
-      :queued ->
-        AgentCommands.queued_thinking_level(state, level)
-
-      {:error, reason} ->
-        NoticeWorkflow.publish(state, "Error: #{inspect(reason)}")
-    end
+    AgentCommands.set_thinking_level(state, String.trim(level))
   end
 
   @spec do_model(state(), String.t()) :: {:ok, state()} | {:error, String.t()}

@@ -1271,6 +1271,98 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_b) == {:project, canon_b}
       assert ProjectMove.pending_tool_moves(after_b) == %{}
     end
+
+    test "retries a queued tool-requested move immediately when an idle transition arrived while prepare was running",
+         %{tmp_dir: dir} do
+      session_id = "session-idle-race-#{System.unique_integer([:positive])}"
+
+      scratch_dir = Path.join(dir, "idle-race-scratch")
+      File.mkdir_p!(scratch_dir)
+      {:ok, canon_scratch} = Minga.Project.Root.canonical_path(scratch_dir)
+      scratch = {:scratch, canon_scratch}
+      target = Path.join(dir, "idle-race-target")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: canon_scratch]
+        )
+
+      _state =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.handle_tool_request(session_id, target, true)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert Session.working_folder(session) == {:project, canon_target}
+
+      # Now reset into a fresh source and simulate the real busy-prep vs idle-event race:
+      # 1. Start a busy turn via SessionSlowMockProvider, queue a move, and trigger start_prepare while busy.
+      # 2. Complete turn and deliver idle BEFORE {:prepared, {:error, :session_busy}}.
+      # 3. Process {:prepared, {:error, :session_busy}} -> retries immediately instead of stalling.
+      second_id = "session-idle-race-2-#{System.unique_integer([:positive])}"
+      second_target = Path.join(dir, "idle-race-second-target")
+      source_2 = Path.join(dir, "idle-race-source-2")
+      File.mkdir_p!(Path.join(source_2, ".git"))
+      {:ok, canon_source_2} = Minga.Project.Root.canonical_path(source_2)
+
+      busy_session =
+        start_supervised!(
+          {Session,
+           session_id: second_id,
+           provider: Minga.Test.SessionSlowMockProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: {:project, canon_source_2},
+             project_root: canon_source_2
+           ]},
+          id: {:idle_race_busy, System.unique_integer([:positive])}
+        )
+
+      assert :ok = Session.send_prompt(busy_session, "busy work")
+
+      state_during_prep =
+        make_state(dir)
+        |> attach_session(second_id, busy_session)
+        |> Conversations.update(second_id, &Conversation.set_status(&1, :thinking))
+        |> ProjectMove.handle_tool_request(second_id, second_target, true)
+        |> ProjectMove.run_pending_if_idle(busy_session, :idle)
+
+      # Wait for the in-flight prepare task to finish with {:error, :session_busy}, before feeding it to receive_event.
+      assert_receive {:project_move_event,
+                      {:prepared, ^second_id, ^busy_session, ^second_target, :tool,
+                       {:error, :session_busy}} = busy_prepared_event}
+
+      # Finish the turn so busy_session is now idle, and deliver the idle transition BEFORE busy_prepared_event.
+      Minga.Test.SessionSlowMockProvider.proceed(
+        MingaAgent.Session.ProviderLifecycle.pid(Call.state(busy_session).provider)
+      )
+
+      _ = Call.state(busy_session)
+
+      state_after_idle =
+        state_during_prep
+        |> Conversations.update(second_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(busy_session, :idle)
+
+      assert ProjectMove.pending_tool_moves(state_after_idle) == %{}
+
+      # Now deliver the stale busy_prepared_event -> retries immediately instead of stalling.
+      final_state =
+        state_after_idle
+        |> ProjectMove.receive_event(busy_prepared_event)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_second} = Minga.Project.Root.canonical_path(second_target)
+      assert Session.working_folder(busy_session) == {:project, canon_second}
+      assert ProjectMove.pending_tool_moves(final_state) == %{}
+    end
   end
 
   describe "move guards" do
@@ -3531,6 +3623,144 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_b) == {:project, canon_target}
       assert File.dir?(canon_target)
       assert File.dir?(Path.join(canon_target, ".git"))
+    end
+
+    test "refuses commit when a slow before_commit scan finishes after the move deadline expires",
+         %{tmp_dir: dir} do
+      session_id = "session-slow-deadline-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "slow-deadline-source")
+      target = Path.join(dir, "slow-deadline-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      {:ok, fence} = Session.move_eligibility_fence(session)
+      calls = :atomics.new(1, [])
+
+      slow_before_commit = fn ->
+        :atomics.add(calls, 1, 1)
+
+        receive do
+        after
+          40 -> :ok
+        end
+      end
+
+      assert {:error, :move_timed_out} =
+               Session.change_working_folder(session, {:project, canon_target}, fence,
+                 timeout: 5_000,
+                 deadline_ms: System.monotonic_time(:millisecond) + 15,
+                 before_commit: slow_before_commit
+               )
+
+      assert :atomics.get(calls, 1) >= 1
+      assert Session.working_folder(session) == {:project, canon_source}
+    end
+
+    test "refuses move when an edit arrives in an already-scanned open buffer mid-scan",
+         %{tmp_dir: dir} do
+      session_id = "session-mid-scan-edit-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "mid-scan-source")
+      target = Path.join(dir, "mid-scan-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      first_path = Path.join(canon_source, "first.ex")
+      second_path = Path.join(canon_source, "second.ex")
+      File.write!(first_path, "defmodule First do end\n")
+
+      {:ok, buf_1} =
+        start_supervised(
+          {BufferProcess, file_path: first_path, swap_dir: Path.join(dir, "swap1")}
+        )
+
+      test_pid = self()
+      armed = :atomics.new(1, [])
+      :atomics.put(armed, 1, 1)
+
+      buf_2 =
+        start_supervised!(
+          {Task,
+           fn ->
+             {:ok, _} = Registry.register(Minga.Buffer.Registry, second_path, nil)
+             send(test_pid, {:buf2_ready, self()})
+             mid_scan_shim_loop(armed, test_pid)
+           end},
+          id: {:mid_scan_buf2, System.unique_integer([:positive])}
+        )
+
+      assert_receive {:buf2_ready, ^buf_2}
+
+      task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            {:project, canon_source},
+            {:existing, canon_target},
+            false,
+            session_id: session_id,
+            review_context: %{
+              displayed_pending?: false,
+              buffers: [buf_1, buf_2],
+              events_registry: Minga.Events.default_registry(),
+              acquire_opts: [swap_dir: nil]
+            }
+          )
+        end)
+
+      assert_receive {:scanning_second_buffer, ^buf_2}
+
+      # Edit buf_1 AFTER Pass 1 already scanned buf_1 as clean, while Pass 1 is waiting on buf_2.
+      assert :ok =
+               BufferProcess.apply_edit(
+                 buf_1,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# late mid-scan edit\n",
+                 EditSource.minga(session_id, "step-1")
+               )
+
+      send(buf_2, :proceed_second_buffer)
+
+      assert {:error, {:unreviewed_edits, "mid-scan-source"}} = Task.await(task)
+      assert Session.working_folder(session) == {:project, canon_source}
+    end
+  end
+
+  defp mid_scan_shim_loop(armed, test_pid) do
+    receive do
+      {:"$gen_call", from, {:prepare_task_reject, _task, _candidate}} ->
+        if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
+          send(test_pid, {:scanning_second_buffer, self()})
+
+          receive do
+            :proceed_second_buffer -> :ok
+          end
+        end
+
+        GenServer.reply(from, :empty)
+        mid_scan_shim_loop(armed, test_pid)
+
+      {:"$gen_call", from, :pending_task_ids} ->
+        GenServer.reply(from, [])
+        mid_scan_shim_loop(armed, test_pid)
     end
   end
 
