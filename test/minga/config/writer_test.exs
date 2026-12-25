@@ -1222,6 +1222,46 @@ defmodule Minga.Config.WriterTest do
       assert Writer.pending?(writer3)
       assert :ok = Writer.flush(writer3)
       assert File.read!(gui3) =~ "set :wrap, true"
+
+      # Subcase D: Queued change to a setup-managed key (:theme) BEFORE clear_options is dropped
+      # when clear succeeds, but preserved across restore_cleared_overlay and flushed cleanly.
+      gui4 = Path.join(root, "gui4.exs")
+      original4 = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui4, original4)
+      File.chmod!(gui4, 0o600)
+
+      writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w_p4)
+      assert :ok = Writer.persist(writer4, :theme, :catppuccin_frappe)
+      token4 = make_ref()
+      assert :ok = Writer.clear_options(writer4, [:theme], commit_observer: {self(), token4})
+      assert_receive {:clear_receipt, ^token4, receipt4}
+      assert receipt4.pre_dirty_values == %{theme: :catppuccin_frappe}
+      refute Writer.pending?(writer4)
+      refute File.read!(gui4) =~ "set :theme"
+
+      assert :ok = Writer.restore_cleared_overlay(writer4, receipt4)
+      assert File.read!(gui4) == original4
+      assert Writer.pending?(writer4)
+      assert :ok = Writer.flush(writer4)
+
+      flushed4 = File.read!(gui4)
+      assert flushed4 =~ "set :theme, :catppuccin_frappe"
+      refute flushed4 =~ ":catppuccin_latte"
+
+      # When clear succeeds without rollback, a subsequent unrelated save keeps :theme dropped.
+      gui5 = Path.join(root, "gui5.exs")
+      File.write!(gui5, original4)
+      File.chmod!(gui5, 0o600)
+
+      writer5 = start_supervised!({Writer, name: nil, path: gui5, debounce_ms: 10_000}, id: :w_p5)
+      assert :ok = Writer.persist(writer5, :theme, :catppuccin_frappe)
+      assert :ok = Writer.clear_options(writer5, [:theme])
+      assert :ok = Writer.persist(writer5, :wrap, true)
+      assert :ok = Writer.flush(writer5)
+
+      flushed5 = File.read!(gui5)
+      assert flushed5 =~ "set :wrap, true"
+      refute flushed5 =~ "set :theme"
     end
   end
 

@@ -295,8 +295,9 @@ defmodule Minga.Config.Writer do
   def handle_call({:clear_options, names, opts}, _from, state) do
     clear_plan = %{
       remaining: Map.drop(state.values, names),
-      dirty_values: Map.drop(state.dirty_values, names),
-      pending_options: drop_pending_options(state.pending_options, names)
+      dirty_values: state.dirty_values,
+      pending_options: drop_pending_options(state.pending_options, names),
+      pre_pending_options: state.pending_options
     }
 
     expected_target = Keyword.get(opts, :expected_target)
@@ -1266,7 +1267,8 @@ defmodule Minga.Config.Writer do
           %{
             remaining: %{option_name() => term()},
             dirty_values: %{option_name() => term()},
-            pending_options: %{Options.server() => %{option_name() => term()}}
+            pending_options: %{Options.server() => %{option_name() => term()}},
+            pre_pending_options: %{Options.server() => %{option_name() => term()}}
           },
           keyword(),
           state()
@@ -1355,7 +1357,8 @@ defmodule Minga.Config.Writer do
          %{
            remaining: remaining,
            dirty_values: pre_dirty_values,
-           pending_options: pending_options
+           pending_options: pending_options,
+           pre_pending_options: pre_pending_options
          },
          native_opts,
          state
@@ -1383,7 +1386,7 @@ defmodule Minga.Config.Writer do
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes,
           pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pending_options
+          pre_pending_options: pre_pending_options
         })
 
         next_state =
@@ -1418,6 +1421,7 @@ defmodule Minga.Config.Writer do
             remaining: remaining,
             pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
+            pre_pending_options: pre_pending_options,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1433,6 +1437,7 @@ defmodule Minga.Config.Writer do
             remaining: remaining,
             pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
+            pre_pending_options: pre_pending_options,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1457,6 +1462,7 @@ defmodule Minga.Config.Writer do
             remaining: %{option_name() => term()},
             pre_dirty_values: %{option_name() => term()},
             pending_options: %{Options.server() => %{option_name() => term()}},
+            pre_pending_options: %{Options.server() => %{option_name() => term()}},
             native_opts: keyword(),
             previous_revision: loaded_revision(),
             staged_identity: FileIdentity.t() | nil
@@ -1470,6 +1476,7 @@ defmodule Minga.Config.Writer do
            remaining: remaining,
            pre_dirty_values: pre_dirty_values,
            pending_options: pending_options,
+           pre_pending_options: pre_pending_options,
            native_opts: native_opts,
            previous_revision: previous_revision,
            staged_identity: staged_identity
@@ -1506,7 +1513,7 @@ defmodule Minga.Config.Writer do
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes,
           pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pending_options
+          pre_pending_options: pre_pending_options
         })
 
         next_state =

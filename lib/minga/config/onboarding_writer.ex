@@ -1731,17 +1731,74 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @doc "Returns an actionable message when the GUI settings writer exited with an unverified overlay state while config was updated."
-  @spec format_ambiguous_settings_error(String.t(), String.t(), term()) :: String.t()
-  def format_ambiguous_settings_error(config_path, gui_settings_path, reason)
+  @doc "Returns an actionable message when the GUI settings writer exited with an unverified overlay state after writing config."
+  @spec format_ambiguous_settings_error(
+          String.t(),
+          String.t(),
+          term(),
+          String.t() | nil,
+          {:ok | {:error, term()}, write_receipt() | nil} | nil
+        ) :: String.t()
+  def format_ambiguous_settings_error(
+        config_path,
+        gui_settings_path,
+        reason,
+        original_gui_target \\ nil,
+        config_info \\ nil
+      )
       when is_binary(config_path) and is_binary(gui_settings_path) do
     gui_display = bounded_display_path(gui_settings_path)
     config_display = bounded_display_path(config_path)
     detail = error_detail(reason)
+    config_clause = ambiguous_settings_config_clause(config_path, config_display, config_info)
 
-    cap_wire_error(
-      "Wrote #{config_display}, but could not confirm #{gui_display} (#{detail}). Recovery: check #{gui_display} and remove any duplicate onboarding keys before restarting."
-    )
+    if is_binary(original_gui_target) and original_gui_target != gui_settings_path do
+      gui_target_display = bounded_display_path(original_gui_target)
+
+      cap_wire_error(
+        "#{config_clause}, but could not confirm whether #{gui_target_display} or #{gui_display} was cleared (#{detail}). Recovery: inspect both #{gui_target_display} and #{gui_display} (plus #{config_display}), preserve any newer edits, and remove duplicate onboarding keys before re-running :setup."
+      )
+    else
+      cap_wire_error(
+        "#{config_clause}, but could not confirm #{gui_display} (#{detail}). Recovery: inspect #{gui_display} (plus #{config_display}), preserve any newer edits, and remove duplicate onboarding keys before re-running :setup."
+      )
+    end
+  end
+
+  @spec ambiguous_settings_config_clause(
+          String.t(),
+          String.t(),
+          {:ok | {:error, term()}, write_receipt() | nil} | nil
+        ) :: String.t()
+  defp ambiguous_settings_config_clause(_config_path, config_display, {:ok, nil}) do
+    "Left #{config_display} unchanged"
+  end
+
+  defp ambiguous_settings_config_clause(
+         config_path,
+         config_display,
+         {:ok, %{target_path: target_path}}
+       )
+       when is_binary(target_path) and target_path != config_path do
+    "Confirmed write to #{bounded_display_path(target_path)} (via #{config_display})"
+  end
+
+  defp ambiguous_settings_config_clause(
+         config_path,
+         config_display,
+         {{:error, cfg_reason}, %{target_path: target_path}}
+       )
+       when is_binary(target_path) do
+    target_note =
+      if target_path != config_path,
+        do: "#{bounded_display_path(target_path)} (via #{config_display})",
+        else: config_display
+
+    "Wrote #{target_note}, though #{config_display} later changed (#{error_detail(cfg_reason)})"
+  end
+
+  defp ambiguous_settings_config_clause(_config_path, config_display, _config_info) do
+    "Confirmed write to #{config_display}"
   end
 
   @spec bounded_display_path(String.t(), pos_integer()) :: String.t()

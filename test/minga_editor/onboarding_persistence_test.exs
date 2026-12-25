@@ -1320,7 +1320,12 @@ defmodule MingaEditor.OnboardingPersistenceTest do
 
       st7 = Task.await(task7, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
       assert %Onboarding{} = onb7 = current_onboarding(st7)
-      assert onb7.save_error =~ "could not confirm"
+      assert onb7.save_error =~ "Confirmed write to"
+      assert onb7.save_error =~ config7
+      assert onb7.save_error =~ "could not confirm whether"
+      assert onb7.save_error =~ gui7_target_a
+      assert onb7.save_error =~ gui7_link
+      assert onb7.save_error =~ "preserve any newer edits"
       assert File.read!(config7) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert File.read!(gui7_target_a) == original_gui7
 

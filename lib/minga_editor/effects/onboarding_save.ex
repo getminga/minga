@@ -762,10 +762,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
         )
 
       :error ->
-        if outcome_kind == :committed do
-          config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
-          gui_target = ctx.gui_preflight.target_info.target_path
+        config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
+        gui_target = ctx.gui_preflight.target_info.target_path
 
+        if outcome_kind == :committed do
           compensate_diverged_pair_with_gui_comp(
             ctx,
             receipt,
@@ -779,7 +779,9 @@ defmodule MingaEditor.Effects.OnboardingSave do
             OnboardingWriter.format_ambiguous_settings_error(
               ctx.config_path,
               ctx.gui_settings_path,
-              reason
+              reason,
+              gui_target,
+              {config_status, receipt}
             )}}
         end
     end
