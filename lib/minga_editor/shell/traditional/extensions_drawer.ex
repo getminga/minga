@@ -243,7 +243,7 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawer do
           title: title,
           subtitle: subtitle,
           meta: "Failed",
-          actions: [{"Retry", "retry"}, {"Output", "output"}]
+          actions: [{"Retry", "retry_extension"}, {"Output", "output"}]
         }
 
       true ->

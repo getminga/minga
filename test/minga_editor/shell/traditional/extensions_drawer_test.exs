@@ -4,7 +4,10 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
   alias Minga.Buffer
   alias Minga.Extension.InstallChangedEvent
   alias Minga.Extension.InstallJob
+  alias Minga.Extension.Registry, as: ExtRegistry
+  alias Minga.Protocol.Opcodes
   alias MingaEditor.ExtensionInstallWorkflow
+  alias MingaEditor.Frontend.Protocol
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Traditional.Drawers
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
@@ -93,5 +96,78 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerTest do
 
     closed = ExtensionsDrawerWorkflow.click(stale, offer, "close", 0)
     refute ExtensionsDrawerWorkflow.focused?(closed)
+  end
+
+  test "failed row Retry action uses retry_extension, decodes over wire, and dispatches retry" do
+    ctx = start_editor("hello")
+    registry = start_supervised!({ExtRegistry, name: nil})
+
+    ExtRegistry.register_git(
+      registry,
+      :demo_failed,
+      "https://example.com/demo_failed.git",
+      []
+    )
+
+    failed_job = %InstallJob{
+      installer: make_ref(),
+      name: :demo_failed,
+      source: :git,
+      stage: :failed,
+      attempt: 1,
+      failures: 1,
+      reason: "network timeout"
+    }
+
+    event = %InstallChangedEvent{job: failed_job, jobs: [failed_job]}
+
+    Minga.Test.Call.replace_state(ctx.editor, fn state ->
+      state = %{
+        state
+        | extension_surfaces: %{state.extension_surfaces | extension_registry: registry}
+      }
+
+      ExtensionInstallWorkflow.changed(state, event)
+    end)
+
+    send_keys_sync(ctx, "<SPC>hel")
+    drawer = ExtensionsDrawerWorkflow.shown(editor_state(ctx))
+    list = StructuredListBuilder.build_extensions(drawer, true)
+    assert [row] = list.rows
+    assert row.id > 0
+
+    assert Enum.map(row.actions, & &1.action_id) == ["retry_extension", "output"]
+
+    gui_action = Opcodes.gui_action()
+    surface_action = Opcodes.gui_action_surface_action()
+    action_id = "retry_extension"
+
+    payload =
+      <<gui_action, surface_action, 3::8, drawer.offer::64, byte_size(action_id)::8,
+        action_id::binary, row.id::64>>
+
+    assert {:ok, {:gui_action, {:surface_action, 3, offer, "retry_extension", row_id} = action}} =
+             Protocol.decode_event(payload)
+
+    assert offer == drawer.offer
+    assert row_id == row.id
+
+    send_gui_action(ctx, action)
+
+    assert editor_state(ctx).shell_runtime.state.notice.message ==
+             "demo_failed is not waiting for a retry"
+
+    # The toolbar retry action still uses row_id 0 on the shared surface.
+    toolbar_payload =
+      <<gui_action, surface_action, 3::8, drawer.offer::64, 5::8, "retry", 0::64>>
+
+    assert {:ok, {:gui_action, {:surface_action, 3, ^offer, "retry", 0}}} =
+             Protocol.decode_event(toolbar_payload)
+
+    # A stale "retry" with a positive row_id remains rejected by the wire decoder.
+    stale_retry_payload =
+      <<gui_action, surface_action, 3::8, drawer.offer::64, 5::8, "retry", row.id::64>>
+
+    assert Protocol.decode_event(stale_retry_payload) == {:error, :malformed}
   end
 end

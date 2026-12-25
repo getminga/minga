@@ -157,7 +157,8 @@ defmodule MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow do
   defp dispatch_click(state, "filter_installing", 0), do: set_filter(state, :installing)
   defp dispatch_click(state, "filter_failed", 0), do: set_filter(state, :failed)
   defp dispatch_click(state, "output", row_id), do: open_output(state, row_id)
-  defp dispatch_click(state, "retry", row_id), do: retry(state, row_id)
+  defp dispatch_click(state, "retry", 0), do: retry(state, 0)
+  defp dispatch_click(state, "retry_extension", row_id), do: retry(state, row_id)
   defp dispatch_click(state, "config", _row_id), do: open_config(state)
   defp dispatch_click(state, "open_config", _row_id), do: open_config(state)
 

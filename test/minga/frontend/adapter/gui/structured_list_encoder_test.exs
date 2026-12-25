@@ -143,6 +143,10 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
              {:ok, {:gui_action, {:surface_action, 3, 9, "select", 2}}}
 
     assert Protocol.decode_event(encode.(3, 9, "retry", 1)) == {:error, :malformed}
+
+    assert Protocol.decode_event(encode.(3, 9, "retry_extension", 1)) ==
+             {:ok, {:gui_action, {:surface_action, 3, 9, "retry_extension", 1}}}
+
     assert Protocol.decode_event(encode.(3, 9, "select", 0)) == {:error, :malformed}
 
     # surface_action_payload (0x8A) validation.

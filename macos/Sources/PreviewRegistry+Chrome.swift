@@ -368,7 +368,7 @@ extension PreviewRegistry {
                 .init(kind: .rowAction, label: "Output", actionID: "output", accessibilityLabel: "Output minga_tools"),
             ]),
             .init(id: 3, glyph: .failed, tone: .error, flags: [.edgeMark], title: "minga_knowledge_graph", subtitle: "repo.hex.pm did not answer (attempt 2)", meta: "Failed", actions: [
-                .init(kind: .rowAction, label: "Retry", actionID: "retry", accessibilityLabel: "Retry minga_knowledge_graph"),
+                .init(kind: .rowAction, label: "Retry", actionID: "retry_extension", accessibilityLabel: "Retry minga_knowledge_graph"),
                 .init(kind: .rowAction, label: "Output", actionID: "output", accessibilityLabel: "Output minga_knowledge_graph"),
             ]),
             .init(id: 4, glyph: .done, tone: .success, title: "minga_git_extended", subtitle: "running · hex · minga_git_extended", meta: "v0.4.2", actions: [
