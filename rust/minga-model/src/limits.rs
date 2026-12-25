@@ -578,6 +578,42 @@ pub fn command_staged_bytes(command: &Command) -> usize {
             ])
         }
         Command::GuiStatusBar(bar) => status_bar_staged_bytes(bar),
+        Command::GuiObservatory(obs) => {
+            let nodes: usize = obs
+                .nodes
+                .iter()
+                .map(|n| sum_bytes(&[n.pid.len(), n.parent_pid.len(), n.name.len()]))
+                .fold(0usize, usize::saturating_add);
+            let sparks: usize = obs
+                .sparklines
+                .iter()
+                .map(|s| s.pid.len())
+                .fold(0usize, usize::saturating_add);
+            nodes.saturating_add(sparks)
+        }
+        Command::GuiEditTimeline(tl) => {
+            let entries: usize = tl
+                .entries
+                .iter()
+                .map(|e| e.tool_name.len())
+                .fold(0usize, usize::saturating_add);
+            let files: usize = tl
+                .files
+                .iter()
+                .map(|f| f.path.len())
+                .fold(0usize, usize::saturating_add);
+            let ids = match &tl.visibility {
+                minga_wire::hand::gui_edit_timeline::TimelineVisibility::Hidden => 0,
+                minga_wire::hand::gui_edit_timeline::TimelineVisibility::Visible {
+                    entry_ids,
+                    ..
+                } => entry_ids
+                    .iter()
+                    .map(Vec::len)
+                    .fold(0usize, usize::saturating_add),
+            };
+            sum_bytes(&[entries, files, ids])
+        }
         Command::GuiAgentHelp(GuiAgentHelp::Visible(groups)) => groups
             .iter()
             .map(|g| {
@@ -635,6 +671,20 @@ pub fn command_staged_bytes(command: &Command) -> usize {
                 ])
             })
             .fold(0usize, usize::saturating_add),
+        Command::GuiSidebars(sidebars) => sidebars.active_id.len().saturating_add(
+            sidebars
+                .sidebars
+                .iter()
+                .map(|s| {
+                    sum_bytes(&[
+                        s.id.len(),
+                        s.display_name.len(),
+                        s.semantic_kind.len(),
+                        s.icon.len(),
+                    ])
+                })
+                .fold(0usize, usize::saturating_add),
+        ),
         Command::ClipboardWrite(write) => write.text.len(),
         Command::SetTitle(title) => title.title.len(),
         Command::ProtocolError(error) => error.message.len(),
