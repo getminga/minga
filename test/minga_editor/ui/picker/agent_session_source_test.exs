@@ -236,6 +236,102 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
     refute Enum.any?(items, &String.contains?(&1.description, "$0.0"))
   end
 
+  @tag :tmp_dir
+  test "saved untitled transcripts prefer the user prompt over a stored greeting while keeping custom titles",
+       %{tmp_dir: dir} do
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: "greeting-untitled",
+                 timestamp: "2026-11-01T14:30:00Z",
+                 title: "Hello! How can I help you today?",
+                 model_name: "test-model",
+                 messages: [
+                   {:assistant, "Hello! How can I help you today?"},
+                   {:user, "Fix parser retry loop"}
+                 ],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new()
+               },
+               dir
+             )
+
+    assert :ok =
+             SessionStore.save(
+               %{
+                 id: "custom-titled",
+                 timestamp: "2026-11-01T14:31:00Z",
+                 title: "Old greeting",
+                 model_name: "test-model",
+                 messages: [{:user, "Raw first prompt"}],
+                 usage: TurnUsage.new(),
+                 continuation: Continuation.new()
+               },
+               dir
+             )
+
+    assert {:ok, "Release review"} =
+             SessionStore.rename_conversation("custom-titled", "Release review", dir, [])
+
+    items = AgentSessionSource.candidates(picker_context(dir, false))
+    by_id = Map.new(items, fn %Item{id: {id, _}} = item -> {id, item} end)
+
+    assert by_id["greeting-untitled"].label == "Fix parser retry loop"
+    assert by_id["custom-titled"].label == "Release review"
+  end
+
+  @tag :tmp_dir
+  test "needs-you sessions sort ahead of newer working sessions", %{tmp_dir: dir} do
+    s_waiting =
+      stub_session(%SessionMetadata{
+        id: "waiting-old",
+        title: "Waiting approval",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: ~U[2026-11-01 09:00:00Z],
+        last_message_at: ~U[2026-11-01 09:05:00Z],
+        status: :idle,
+        cost: 0.0
+      })
+
+    s_working =
+      stub_session(%SessionMetadata{
+        id: "working-new",
+        title: "Working newer",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: ~U[2026-11-01 11:00:00Z],
+        last_message_at: ~U[2026-11-01 11:30:00Z],
+        status: :thinking,
+        cost: 0.0
+      })
+
+    conversations = %{
+      "waiting-old" =>
+        Conversation.new("waiting-old", UIState.new()) |> Conversation.attach(s_waiting),
+      "working-new" =>
+        Conversation.new("working-new", UIState.new()) |> Conversation.attach(s_working)
+    }
+
+    context = %{
+      picker_context(dir, false)
+      | conversations: conversations,
+        tasks: [
+          %{
+            id: "waiting-old",
+            title: "Waiting approval",
+            state: Minga.Design.Tokens.state_word(:needs_you)
+          }
+        ],
+        picker_ui: %{context: %{session_store_dir: dir}}
+    }
+
+    items = AgentSessionSource.candidates(context)
+
+    assert Enum.map(items, & &1.label) == ["Waiting approval", "Working newer"]
+    assert Enum.map(items, & &1.annotation) == ["needs you", "working"]
+  end
+
   defp stub_session(metadata) do
     start_supervised!(
       {Task,

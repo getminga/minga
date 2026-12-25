@@ -9,6 +9,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   alias Minga.Distribution.ConnectionManager
   alias Minga.Core.Plural
+  alias Minga.Design.Tokens
   alias Minga.Log.LocalTime
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.UI.Picker.Context
@@ -159,17 +160,21 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   @spec conversation_candidates(Context.t(), :recent | :archived) :: [Item.t()]
   defp conversation_candidates(ctx, view) do
+    task_states = Map.new(ctx.tasks, fn %{id: id, state: state} -> {id, state} end)
+
     for {id, %Conversation{session: session}} <- ctx.conversations,
         is_pid(session),
         {:ok, %{id: ^id} = meta} <- [session_metadata(session)],
         view == :recent or meta.archived? do
-      {sort_key(meta),
+      task_state = Map.get(task_states, id)
+
+      {sort_key(meta, task_state),
        %Item{
          id: {id, {:live, session}},
          label: format_label(meta),
          description: format_desc(meta),
          search_text: meta.first_prompt || "",
-         annotation: live_annotation(meta),
+         annotation: live_annotation(meta, task_state),
          active: session == ctx.agent_session
        }}
     end
@@ -177,17 +182,26 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     |> Enum.map(fn {_key, item} -> item end)
   end
 
-  @spec sort_key(Session.metadata()) :: {non_neg_integer(), integer()}
-  defp sort_key(meta) do
-    urgency = status_priority(meta.status)
+  @spec sort_key(Session.metadata(), String.t() | nil) :: {non_neg_integer(), integer()}
+  defp sort_key(meta, task_state) do
+    urgency = status_priority(meta.status, task_state)
     recency = -timestamp_sort_value(meta.last_message_at)
     {urgency, recency}
   end
 
-  @spec status_priority(Session.status()) :: non_neg_integer()
-  defp status_priority(status) when status in [:thinking, :tool_executing], do: 0
-  defp status_priority(:error), do: 1
-  defp status_priority(_status), do: 2
+  @spec status_priority(Session.status(), String.t() | nil) :: non_neg_integer()
+  defp status_priority(status, task_state) do
+    needs_you = Tokens.state_word(:needs_you)
+    working = Tokens.state_word(:working)
+    failed = Tokens.state_word(:failed)
+
+    cond do
+      task_state == needs_you -> 0
+      status in [:thinking, :tool_executing] or task_state == working -> 1
+      status == :error or task_state == failed -> 2
+      true -> 3
+    end
+  end
 
   @spec timestamp_sort_value(DateTime.t() | nil) :: integer()
   defp timestamp_sort_value(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
@@ -448,19 +462,26 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp archive_label(true, label), do: "[Archived] #{label}"
   defp archive_label(false, label), do: label
 
-  @spec live_annotation(Session.metadata()) :: String.t() | nil
-  defp live_annotation(%{status: status}) when status in [:thinking, :tool_executing],
-    do: "working"
+  @spec live_annotation(Session.metadata(), String.t() | nil) :: String.t() | nil
+  defp live_annotation(meta, task_state) do
+    needs_you = Tokens.state_word(:needs_you)
+    working = Tokens.state_word(:working)
+    failed = Tokens.state_word(:failed)
 
-  defp live_annotation(%{status: :error}), do: "failed"
-  defp live_annotation(_meta), do: nil
+    cond do
+      task_state == needs_you -> "needs you"
+      meta.status in [:thinking, :tool_executing] or task_state == working -> "working"
+      meta.status == :error or task_state == failed -> "failed"
+      true -> nil
+    end
+  end
 
   @spec format_desc(Session.metadata()) :: String.t()
   defp format_desc(meta) do
     time = LocalTime.format(meta.last_message_at, "%H:%M")
 
     cost =
-      if is_number(meta.cost) and meta.cost > 0 do
+      if meta.cost > 0 do
         "$#{Float.round(meta.cost * 1.0, 4)}"
       end
 

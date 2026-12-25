@@ -3463,7 +3463,11 @@ defmodule MingaAgent.SessionStore do
         id: id,
         timestamp: timestamp,
         last_message_at: last_message_at,
-        title: stored_custom_title(data) || data["title"] || preview,
+        title:
+          stored_custom_title(data) ||
+            if(preview != "(empty)", do: preview, else: nil) ||
+            data["title"] ||
+            preview,
         archived?: data["archived"] == true,
         model_name: data["model_name"] || "unknown",
         provider_name: data["provider_name"] || "unknown",
