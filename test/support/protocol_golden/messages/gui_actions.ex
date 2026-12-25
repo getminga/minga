@@ -1005,7 +1005,128 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
         "empty",
         record(families: str16("")),
         {:onboarding_set_available_fonts, []}
-      )
+      ),
+      doc.(
+        "onboarding_toggle_ai_plugin",
+        "add",
+        record(plugin_id: str8("claude_bridge"), selected: u8(1)),
+        {:onboarding_toggle_ai_plugin, "claude_bridge", true}
+      ),
+      doc.(
+        "onboarding_toggle_ai_plugin",
+        "remove",
+        record(plugin_id: str8("minga_antigravity"), selected: u8(0)),
+        {:onboarding_toggle_ai_plugin, "minga_antigravity", false}
+      ),
+      doc.(
+        "onboarding_set_apple_intelligence",
+        "off",
+        record(selected: u8(0)),
+        {:onboarding_set_apple_intelligence, false}
+      ),
+      doc.(
+        "onboarding_set_apple_intelligence",
+        "on",
+        record(selected: u8(1)),
+        {:onboarding_set_apple_intelligence, true}
+      ),
+      doc.("onboarding_oauth_start", "empty", empty(), :onboarding_oauth_start),
+      doc.("onboarding_oauth_cancel", "empty", empty(), :onboarding_oauth_cancel),
+      doc.("onboarding_oauth_sign_out", "empty", empty(), :onboarding_oauth_sign_out),
+      doc.(
+        "onboarding_api_key_save",
+        "typical",
+        record(provider_id: str8("anthropic"), api_key: str16("demo-placeholder-key")),
+        {:onboarding_api_key_save, "anthropic", "demo-placeholder-key"}
+      ),
+      doc.(
+        "onboarding_api_key_delete",
+        "typical",
+        record(provider_id: str8("anthropic")),
+        {:onboarding_api_key_delete, "anthropic"}
+      ),
+      doc.(
+        "onboarding_gateway_toggle",
+        "collapse",
+        record(expanded: u8(0)),
+        {:onboarding_gateway_toggle, false}
+      ),
+      doc.(
+        "onboarding_gateway_toggle",
+        "expand",
+        record(expanded: u8(1)),
+        {:onboarding_gateway_toggle, true}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "set_name",
+        record(kind: u8(0), name: str16("acme")),
+        {:onboarding_gateway_update, {:set_name, "acme"}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "set_base_url",
+        record(kind: u8(1), base_url: str16("https://llm.acme.internal/v1")),
+        {:onboarding_gateway_update, {:set_base_url, "https://llm.acme.internal/v1"}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "set_token",
+        record(kind: u8(2), token: str16("demo-bearer-token")),
+        {:onboarding_gateway_update, {:set_token, "demo-bearer-token"}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "clear_token",
+        record(kind: u8(2), token: str16("")),
+        {:onboarding_gateway_update, {:set_token, ""}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "toggle_model",
+        record(kind: u8(3), model_id: str16("llama-3.3-70b"), selected: u8(1)),
+        {:onboarding_gateway_update, {:toggle_model, "llama-3.3-70b", true}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "upsert_manual_model",
+        record(
+          kind: u8(4),
+          model_id: str16("acme-coder-32b"),
+          tools: u8(1),
+          context_window: u32(131_072),
+          max_output: u32(16_384)
+        ),
+        {:onboarding_gateway_update,
+         {:upsert_manual_model, "acme-coder-32b", true, 131_072, 16_384}}
+      ),
+      doc.(
+        "onboarding_gateway_update",
+        "remove_manual_model",
+        record(kind: u8(5), model_id: str16("acme-coder-32b")),
+        {:onboarding_gateway_update, {:remove_manual_model, "acme-coder-32b"}}
+      ),
+      doc.("onboarding_gateway_verify", "empty", empty(), :onboarding_gateway_verify),
+      doc.(
+        "onboarding_gateway_discard_draft",
+        "empty",
+        empty(),
+        :onboarding_gateway_discard_draft
+      ),
+      doc.(
+        "onboarding_ai_input_focus",
+        "blur",
+        record(focused: u8(0)),
+        {:onboarding_ai_input_focus, false}
+      ),
+      doc.(
+        "onboarding_ai_input_focus",
+        "focus",
+        record(focused: u8(1)),
+        {:onboarding_ai_input_focus, true}
+      ),
+      doc.("onboarding_retry_failed", "empty", empty(), :onboarding_retry_failed),
+      doc.("onboarding_open_home", "empty", empty(), :onboarding_open_home)
     ]
   end
 
