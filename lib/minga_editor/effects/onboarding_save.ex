@@ -437,8 +437,9 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case result do
       :ok ->
         clear_receipt = take_clear_receipt(commit_token)
+        staged_identity = take_staged_identity(commit_token)
         drain_commit_observer(commit_token)
-        verify_committed_pair(ctx, receipt, clear_receipt)
+        verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
 
       {:error, {:config_pair_changed, pair_reason}} ->
         drain_commit_observer(commit_token)
@@ -468,6 +469,15 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
+  @spec take_staged_identity(reference()) :: :missing | {:known, FileIdentity.t()}
+  defp take_staged_identity(commit_token) do
+    receive do
+      {:staged_identity, ^commit_token, {_, _, _, _} = identity} -> {:known, identity}
+    after
+      0 -> :missing
+    end
+  end
+
   @spec resolve_writer_exit(
           reference(),
           term(),
@@ -477,13 +487,22 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp resolve_writer_exit(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
+        clear_receipt = take_clear_receipt(commit_token)
+        staged_identity = take_staged_identity(commit_token)
         drain_commit_observer(commit_token)
-        rollback_config(ctx, receipt, reason)
+
+        if clear_receipt != nil do
+          verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+        else
+          rollback_config(ctx, receipt, reason)
+        end
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
+        clear_receipt = take_clear_receipt(commit_token)
+        staged_identity = take_staged_identity(commit_token)
         drain_commit_observer(commit_token)
-        resolve_participant_status(status, reason, ctx, receipt)
+        resolve_participant_status(status, reason, ctx, receipt, clear_receipt, staged_identity)
     end
   end
 
@@ -496,13 +515,22 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp resolve_unconfirmed_clear(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
+        clear_receipt = take_clear_receipt(commit_token)
+        staged_identity = take_staged_identity(commit_token)
         drain_commit_observer(commit_token)
-        reconcile_unconfirmed_clear(:worker_lost, reason, ctx, receipt)
+
+        if clear_receipt != nil do
+          verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+        else
+          reconcile_unconfirmed_clear(:worker_lost, reason, ctx, receipt, staged_identity)
+        end
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
+        clear_receipt = take_clear_receipt(commit_token)
+        staged_identity = take_staged_identity(commit_token)
         drain_commit_observer(commit_token)
-        resolve_participant_status(status, reason, ctx, receipt)
+        resolve_participant_status(status, reason, ctx, receipt, clear_receipt, staged_identity)
     end
   end
 
@@ -542,6 +570,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
       {:native_save_participant, ^commit_token, _worker} -> drain_commit_observer(commit_token)
       {:native_save_outcome, ^commit_token, _status} -> drain_commit_observer(commit_token)
       {:clear_receipt, ^commit_token, _receipt} -> drain_commit_observer(commit_token)
+      {:staged_identity, ^commit_token, _identity} -> drain_commit_observer(commit_token)
     after
       0 -> :ok
     end
@@ -554,13 +583,33 @@ defmodule MingaEditor.Effects.OnboardingSave do
           | {:unconfirmed, Writer.unconfirmed_outcome()},
           term(),
           save_context(),
-          OnboardingWriter.write_receipt() | nil
+          OnboardingWriter.write_receipt() | nil,
+          Writer.clear_receipt() | nil,
+          :missing | {:known, FileIdentity.t()}
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp resolve_participant_status(:committed, reason, ctx, receipt) do
-    reconcile_unconfirmed_clear(:committed, reason, ctx, receipt)
+  defp resolve_participant_status(
+         :committed,
+         reason,
+         ctx,
+         receipt,
+         clear_receipt,
+         staged_identity
+       ) do
+    if clear_receipt != nil do
+      verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+    else
+      reconcile_unconfirmed_clear(:committed, reason, ctx, receipt, staged_identity)
+    end
   end
 
-  defp resolve_participant_status(:aborted, reason, ctx, receipt) do
+  defp resolve_participant_status(
+         :aborted,
+         reason,
+         ctx,
+         receipt,
+         _clear_receipt,
+         _staged_identity
+       ) do
     rollback_config(ctx, receipt, reason)
   end
 
@@ -568,39 +617,91 @@ defmodule MingaEditor.Effects.OnboardingSave do
          {:refused, {:config_pair_changed, pair_reason}},
          _reason,
          ctx,
-         receipt
+         receipt,
+         _clear_receipt,
+         _staged_identity
        ) do
     restore_retargeted_config(ctx, receipt, pair_reason)
   end
 
-  defp resolve_participant_status({:refused, refusal_reason}, _reason, ctx, receipt) do
+  defp resolve_participant_status(
+         {:refused, refusal_reason},
+         _reason,
+         ctx,
+         receipt,
+         _clear_receipt,
+         _staged_identity
+       ) do
     rollback_config(ctx, receipt, refusal_reason)
   end
 
-  defp resolve_participant_status({:unconfirmed, outcome_kind}, reason, ctx, receipt) do
-    reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt)
+  defp resolve_participant_status(
+         {:unconfirmed, outcome_kind},
+         reason,
+         ctx,
+         receipt,
+         clear_receipt,
+         staged_identity
+       ) do
+    if clear_receipt != nil do
+      verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
+    else
+      reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt, staged_identity)
+    end
   end
 
   @spec reconcile_unconfirmed_clear(
           :committed | Writer.unconfirmed_outcome(),
           term(),
           save_context(),
-          OnboardingWriter.write_receipt() | nil
+          OnboardingWriter.write_receipt() | nil,
+          :missing | {:known, FileIdentity.t()}
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt) do
+  defp reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt, staged_identity) do
     case Writer.verify_cleared_overlay_with_receipt(
            ctx.gui_settings_path,
            ctx.gui_preflight,
-           outcome_kind
+           outcome_kind,
+           staged_identity
          ) do
       {:committed, clear_receipt} ->
-        Writer.reconcile_cleared_options(ctx.writer_server, ctx.keys, ctx.gui_preflight)
-        verify_committed_pair(ctx, receipt, clear_receipt)
+        Writer.reconcile_cleared_options(
+          ctx.writer_server,
+          ctx.keys,
+          attach_staged_identity(ctx.gui_preflight, staged_identity)
+        )
+
+        verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
 
       :not_committed ->
         rollback_config(ctx, receipt, reason)
 
       :ambiguous ->
+        reconcile_ambiguous_clear_target(outcome_kind, reason, ctx, receipt, staged_identity)
+    end
+  end
+
+  @spec reconcile_ambiguous_clear_target(
+          :committed | Writer.unconfirmed_outcome(),
+          term(),
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          :missing | {:known, FileIdentity.t()}
+        ) :: {:error, {:save_error, String.t()}}
+  defp reconcile_ambiguous_clear_target(outcome_kind, reason, ctx, receipt, staged_identity) do
+    case Writer.verify_committed_overlay_target(ctx.gui_preflight, staged_identity) do
+      {:ok, recovered_clear_receipt} ->
+        config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
+
+        compensate_diverged_pair(
+          ctx,
+          receipt,
+          recovered_clear_receipt,
+          config_status,
+          {:error, :write_target_changed}
+        )
+
+      :error ->
         if outcome_kind == :committed and
              OnboardingWriter.verify_written_receipt(ctx.config_path, receipt) == :ok do
           rollback_config(ctx, receipt, :write_target_changed)
@@ -616,54 +717,122 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
+  @spec attach_staged_identity(Writer.preflight_result(), :missing | {:known, FileIdentity.t()}) ::
+          Writer.preflight_result()
+  defp attach_staged_identity(preflight, {:known, {_, _, _, _} = identity}) do
+    Map.put(preflight, :staged_identity, identity)
+  end
+
+  defp attach_staged_identity(preflight, _other), do: preflight
+
   @spec verify_committed_pair(
           save_context(),
           OnboardingWriter.write_receipt() | nil,
-          Writer.clear_receipt() | nil
+          Writer.clear_receipt() | nil,
+          :missing | {:known, FileIdentity.t()}
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp verify_committed_pair(ctx, receipt, clear_receipt) do
+  defp verify_committed_pair(ctx, receipt, clear_receipt, staged_identity) do
     config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
 
-    gui_status =
-      Writer.verify_clear_receipt(ctx.gui_settings_path, clear_receipt, ctx.gui_preflight)
+    {resolved_clear_receipt, gui_status} =
+      resolve_pair_gui_status(ctx, clear_receipt, staged_identity)
 
     case {config_status, gui_status} do
       {:ok, :ok} ->
         {:ok, :committed}
 
-      {{:error, pair_reason}, :ok} ->
-        restore_overlay_after_config_divergence(ctx, clear_receipt, pair_reason)
-
-      {:ok, {:error, gui_reason}} ->
-        rollback_config(ctx, receipt, gui_reason)
-
-      {{:error, pair_reason}, {:error, _gui_reason}} ->
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_pair_mismatch_error(
-            ctx.config_path,
-            ctx.gui_settings_path,
-            pair_reason
-          )}}
+      _diverged ->
+        compensate_diverged_pair(ctx, receipt, resolved_clear_receipt, config_status, gui_status)
     end
   end
 
-  @spec restore_overlay_after_config_divergence(
+  @spec resolve_pair_gui_status(
           save_context(),
           Writer.clear_receipt() | nil,
-          term()
+          :missing | {:known, FileIdentity.t()}
+        ) :: {Writer.clear_receipt() | nil, :ok | {:error, term()}}
+  defp resolve_pair_gui_status(ctx, nil, staged_identity) do
+    case Writer.verify_cleared_overlay_with_receipt(
+           ctx.gui_settings_path,
+           ctx.gui_preflight,
+           :committed,
+           staged_identity
+         ) do
+      {:committed, recovered} ->
+        {recovered, :ok}
+
+      _other ->
+        case Writer.verify_committed_overlay_target(ctx.gui_preflight, staged_identity) do
+          {:ok, recovered} -> {recovered, {:error, :write_target_changed}}
+          :error -> {nil, {:error, :write_target_changed}}
+        end
+    end
+  end
+
+  defp resolve_pair_gui_status(ctx, clear_receipt, staged_identity) do
+    status =
+      Writer.verify_clear_receipt(
+        ctx.gui_settings_path,
+        clear_receipt,
+        ctx.gui_preflight,
+        staged_identity
+      )
+
+    {clear_receipt, status}
+  end
+
+  @spec compensate_diverged_pair(
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          Writer.clear_receipt() | nil,
+          :ok | {:error, term()},
+          :ok | {:error, term()}
         ) :: {:error, {:save_error, String.t()}}
-  defp restore_overlay_after_config_divergence(ctx, nil, pair_reason) do
+  defp compensate_diverged_pair(ctx, receipt, clear_receipt, config_status, gui_status) do
+    config_comp = compensate_config_target(ctx, receipt)
+    gui_comp = compensate_overlay_target(ctx, clear_receipt)
+
+    Minga.Log.warning(
+      :config,
+      "Setup config/settings pair diverged (#{inspect({config_status, gui_status})}); compensation: config=#{inspect(config_comp)} gui=#{inspect(gui_comp)}"
+    )
+
     {:error,
      {:save_error,
-      OnboardingWriter.format_pair_mismatch_error(
+      OnboardingWriter.format_pair_compensation_error(
         ctx.config_path,
         ctx.gui_settings_path,
-        pair_reason
+        {config_status, gui_status},
+        config_comp,
+        gui_comp
       )}}
   end
 
-  defp restore_overlay_after_config_divergence(ctx, clear_receipt, pair_reason) do
+  @spec compensate_config_target(save_context(), OnboardingWriter.write_receipt() | nil) ::
+          OnboardingWriter.pair_config_comp()
+  defp compensate_config_target(_ctx, nil), do: :not_written
+
+  defp compensate_config_target(ctx, receipt) do
+    {target_path, target_snapshot, target_receipt} =
+      OnboardingWriter.original_target_rollback_spec(ctx.snapshot, receipt)
+
+    {status_kind, rollback_reason} =
+      run_original_target_restore(ctx, target_path, target_snapshot, target_receipt)
+
+    case status_kind do
+      :restored -> {:restored, target_path}
+      :not_restored -> {:not_restored, target_path, target_snapshot, rollback_reason}
+      :ambiguous -> {:ambiguous, target_path, target_snapshot, rollback_reason}
+    end
+  end
+
+  @spec compensate_overlay_target(save_context(), Writer.clear_receipt() | nil) ::
+          OnboardingWriter.pair_gui_comp()
+  defp compensate_overlay_target(_ctx, nil), do: :unconfirmed_commit
+  defp compensate_overlay_target(_ctx, %{noop?: true}), do: :not_written
+
+  defp compensate_overlay_target(ctx, %{target_path: target_path} = clear_receipt) do
+    direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
     restore_token = make_ref()
 
     restore_result =
@@ -673,49 +842,99 @@ defmodule MingaEditor.Effects.OnboardingSave do
         commit_observer: {self(), restore_token}
       )
 
-    outcome = reconcile_overlay_restore_result(restore_result, restore_token, ctx, clear_receipt)
-
-    Minga.Log.warning(
-      :config,
-      "Setup cleared #{ctx.gui_settings_path} but #{ctx.config_path} could not be verified (#{inspect(pair_reason)}); gui_settings restore: #{inspect(outcome)}"
-    )
-
-    message =
-      if outcome == :ok do
-        OnboardingWriter.format_pair_restored_error(
-          ctx.config_path,
-          ctx.gui_settings_path,
-          pair_reason
+    case restore_result do
+      {:error, reason} when reason in [:noproc, :writer_exited] ->
+        handle_writer_unavailable_overlay_restore(
+          restore_token,
+          reason,
+          clear_receipt,
+          direct_receipt
         )
-      else
-        OnboardingWriter.format_pair_mismatch_error(
-          ctx.config_path,
-          ctx.gui_settings_path,
-          pair_reason
-        )
-      end
 
-    {:error, {:save_error, message}}
+      other ->
+        reconcile_overlay_target_restore_result(
+          other,
+          restore_token,
+          ctx.writer_server,
+          clear_receipt,
+          direct_receipt,
+          true
+        )
+    end
   end
 
-  @spec reconcile_overlay_restore_result(
+  @spec handle_writer_unavailable_overlay_restore(
+          reference(),
+          term(),
+          Writer.clear_receipt(),
+          Writer.clear_receipt()
+        ) :: OnboardingWriter.pair_gui_comp()
+  defp handle_writer_unavailable_overlay_restore(
+         restore_token,
+         reason,
+         %{target_path: target_path} = clear_receipt,
+         direct_receipt
+       ) do
+    case take_commit_participant(restore_token) do
+      nil ->
+        drain_commit_observer(restore_token)
+        direct_token = make_ref()
+
+        direct_result =
+          Writer.restore_cleared_overlay_target(
+            clear_receipt,
+            commit_observer: {self(), direct_token}
+          )
+
+        reconcile_overlay_target_restore_result(
+          direct_result,
+          direct_token,
+          nil,
+          clear_receipt,
+          direct_receipt,
+          false
+        )
+
+      worker ->
+        status = await_participant_outcome(restore_token, worker)
+        drain_commit_observer(restore_token)
+
+        case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
+          :restored -> {:restored, target_path}
+          :not_restored -> {:not_restored, target_path, reason}
+          :ambiguous -> {:ambiguous, target_path, reason}
+        end
+    end
+  end
+
+  @spec reconcile_overlay_target_restore_result(
           :ok | {:error, term()},
           reference(),
-          save_context(),
-          Writer.clear_receipt()
-        ) :: :ok | :not_restored | :ambiguous | {:error, term()}
-  defp reconcile_overlay_restore_result(:ok, restore_token, _ctx, _clear_receipt) do
+          GenServer.server() | nil,
+          Writer.clear_receipt(),
+          Writer.clear_receipt(),
+          boolean()
+        ) :: OnboardingWriter.pair_gui_comp()
+  defp reconcile_overlay_target_restore_result(
+         :ok,
+         restore_token,
+         _writer_server,
+         %{target_path: target_path},
+         _direct_receipt,
+         _sync_writer?
+       ) do
     drain_commit_observer(restore_token)
-    :ok
+    {:restored, target_path}
   end
 
-  defp reconcile_overlay_restore_result(
-         {:error, reason},
+  defp reconcile_overlay_target_restore_result(
+         {:error, :write_outcome_unconfirmed},
          restore_token,
-         ctx,
-         clear_receipt
-       )
-       when reason in [:write_outcome_unconfirmed, :writer_exited] do
+         writer_server,
+         %{target_path: target_path} = clear_receipt,
+         direct_receipt,
+         sync_writer?
+       ) do
     status =
       case take_commit_participant(restore_token) do
         nil -> {:unconfirmed, :worker_lost}
@@ -724,24 +943,46 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     drain_commit_observer(restore_token)
 
-    case resolve_overlay_restore_participant(status, ctx, clear_receipt) do
+    case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
       :restored ->
-        Writer.sync_restored_overlay(ctx.writer_server, clear_receipt)
-        :ok
+        if sync_writer? and writer_server != nil do
+          Writer.sync_restored_overlay(writer_server, clear_receipt)
+        end
 
-      other ->
-        other
+        {:restored, target_path}
+
+      :not_restored ->
+        {:not_restored, target_path, :write_outcome_unconfirmed}
+
+      :ambiguous ->
+        {:ambiguous, target_path, :write_outcome_unconfirmed}
     end
   end
 
-  defp reconcile_overlay_restore_result(
-         {:error, _reason} = error,
+  defp reconcile_overlay_target_restore_result(
+         {:error, reason},
          restore_token,
-         _ctx,
-         _clear_receipt
+         writer_server,
+         %{target_path: target_path} = clear_receipt,
+         direct_receipt,
+         sync_writer?
        ) do
     drain_commit_observer(restore_token)
-    error
+
+    case Writer.verify_restored_overlay(target_path, direct_receipt, :noproc) do
+      :restored ->
+        if sync_writer? and writer_server != nil do
+          Writer.sync_restored_overlay(writer_server, clear_receipt)
+        end
+
+        {:restored, target_path}
+
+      :not_restored ->
+        {:not_restored, target_path, reason}
+
+      :ambiguous ->
+        {:ambiguous, target_path, reason}
+    end
   end
 
   @spec resolve_overlay_restore_participant(
@@ -749,23 +990,27 @@ defmodule MingaEditor.Effects.OnboardingSave do
           | :aborted
           | {:refused, term()}
           | {:unconfirmed, Writer.unconfirmed_outcome()},
-          save_context(),
+          String.t(),
           Writer.clear_receipt()
         ) :: :restored | :not_restored | :ambiguous
-  defp resolve_overlay_restore_participant(:committed, ctx, clear_receipt) do
-    Writer.verify_restored_overlay(ctx.gui_settings_path, clear_receipt, :committed)
+  defp resolve_overlay_restore_participant(:committed, target_path, direct_receipt) do
+    Writer.verify_restored_overlay(target_path, direct_receipt, :committed)
   end
 
-  defp resolve_overlay_restore_participant(:aborted, ctx, clear_receipt) do
-    Writer.verify_restored_overlay(ctx.gui_settings_path, clear_receipt, :noproc)
+  defp resolve_overlay_restore_participant(:aborted, target_path, direct_receipt) do
+    Writer.verify_restored_overlay(target_path, direct_receipt, :noproc)
   end
 
-  defp resolve_overlay_restore_participant({:refused, _reason}, ctx, clear_receipt) do
-    Writer.verify_restored_overlay(ctx.gui_settings_path, clear_receipt, :noproc)
+  defp resolve_overlay_restore_participant({:refused, _reason}, target_path, direct_receipt) do
+    Writer.verify_restored_overlay(target_path, direct_receipt, :noproc)
   end
 
-  defp resolve_overlay_restore_participant({:unconfirmed, outcome_kind}, ctx, clear_receipt) do
-    Writer.verify_restored_overlay(ctx.gui_settings_path, clear_receipt, outcome_kind)
+  defp resolve_overlay_restore_participant(
+         {:unconfirmed, outcome_kind},
+         target_path,
+         direct_receipt
+       ) do
+    Writer.verify_restored_overlay(target_path, direct_receipt, outcome_kind)
   end
 
   @spec restore_retargeted_config(
@@ -787,6 +1032,42 @@ defmodule MingaEditor.Effects.OnboardingSave do
     {target_path, target_snapshot, target_receipt} =
       OnboardingWriter.original_target_rollback_spec(ctx.snapshot, receipt)
 
+    {status_kind, rollback_reason} =
+      run_original_target_restore(ctx, target_path, target_snapshot, target_receipt)
+
+    case status_kind do
+      :restored ->
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_retargeted_config_restored_error(
+            ctx.config_path,
+            target_path,
+            ctx.gui_settings_path,
+            pair_reason
+          )}}
+
+      other when other in [:not_restored, :ambiguous] ->
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_retargeted_config_unrestored_error(
+            ctx.config_path,
+            target_path,
+            target_snapshot,
+            rollback_reason,
+            ctx.gui_settings_path,
+            pair_reason,
+            other
+          )}}
+    end
+  end
+
+  @spec run_original_target_restore(
+          save_context(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          OnboardingWriter.write_receipt() | nil
+        ) :: {:restored | :not_restored | :ambiguous, term()}
+  defp run_original_target_restore(ctx, target_path, target_snapshot, target_receipt) do
     rollback_token = make_ref()
 
     restore_opts =
@@ -800,15 +1081,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
     case OnboardingWriter.restore(target_path, target_snapshot, restore_opts) do
       :ok ->
         drain_commit_observer(rollback_token)
-
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_retargeted_config_restored_error(
-            ctx.config_path,
-            target_path,
-            ctx.gui_settings_path,
-            pair_reason
-          )}}
+        {:restored, nil}
 
       {:error, :write_outcome_unconfirmed} ->
         status =
@@ -819,200 +1092,30 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
         drain_commit_observer(rollback_token)
 
-        resolve_retargeted_rollback(
-          status,
-          ctx,
-          target_path,
-          target_snapshot,
-          target_receipt,
-          pair_reason
-        )
+        {outcome_kind, rollback_reason} =
+          case status do
+            :committed -> {:committed, :write_outcome_unconfirmed}
+            :aborted -> {:noproc, :write_outcome_unconfirmed}
+            {:refused, refusal_reason} -> {:noproc, refusal_reason}
+            {:unconfirmed, kind} -> {kind, :write_outcome_unconfirmed}
+          end
 
-      {:error, rollback_reason} ->
-        drain_commit_observer(rollback_token)
-
-        verify_stopped_retargeted_rollback(
-          ctx,
-          target_path,
-          target_snapshot,
-          target_receipt,
-          rollback_reason,
-          pair_reason
-        )
-    end
-  end
-
-  @spec resolve_retargeted_rollback(
-          :committed
-          | :aborted
-          | {:refused, term()}
-          | {:unconfirmed, Writer.unconfirmed_outcome()},
-          save_context(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          term()
-        ) :: {:error, {:save_error, String.t()}}
-  defp resolve_retargeted_rollback(
-         :committed,
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         pair_reason
-       ) do
-    reconcile_retargeted_rollback(
-      :committed,
-      ctx,
-      target_path,
-      target_snapshot,
-      target_receipt,
-      :write_outcome_unconfirmed,
-      pair_reason
-    )
-  end
-
-  defp resolve_retargeted_rollback(
-         :aborted,
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         pair_reason
-       ) do
-    verify_stopped_retargeted_rollback(
-      ctx,
-      target_path,
-      target_snapshot,
-      target_receipt,
-      :write_outcome_unconfirmed,
-      pair_reason
-    )
-  end
-
-  defp resolve_retargeted_rollback(
-         {:refused, refusal_reason},
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         pair_reason
-       ) do
-    verify_stopped_retargeted_rollback(
-      ctx,
-      target_path,
-      target_snapshot,
-      target_receipt,
-      refusal_reason,
-      pair_reason
-    )
-  end
-
-  defp resolve_retargeted_rollback(
-         {:unconfirmed, outcome_kind},
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         pair_reason
-       ) do
-    reconcile_retargeted_rollback(
-      outcome_kind,
-      ctx,
-      target_path,
-      target_snapshot,
-      target_receipt,
-      :write_outcome_unconfirmed,
-      pair_reason
-    )
-  end
-
-  @spec verify_stopped_retargeted_rollback(
-          save_context(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          term(),
-          term()
-        ) :: {:error, {:save_error, String.t()}}
-  defp verify_stopped_retargeted_rollback(
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         rollback_reason,
-         pair_reason
-       ) do
-    reconcile_retargeted_rollback(
-      :noproc,
-      ctx,
-      target_path,
-      target_snapshot,
-      target_receipt,
-      rollback_reason,
-      pair_reason
-    )
-  end
-
-  @spec reconcile_retargeted_rollback(
-          :committed | Writer.unconfirmed_outcome(),
-          save_context(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          term(),
-          term()
-        ) :: {:error, {:save_error, String.t()}}
-  defp reconcile_retargeted_rollback(
-         outcome_kind,
-         ctx,
-         target_path,
-         target_snapshot,
-         target_receipt,
-         rollback_reason,
-         pair_reason
-       ) do
-    case OnboardingWriter.verify_restored_config(
+        {OnboardingWriter.verify_restored_config(
            target_path,
            target_snapshot,
            target_receipt,
            outcome_kind
-         ) do
-      :restored ->
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_retargeted_config_restored_error(
-            ctx.config_path,
-            target_path,
-            ctx.gui_settings_path,
-            pair_reason
-          )}}
+         ), rollback_reason}
 
-      :not_restored ->
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_retargeted_config_unrestored_error(
-            ctx.config_path,
-            target_path,
-            target_snapshot,
-            rollback_reason,
-            ctx.gui_settings_path,
-            pair_reason,
-            :not_restored
-          )}}
+      {:error, rollback_reason} ->
+        drain_commit_observer(rollback_token)
 
-      :ambiguous ->
-        {:error,
-         {:save_error,
-          OnboardingWriter.format_retargeted_config_unrestored_error(
-            ctx.config_path,
-            target_path,
-            target_snapshot,
-            rollback_reason,
-            ctx.gui_settings_path,
-            pair_reason,
-            :ambiguous
-          )}}
+        {OnboardingWriter.verify_restored_config(
+           target_path,
+           target_snapshot,
+           target_receipt,
+           :noproc
+         ), rollback_reason}
     end
   end
 

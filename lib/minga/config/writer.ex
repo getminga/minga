@@ -45,6 +45,7 @@ defmodule Minga.Config.Writer do
           stamp: WriteTarget.stamp() | nil,
           content_hash: binary() | nil,
           bytes: binary() | nil,
+          staged_identity: FileIdentity.t() | nil,
           pre_exists?: boolean(),
           pre_original_bytes: binary() | nil
         }
@@ -129,7 +130,7 @@ defmodule Minga.Config.Writer do
     :exit, _reason -> :ok
   end
 
-  @doc "Conditionally restores `gui_settings.exs` against an exact `clear_receipt`."
+  @doc "Conditionally restores `gui_settings.exs` (or its original `target_path`) against an exact `clear_receipt`."
   @spec restore_cleared_overlay(GenServer.server(), clear_receipt() | nil, keyword()) ::
           :ok | {:error, term()}
   def restore_cleared_overlay(server, clear_receipt, opts \\ [])
@@ -143,6 +144,19 @@ defmodule Minga.Config.Writer do
   catch
     :exit, {:noproc, _call} -> restore_cleared_overlay_on_disk(clear_receipt, opts)
     :exit, _reason -> {:error, :writer_exited}
+  end
+
+  @doc "Directly restores `clear_receipt.target_path` on disk without requiring `Writer`."
+  @spec restore_cleared_overlay_target(clear_receipt() | nil, keyword()) ::
+          :ok | {:error, term()}
+  def restore_cleared_overlay_target(clear_receipt, opts \\ [])
+
+  def restore_cleared_overlay_target(nil, _opts), do: {:error, :write_target_changed}
+  def restore_cleared_overlay_target(%{noop?: true}, _opts), do: :ok
+
+  def restore_cleared_overlay_target(clear_receipt, opts)
+      when is_map(clear_receipt) and is_list(opts) do
+    restore_cleared_overlay_on_disk(clear_receipt, opts)
   end
 
   @doc "Syncs live `Writer` state after a reconciled overlay restore."
@@ -287,7 +301,8 @@ defmodule Minga.Config.Writer do
         :expected_stamp,
         :expected_content_hash,
         :expected_mode,
-        :before_commit
+        :before_commit,
+        :stamp_fn
       ])
 
     with :ok <- verify_loaded_overlay(state.load_error),
@@ -333,21 +348,13 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  def handle_call(
-        {:restore_cleared_overlay, _clear_receipt, _opts},
-        _from,
-        %{dirty?: true} = state
-      ) do
-    {:reply, {:error, :write_target_changed}, state}
-  end
-
   def handle_call({:restore_cleared_overlay, clear_receipt, opts}, _from, state) do
-    case restore_cleared_overlay_on_disk(clear_receipt, opts) do
-      :ok ->
-        {:reply, :ok, sync_restored_overlay_state(state, clear_receipt)}
+    same_target? = writer_targets_path?(state.path, clear_receipt.target_path)
 
-      {:error, _reason} = error ->
-        {:reply, error, state}
+    if same_target? and state.dirty? do
+      {:reply, {:error, :write_target_changed}, state}
+    else
+      handle_overlay_restore_call(clear_receipt, opts, same_target?, state)
     end
   end
 
@@ -356,7 +363,8 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:sync_restored_overlay, clear_receipt}, _from, state) do
-    if revision_matches_clear_receipt?(state.loaded_revision, clear_receipt) do
+    if writer_targets_path?(state.path, clear_receipt.target_path) and
+         revision_matches_clear_receipt?(state.loaded_revision, clear_receipt) do
       {:reply, :ok, sync_restored_overlay_state(state, clear_receipt)}
     else
       {:reply, :ok, state}
@@ -612,16 +620,20 @@ defmodule Minga.Config.Writer do
           {:ok, loaded_revision()} | {:error, term()}
   defp write_target_values(target_info, values, opts) do
     bytes = render_values(values)
+    stamp_fn = Keyword.get(opts, :stamp_fn, &WriteTarget.file_stamp/1)
 
     with :ok <- write_target_preserving(target_info, bytes, nil, opts) do
-      {:ok, capture_written_revision(target_info.target_path, bytes)}
+      {:ok, capture_written_revision(target_info.target_path, bytes, stamp_fn)}
     end
   end
 
-  @spec capture_written_revision(String.t(), binary()) :: loaded_revision()
-  defp capture_written_revision(target_path, bytes) do
+  @spec capture_written_revision(String.t(), binary(), (String.t() ->
+                                                          {:ok, WriteTarget.stamp()}
+                                                          | {:error, term()})) ::
+          loaded_revision()
+  defp capture_written_revision(target_path, bytes, stamp_fn \\ &WriteTarget.file_stamp/1) do
     with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(target_path, time: :posix),
-         {:ok, stamp} <- WriteTarget.file_stamp(target_path) do
+         {:ok, stamp} <- stamp_fn.(target_path) do
       {stamp, :crypto.hash(:sha256, bytes), band(mode, 0o7777)}
     else
       _other -> nil
@@ -674,9 +686,15 @@ defmodule Minga.Config.Writer do
   @spec verify_cleared_overlay_with_receipt(
           String.t(),
           preflight_result(),
-          :committed | unconfirmed_outcome()
+          :committed | unconfirmed_outcome(),
+          :untracked | :missing | {:known, FileIdentity.t()}
         ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
-  def verify_cleared_overlay_with_receipt(gui_settings_path, gui_preflight, outcome_kind)
+  def verify_cleared_overlay_with_receipt(
+        gui_settings_path,
+        gui_preflight,
+        outcome_kind,
+        staged_identity \\ :untracked
+      )
       when is_binary(gui_settings_path) and is_map(gui_preflight) and
              outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
     case inspect_target(gui_settings_path) do
@@ -684,19 +702,64 @@ defmodule Minga.Config.Writer do
         classify_missing_overlay(current, gui_preflight, outcome_kind)
 
       {:ok, %{exists?: true} = current} ->
-        classify_existing_overlay(current, gui_preflight, outcome_kind)
+        classify_existing_overlay(current, gui_preflight, outcome_kind, staged_identity)
 
       {:error, _reason} ->
         :ambiguous
     end
   end
 
+  @doc "Recovers a verified `clear_receipt` from an already-committed `staged_identity` on `gui_preflight.target_info.target_path` even if the symlink was later retargeted."
+  @spec verify_committed_overlay_target(
+          preflight_result(),
+          :untracked | :missing | {:known, FileIdentity.t()}
+        ) :: {:ok, clear_receipt()} | :error
+  def verify_committed_overlay_target(
+        %{target_info: %{target_path: target_path}} = gui_preflight,
+        {:known, _id} = staged_identity
+      )
+      when is_binary(target_path) do
+    direct_preflight = %{
+      gui_preflight
+      | target_info: %{gui_preflight.target_info | requested_path: target_path, symlink?: false}
+    }
+
+    case verify_cleared_overlay_with_receipt(
+           target_path,
+           direct_preflight,
+           :committed,
+           staged_identity
+         ) do
+      {:committed, %{noop?: false} = clear_receipt} -> {:ok, clear_receipt}
+      _other -> :error
+    end
+  end
+
+  def verify_committed_overlay_target(_gui_preflight, _staged_identity), do: :error
+
   @doc "Verifies that `gui_settings_path` on disk currently matches `clear_receipt` (or `gui_preflight` for no-op checks)."
-  @spec verify_clear_receipt(String.t(), clear_receipt() | nil, preflight_result()) ::
+  @spec verify_clear_receipt(
+          String.t(),
+          clear_receipt() | nil,
+          preflight_result(),
+          :untracked | :missing | {:known, FileIdentity.t()}
+        ) ::
           :ok | {:error, term()}
-  def verify_clear_receipt(gui_settings_path, nil, gui_preflight)
+  def verify_clear_receipt(
+        gui_settings_path,
+        clear_receipt,
+        gui_preflight,
+        staged_identity \\ :untracked
+      )
+
+  def verify_clear_receipt(gui_settings_path, nil, gui_preflight, staged_identity)
       when is_binary(gui_settings_path) and is_map(gui_preflight) do
-    case verify_cleared_overlay_with_receipt(gui_settings_path, gui_preflight, :committed) do
+    case verify_cleared_overlay_with_receipt(
+           gui_settings_path,
+           gui_preflight,
+           :committed,
+           staged_identity
+         ) do
       {:committed, _receipt} -> :ok
       _other -> {:error, :write_target_changed}
     end
@@ -710,7 +773,8 @@ defmodule Minga.Config.Writer do
           target_path: expected_target,
           symlink?: expected_symlink?
         },
-        _gui_preflight
+        _gui_preflight,
+        _staged_identity
       )
       when is_binary(gui_settings_path) do
     case inspect_target(gui_settings_path) do
@@ -728,21 +792,28 @@ defmodule Minga.Config.Writer do
           mode: expected_mode,
           stamp: expected_stamp,
           content_hash: expected_hash
-        },
-        _gui_preflight
+        } = clear_receipt,
+        _gui_preflight,
+        _staged_identity
       )
       when is_binary(gui_settings_path) and is_integer(expected_mode) and
              is_tuple(expected_stamp) and is_binary(expected_hash) do
+    expected_identity = Map.get(clear_receipt, :staged_identity)
+
     with {:ok,
           %{
             exists?: true,
             target_path: ^expected_target,
             symlink?: ^expected_symlink?,
-            stat: %File.Stat{mode: current_mode}
+            stat: %File.Stat{mode: current_mode} = stat
           }} <- inspect_target(gui_settings_path),
          {:ok, ^expected_stamp} <- WriteTarget.file_stamp(expected_target),
          {:ok, bytes} <- File.read(expected_target) do
-      if band(current_mode, 0o7777) == expected_mode and
+      identity_ok? =
+        is_nil(expected_identity) or FileIdentity.from_stat(stat) == expected_identity
+
+      if identity_ok? and
+           band(current_mode, 0o7777) == expected_mode and
            :crypto.hash(:sha256, bytes) == expected_hash do
         :ok
       else
@@ -876,6 +947,7 @@ defmodule Minga.Config.Writer do
          stamp: nil,
          content_hash: nil,
          bytes: nil,
+         staged_identity: nil,
          pre_exists?: false,
          pre_original_bytes: nil
        }}
@@ -903,9 +975,10 @@ defmodule Minga.Config.Writer do
   @spec classify_existing_overlay(
           target_info(),
           preflight_result(),
-          :committed | unconfirmed_outcome()
+          :committed | unconfirmed_outcome(),
+          :untracked | :missing | {:known, FileIdentity.t()}
         ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
-  defp classify_existing_overlay(current, gui_preflight, outcome_kind) do
+  defp classify_existing_overlay(current, gui_preflight, outcome_kind, staged_identity) do
     with :ok <- check_target_place(current, gui_preflight.target_info),
          {:ok, content} <- File.read(current.target_path) do
       decide_existing_overlay(
@@ -914,7 +987,8 @@ defmodule Minga.Config.Writer do
         :crypto.hash(:sha256, content),
         content,
         gui_preflight,
-        outcome_kind
+        outcome_kind,
+        staged_identity
       )
     else
       _mismatch -> :ambiguous
@@ -949,7 +1023,8 @@ defmodule Minga.Config.Writer do
           binary(),
           binary(),
           preflight_result(),
-          :committed | unconfirmed_outcome()
+          :committed | unconfirmed_outcome(),
+          :untracked | :missing | {:known, FileIdentity.t()}
         ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
   defp decide_existing_overlay(
          current,
@@ -963,13 +1038,16 @@ defmodule Minga.Config.Writer do
            expected_stamp: pre_stamp,
            expected_content_hash: pre_hash
          } = gui_preflight,
-         outcome_kind
+         outcome_kind,
+         staged_identity_opt
        ) do
     stamp_advanced? = pre_stamp == nil or current_stamp != pre_stamp
 
     matches_preflight? =
-      pre_stamp != nil and current_stamp == pre_stamp and pre_hash != nil and
-        current_hash == pre_hash
+      matching_preflight_revision?(current_stamp, current_hash, pre_stamp, pre_hash)
+
+    {staged_ok?, receipt_identity} =
+      staged_identity_matches?(current.stat, staged_identity_opt, outcome_kind)
 
     cond do
       not write_needed? and matches_preflight? ->
@@ -981,10 +1059,11 @@ defmodule Minga.Config.Writer do
            current_hash,
            content,
            true,
+           nil,
            Map.get(gui_preflight, :original_bytes)
          )}
 
-      stamp_advanced? and content == expected_bytes ->
+      stamp_advanced? and content == expected_bytes and staged_ok? ->
         {:committed,
          build_clear_receipt(
            expected_target,
@@ -993,6 +1072,7 @@ defmodule Minga.Config.Writer do
            current_hash,
            content,
            false,
+           receipt_identity,
            Map.get(gui_preflight, :original_bytes)
          )}
 
@@ -1004,6 +1084,30 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @spec matching_preflight_revision?(
+          WriteTarget.stamp(),
+          binary(),
+          WriteTarget.stamp() | nil,
+          binary() | nil
+        ) :: boolean()
+  defp matching_preflight_revision?(current_stamp, current_hash, pre_stamp, pre_hash) do
+    pre_stamp != nil and current_stamp == pre_stamp and pre_hash != nil and
+      current_hash == pre_hash
+  end
+
+  @spec staged_identity_matches?(
+          File.Stat.t(),
+          :untracked | :missing | {:known, FileIdentity.t()},
+          :committed | unconfirmed_outcome()
+        ) :: {boolean(), FileIdentity.t() | nil}
+  defp staged_identity_matches?(_stat, :untracked, _outcome_kind), do: {true, nil}
+  defp staged_identity_matches?(_stat, :missing, :committed), do: {true, nil}
+  defp staged_identity_matches?(_stat, :missing, _outcome_kind), do: {false, nil}
+
+  defp staged_identity_matches?(stat, {:known, expected_identity}, _outcome_kind) do
+    {FileIdentity.from_stat(stat) == expected_identity, expected_identity}
+  end
+
   @spec build_clear_receipt(
           target_info(),
           target_info(),
@@ -1011,6 +1115,7 @@ defmodule Minga.Config.Writer do
           binary(),
           binary(),
           boolean(),
+          FileIdentity.t() | nil,
           binary() | nil
         ) :: clear_receipt()
   defp build_clear_receipt(
@@ -1020,6 +1125,7 @@ defmodule Minga.Config.Writer do
          hash,
          bytes,
          noop?,
+         staged_identity,
          original_bytes
        ) do
     %{
@@ -1032,6 +1138,7 @@ defmodule Minga.Config.Writer do
       stamp: stamp,
       content_hash: hash,
       bytes: bytes,
+      staged_identity: staged_identity,
       pre_exists?: pre_target.exists?,
       pre_original_bytes: original_bytes
     }
@@ -1076,9 +1183,15 @@ defmodule Minga.Config.Writer do
          sync,
          opts
        ) do
+    staged_data_path = Path.join([Path.dirname(target_path), stage_name, "data"])
+    observer = Keyword.get(opts, :commit_observer)
+    staged_ref = Keyword.get(opts, :staged_identity_ref)
+
     check_fn = fn ->
       with :ok <- run_before_commit(opts),
-           :ok <- verify_target_for_commit(target_info, opts) do
+           :ok <- verify_target_for_commit(target_info, opts),
+           {:ok, staged_identity} <- capture_staged_identity(staged_data_path) do
+        notify_staged_identity(observer, staged_ref, staged_identity)
         {:ok, :verified}
       end
     end
@@ -1106,6 +1219,42 @@ defmodule Minga.Config.Writer do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec capture_staged_identity(String.t()) :: {:ok, FileIdentity.t()} | {:error, term()}
+  defp capture_staged_identity(staged_data_path) do
+    case File.lstat(staged_data_path, time: :posix) do
+      {:ok, %File.Stat{type: :regular} = stat} -> {:ok, FileIdentity.from_stat(stat)}
+      {:ok, _other} -> {:error, :unsafe_staging}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec notify_staged_identity(
+          {pid(), reference()} | nil,
+          reference() | nil,
+          FileIdentity.t()
+        ) :: :ok
+  defp notify_staged_identity(observer, staged_ref, staged_identity) do
+    case observer do
+      {pid, token} when is_pid(pid) -> send(pid, {:staged_identity, token, staged_identity})
+      _other -> :ok
+    end
+
+    if is_reference(staged_ref) do
+      send(self(), {:writer_staged_identity, staged_ref, staged_identity})
+    end
+
+    :ok
+  end
+
+  @spec take_writer_staged_identity(reference()) :: FileIdentity.t() | nil
+  defp take_writer_staged_identity(staged_ref) do
+    receive do
+      {:writer_staged_identity, ^staged_ref, staged_identity} -> staged_identity
+    after
+      0 -> nil
     end
   end
 
@@ -1143,6 +1292,7 @@ defmodule Minga.Config.Writer do
             stamp: nil,
             content_hash: nil,
             bytes: nil,
+            staged_identity: nil,
             pre_exists?: false,
             pre_original_bytes: nil
           })
@@ -1180,6 +1330,7 @@ defmodule Minga.Config.Writer do
           stamp: current_stamp,
           content_hash: current_hash,
           bytes: original_bytes,
+          staged_identity: nil,
           pre_exists?: true,
           pre_original_bytes: original_bytes
         })
@@ -1201,7 +1352,12 @@ defmodule Minga.Config.Writer do
          native_opts,
          state
        ) do
-    case write_target_values(target_info, remaining, native_opts) do
+    staged_ref = make_ref()
+    write_opts = Keyword.put(native_opts, :staged_identity_ref, staged_ref)
+    result = write_target_values(target_info, remaining, write_opts)
+    staged_identity = take_writer_staged_identity(staged_ref)
+
+    case result do
       {:ok, {new_stamp, new_hash, new_mode} = loaded_revision} ->
         written_bytes = render_values(remaining)
 
@@ -1215,6 +1371,7 @@ defmodule Minga.Config.Writer do
           stamp: new_stamp,
           content_hash: new_hash,
           bytes: written_bytes,
+          staged_identity: staged_identity,
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes
         })
@@ -1232,14 +1389,42 @@ defmodule Minga.Config.Writer do
 
         {:reply, :ok, next_state}
 
-      {:error, :write_outcome_unconfirmed} = error ->
+      {:ok, nil} ->
+        cleared_state =
+          state
+          |> cancel_timer()
+          |> Map.merge(%{
+            values: remaining,
+            dirty_values: %{},
+            pending_options: pending_options,
+            dirty?: false,
+            loaded_revision: nil
+          })
+
         reconcile_unconfirmed_clear_in_writer(
-          error,
-          target_info,
-          original_bytes,
-          remaining,
-          pending_options,
-          native_opts,
+          %{
+            target_info: target_info,
+            original_bytes: original_bytes,
+            remaining: remaining,
+            pending_options: pending_options,
+            native_opts: native_opts,
+            previous_revision: state.loaded_revision,
+            staged_identity: staged_identity
+          },
+          cleared_state
+        )
+
+      {:error, :write_outcome_unconfirmed} ->
+        reconcile_unconfirmed_clear_in_writer(
+          %{
+            target_info: target_info,
+            original_bytes: original_bytes,
+            remaining: remaining,
+            pending_options: pending_options,
+            native_opts: native_opts,
+            previous_revision: state.loaded_revision,
+            staged_identity: staged_identity
+          },
           state
         )
 
@@ -1254,30 +1439,43 @@ defmodule Minga.Config.Writer do
   end
 
   @spec reconcile_unconfirmed_clear_in_writer(
-          {:error, :write_outcome_unconfirmed},
-          target_info(),
-          binary() | nil,
-          %{option_name() => term()},
-          %{Options.server() => %{option_name() => term()}},
-          keyword(),
+          %{
+            target_info: target_info(),
+            original_bytes: binary() | nil,
+            remaining: %{option_name() => term()},
+            pending_options: %{Options.server() => %{option_name() => term()}},
+            native_opts: keyword(),
+            previous_revision: loaded_revision(),
+            staged_identity: FileIdentity.t() | nil
+          },
           state()
         ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
   defp reconcile_unconfirmed_clear_in_writer(
-         error,
-         target_info,
-         original_bytes,
-         remaining,
-         pending_options,
-         native_opts,
+         %{
+           target_info: target_info,
+           original_bytes: original_bytes,
+           remaining: remaining,
+           pending_options: pending_options,
+           native_opts: native_opts,
+           previous_revision: previous_revision,
+           staged_identity: staged_identity
+         },
          state
        ) do
     expected_bytes = render_values(remaining)
 
+    staged_check =
+      case staged_identity do
+        {_, _, _, _} = identity -> {:known, identity}
+        nil -> :missing
+      end
+
     case verified_committed_revision(
            state.path,
            expected_bytes,
-           state.loaded_revision,
-           target_info
+           previous_revision,
+           target_info,
+           staged_check
          ) do
       {:ok, {new_stamp, new_hash, new_mode} = new_revision} ->
         notify_clear_receipt(native_opts, %{
@@ -1290,6 +1488,7 @@ defmodule Minga.Config.Writer do
           stamp: new_stamp,
           content_hash: new_hash,
           bytes: expected_bytes,
+          staged_identity: staged_identity,
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes
         })
@@ -1313,7 +1512,7 @@ defmodule Minga.Config.Writer do
           "Failed to clear options from GUI settings overlay #{state.path}: :write_outcome_unconfirmed"
         )
 
-        {:reply, error, state}
+        {:reply, {:error, :write_outcome_unconfirmed}, state}
     end
   end
 
@@ -1333,11 +1532,18 @@ defmodule Minga.Config.Writer do
   defp reconcile_cleared_state(state, names, preflight) do
     expected_bytes = preflight.expected_bytes
 
+    staged_check =
+      case Map.get(preflight, :staged_identity) do
+        {_, _, _, _} = identity -> {:known, identity}
+        _other -> :untracked
+      end
+
     case verified_committed_revision(
            state.path,
            expected_bytes,
            state.loaded_revision,
-           preflight.target_info
+           preflight.target_info,
+           staged_check
          ) do
       {:ok, new_revision} ->
         disk_values = parse_existing_values(expected_bytes)
@@ -1393,21 +1599,35 @@ defmodule Minga.Config.Writer do
 
   defp matches_preflight_revision?(_loaded_revision, _preflight), do: false
 
-  @spec verified_committed_revision(String.t(), binary(), loaded_revision(), target_info()) ::
-          {:ok, loaded_revision()} | :unverified
-  defp verified_committed_revision(path, expected_bytes, previous_revision, expected_target) do
+  @spec verified_committed_revision(
+          String.t(),
+          binary(),
+          loaded_revision(),
+          target_info(),
+          :untracked | :missing | {:known, FileIdentity.t()}
+        ) :: {:ok, loaded_revision()} | :unverified
+  defp verified_committed_revision(
+         path,
+         expected_bytes,
+         previous_revision,
+         expected_target,
+         staged_identity
+       ) do
     expected_hash = :crypto.hash(:sha256, expected_bytes)
 
-    with {:ok, %{exists?: true, stat: %File.Stat{mode: mode}} = current} <- inspect_target(path),
+    with {:ok, %{exists?: true, stat: %File.Stat{mode: mode} = stat} = current} <-
+           inspect_target(path),
          :ok <- check_target_place(current, expected_target),
          {:ok, current_stamp, ^expected_hash} <- capture_target_revision(current) do
+      {identity_ok?, _identity} = staged_identity_matches?(stat, staged_identity, :worker_lost)
+
       stamp_advanced? =
         case previous_revision do
           {pre_stamp, _pre_hash, _pre_mode} -> current_stamp != pre_stamp
           _other -> true
         end
 
-      if stamp_advanced?,
+      if identity_ok? and stamp_advanced?,
         do: {:ok, {current_stamp, expected_hash, band(mode, 0o7777)}},
         else: :unverified
     else
@@ -1468,17 +1688,42 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  @spec handle_overlay_restore_call(clear_receipt(), keyword(), boolean(), state()) ::
+          {:reply, :ok | {:error, term()}, state()}
+  defp handle_overlay_restore_call(clear_receipt, opts, same_target?, state) do
+    case restore_cleared_overlay_on_disk(clear_receipt, opts) do
+      :ok ->
+        next_state =
+          if same_target?, do: sync_restored_overlay_state(state, clear_receipt), else: state
+
+        {:reply, :ok, next_state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  @spec writer_targets_path?(String.t(), String.t()) :: boolean()
+  defp writer_targets_path?(state_path, expected_target_path) do
+    match?(
+      {:ok, %{target_path: ^expected_target_path}},
+      inspect_target(state_path)
+    )
+  end
+
   @spec restore_cleared_overlay_on_disk(clear_receipt(), keyword()) :: :ok | {:error, term()}
   defp restore_cleared_overlay_on_disk(
          %{
-           requested_path: path,
+           target_path: target_path,
            pre_exists?: false,
            created?: true
          } = clear_receipt,
          _opts
        ) do
-    with {:ok, %{exists?: true} = current} <- inspect_target(path),
-         :ok <- check_clear_receipt_on_disk(current, clear_receipt),
+    direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
+
+    with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
+         :ok <- check_clear_receipt_on_disk(current, direct_receipt),
          :ok <- ensure_writable_parent(current) do
       case File.rm(current.target_path) do
         :ok -> :ok
@@ -1493,7 +1738,7 @@ defmodule Minga.Config.Writer do
 
   defp restore_cleared_overlay_on_disk(
          %{
-           requested_path: path,
+           target_path: target_path,
            pre_exists?: true,
            pre_original_bytes: original_bytes,
            stamp: clear_stamp,
@@ -1504,8 +1749,10 @@ defmodule Minga.Config.Writer do
        )
        when is_binary(original_bytes) and is_tuple(clear_stamp) and is_binary(clear_hash) and
               is_integer(clear_mode) do
-    with {:ok, %{exists?: true} = current} <- inspect_target(path),
-         :ok <- check_clear_receipt_on_disk(current, clear_receipt) do
+    direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
+
+    with {:ok, %{exists?: true} = current} <- inspect_target(target_path),
+         :ok <- check_clear_receipt_on_disk(current, direct_receipt) do
       restore_opts =
         opts
         |> Keyword.take([:commit_observer])
@@ -1538,7 +1785,7 @@ defmodule Minga.Config.Writer do
            exists?: true,
            target_path: target_path,
            symlink?: symlink?,
-           stat: %File.Stat{mode: current_mode}
+           stat: %File.Stat{mode: current_mode} = stat
          },
          %{
            target_path: target_path,
@@ -1546,10 +1793,16 @@ defmodule Minga.Config.Writer do
            mode: expected_mode,
            stamp: expected_stamp,
            content_hash: expected_hash
-         }
+         } = clear_receipt
        )
        when is_integer(expected_mode) and is_tuple(expected_stamp) and is_binary(expected_hash) do
-    band(current_mode, 0o7777) == expected_mode and
+    staged_identity = Map.get(clear_receipt, :staged_identity)
+
+    identity_ok? =
+      is_nil(staged_identity) or FileIdentity.from_stat(stat) == staged_identity
+
+    identity_ok? and
+      band(current_mode, 0o7777) == expected_mode and
       WriteTarget.file_stamp(target_path) == {:ok, expected_stamp} and
       case File.read(target_path) do
         {:ok, bytes} -> :crypto.hash(:sha256, bytes) == expected_hash

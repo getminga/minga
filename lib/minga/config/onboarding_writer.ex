@@ -56,6 +56,17 @@ defmodule Minga.Config.OnboardingWriter do
           bytes: binary(),
           content_hash: binary()
         }
+  @type pair_config_comp ::
+          :not_written
+          | {:restored, String.t()}
+          | {:not_restored, String.t(), snapshot(), term()}
+          | {:ambiguous, String.t(), snapshot(), term()}
+  @type pair_gui_comp ::
+          :not_written
+          | :unconfirmed_commit
+          | {:restored, String.t()}
+          | {:not_restored, String.t(), term()}
+          | {:ambiguous, String.t(), term()}
 
   @doc "Returns the option keys managed by the onboarding wizard."
   @spec managed_keys() :: [managed_key()]
@@ -1278,6 +1289,183 @@ defmodule Minga.Config.OnboardingWriter do
        ) do
     "Recovery: inspect original target #{target_display} and preserve any newer contents manually; #{gui_display} still holds your previous settings."
   end
+
+  @doc "Returns an actionable message describing how a diverged config/settings pair was compensated."
+  @spec format_pair_compensation_error(
+          String.t(),
+          String.t(),
+          {:ok | {:error, term()}, :ok | {:error, term()}},
+          pair_config_comp(),
+          pair_gui_comp()
+        ) :: String.t()
+  def format_pair_compensation_error(
+        config_path,
+        gui_settings_path,
+        statuses,
+        config_comp,
+        gui_comp
+      )
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    gui_display = bounded_display_path(gui_settings_path)
+
+    header = pair_divergence_header(config_display, gui_display, statuses)
+    actions = pair_compensation_actions(gui_display, config_comp, gui_comp)
+
+    recovery =
+      pair_compensation_recovery(config_display, gui_display, statuses, config_comp, gui_comp)
+
+    [header, actions, recovery]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(" ")
+    |> cap_wire_error()
+  end
+
+  @spec pair_divergence_header(
+          String.t(),
+          String.t(),
+          {:ok | {:error, term()}, :ok | {:error, term()}}
+        ) :: String.t()
+  defp pair_divergence_header(config_display, _gui_display, {{:error, reason}, :ok}) do
+    "#{config_display} changed before setup finished (#{error_detail(reason)})."
+  end
+
+  defp pair_divergence_header(_config_display, gui_display, {:ok, {:error, reason}}) do
+    "#{gui_display} changed before setup finished (#{error_detail(reason)})."
+  end
+
+  defp pair_divergence_header(config_display, gui_display, {{:error, reason}, {:error, reason}}) do
+    "#{config_display} and #{gui_display} changed before setup finished (#{error_detail(reason)})."
+  end
+
+  defp pair_divergence_header(
+         config_display,
+         gui_display,
+         {{:error, config_reason}, {:error, gui_reason}}
+       ) do
+    "#{config_display} (#{error_detail(config_reason)}) and #{gui_display} (#{error_detail(gui_reason)}) changed before setup finished."
+  end
+
+  @spec pair_compensation_actions(String.t(), pair_config_comp(), pair_gui_comp()) :: String.t()
+  defp pair_compensation_actions(gui_display, config_comp, gui_comp) do
+    restored =
+      [comp_restored_path(config_comp), comp_restored_path(gui_comp)]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&bounded_display_path/1)
+
+    restored_sentence =
+      case restored do
+        [] -> nil
+        paths -> "Setup restored #{Enum.join(paths, " and ")}."
+      end
+
+    failures =
+      [
+        describe_unrestored_comp(config_comp, gui_display),
+        describe_unrestored_comp(gui_comp, gui_display)
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    [restored_sentence | failures]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
+  @spec comp_restored_path(pair_config_comp() | pair_gui_comp()) :: String.t() | nil
+  defp comp_restored_path({:restored, target_path}), do: target_path
+  defp comp_restored_path(_other), do: nil
+
+  @spec describe_unrestored_comp(pair_config_comp() | pair_gui_comp(), String.t()) ::
+          String.t() | nil
+  defp describe_unrestored_comp({:not_restored, target, _snap, reason}, gui_display) do
+    describe_unrestored_comp({:not_restored, target, reason}, gui_display)
+  end
+
+  defp describe_unrestored_comp({:ambiguous, target, _snap, reason}, gui_display) do
+    describe_unrestored_comp({:ambiguous, target, reason}, gui_display)
+  end
+
+  defp describe_unrestored_comp({:not_restored, target, reason}, _gui_display)
+       when reason in [:rollback_conflict, :write_target_changed] do
+    "#{bounded_display_path(target)} kept newer changes."
+  end
+
+  defp describe_unrestored_comp({:ambiguous, target, reason}, _gui_display)
+       when reason in [:rollback_conflict, :write_target_changed] do
+    "#{bounded_display_path(target)} kept newer changes."
+  end
+
+  defp describe_unrestored_comp({:not_restored, target, reason}, _gui_display) do
+    "Reverting #{bounded_display_path(target)} failed (#{error_detail(reason)})."
+  end
+
+  defp describe_unrestored_comp({:ambiguous, target, reason}, _gui_display) do
+    "#{bounded_display_path(target)} could not be confirmed (#{error_detail(reason)})."
+  end
+
+  defp describe_unrestored_comp(:unconfirmed_commit, gui_display) do
+    "#{gui_display} clear could not be confirmed."
+  end
+
+  defp describe_unrestored_comp(_other, _gui_display), do: nil
+
+  @spec pair_compensation_recovery(
+          String.t(),
+          String.t(),
+          {:ok | {:error, term()}, :ok | {:error, term()}},
+          pair_config_comp(),
+          pair_gui_comp()
+        ) :: String.t()
+  defp pair_compensation_recovery(
+         _config_display,
+         _gui_display,
+         _statuses,
+         {:not_restored, target, :missing, reason},
+         gui_comp
+       )
+       when reason not in [:rollback_conflict, :write_target_changed] and
+              (gui_comp == :not_written or
+                 (is_tuple(gui_comp) and tuple_size(gui_comp) == 2 and
+                    elem(gui_comp, 0) == :restored)) do
+    "Recovery: remove #{bounded_display_path(target)} or revert it manually before re-running :setup."
+  end
+
+  defp pair_compensation_recovery(
+         config_display,
+         gui_display,
+         {config_status, gui_status},
+         config_comp,
+         gui_comp
+       ) do
+    active_paths =
+      [
+        if(config_status != :ok, do: config_display),
+        if(gui_status != :ok, do: gui_display)
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    target_paths =
+      [comp_unrestored_target(config_comp), comp_unrestored_target(gui_comp)]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&bounded_display_path/1)
+
+    inspect_paths =
+      (target_paths ++ active_paths)
+      |> Enum.uniq()
+      |> case do
+        [] -> [config_display, gui_display]
+        paths -> paths
+      end
+
+    "Recovery: inspect #{Enum.join(inspect_paths, " and ")} and preserve any newer changes before re-running :setup."
+  end
+
+  @spec comp_unrestored_target(pair_config_comp() | pair_gui_comp()) :: String.t() | nil
+  defp comp_unrestored_target({:not_restored, target, _snap, _reason}), do: target
+  defp comp_unrestored_target({:ambiguous, target, _snap, _reason}), do: target
+  defp comp_unrestored_target({:not_restored, target, _reason}), do: target
+  defp comp_unrestored_target({:ambiguous, target, _reason}), do: target
+  defp comp_unrestored_target(_other), do: nil
 
   @doc "Returns an actionable message when config.exs changed after GUI clear authorization and gui_settings.exs was conditionally restored."
   @spec format_pair_restored_error(String.t(), String.t(), term()) :: String.t()
