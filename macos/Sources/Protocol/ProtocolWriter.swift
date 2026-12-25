@@ -261,6 +261,9 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     return .invalidPayload("Link popover surface actions need a non-zero row id")
                 }
             case .singleton(let singletonSurface):
+                guard offer == Wire.SurfaceID.singletonOffer else {
+                    return .invalidPayload("Singleton surface actions require offer 1")
+                }
                 if let rejection = validateSingletonSurfaceAction(singletonSurface, actionID: actionID, rowID: rowID) {
                     return rejection
                 }
@@ -281,9 +284,13 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
                     return .invalidPayload("Output observe_viewport requires row id > 0, aux id in 0..u32::MAX, and empty payload")
                 }
             }
-            if case .singleton(let singletonSurface) = surface,
-               let rejection = validateSingletonSurfaceActionPayload(singletonSurface, actionID: actionID, rowID: rowID, auxID: auxID, payload: payload) {
-                return rejection
+            if case .singleton(let singletonSurface) = surface {
+                guard offer == Wire.SurfaceID.singletonOffer else {
+                    return .invalidPayload("Singleton payload surface actions require offer 1")
+                }
+                if let rejection = validateSingletonSurfaceActionPayload(singletonSurface, actionID: actionID, rowID: rowID, auxID: auxID, payload: payload) {
+                    return rejection
+                }
             }
             return nil
         case .pickerQueryChanged(_, _, let text):
