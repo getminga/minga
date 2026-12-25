@@ -1539,12 +1539,19 @@ defmodule MingaEditor.State.AgentConnection do
       %{
         connection
         | project_move_requests: Map.delete(requests, session_id),
-          pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
+          pending_project_moves: delete_pending_move_for_finish(connection, session_id, ref),
           pending_project_move_confirms:
-            Map.delete(connection.pending_project_move_confirms, session_id),
-          preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+            delete_confirm_if_ref(connection.pending_project_move_confirms, session_id, ref),
+          preparing_project_moves:
+            delete_preparing_if_ref(connection.preparing_project_moves, session_id, ref),
+          concurrent_tool_prepare_refs:
+            delete_concurrent_prepare_if_ref(
+              connection.concurrent_tool_prepare_refs,
+              session_id,
+              ref
+            ),
           restart_pending_project_moves:
-            Map.delete(connection.restart_pending_project_moves, session_id)
+            delete_restart_if_ref(connection.restart_pending_project_moves, session_id, ref)
       }
       |> prune_attempt_seq_if_unused(ref)
     else
@@ -1553,6 +1560,65 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   def finish_project_move(%__MODULE__{} = connection, _session_id, _ref), do: connection
+
+  @spec delete_pending_move_for_finish(t(), String.t(), reference()) :: map()
+  defp delete_pending_move_for_finish(connection, session_id, ref) do
+    if newer_concurrent_prepare?(connection, session_id, ref) do
+      connection.pending_project_moves
+    else
+      Map.delete(connection.pending_project_moves, session_id)
+    end
+  end
+
+  @spec newer_concurrent_prepare?(t(), String.t(), reference()) :: boolean()
+  defp newer_concurrent_prepare?(connection, session_id, ref) do
+    has_other_concurrent? =
+      case Map.get(connection.concurrent_tool_prepare_refs, session_id) do
+        other_ref when is_reference(other_ref) -> other_ref != ref
+        _nil -> false
+      end
+
+    has_other_preparing? =
+      case Map.get(connection.preparing_project_moves, session_id) do
+        {other_ref, _pid, _input, _origin} when is_reference(other_ref) -> other_ref != ref
+        _other -> false
+      end
+
+    has_other_concurrent? or has_other_preparing?
+  end
+
+  @spec delete_preparing_if_ref(map(), String.t(), reference()) :: map()
+  defp delete_preparing_if_ref(preparing, session_id, ref) do
+    case Map.get(preparing, session_id) do
+      {^ref, _pid, _input, _origin} -> Map.delete(preparing, session_id)
+      _other -> preparing
+    end
+  end
+
+  @spec delete_concurrent_prepare_if_ref(map(), String.t(), reference()) :: map()
+  defp delete_concurrent_prepare_if_ref(refs, session_id, ref) do
+    case Map.get(refs, session_id) do
+      ^ref -> Map.delete(refs, session_id)
+      _other -> refs
+    end
+  end
+
+  @spec delete_confirm_if_ref(map(), String.t(), reference()) :: map()
+  defp delete_confirm_if_ref(confirms, session_id, ref) do
+    case Map.get(confirms, session_id) do
+      %{request_id: req_id} when is_reference(req_id) and req_id != ref -> confirms
+      _matching_or_nil -> Map.delete(confirms, session_id)
+    end
+  end
+
+  @spec delete_restart_if_ref(map(), String.t(), reference()) :: map()
+  defp delete_restart_if_ref(restart_pending, session_id, ref) do
+    if extract_ref(Map.get(restart_pending, session_id)) == ref do
+      Map.delete(restart_pending, session_id)
+    else
+      restart_pending
+    end
+  end
 
   @doc "Pops and returns any queued tool-requested project move for `session_id`."
   @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
