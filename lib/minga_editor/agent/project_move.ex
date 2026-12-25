@@ -137,7 +137,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typep entry_fingerprint ::
            {:regular, FileIdentity.t(), non_neg_integer(), binary(), binary() | nil}
            | {:symlink, FileIdentity.t(), String.t()}
-           | {:dir, FileIdentity.t(), non_neg_integer()}
+           | {:dir, FileIdentity.t(), non_neg_integer(), binary() | nil}
 
   @typep staged_item ::
            {:entry, String.t(), String.t(), entry_fingerprint(), entry_fingerprint()}
@@ -10681,7 +10681,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ]) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp publish_one_prestaged_item(
-         {:dir, src, staged_dst, src_fp, _staged_fp, mode},
+         {:dir, src, staged_dst, src_fp, {:dir, _s_id, _s_mode, staged_xattr}, mode},
          payload_dir,
          canonical,
          _link_fn,
@@ -10692,8 +10692,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- File.mkdir(final_dst),
          {:ok, %File.Stat{type: :directory} = stat} <- File.lstat(final_dst),
          final_id = FileIdentity.from_stat(stat),
-         :ok <- restrict_new_dir(final_dst, final_id) do
-      dst_fp = {:dir, final_id, mode}
+         :ok <- restrict_new_dir(final_dst, final_id),
+         :ok <- copy_darwin_xattrs(staged_dst, final_dst) do
+      dst_fp = {:dir, final_id, mode, staged_xattr}
       {:ok, [{:dir, src, final_dst, src_fp, dst_fp, mode} | published]}
     else
       {:ok, _other} ->
@@ -10760,7 +10761,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp finalize_published_dirs(published, canonical, sync_dir_fn) do
     result =
       Enum.reduce_while(published, :ok, fn
-        {:dir, src, final_dst, _src_fp, {:dir, final_id, _mode}, mode}, :ok ->
+        {:dir, src, final_dst, _src_fp, {:dir, final_id, _mode, _xattr}, mode}, :ok ->
           with :ok <- map_sync_err(src, final_dst, sync_dir_fn.(final_dst), published),
                :ok <-
                  map_mode_err(
@@ -10945,12 +10946,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec stage_directory(String.t(), String.t(), File.Stat.t(), [staged_item()], stage_ctx()) ::
           {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp stage_directory(src, dst, %File.Stat{mode: mode} = src_stat, staged, stage_ctx) do
-    src_fp = {:dir, FileIdentity.from_stat(src_stat), mode}
-
-    with :ok <- File.mkdir(dst),
+    with {:ok, src_xattr} <- xattr_digest(src),
+         :ok <- File.mkdir(dst),
          {:ok, %File.Stat{type: :directory} = dst_stat} <- File.lstat(dst) do
+      src_fp = {:dir, FileIdentity.from_stat(src_stat), mode, src_xattr}
       dst_id = FileIdentity.from_stat(dst_stat)
-      dst_fp = {:dir, dst_id, mode}
+      dst_fp = {:dir, dst_id, mode, src_xattr}
 
       case restrict_new_dir(dst, dst_id) do
         :ok ->
@@ -11002,6 +11003,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, [staged_item()]} | {:error, move_error(), [staged_item()]}
   defp populate_directory(src, dst, dst_id, mode, staged, stage_ctx) do
     with {:ok, next_acc} <- stage_dir_contents(src, dst, staged, stage_ctx),
+         :ok <- map_mode_err(src, copy_darwin_xattrs(src, dst), next_acc),
          :ok <- map_sync_err(src, dst, stage_ctx.sync_dir_fn.(dst), next_acc),
          :ok <- map_mode_err(src, apply_mode_if_identity_matches(dst, dst_id, mode), next_acc) do
       {:ok, next_acc}
@@ -11264,14 +11266,63 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec read_darwin_xattr_digest(String.t()) :: {:ok, binary()} | {:error, term()}
   defp read_darwin_xattr_digest(path) do
+    with {:ok, names} <- list_darwin_xattrs(path) do
+      hash_darwin_xattrs(path, names, :crypto.hash_init(:sha256))
+    end
+  end
+
+  @spec list_darwin_xattrs(String.t()) :: {:ok, [String.t()]} | {:error, term()}
+  defp list_darwin_xattrs(path) do
     # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
     case System.cmd("/usr/bin/xattr", ["--", path], stderr_to_stdout: true) do
       {output, 0} ->
-        names = output |> String.split("\n", trim: true) |> Enum.sort()
-        hash_darwin_xattrs(path, names, :crypto.hash_init(:sha256))
+        {:ok, output |> String.split("\n", trim: true) |> Enum.sort()}
 
       {output, code} ->
         {:error, {:xattr_failed, code, String.trim(output)}}
+    end
+  end
+
+  @spec copy_darwin_xattrs(String.t(), String.t()) :: :ok | {:error, term()}
+  defp copy_darwin_xattrs(src, dst) do
+    if darwin?(), do: do_copy_darwin_xattrs(src, dst), else: :ok
+  end
+
+  @spec do_copy_darwin_xattrs(String.t(), String.t()) :: :ok | {:error, term()}
+  defp do_copy_darwin_xattrs(src, dst) do
+    with {:ok, names} <- list_darwin_xattrs(src),
+         :ok <- write_darwin_xattrs(src, dst, names),
+         {:ok, src_digest} <- read_darwin_xattr_digest(src),
+         {:ok, dst_digest} <- read_darwin_xattr_digest(dst) do
+      if src_digest == dst_digest, do: :ok, else: {:error, :xattr_mismatch}
+    end
+  end
+
+  @spec write_darwin_xattrs(String.t(), String.t(), [String.t()]) :: :ok | {:error, term()}
+  defp write_darwin_xattrs(_src, _dst, []), do: :ok
+
+  defp write_darwin_xattrs(src, dst, [name | rest]) do
+    with {:ok, hex} <- read_one_darwin_xattr(src, name),
+         :ok <- write_one_darwin_xattr(dst, name, hex) do
+      write_darwin_xattrs(src, dst, rest)
+    end
+  end
+
+  @spec read_one_darwin_xattr(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  defp read_one_darwin_xattr(src, name) do
+    # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
+    case System.cmd("/usr/bin/xattr", ["-px", name, "--", src], stderr_to_stdout: true) do
+      {hex, 0} -> {:ok, hex}
+      {output, code} -> {:error, {:xattr_failed, name, code, String.trim(output)}}
+    end
+  end
+
+  @spec write_one_darwin_xattr(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  defp write_one_darwin_xattr(dst, name, hex) do
+    # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
+    case System.cmd("/usr/bin/xattr", ["-wx", name, hex, "--", dst], stderr_to_stdout: true) do
+      {_out, 0} -> :ok
+      {output, code} -> {:error, {:xattr_failed, name, code, String.trim(output)}}
     end
   end
 
@@ -12059,7 +12110,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp restore_retired_entry({top_src, retired_path, {:dir, id, mode} = fp}) do
+  defp restore_retired_entry({top_src, retired_path, {:dir, id, mode, _xattr} = fp}) do
     with :ok <- require_fingerprint(retired_path, fp),
          :ok <- restore_directory_noreplace(retired_path, top_src, id, mode) do
       :ok
@@ -12078,6 +12129,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          dst_id = FileIdentity.from_stat(dst_stat),
          :ok <- restrict_new_dir(dst_dir, dst_id),
          :ok <- restore_dir_contents(retired_dir, dst_dir),
+         :ok <- copy_darwin_xattrs(retired_dir, dst_dir),
          :ok <- apply_mode_if_identity_matches(dst_dir, dst_id, mode),
          :ok <- verify_stat_identity(retired_dir, retired_id),
          :ok <- File.rmdir(retired_dir) do
@@ -12394,10 +12446,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  defp matches_fingerprint?(path, {:dir, identity, _mode}) do
+  defp matches_fingerprint?(path, {:dir, identity, _mode, expected_xattr}) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory} = stat} ->
-        FileIdentity.from_stat(stat) == identity
+        FileIdentity.from_stat(stat) == identity and
+          (is_nil(expected_xattr) or xattr_digest(path) == {:ok, expected_xattr})
 
       _changed_or_missing ->
         false

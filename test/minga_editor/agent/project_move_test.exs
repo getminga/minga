@@ -19218,6 +19218,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         File.write!(src <> "/..namedfork/rsrc", "resource-fork-payload")
         {_, 0} = System.cmd("/usr/bin/xattr", ["-w", "user.minga", "keep-me", "--", src])
 
+        proto_dir = Path.join(scratch_dir, "prototype")
+        File.mkdir_p!(proto_dir)
+        File.write!(Path.join(proto_dir, "index.html"), "<h1>proto</h1>")
+
+        {_, 0} =
+          System.cmd("/usr/bin/xattr", [
+            "-w",
+            "com.apple.metadata:kMDItemFinderComment",
+            "prototype note",
+            "--",
+            proto_dir
+          ])
+
         target_dir = Path.join(dir, "rsrc-fork-target")
         File.mkdir_p!(Path.join(target_dir, ".git"))
         {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
@@ -19246,10 +19259,21 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  )
 
         dst = Path.join(canon_target, "asset.txt")
+        dst_proto_dir = Path.join(canon_target, "prototype")
         assert Session.working_folder(session) == {:project, canon_target}
         assert File.read!(dst) == "main-data"
         assert File.read!(dst <> "/..namedfork/rsrc") == "resource-fork-payload"
         assert {"keep-me\n", 0} = System.cmd("/usr/bin/xattr", ["-p", "user.minga", "--", dst])
+        assert File.read!(Path.join(dst_proto_dir, "index.html")) == "<h1>proto</h1>"
+
+        assert {"prototype note\n", 0} =
+                 System.cmd("/usr/bin/xattr", [
+                   "-p",
+                   "com.apple.metadata:kMDItemFinderComment",
+                   "--",
+                   dst_proto_dir
+                 ])
+
         refute File.exists?(scratch_dir)
       end
     end
