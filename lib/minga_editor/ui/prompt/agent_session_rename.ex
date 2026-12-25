@@ -39,7 +39,13 @@ defmodule MingaEditor.UI.Prompt.AgentSessionRename do
   def on_submit(title, state, {:saved, session_id, config_dir}) when is_binary(session_id) do
     case MingaAgent.SessionStore.rename_conversation(session_id, title, config_dir, []) do
       {:ok, saved_title} ->
-        NoticeWorkflow.publish(state, "Agent session renamed: #{saved_title}")
+        refresh_opts = if is_binary(config_dir), do: [config_dir: config_dir], else: []
+
+        state
+        |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_session_change(
+          refresh_opts
+        )
+        |> NoticeWorkflow.publish("Agent session renamed: #{saved_title}")
 
       {:error, :invalid_session_title} ->
         NoticeWorkflow.publish(state, "Enter a single-line name of 1 to 256 bytes.")

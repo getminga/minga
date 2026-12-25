@@ -252,7 +252,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert list2.banner.action_id == "switch_project"
     assert list2.banner.action_label == "Switch to dfiles"
 
-    # Act Menu uses :neutral role (no coloured outer left edge), single honest key, and Delete copy.
+    # Act Menu uses :neutral role (no coloured outer left edge) and hides unsupported Delete….
     state =
       SessionsSidebarWorkflow.open_act_menu(state, "session:dfiles-1",
         now: now,
@@ -261,10 +261,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
 
     %TraditionalState{act_menu: menu} = Runtime.state(state.shell_runtime)
     assert menu.role == :neutral
-    delete_entry = Enum.find(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
-    assert {delete_row, {:sessions_sidebar, :delete}} = delete_entry
-    assert delete_row.key == "d"
-    assert delete_row.detail == "Removes saved transcript"
+    assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Rename" end)
+    assert Enum.any?(menu.rows, fn {row, _action} -> row.label == "Archive" end)
+    refute Enum.any?(menu.rows, fn {row, _action} -> row.label == "Delete…" end)
   end
 
   test "approve_once and deny_once resolve shortcut keys through Offer.decision_for_key", ctx do
@@ -2058,5 +2057,108 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(clicked)
     assert FocusOwner.derive(clicked).surface == :editor
     assert {:passthrough, _} = MingaEditor.Input.SessionsSidebar.handle_key(clicked, ?j, 0)
+  end
+
+  @tag :tmp_dir
+  test "renaming a filtered saved session advances offer so clicking the remaining row selects it",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    project_root = Path.join(dir, "minga")
+    File.mkdir_p!(project_root)
+    {:ok, canonical_root} = Minga.Project.Root.directory(project_root)
+    id1 = "saved-rename-1"
+    id2 = "saved-rename-2"
+
+    for {id, title, ts} <- [
+          {id1, "Alpha first", "2026-11-02T12:00:00Z"},
+          {id2, "Alpha second", "2026-11-01T12:00:00Z"}
+        ] do
+      assert :ok =
+               MingaAgent.SessionStore.save(
+                 %{
+                   id: id,
+                   timestamp: ts,
+                   model_name: "test:test-model",
+                   working_folder: {:project, canonical_root.path},
+                   messages: [{:user, title}],
+                   usage: MingaAgent.TurnUsage.new(),
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 dir
+               )
+    end
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: canonical_root.path}
+
+    state0 =
+      %{base | workspace: %{base.workspace | file_tree: ft}}
+      |> SessionsSidebarWorkflow.open(now: now, config_dir: dir)
+
+    offer0 = SessionsSidebarWorkflow.state(state0).offer
+
+    filtered =
+      SessionsSidebarWorkflow.handle_surface_action_payload(
+        state0,
+        offer0,
+        "set_query",
+        0,
+        0,
+        "alpha",
+        config_dir: dir
+      )
+
+    # Record offer snapshot against the real saved store so offered_rows matches both Alpha rows.
+    filtered = SessionsSidebarWorkflow.refresh_after_session_change(filtered, config_dir: dir)
+
+    list_before =
+      SessionsSidebarBuilder.build_for_editor(filtered, true, now: now, config_dir: dir)
+
+    old_offer = list_before.offer
+    session_rows_before = Enum.reject(list_before.rows, &(&1.title == "Earlier"))
+    assert Enum.map(session_rows_before, & &1.title) == ["Alpha first", "Alpha second"]
+
+    # Rename the first session so it no longer matches "alpha".
+    renamed =
+      MingaEditor.UI.Prompt.AgentSessionRename.on_submit(
+        "Beta moved",
+        filtered,
+        {:saved, id1, dir}
+      )
+
+    new_offer = SessionsSidebarWorkflow.state(renamed).offer
+    assert new_offer > old_offer
+    assert SessionsSidebarWorkflow.state(renamed).renaming_key == nil
+
+    list_after = SessionsSidebarBuilder.build_for_editor(renamed, true, now: now, config_dir: dir)
+    session_rows_after = Enum.reject(list_after.rows, &(&1.title == "Earlier"))
+    assert Enum.map(session_rows_after, & &1.title) == ["Alpha second"]
+    [remaining_row] = session_rows_after
+
+    # Clicking with the stale pre-rename offer is rejected.
+    stale_click =
+      SessionsSidebarWorkflow.handle_surface_action(
+        renamed,
+        old_offer,
+        "visit",
+        remaining_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(stale_click).selected_key != "session:#{id2}"
+
+    # Clicking the remaining row with the refreshed offer selects it.
+    fresh_click =
+      SessionsSidebarWorkflow.handle_surface_action(
+        renamed,
+        new_offer,
+        "visit",
+        remaining_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(fresh_click).selected_key == "session:#{id2}"
   end
 end

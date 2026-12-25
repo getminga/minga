@@ -477,7 +477,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
       :switch_project -> switch_project_for_entry(editor, entry, opts)
-      :delete -> confirm_delete(editor, entry)
       _other -> editor
     end
   end
@@ -946,6 +945,23 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp set_archived(editor, _entry, _archived?, _opts), do: editor
 
+  @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a rename or archive mutation."
+  @spec refresh_after_session_change(EditorState.t(), keyword()) :: EditorState.t()
+  def refresh_after_session_change(%EditorState{} = editor, opts \\ []) do
+    editor = update(editor, &SessionsSidebar.set_renaming(&1, nil))
+
+    if state(editor).visible? do
+      idx = current_index(editor, opts)
+      {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
+
+      editor
+      |> update(&SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals))
+      |> sync_registry_only()
+    else
+      sync_registry_only(editor)
+    end
+  end
+
   @spec archive_saved_session(EditorState.t(), String.t(), boolean(), keyword()) ::
           EditorState.t()
   defp archive_saved_session(editor, id, archived?, opts) do
@@ -954,7 +970,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     case SessionStore.set_archived(id, archived?, config_dir, []) do
       :ok ->
         word = if archived?, do: "Archived", else: "Restored"
-        editor |> sync_registry(opts) |> NoticeWorkflow.publish("#{word} session.")
+        editor |> refresh_after_session_change(opts) |> NoticeWorkflow.publish("#{word} session.")
 
       {:error, _reason} ->
         NoticeWorkflow.publish(editor, "Could not update session archive state.")
@@ -971,11 +987,6 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   end
 
   defp live_organization_origin(_editor, _entry), do: nil
-
-  @spec confirm_delete(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
-  defp confirm_delete(editor, entry) do
-    NoticeWorkflow.publish(editor, "Confirm delete for \"#{entry.title}\".")
-  end
 
   @spec act_menu_choices(SessionsSidebarBuilder.row_entry()) ::
           {[ActMenu.choice()], [ActMenu.choice()]}
@@ -1010,9 +1021,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         review ++
         [
           {"This session", "r", "Rename", "r", "", false, {:sessions_sidebar, :rename}},
-          archive_choice,
-          {"This session", "d", "Delete…", "d", "Removes saved transcript", true,
-           {:sessions_sidebar, :delete}}
+          archive_choice
         ]
 
     {lead, choices}
