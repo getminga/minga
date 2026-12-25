@@ -520,28 +520,54 @@ defmodule MingaEditor.Commands.Onboarding do
   end
 
   @doc false
-  @spec apply_committed_draft(state(), OnboardingWriter.options_map()) :: state()
-  def apply_committed_draft(%EditorState{} = state, draft) do
+  @spec apply_committed_draft(state(), OnboardingWriter.options_map(), integer() | nil) :: state()
+  def apply_committed_draft(%EditorState{} = state, draft, started_seq \\ nil) do
     opts = state.interaction.options_server
-    safe_set(opts, :editing_model, draft.editing_model)
-    safe_set(opts, :theme, draft.theme)
-    safe_set(opts, :font_family, draft.font_family)
-    safe_set(opts, :font_size, draft.font_size)
-    safe_set(opts, :font_ligatures, draft.font_ligatures)
+
+    Enum.each(OnboardingWriter.managed_keys(), fn key ->
+      if Map.has_key?(draft, key) and not option_changed_since?(opts, key, started_seq) do
+        safe_set(opts, key, Map.fetch!(draft, key))
+      end
+    end)
+
+    editing_model = live_or_draft_option(opts, :editing_model, draft)
+    theme_id = live_or_draft_option(opts, :theme, draft)
 
     state =
       state
-      |> EditorState.set_editing_model(draft.editing_model)
+      |> EditorState.set_editing_model(editing_model)
       |> put_font_size_override(nil)
 
     state =
-      case Theme.get(draft.theme) do
+      case Theme.get(theme_id) do
         {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
         :error -> state
       end
 
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec option_changed_since?(Options.server(), OnboardingWriter.managed_key(), integer() | nil) ::
+          boolean()
+  defp option_changed_since?(_opts, _key, nil), do: false
+  defp option_changed_since?(nil, _key, _started_seq), do: false
+
+  defp option_changed_since?(opts, key, started_seq) when is_integer(started_seq) do
+    Options.changed_since?(opts, key, started_seq)
+  end
+
+  @spec live_or_draft_option(
+          Options.server(),
+          OnboardingWriter.managed_key(),
+          OnboardingWriter.options_map()
+        ) :: term()
+  defp live_or_draft_option(opts, key, draft) do
+    Options.get(opts, key)
+  rescue
+    ArgumentError -> Map.get(draft, key)
+  catch
+    :exit, _ -> Map.get(draft, key)
   end
 
   @spec put_font_size_override(state(), pos_integer() | nil) :: state()

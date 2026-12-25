@@ -917,7 +917,7 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(bad_utf8_gui) == bad_bytes
     end
 
-    test "same-second chmod refuses preflight_clear, clear_options, and write_target_preserving" do
+    test "same-second chmod refuses in-flight clear/write while fresh preflight_clear reloads supported 0o640 permission change" do
       root = tmp_dir("writer-same-second-chmod")
       gui_path = Path.join(root, "gui_settings.exs")
 
@@ -951,11 +951,28 @@ defmodule Minga.Config.WriterTest do
                  expected_content_hash: preflight.expected_content_hash
                )
 
+      # A fresh preflight reloads the supported 0o640 permission revision while the older preflight remains rejected.
+      assert {:ok, preflight2} = Writer.preflight_clear(writer_a, [:theme], gui_path)
+      assert band(preflight2.target_info.stat.mode, 0o7777) == 0o640
+
       assert {:error, :write_target_changed} =
-               Writer.preflight_clear(writer_a, [:theme], gui_path)
+               Writer.clear_options(writer_a, [:theme],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert :ok =
+               Writer.clear_options(writer_a, [:theme],
+                 expected_target: preflight2.target_info,
+                 expected_stamp: preflight2.expected_stamp,
+                 expected_content_hash: preflight2.expected_content_hash
+               )
 
       assert band(File.stat!(gui_path).mode, 0o7777) == 0o640
-      assert File.read!(gui_path) == original
+      saved = File.read!(gui_path)
+      assert saved =~ "set :wrap, true"
+      refute saved =~ "set :theme"
     end
 
     test "restore_cleared_overlay/3 conditions rollback on exact clear_receipt, handles concurrent persist, and removes originally missing overlays" do
@@ -2482,6 +2499,57 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.sync_restored_overlay(writer_b2, receipt_b, verified_restored?: true)
       assert :ok = Writer.flush(writer_b2)
       assert File.read!(gui_b) =~ "set :theme, :doom_one"
+    end
+
+    test "flush parks edits without dropping them when overlay resolves to blocked config_path and re-allows flush once repaired" do
+      root = tmp_dir("writer-shared-config-park")
+      config_path = Path.join(root, "config.exs")
+      gui_a = Path.join(root, "gui_a.exs")
+      gui_link = Path.join(root, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_a, original_gui)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_a, 0o600)
+      File.ln_s!(gui_a, gui_link)
+
+      writer =
+        start_supervised!(
+          {Writer, name: nil, path: gui_link, config_path: config_path, debounce_ms: 10_000},
+          id: :w_shared_park
+        )
+
+      assert :ok = Writer.persist(writer, :font_size, 15)
+      assert Writer.pending?(writer)
+
+      # Retarget gui_settings.exs symlink onto config.exs, flush is refused and parked safely.
+      File.rm!(gui_link)
+      File.ln_s!(config_path, gui_link)
+      assert :ok = Writer.flush(writer)
+      assert File.read!(config_path) == original_config
+      refute Writer.pending?(writer)
+
+      # Also verify clear_options before_commit retargeting onto config.exs is refused before commit.
+      File.rm!(gui_link)
+      File.ln_s!(gui_a, gui_link)
+
+      assert {:error, :write_target_changed} =
+               Writer.clear_options(writer, [:theme],
+                 before_commit: fn ->
+                   File.rm!(gui_link)
+                   File.ln_s!(config_path, gui_link)
+                 end
+               )
+
+      assert File.read!(config_path) == original_config
+
+      # Repair symlink back to gui_a and verify parked :font_size => 15 was retained and flushes cleanly.
+      File.rm!(gui_link)
+      File.ln_s!(gui_a, gui_link)
+      assert :ok = Writer.flush(writer)
+      assert File.read!(gui_a) =~ "set :font_size, 15"
     end
   end
 

@@ -26,13 +26,21 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @resource {:onboarding, :save}
 
   @enforce_keys [:config_path, :gui_settings_path, :draft, :writer_server]
-  defstruct [:config_path, :gui_settings_path, :draft, :writer_server, config_write_opts: []]
+  defstruct [
+    :config_path,
+    :gui_settings_path,
+    :draft,
+    :writer_server,
+    :started_seq,
+    config_write_opts: []
+  ]
 
   @type t :: %__MODULE__{
           config_path: String.t(),
           gui_settings_path: String.t(),
           draft: OnboardingWriter.options_map(),
           writer_server: GenServer.server(),
+          started_seq: integer() | nil,
           config_write_opts: keyword()
         }
 
@@ -69,6 +77,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
       gui_settings_path: gui_settings_path,
       draft: draft,
       writer_server: writer_server,
+      started_seq: System.unique_integer([:monotonic, :positive]),
       config_write_opts: config_write_opts
     }
 
@@ -136,11 +145,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
          saved_onb,
          request_id,
          %Outcome{
-           request: %Request{effect: %__MODULE__{draft: draft}},
+           request: %Request{effect: %__MODULE__{draft: draft, started_seq: started_seq}},
            value: {:completed, :committed}
          }
        ) do
-    apply_committed_outcome(state, saved_onb, request_id, draft)
+    apply_committed_outcome(state, saved_onb, request_id, draft, started_seq)
   end
 
   defp apply_save_outcome(
@@ -174,10 +183,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
           EditorState.t(),
           Onboarding.t(),
           reference(),
-          OnboardingWriter.options_map()
+          OnboardingWriter.options_map(),
+          integer() | nil
         ) :: EditorState.t()
-  defp apply_committed_outcome(state, saved_onb, request_id, draft) do
-    next_state = OnboardingCommands.apply_committed_draft(state, draft)
+  defp apply_committed_outcome(state, saved_onb, request_id, draft, started_seq) do
+    next_state = OnboardingCommands.apply_committed_draft(state, draft, started_seq)
 
     case current_modal(next_state) do
       {:onboarding, %Onboarding{save_request_id: ^request_id} = live_onb} ->
@@ -517,6 +527,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp collect_clear_observer(commit_token, ctx) do
     clear_receipt = take_clear_receipt(commit_token)
     clear_intent = take_clear_intent(commit_token)
+    pre_clear_edits = take_pre_clear_edits(commit_token)
     staged_identity = take_staged_identity(commit_token)
     drain_commit_observer(commit_token)
 
@@ -527,8 +538,12 @@ defmodule MingaEditor.Effects.OnboardingSave do
         _other -> :missing
       end
 
-    {%{ctx | gui_preflight: apply_clear_intent(ctx.gui_preflight, clear_intent)}, clear_receipt,
-     resolved_identity}
+    next_preflight =
+      ctx.gui_preflight
+      |> apply_clear_intent(clear_intent)
+      |> attach_pre_clear_edits(pre_clear_edits)
+
+    {%{ctx | gui_preflight: next_preflight}, clear_receipt, resolved_identity}
   end
 
   @spec take_clear_receipt(reference()) :: Writer.clear_receipt() | nil
@@ -547,6 +562,24 @@ defmodule MingaEditor.Effects.OnboardingSave do
     after
       0 -> nil
     end
+  end
+
+  @spec take_pre_clear_edits(reference()) :: map() | nil
+  defp take_pre_clear_edits(commit_token) do
+    receive do
+      {:pre_clear_edits, ^commit_token, pre_clear_edits} when is_map(pre_clear_edits) ->
+        pre_clear_edits
+    after
+      0 -> nil
+    end
+  end
+
+  @spec attach_pre_clear_edits(Writer.preflight_result(), map() | nil) ::
+          Writer.preflight_result()
+  defp attach_pre_clear_edits(gui_preflight, nil), do: gui_preflight
+
+  defp attach_pre_clear_edits(gui_preflight, pre_clear_edits) do
+    Map.put(gui_preflight, :pre_clear_edits, pre_clear_edits)
   end
 
   @spec apply_clear_intent(Writer.preflight_result(), map() | nil) :: Writer.preflight_result()
@@ -675,6 +708,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
       {:native_save_outcome, ^commit_token, _status} -> drain_commit_observer(commit_token)
       {:clear_receipt, ^commit_token, _receipt} -> drain_commit_observer(commit_token)
       {:clear_intent, ^commit_token, _intent} -> drain_commit_observer(commit_token)
+      {:pre_clear_edits, ^commit_token, _edits} -> drain_commit_observer(commit_token)
       {:staged_identity, ^commit_token, _identity} -> drain_commit_observer(commit_token)
     after
       0 -> :ok
@@ -915,11 +949,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
     blocked_paths = blocked_config_paths(ctx, receipt)
     shared_target_now? = active_gui_shares_config_target?(ctx.gui_settings_path, blocked_paths)
 
-    if shared_target_now? and ctx.writer_server != nil do
-      Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths)
-    end
+    park_result =
+      if shared_target_now? and ctx.writer_server != nil do
+        Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths)
+      else
+        :ok
+      end
 
-    gui_comp = compensate_overlay_target(ctx, clear_receipt, blocked_paths)
+    gui_comp =
+      ctx
+      |> compensate_overlay_target(clear_receipt, blocked_paths)
+      |> merge_parked_keys_into_gui_comp(park_result)
 
     effective_gui_status =
       if shared_target_now?, do: {:error, :shared_config_target}, else: gui_status
@@ -929,18 +969,46 @@ defmodule MingaEditor.Effects.OnboardingSave do
       receipt,
       gui_comp,
       config_status,
-      effective_gui_status
+      effective_gui_status,
+      park_result
     )
   end
+
+  @spec merge_parked_keys_into_gui_comp(
+          OnboardingWriter.pair_gui_comp(),
+          :ok | {:parked, [Writer.option_name()]}
+        ) :: OnboardingWriter.pair_gui_comp()
+  defp merge_parked_keys_into_gui_comp(gui_comp, :ok), do: gui_comp
+
+  defp merge_parked_keys_into_gui_comp({:restored, target_path}, {:parked, parked_keys}) do
+    {:restored_edits_lost, target_path, :shared_config_target, parked_keys}
+  end
+
+  defp merge_parked_keys_into_gui_comp(
+         {:restored_edits_lost, target_path, reason, keys},
+         {:parked, parked_keys}
+       ) do
+    {:restored_edits_lost, target_path, reason, Enum.uniq(keys ++ parked_keys) |> Enum.sort()}
+  end
+
+  defp merge_parked_keys_into_gui_comp(gui_comp, {:parked, _parked_keys}), do: gui_comp
 
   @spec compensate_diverged_pair_with_gui_comp(
           save_context(),
           OnboardingWriter.write_receipt() | nil,
           OnboardingWriter.pair_gui_comp(),
           :ok | {:error, term()},
-          :ok | {:error, term()}
+          :ok | {:error, term()},
+          :ok | {:parked, [Writer.option_name()]}
         ) :: {:error, {:save_error, String.t()}}
-  defp compensate_diverged_pair_with_gui_comp(ctx, receipt, gui_comp, config_status, gui_status) do
+  defp compensate_diverged_pair_with_gui_comp(
+         ctx,
+         receipt,
+         gui_comp,
+         config_status,
+         gui_status,
+         park_result \\ :ok
+       ) do
     config_comp = compensate_config_target(ctx, receipt)
 
     Minga.Log.warning(
@@ -948,15 +1016,48 @@ defmodule MingaEditor.Effects.OnboardingSave do
       "Setup config/settings pair diverged (config=#{summarize_reason(config_status)}, gui=#{summarize_reason(gui_status)}); compensation: config=#{summarize_config_comp(config_comp)} gui=#{summarize_gui_comp(gui_comp)}"
     )
 
-    {:error,
-     {:save_error,
+    message =
       OnboardingWriter.format_pair_compensation_error(
         ctx.config_path,
         ctx.gui_settings_path,
         {config_status, gui_status},
         config_comp,
         gui_comp
-      )}}
+      )
+
+    {:error,
+     {:save_error,
+      append_unreported_parked_keys(message, ctx.gui_settings_path, gui_comp, park_result)}}
+  end
+
+  @spec append_unreported_parked_keys(
+          String.t(),
+          String.t(),
+          OnboardingWriter.pair_gui_comp(),
+          :ok | {:parked, [Writer.option_name()]}
+        ) :: String.t()
+  defp append_unreported_parked_keys(message, _gui_settings_path, _gui_comp, :ok), do: message
+
+  defp append_unreported_parked_keys(
+         message,
+         _gui_settings_path,
+         {:restored_edits_lost, _target, _reason, _keys},
+         {:parked, _parked_keys}
+       ),
+       do: message
+
+  defp append_unreported_parked_keys(
+         message,
+         gui_settings_path,
+         _gui_comp,
+         {:parked, parked_keys}
+       ) do
+    OnboardingWriter.append_lost_pending_edits_note(
+      message,
+      gui_settings_path,
+      :shared_config_target,
+      parked_keys
+    )
   end
 
   @spec summarize_config_comp(OnboardingWriter.pair_config_comp()) :: String.t()
@@ -1401,12 +1502,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     retargeted? = receipt != nil and not target_still_active?(config_path, target_path)
     clear_intent = get_in(ctx.gui_preflight, [:clear_intent])
+    captured_edits = clear_intent || get_in(ctx.gui_preflight, [:pre_clear_edits])
     clear_uncommitted_pending_clear(ctx, clear_intent)
 
     {status_kind, outcome_kind, rollback_reason} =
       run_original_target_restore(ctx, target_path, target_snapshot, target_receipt)
 
-    edits_recovery = recover_uncommitted_clear_edits(ctx, receipt, clear_intent)
+    edits_recovery = recover_uncommitted_clear_edits(ctx, receipt, captured_edits)
 
     report_rollback_outcome(
       status_kind,
@@ -1440,11 +1542,23 @@ defmodule MingaEditor.Effects.OnboardingSave do
     blocked_paths = blocked_config_paths(ctx, receipt)
     shared? = active_gui_shares_config_target?(ctx.gui_settings_path, blocked_paths)
 
-    if shared? and ctx.writer_server != nil do
-      Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths)
-    end
+    parked_keys =
+      if shared? and ctx.writer_server != nil do
+        case Writer.disarm_if_shared_target(ctx.writer_server, blocked_paths) do
+          {:parked, keys} -> keys
+          :ok -> []
+        end
+      else
+        []
+      end
 
-    replay_captured_edits(ctx.writer_server, clear_intent, blocked_paths, shared?)
+    replay_result = replay_captured_edits(ctx.writer_server, clear_intent, blocked_paths, shared?)
+
+    case {replay_result, parked_keys} do
+      {:ok, []} -> :ok
+      {:ok, keys} -> {:lost, :shared_config_target, keys}
+      {{:lost, reason, keys}, more} -> {:lost, reason, Enum.uniq(keys ++ more) |> Enum.sort()}
+    end
   end
 
   @spec replay_captured_edits(
