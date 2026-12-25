@@ -70,21 +70,6 @@ const CASES: &[Case] = &[
         decode: |c| unit(hand::gui_file_tree_selection::decode(c)),
     },
     Case {
-        message: "gui_observatory",
-        header: 5,
-        custom: false,
-        // The sections have no count, so a cut between two sections leaves a whole payload.
-        optional_tail: true,
-        decode: |c| unit(hand::gui_observatory::decode(c)),
-    },
-    Case {
-        message: "gui_sidebars",
-        header: 5,
-        custom: false,
-        optional_tail: false,
-        decode: |c| unit(hand::gui_sidebars::decode(c)),
-    },
-    Case {
         message: "gui_window_overlay_delta",
         header: 1,
         custom: true,

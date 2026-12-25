@@ -1,4 +1,4 @@
-//! The shell chrome of a [`MingaChromeSnapshot`]: notifications (`gui_notifications`, 0x99), the edit timeline (`gui_edit_timeline`, 0x9B), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
+//! The shell chrome of a [`MingaChromeSnapshot`]: notifications (`gui_notifications`, 0x99), the empty state (`gui_empty_state`, 0xA5), config state (`gui_config_state`, 0x97), the menu bar (`gui_menu_bar`, 0xAD), and the committed theme (`gui_theme`, 0x74).
 //!
 //! Each surface has a header accessor that writes its scalars and child counts, indexed child accessors, and a `same_*` check that says whether two snapshots hold the very command one frame sent (Arc identity), so the shell applies each command once. The theme is the committed model's own, read slot by slot. Every byte pointer borrows from the snapshot and stays valid until `minga_chrome_snapshot_free`. Strings are the bytes the BEAM sent, unchecked.
 
@@ -6,7 +6,6 @@ use minga_frontend_core::Chrome;
 use minga_frontend_core::chrome::NOTIFICATIONS_VERSION;
 use minga_wire::generated::messages::{GuiNewProjectModal, GuiOnboarding, NotificationCard};
 use minga_wire::hand::gui_config_state::{ConfigOption, OptionValue};
-use minga_wire::hand::gui_edit_timeline::TimelineVisibility;
 use minga_wire::hand::gui_empty_state::{EmptyStateHome, EmptyStateSection, GuiEmptyState};
 
 use super::overlays::{bytes, read_into, same};
@@ -44,38 +43,6 @@ pub struct MingaNotificationAction {
     pub id: MingaBytes,
     pub label: MingaBytes,
     pub key: MingaBytes,
-}
-
-/// The last edit timeline since the last keyframe. `visible` is 1 when shown; `generation` is 0 while hidden. Its entries and files are read by index.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimeline {
-    pub visible: u8,
-    pub viewing_index: u16,
-    pub generation: u32,
-    pub entry_count: usize,
-    pub file_count: usize,
-}
-
-/// One edit timeline entry. `entry_id` is empty while the timeline is hidden, which sends none.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimelineEntry {
-    pub index: u8,
-    pub tool_name: MingaBytes,
-    pub timestamp_delta: u32,
-    pub entry_id: MingaBytes,
-}
-
-/// One file the edit timeline touched.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MingaEditTimelineFile {
-    pub path: MingaBytes,
-    pub entry_count: u8,
-    pub lines_added: u32,
-    pub lines_removed: u32,
-    pub review_status: u8,
 }
 
 /// The visible project home: its header, composer state, provider summary, and how many sections it has, read by index.
@@ -397,103 +364,6 @@ pub unsafe extern "C" fn minga_chrome_snapshot_same_notifications(
 }
 
 // --- Edit timeline ---
-
-/// Writes the last edit timeline, hidden or not. Returns false when no frame since the last keyframe sent one.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline(
-    snapshot: *const MingaChromeSnapshot,
-    out: *mut MingaEditTimeline,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let t = c.edit_timeline()?;
-            let (visible, generation) = match &t.visibility {
-                TimelineVisibility::Hidden => (0, 0),
-                TimelineVisibility::Visible { generation, .. } => (1, *generation),
-            };
-            Some(MingaEditTimeline {
-                visible,
-                viewing_index: t.viewing_index,
-                generation,
-                entry_count: t.entries.len(),
-                file_count: t.files.len(),
-            })
-        })
-    }
-}
-
-/// Writes edit timeline entry `index`. Returns false when there is no such entry.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline_entry(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaEditTimelineEntry,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let t = c.edit_timeline()?;
-            let e = t.entries.get(index)?;
-            let entry_id = match &t.visibility {
-                TimelineVisibility::Visible { entry_ids, .. } => {
-                    entry_ids.get(index).map_or(&[][..], Vec::as_slice)
-                }
-                TimelineVisibility::Hidden => &[],
-            };
-            Some(MingaEditTimelineEntry {
-                index: e.index,
-                tool_name: bytes(&e.tool_name),
-                timestamp_delta: e.timestamp_delta,
-                entry_id: bytes(entry_id),
-            })
-        })
-    }
-}
-
-/// Writes edit timeline file `index`. Returns false when there is no such file.
-///
-/// # Safety
-/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_edit_timeline_file(
-    snapshot: *const MingaChromeSnapshot,
-    index: usize,
-    out: *mut MingaEditTimelineFile,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        read_into(snapshot, out, |c| {
-            let f = c.edit_timeline()?.files.get(index)?;
-            Some(MingaEditTimelineFile {
-                path: bytes(&f.path),
-                entry_count: f.entry_count,
-                lines_added: f.lines_added,
-                lines_removed: f.lines_removed,
-                review_status: f.review_status,
-            })
-        })
-    }
-}
-
-/// Whether both hold the very edit timeline one frame sent. NULL `previous` is the empty chrome.
-///
-/// # Safety
-/// Both must be live snapshots or NULL.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_chrome_snapshot_same_edit_timeline(
-    snapshot: *const MingaChromeSnapshot,
-    previous: *const MingaChromeSnapshot,
-) -> bool {
-    // SAFETY: forwarded from the caller.
-    unsafe { same(snapshot, previous, Chrome::same_edit_timeline_command) }
-}
 
 // --- Empty state ---
 

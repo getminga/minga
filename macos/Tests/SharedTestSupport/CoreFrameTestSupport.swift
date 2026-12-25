@@ -1197,53 +1197,6 @@ final class CoreFrameHarness {
         return data
     }
 
-    /// A `gui_sidebars` (0x9F) command. A sidebar with no badge carries 0xFFFF.
-    static func sidebars(activeId: String, sidebars: [Wire.SidebarMetadata]) -> Data {
-        var body = Data([1])
-        appendU16(UInt16(sidebars.count), to: &body)
-        appendString16(activeId, to: &body)
-        for sidebar in sidebars {
-            for text in [sidebar.id, sidebar.displayName, sidebar.semanticKind, sidebar.icon] { appendString16(text, to: &body) }
-            appendU16(sidebar.order, to: &body)
-            body.append((sidebar.visible ? 0x01 : 0) | (sidebar.focused ? 0x02 : 0))
-            appendU16(sidebar.preferredWidth, to: &body)
-            appendU16(sidebar.badgeCount ?? .max, to: &body)
-        }
-        return length32(OP_GUI_SIDEBARS, body)
-    }
-
-    /// A `gui_observatory` (0x9A) command: the header, one node section and one sparkline section, with each sample scaled back to 0...65535.
-    static func observatory(visible: Bool = true, nodes: [Wire.ObservatoryNode] = []) -> Data {
-        func section(_ id: UInt8, _ payload: Data) -> Data {
-            var out = Data([id])
-            appendU16(UInt16(payload.count), to: &out)
-            out.append(payload)
-            return out
-        }
-        var header = Data([visible ? 1 : 0])
-        appendU16(visible ? UInt16(nodes.count) : 0, to: &header)
-        var body = section(0x01, header)
-        if visible {
-            var entries = Data()
-            var sparklines = Data()
-            for node in nodes {
-                appendString8(node.pid, to: &entries)
-                appendString8(node.parentPid, to: &entries)
-                appendString16(node.name, to: &entries)
-                entries.append(contentsOf: [node.processClass, node.depth])
-                appendU32(node.memory, to: &entries)
-                appendU16(node.messageQueueLen, to: &entries)
-                appendU32(node.reductions, to: &entries)
-                appendString8(node.pid, to: &sparklines)
-                sparklines.append(UInt8(node.sparkline.count))
-                for sample in node.sparkline { appendU16(UInt16((sample * 65535).rounded()), to: &sparklines) }
-            }
-            body.append(section(0x02, entries))
-            body.append(section(0x03, sparklines))
-        }
-        return length32(OP_GUI_OBSERVATORY, body)
-    }
-
     private static func appendEmptyList(_ empty: Wire.EmptyList, to data: inout Data) {
         appendString8(empty.glyph, to: &data)
         appendString16(empty.title, to: &data)
@@ -1543,33 +1496,6 @@ final class CoreFrameHarness {
         case .progress: 4
         case .unknown(let raw): raw
         }
-    }
-
-    /// `gui_edit_timeline` as the BEAM encodes it. A hidden timeline sends no generation and no entry ids.
-    static func editTimeline(
-        visible: Bool, viewingIndex: UInt16 = 0xFFFF, entries: [Wire.TimelineEntry] = [], files: [Wire.TimelineFile] = [], generation: UInt32 = 0
-    ) -> Data {
-        var body = Data([visible ? 1 : 0])
-        appendU16(viewingIndex, to: &body)
-        body.append(UInt8(entries.count))
-        for entry in entries {
-            body.append(entry.index)
-            appendString8(entry.toolName, to: &body)
-            appendU32(entry.timestampDelta, to: &body)
-        }
-        body.append(UInt8(files.count))
-        for file in files {
-            appendString16(file.path, to: &body)
-            body.append(file.entryCount)
-            appendU32(file.linesAdded, to: &body)
-            appendU32(file.linesRemoved, to: &body)
-            body.append(file.reviewStatus)
-        }
-        if visible {
-            appendU32(generation, to: &body)
-            for entry in entries { appendString16(entry.entryID, to: &body) }
-        }
-        return length16(OP_GUI_EDIT_TIMELINE, body)
     }
 
     /// `gui_empty_state` (payload version 2) as the BEAM encodes it; `nil` is the hidden home.

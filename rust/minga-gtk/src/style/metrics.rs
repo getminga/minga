@@ -460,6 +460,12 @@ pub mod onboarding {
     pub const MAX_FONT_SIZE: u8 = 72;
     /// Character width hint for the inline editable font-size field.
     pub const STEPPER_VALUE_WIDTH_CHARS: i32 = 3;
+    /// Step 3 monochrome plugin icon well size (`28x28 px`, `Radius.md`).
+    pub const AI_ICON_WELL_SIZE_PX: u32 = 28;
+    /// Step 3 compact checkbox size (`15x15 px`, `Radius.sm`).
+    pub const AI_CHECKBOX_SIZE_PX: u32 = 15;
+    /// Duration the `Copy` button displays `Copied ✓` before reverting.
+    pub const COPY_FEEDBACK_MS: u64 = 1500;
 }
 
 /// A named chrome text size, from `Typography.Step`.
