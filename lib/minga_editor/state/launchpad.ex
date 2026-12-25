@@ -855,11 +855,12 @@ defmodule MingaEditor.State.Launchpad do
         {:ok, %{branch: branch} = snapshot} when is_binary(branch) ->
           seed_header_git(root, canonical_root, snapshot, registry)
 
-        :not_tracked ->
-          request_git_status(root, registry)
+        {:ok, snapshot} ->
+          maybe_widen_snapshot_for_root(root, canonical_root, snapshot, registry)
           {nil, nil}
 
-        _pending_or_no_branch ->
+        status when status in [:not_tracked, :pending] ->
+          request_git_status(root, registry)
           {nil, nil}
       end
 
@@ -878,6 +879,23 @@ defmodule MingaEditor.State.Launchpad do
 
   defp git_of(_place, _root, _canonical_root, _recents, _registry), do: {nil, %{}, %{}, nil}
 
+  @spec maybe_widen_snapshot_for_root(
+          String.t(),
+          String.t() | nil,
+          map(),
+          Minga.Events.registry()
+        ) :: :ok
+  defp maybe_widen_snapshot_for_root(root, canonical_root, snapshot, registry) do
+    scope_root = Map.get(snapshot, :entry_base_path) || snapshot.git_root || root
+    scope_canonical = canonical(scope_root)
+
+    if path_in_git_root?(root, canonical_root, scope_root, scope_canonical) do
+      :ok
+    else
+      request_git_status(root, registry)
+    end
+  end
+
   @spec seed_header_git(String.t(), String.t() | nil, map(), Minga.Events.registry()) ::
           {git() | nil, String.t() | nil}
   defp seed_header_git(root, canonical_root, snapshot, registry) do
@@ -887,8 +905,12 @@ defmodule MingaEditor.State.Launchpad do
 
     if owns_git_target?(root, canonical_root, nil, snapshot.git_root, git_canonical) do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
-        {:ok, git} -> {git, snapshot.git_root}
-        :ignore -> {nil, nil}
+        {:ok, git} ->
+          {git, snapshot.git_root}
+
+        :ignore ->
+          request_git_status(root, registry)
+          {nil, nil}
       end
     else
       request_git_status(root, registry)
@@ -981,7 +1003,7 @@ defmodule MingaEditor.State.Launchpad do
     git_canonical = canonical(file_git_root)
 
     if owns_git_target?(primary, primary_canonical, nil, file_git_root, git_canonical) do
-      merge_recent_snapshot_statuses(candidates, snapshot, file_git_root, acc)
+      merge_recent_snapshot_statuses(candidates, primary, snapshot, file_git_root, registry, acc)
     else
       maybe_request_nested_git(
         Path.dirname(primary),
@@ -993,23 +1015,52 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec merge_recent_snapshot_statuses([String.t()], map(), String.t(), map()) :: map()
-  defp merge_recent_snapshot_statuses(candidates, snapshot, file_git_root, acc) do
+  @spec merge_recent_snapshot_statuses(
+          [String.t()],
+          String.t(),
+          map(),
+          String.t(),
+          Minga.Events.registry(),
+          map()
+        ) :: map()
+  defp merge_recent_snapshot_statuses(
+         candidates,
+         primary,
+         snapshot,
+         file_git_root,
+         registry,
+         acc
+       ) do
     scope_root = Map.get(snapshot, :entry_base_path) || file_git_root
     scope_canonical = canonical(scope_root)
 
-    {entry_statuses, acc} =
-      cached_event_statuses(acc, file_git_root, snapshot.entries, scope_root)
+    case Enum.filter(
+           candidates,
+           &path_in_git_root?(&1, canonical(&1), scope_root, scope_canonical)
+         ) do
+      [] ->
+        request_git_status_once(Path.dirname(primary), file_git_root, registry, acc)
 
-    Enum.reduce(candidates, acc, fn cand, inner ->
-      cand_canonical = canonical(cand)
+      in_scope ->
+        {entry_statuses, acc} =
+          cached_event_statuses(acc, file_git_root, snapshot.entries, scope_root)
 
-      if path_in_git_root?(cand, cand_canonical, scope_root, scope_canonical) do
-        put_recent_candidate_status(inner, cand, entry_statuses, file_git_root)
-      else
-        inner
-      end
-    end)
+        Enum.reduce(
+          in_scope,
+          acc,
+          &put_recent_candidate_status(&2, &1, entry_statuses, file_git_root)
+        )
+    end
+  end
+
+  @spec request_git_status_once(String.t(), String.t(), Minga.Events.registry(), map()) :: map()
+  defp request_git_status_once(dir, key, registry, acc) do
+    if MapSet.member?(acc.requested, key) do
+      acc
+    else
+      request_git_status(dir, registry)
+      %{acc | requested: MapSet.put(acc.requested, key)}
+    end
   end
 
   @spec cached_event_statuses(map(), String.t(), term(), String.t()) ::
@@ -1054,16 +1105,8 @@ defmodule MingaEditor.State.Launchpad do
         nearest_dot_git_dir(canonical(dir), stop_canonical)
 
     case nested_root do
-      nil ->
-        acc
-
-      found ->
-        if MapSet.member?(acc.requested, found) do
-          acc
-        else
-          request_git_status(found, registry)
-          %{acc | requested: MapSet.put(acc.requested, found)}
-        end
+      nil -> acc
+      found -> request_git_status_once(found, found, registry, acc)
     end
   end
 

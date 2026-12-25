@@ -574,6 +574,96 @@ defmodule MingaEditor.State.LaunchpadTest do
                app_a => %{branch: "feat/sub", changed: 1}
              }
     end
+
+    test "opening Home for sibling app_b widens an app_a-scoped Git.Repo without losing app_a facts",
+         %{tmp_dir: dir} do
+      mono = Path.join(dir, "mono-switch")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+      File.write!(Path.join(app_a, "mix.exs"), "")
+      File.write!(Path.join(app_b, "mix.exs"), "")
+      File.write!(Path.join(app_a, "one.ex"), "")
+      File.write!(Path.join(app_b, "two.ex"), "")
+
+      registry = :"mono_switch_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: registry})
+      Minga.Events.subscribe(:git_status_changed, registry)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_root(app_a, mono)
+      Minga.Git.Stub.set_root(app_b, mono)
+      Minga.Git.Stub.set_branch(mono, "feat/mono")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :untracked, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono, app_a, registry)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        for p <- [app_b, app_a, mono], do: Minga.Git.Stub.clear(p)
+      end)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Minga.Events.GitStatusEvent{git_root: ^mono, entry_base_path: ^app_a}}
+
+      home_a =
+        Launchpad.new(
+          project_root: app_a,
+          place: :project,
+          recents: ["one.ex"],
+          projects: [],
+          events_registry: registry
+        )
+
+      assert home_a.git == %{branch: "feat/mono", changed: 1}
+      assert home_a.git_statuses == %{Path.join(app_a, "one.ex") => "M"}
+
+      home_b =
+        Launchpad.new(
+          project_root: app_b,
+          place: :project,
+          recents: ["two.ex"],
+          projects: [],
+          events_registry: registry
+        )
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Minga.Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono
+                      } = widened_event}
+
+      updated_b = Launchpad.accept_git(home_b, widened_event)
+      assert updated_b.git == %{branch: "feat/mono", changed: 2}
+      assert updated_b.git_statuses == %{Path.join(app_b, "two.ex") => "A"}
+
+      updated_a = Launchpad.accept_git(home_a, widened_event)
+      assert updated_a.git == %{branch: "feat/mono", changed: 1}
+      assert updated_a.git_statuses == %{Path.join(app_a, "one.ex") => "M"}
+
+      outside =
+        Launchpad.new(
+          project_root: nil,
+          place: :outside,
+          projects: [mono, app_a, app_b],
+          events_registry: registry
+        )
+
+      assert outside.project_git == %{
+               mono => %{branch: "feat/mono", changed: 3},
+               app_a => %{branch: "feat/mono", changed: 1},
+               app_b => %{branch: "feat/mono", changed: 2}
+             }
+    end
   end
 
   test "Launchpad.new reads resident Git status without waiting on a stalled Git.Repo process", %{

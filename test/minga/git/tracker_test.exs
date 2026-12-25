@@ -459,6 +459,92 @@ defmodule Minga.Git.TrackerTest do
               }} = Repo.resident_status_for_path(canonical_file)
     end
 
+    test "opening a sibling subproject file widens an already-scoped monorepo Git.Repo", %{
+      events_registry: events_registry,
+      root: mono
+    } do
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      File.mkdir_p!(app_a)
+      File.mkdir_p!(app_b)
+      File.write!(Path.join(app_a, "mix.exs"), "defmodule AppA.MixProject, do: nil\n")
+      file_b = Path.join(app_b, "two.ex")
+      File.write!(file_b, "defmodule Two, do: nil\n")
+
+      {:ok, canonical_mono} = Root.canonical_path(mono)
+      {:ok, canonical_app_a} = Root.canonical_path(app_a)
+      {:ok, canonical_file_b} = Root.canonical_path(file_b)
+
+      entry_a = %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false}
+      entry_b = %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :added, staged: true}
+      GitStub.set_root(canonical_mono, canonical_mono)
+      GitStub.set_root(mono, canonical_mono)
+      GitStub.set_branch(canonical_mono, "main")
+      GitStub.set_status(canonical_mono, [entry_a, entry_b])
+      GitStub.set_head(canonical_mono, "apps/b/two.ex", "defmodule Two, do: :old\n")
+
+      project =
+        start_supervised!(
+          {Minga.Project,
+           name: nil,
+           subscribe: false,
+           command_frecency: %{},
+           startup_directory: canonical_app_a,
+           file_find_module: Minga.Project.SlowFileFind},
+          id: make_ref()
+        )
+
+      mono_tracker = :"mono_tracker_#{System.unique_integer([:positive])}"
+      mono_table = :"mono_tracker_table_#{System.unique_integer([:positive])}"
+
+      start_supervised!(
+        {Tracker,
+         name: mono_tracker,
+         events_registry: events_registry,
+         registry_table: mono_table,
+         project_server: project},
+        id: mono_tracker
+      )
+
+      {:ok, repo_pid} = Repo.ensure_started(canonical_mono, canonical_app_a, events_registry)
+      :ok = Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        GitStub.clear(canonical_mono)
+        GitStub.clear(mono)
+
+        if pid = Repo.lookup(canonical_mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+      end)
+
+      buf =
+        start_supervised!(
+          {BufferProcess,
+           content: "defmodule Two, do: nil\n",
+           file_path: canonical_file_b,
+           events_registry: events_registry},
+          id: make_ref()
+        )
+
+      Events.broadcast(
+        :buffer_opened,
+        %Events.BufferEvent{buffer: buf, path: canonical_file_b},
+        events_registry
+      )
+
+      flush_tracker(mono_tracker)
+      assert Tracker.tracked?(buf, mono_table)
+      :ok = Repo.await_refresh(repo_pid)
+
+      assert {:ok,
+              %Minga.Git.Repo.StatusSnapshot{
+                git_root: ^canonical_mono,
+                entry_base_path: ^canonical_mono,
+                entries: [^entry_a, ^entry_b]
+              }} = Repo.resident_status_for_path(canonical_file_b)
+    end
+
     test "no-op for untracked buffer", %{events_registry: events_registry, tracker: tracker} do
       buf = start_supervised!({BufferProcess, content: "hello", events_registry: events_registry})
 

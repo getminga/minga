@@ -271,7 +271,7 @@ defmodule Minga.Git.Tracker do
               canonical_target: target,
               initial_content: content}
            ) do
-      ensure_repo(git_root, state.project_server, state.events_registry)
+      ensure_repo(git_root, target, state.project_server, state.events_registry)
       :ets.insert(state.registry_table, {buffer_pid, git_pid})
       GitBuffer.observe(git_pid, buffer_pid, observation, :cached_head)
 
@@ -319,9 +319,9 @@ defmodule Minga.Git.Tracker do
     }
   end
 
-  @spec ensure_repo(String.t(), GenServer.server(), Events.registry()) :: :ok
-  defp ensure_repo(git_root, project_server, events_registry) do
-    project_root = scoped_project_root(current_project_root(project_server), git_root)
+  @spec ensure_repo(String.t(), String.t(), GenServer.server(), Events.registry()) :: :ok
+  defp ensure_repo(git_root, target, project_server, events_registry) do
+    project_root = scoped_project_root(current_project_root(project_server), git_root, target)
 
     case Git.Repo.ensure_started(git_root, project_root, events_registry) do
       {:ok, _pid} ->
@@ -347,19 +347,26 @@ defmodule Minga.Git.Tracker do
     :exit, _ -> nil
   end
 
-  @spec scoped_project_root(String.t() | nil, String.t()) :: String.t() | nil
-  defp scoped_project_root(nil, _git_root), do: nil
+  @spec scoped_project_root(String.t() | nil, String.t(), String.t()) :: String.t() | nil
+  defp scoped_project_root(nil, _git_root, _target), do: nil
 
-  defp scoped_project_root(project_root, git_root) do
+  defp scoped_project_root(project_root, git_root, target) do
     expanded_project = Path.expand(project_root)
     expanded_git = Path.expand(git_root)
+    expanded_target = Path.expand(target)
 
-    if path_under_root?(expanded_project, expanded_git) do
+    if path_under_root?(expanded_project, expanded_git) and
+         path_under_root?(expanded_target, expanded_project) do
       expanded_project
     else
       canonical_project = canonical_path(expanded_project)
       canonical_git = canonical_path(expanded_git)
-      if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
+      canonical_target = canonical_path(expanded_target)
+
+      if path_under_root?(canonical_project, canonical_git) and
+           path_under_root?(canonical_target, canonical_project),
+         do: canonical_project,
+         else: nil
     end
   end
 

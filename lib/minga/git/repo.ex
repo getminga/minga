@@ -35,6 +35,8 @@ defmodule Minga.Git.Repo do
   defstruct [
     :git_root,
     project_root: nil,
+    entries_base_path: nil,
+    last_broadcast_base_path: nil,
     entries: [],
     branch: nil,
     ahead: 0,
@@ -58,6 +60,8 @@ defmodule Minga.Git.Repo do
   @type t :: %__MODULE__{
           git_root: String.t(),
           project_root: String.t() | nil,
+          entries_base_path: String.t() | nil,
+          last_broadcast_base_path: String.t() | nil,
           entries: [StatusEntry.t()],
           branch: String.t() | nil,
           ahead: non_neg_integer(),
@@ -163,17 +167,54 @@ defmodule Minga.Git.Repo do
       when is_binary(git_root) do
     cond do
       pid = lookup(git_root) ->
-        {:ok, pid}
+        ensure_scope_covers(pid, git_root, project_root, events_registry)
 
       not services_running?() ->
         {:error, :git_services_not_running}
 
       true ->
-        DynamicSupervisor.start_child(
-          @supervisor,
-          {__MODULE__,
-           git_root: git_root, project_root: project_root, events_registry: events_registry}
-        )
+        start_repo_child(git_root, project_root, events_registry)
+    end
+  end
+
+  @spec ensure_scope_covers(pid(), String.t(), String.t() | nil, Minga.Events.registry()) ::
+          {:ok, pid()} | {:error, term()}
+  defp ensure_scope_covers(pid, git_root, project_root, events_registry) do
+    requested_scope = normalize_project_scope(git_root, project_root)
+
+    if scope_covered_in_registry?(git_root, pid, requested_scope) do
+      {:ok, pid}
+    else
+      widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry)
+    end
+  end
+
+  @spec widen_existing_repo(
+          pid(),
+          String.t(),
+          String.t() | nil,
+          String.t() | nil,
+          Minga.Events.registry()
+        ) :: {:ok, pid()} | {:error, term()}
+  defp widen_existing_repo(pid, git_root, project_root, requested_scope, events_registry) do
+    case GenServer.call(pid, {:widen_scope, requested_scope}) do
+      :ok -> {:ok, pid}
+    end
+  catch
+    :exit, _reason -> start_repo_child(git_root, project_root, events_registry)
+  end
+
+  @spec start_repo_child(String.t(), String.t() | nil, Minga.Events.registry()) ::
+          {:ok, pid()} | {:error, term()}
+  defp start_repo_child(git_root, project_root, events_registry) do
+    if services_running?() do
+      DynamicSupervisor.start_child(
+        @supervisor,
+        {__MODULE__,
+         git_root: git_root, project_root: project_root, events_registry: events_registry}
+      )
+    else
+      {:error, :git_services_not_running}
     end
   end
 
@@ -292,6 +333,7 @@ defmodule Minga.Git.Repo do
     state = %__MODULE__{
       git_root: git_root,
       project_root: project_root,
+      entries_base_path: project_root || git_root,
       events_registry: events_registry
     }
 
@@ -338,6 +380,21 @@ defmodule Minga.Git.Repo do
     {:noreply, %{state | awaiting_refresh: [from | state.awaiting_refresh]}}
   end
 
+  def handle_call({:widen_scope, requested_scope}, _from, state) do
+    widened = widen_project_scope(state.git_root, state.project_root, requested_scope)
+
+    if widened == state.project_root do
+      {:reply, :ok, state}
+    else
+      state =
+        %{state | project_root: widened}
+        |> cancel_debounce()
+        |> request_refresh()
+
+      {:reply, :ok, state}
+    end
+  end
+
   @impl true
   @spec handle_cast(term(), t()) :: {:noreply, t()}
   def handle_cast(:refresh, state) do
@@ -350,13 +407,20 @@ defmodule Minga.Git.Repo do
     {:noreply, request_refresh(state)}
   end
 
-  def handle_info({:refresh_result, pid, result}, %{refresh_task: %{pid: pid, ref: ref}} = state) do
+  def handle_info(
+        {:refresh_result, pid, result},
+        %{refresh_task: %{pid: pid, ref: ref, project_root: task_scope}} = state
+      ) do
     Process.demonitor(ref, [:flush])
 
     state =
-      state
-      |> clear_refresh_task()
-      |> apply_refresh_result(result)
+      if task_scope == state.project_root do
+        state
+        |> clear_refresh_task()
+        |> apply_refresh_result(result)
+      else
+        clear_refresh_task(state)
+      end
       |> maybe_run_pending_refresh()
       |> reply_refresh_waiters_if_idle()
 
@@ -446,6 +510,42 @@ defmodule Minga.Git.Repo do
     end
   end
 
+  @spec scope_covered_in_registry?(String.t(), pid(), String.t() | nil) :: boolean()
+  defp scope_covered_in_registry?(git_root, pid, requested_scope) do
+    case Registry.lookup(@registry, git_root) do
+      [{^pid, %StatusSnapshot{entry_base_path: current_base}}] ->
+        scope_covers?(git_root, current_base, requested_scope)
+
+      _uninitialized ->
+        false
+    end
+  end
+
+  @spec scope_covers?(String.t(), String.t() | nil, String.t() | nil) :: boolean()
+  defp scope_covers?(git_root, current_scope, requested_scope) do
+    current = normalize_project_scope(git_root, current_scope)
+    requested = normalize_project_scope(git_root, requested_scope)
+
+    cond do
+      is_nil(current) -> true
+      is_nil(requested) -> false
+      true -> path_under_scope?(requested, current)
+    end
+  end
+
+  @spec widen_project_scope(String.t(), String.t() | nil, String.t() | nil) :: String.t() | nil
+  defp widen_project_scope(git_root, current_scope, requested_scope) do
+    current = normalize_project_scope(git_root, current_scope)
+    requested = normalize_project_scope(git_root, requested_scope)
+
+    cond do
+      is_nil(current) or is_nil(requested) -> nil
+      path_under_scope?(requested, current) -> current
+      path_under_scope?(current, requested) -> requested
+      true -> nil
+    end
+  end
+
   @spec normalize_project_scope(String.t(), String.t() | nil) :: String.t() | nil
   defp normalize_project_scope(_git_root, nil), do: nil
 
@@ -453,13 +553,32 @@ defmodule Minga.Git.Repo do
     expanded_project = Path.expand(project_root)
     expanded_git = Path.expand(git_root)
 
-    if path_under_root?(expanded_project, expanded_git) do
-      expanded_project
-    else
-      canonical_project = canonical_path(expanded_project)
-      canonical_git = canonical_path(expanded_git)
-      if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
+    cond do
+      same_directory?(expanded_project, expanded_git) ->
+        nil
+
+      path_under_root?(expanded_project, expanded_git) ->
+        expanded_project
+
+      true ->
+        canonical_project = canonical_path(expanded_project)
+        canonical_git = canonical_path(expanded_git)
+        if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
     end
+  end
+
+  @spec same_directory?(String.t(), String.t()) :: boolean()
+  defp same_directory?(a, b) do
+    a == b or canonical_path(a) == canonical_path(b)
+  end
+
+  @spec path_under_scope?(String.t(), String.t()) :: boolean()
+  defp path_under_scope?(path, scope) do
+    expanded_path = Path.expand(path)
+    expanded_scope = Path.expand(scope)
+
+    path_under_root?(expanded_path, expanded_scope) or
+      path_under_root?(canonical_path(expanded_path), canonical_path(expanded_scope))
   end
 
   @spec canonical_path(String.t()) :: String.t()
@@ -486,6 +605,7 @@ defmodule Minga.Git.Repo do
   defp path_prefix(root), do: root <> "/"
 
   @spec entry_base_path(t()) :: String.t()
+  defp entry_base_path(%{entries_base_path: base}) when is_binary(base), do: base
   defp entry_base_path(%{project_root: root}) when is_binary(root), do: root
   defp entry_base_path(%{git_root: root}), do: root
 
@@ -507,7 +627,7 @@ defmodule Minga.Git.Repo do
     }
   end
 
-  @typep refresh_task :: %{pid: pid(), ref: reference()}
+  @typep refresh_task :: %{pid: pid(), ref: reference(), project_root: String.t() | nil}
   @typep fetch_result(value) :: {:ok, value} | :error
 
   @typep status_result :: %{
@@ -531,11 +651,15 @@ defmodule Minga.Git.Repo do
 
   @spec start_refresh_task(t()) :: t()
   defp start_refresh_task(state) do
-    task = async_refresh(state.git_root, state.project_root, state.profile)
+    task =
+      async_refresh(state.git_root, state.project_root, state.profile)
+      |> Map.put(:project_root, state.project_root)
+
     %{state | refresh_task: task, refresh_pending?: false}
   end
 
-  @spec async_refresh(String.t(), String.t() | nil, Profile.t() | nil) :: refresh_task()
+  @spec async_refresh(String.t(), String.t() | nil, Profile.t() | nil) ::
+          %{pid: pid(), ref: reference()}
   defp async_refresh(git_root, project_root, profile) do
     fun = fn -> build_refresh_result(git_root, project_root, profile) end
 
@@ -545,7 +669,7 @@ defmodule Minga.Git.Repo do
     end
   end
 
-  @spec supervised_monitored_process(atom(), (-> term())) :: refresh_task()
+  @spec supervised_monitored_process(atom(), (-> term())) :: %{pid: pid(), ref: reference()}
   defp supervised_monitored_process(supervisor, fun) when is_atom(supervisor) do
     owner = self()
 
@@ -557,7 +681,7 @@ defmodule Minga.Git.Repo do
     end
   end
 
-  @spec monitored_process((-> term())) :: refresh_task()
+  @spec monitored_process((-> term())) :: %{pid: pid(), ref: reference()}
   defp monitored_process(fun) when is_function(fun, 0) do
     owner = self()
     {pid, ref} = spawn_monitor(fn -> send(owner, {:refresh_result, self(), fun.()}) end)
@@ -596,35 +720,28 @@ defmodule Minga.Git.Repo do
   defp reply_refresh_waiters_if_idle(state), do: state
 
   @spec apply_refresh_result(t(), refresh_result()) :: t()
-  defp apply_refresh_result(state, result) do
-    old_entries = state.entries
-    old_branch = state.branch
-    old_ahead = state.ahead
-    old_behind = state.behind
-    old_head = state.head_oid
-    old_last_commit_message = state.last_commit_message
-    old_last_commit_at = state.last_commit_at
-    old_stash_count = state.stash_count
-    old_degraded? = state.degraded?
-
+  defp apply_refresh_result(old_state, result) do
     # On a degraded (timed-out) status we keep the previously cached entries
     # rather than dropping them, so the file list stays visible while the
     # degraded flag tells the user it may be incomplete.
-    entries = fetched_or_current(result.status.entries, old_entries)
-    branch = fetched_or_current(result.branch, old_branch)
-    {ahead, behind} = fetched_or_current(result.ahead_behind, {old_ahead, old_behind})
+    {entries, entries_base_path} = next_entries_and_base(result.status.entries, old_state)
+    branch = fetched_or_current(result.branch, old_state.branch)
+
+    {ahead, behind} =
+      fetched_or_current(result.ahead_behind, {old_state.ahead, old_state.behind})
 
     {head_oid, last_commit_message, last_commit_at} =
       fetched_or_current(
         result.head_commit,
-        {old_head, old_last_commit_message, old_last_commit_at}
+        {old_state.head_oid, old_state.last_commit_message, old_state.last_commit_at}
       )
 
-    stash_count = fetched_or_current(result.stash_count, old_stash_count)
+    stash_count = fetched_or_current(result.stash_count, old_state.stash_count)
 
     state = %{
-      state
+      old_state
       | entries: entries,
+        entries_base_path: entries_base_path,
         branch: branch,
         ahead: ahead,
         behind: behind,
@@ -638,31 +755,56 @@ defmodule Minga.Git.Repo do
     }
 
     publish_registry_snapshot(state)
+    state = maybe_broadcast_status_changed(old_state, state)
+    maybe_broadcast_head_changed(old_state, state)
+    state
+  end
 
-    changed =
-      entries != old_entries or branch != old_branch or
-        ahead != old_ahead or behind != old_behind or
-        head_oid != old_head or last_commit_message != old_last_commit_message or
-        last_commit_at != old_last_commit_at or
-        stash_count != old_stash_count or state.degraded? != old_degraded?
-
-    if changed do
+  @spec maybe_broadcast_status_changed(t(), t()) :: t()
+  defp maybe_broadcast_status_changed(old_state, state) do
+    if status_snapshot_changed?(old_state, state) do
       Minga.Events.broadcast(
         :git_status_changed,
         struct!(GitStatusEvent, cached_status_fields(state)),
         state.events_registry
       )
-    end
 
-    if head_oid != old_head or branch != old_branch do
+      %{state | last_broadcast_base_path: state.entries_base_path}
+    else
+      state
+    end
+  end
+
+  @spec status_snapshot_changed?(t(), t()) :: boolean()
+  defp status_snapshot_changed?(old_state, state) do
+    old_snapshot =
+      {old_state.entries, state.last_broadcast_base_path, old_state.branch, old_state.ahead,
+       old_state.behind, old_state.head_oid, old_state.last_commit_message,
+       old_state.last_commit_at, old_state.stash_count, old_state.degraded?}
+
+    new_snapshot =
+      {state.entries, state.entries_base_path, state.branch, state.ahead, state.behind,
+       state.head_oid, state.last_commit_message, state.last_commit_at, state.stash_count,
+       state.degraded?}
+
+    old_snapshot != new_snapshot
+  end
+
+  @spec maybe_broadcast_head_changed(t(), t()) :: :ok
+  defp maybe_broadcast_head_changed(old_state, state) do
+    if state.head_oid != old_state.head_oid or state.branch != old_state.branch do
       Minga.Events.broadcast(
         :git_head_changed,
-        %Minga.Events.GitHeadEvent{git_root: state.git_root, head_oid: head_oid, branch: branch},
+        %Minga.Events.GitHeadEvent{
+          git_root: state.git_root,
+          head_oid: state.head_oid,
+          branch: state.branch
+        },
         state.events_registry
       )
     end
 
-    state
+    :ok
   end
 
   @spec publish_registry_snapshot(t()) :: :ok
@@ -687,6 +829,14 @@ defmodule Minga.Git.Repo do
   defp git_status_file?(basename) do
     basename in ["index", "HEAD", "MERGE_HEAD", "REBASE_HEAD", "packed-refs"]
   end
+
+  @spec next_entries_and_base(fetch_result([StatusEntry.t()]), t()) ::
+          {[StatusEntry.t()], String.t() | nil}
+  defp next_entries_and_base({:ok, entries}, state),
+    do: {entries, state.project_root || state.git_root}
+
+  defp next_entries_and_base(:error, state),
+    do: {state.entries, state.entries_base_path}
 
   @spec fetched_or_current(fetch_result(value), value) :: value when value: term()
   defp fetched_or_current({:ok, value}, _current), do: value
@@ -767,11 +917,20 @@ defmodule Minga.Git.Repo do
   defp maybe_relativize_paths(entries, git_root, project_root) do
     # In a monorepo, git root might be /repo and project root /repo/apps/my_app.
     # Convert paths from git-relative to project-relative for display.
-    prefix = Path.relative_to(project_root, git_root) <> "/"
+    prefix = relative_project_prefix(project_root, git_root)
 
     for entry <- entries,
         String.starts_with?(entry.path, prefix),
         do: %{entry | path: String.replace_prefix(entry.path, prefix, "")}
+  end
+
+  @spec relative_project_prefix(String.t(), String.t()) :: String.t()
+  defp relative_project_prefix(project_root, git_root) do
+    if path_under_root?(project_root, git_root) do
+      Path.relative_to(project_root, git_root) <> "/"
+    else
+      Path.relative_to(canonical_path(project_root), canonical_path(git_root)) <> "/"
+    end
   end
 
   @spec build_summary(t()) :: summary()

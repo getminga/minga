@@ -698,6 +698,110 @@ defmodule Minga.Git.RepoTest do
                Repo.resident_status_for_path(Path.join(nested, "lib/nested.ex"))
     end
 
+    test "ensure_started widens a subproject-scoped repo when a sibling subproject is requested",
+         %{
+           tmp_dir: dir
+         } do
+      mono = Path.join(dir, "mono-widen")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      events_registry = start_events_registry()
+      Events.subscribe(:git_status_changed, events_registry)
+      GitStub.set_root(mono, mono)
+      GitStub.set_branch(mono, "main")
+
+      entry_a = %StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false}
+      entry_b = %StatusEntry{path: "apps/b/two.ex", status: :added, staged: true}
+      GitStub.set_status(mono, [entry_a, entry_b])
+
+      on_exit(fn ->
+        if pid = Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        GitStub.clear(mono)
+      end)
+
+      assert {:ok, pid} = Repo.ensure_started(mono, app_a, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^app_a,
+                        entries: [%StatusEntry{path: "one.ex", status: :modified, staged: false}]
+                      }}
+
+      # Same-subproject lookup keeps subproject scope intact.
+      assert {:ok, ^pid} = Repo.ensure_started(mono, Path.join(app_a, "lib"), events_registry)
+
+      assert {:ok, %StatusSnapshot{entry_base_path: ^app_a}} =
+               Repo.resident_status_for_path(Path.join(app_a, "one.ex"))
+
+      # Sibling subproject widens to whole-repo scope and publishes entries for both apps.
+      assert {:ok, ^pid} = Repo.ensure_started(mono, app_b, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono,
+                        entries: [^entry_a, ^entry_b]
+                      }}
+
+      assert {:ok,
+              %StatusSnapshot{
+                git_root: ^mono,
+                entry_base_path: ^mono,
+                entries: [^entry_a, ^entry_b]
+              }} = Repo.resident_status_for_path(Path.join(app_b, "two.ex"))
+    end
+
+    test "ensure_started broadcasts widened base path even when clean entries are unchanged", %{
+      tmp_dir: dir
+    } do
+      mono = Path.join(dir, "mono-clean-widen")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      events_registry = start_events_registry()
+      Events.subscribe(:git_status_changed, events_registry)
+      GitStub.set_root(mono, mono)
+      GitStub.set_branch(mono, "main")
+      GitStub.set_status(mono, [])
+
+      on_exit(fn ->
+        if pid = Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        GitStub.clear(mono)
+      end)
+
+      assert {:ok, pid} = Repo.ensure_started(mono, app_a, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^app_a,
+                        entries: []
+                      }}
+
+      assert {:ok, ^pid} = Repo.ensure_started(mono, app_b, events_registry)
+      assert :ok = Repo.await_refresh(pid)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono,
+                        entries: []
+                      }}
+    end
+
     test "clears the degraded flag once status succeeds again", %{tmp_dir: dir} do
       events_registry = start_events_registry()
       GitStub.set_root(dir, dir)
