@@ -661,6 +661,67 @@ struct SidebarContainerViewTests {
         #expect(received.isEmpty)
     }
 
+    @Test("Reconfiguring keyboard responder to a different sidebar instance clears hint focus")
+    @MainActor func reconfiguringResponderToDifferentInstanceClearsHintFocus() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let closeHint = Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close sidebar")
+
+        let stateA = StructuredListState(surface: .extensionSidebar)
+        stateA.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 10,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sidebar A",
+            hints: [closeHint],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+        let stateB = StructuredListState(surface: .extensionSidebar)
+        stateB.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 99,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 20,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sidebar B",
+            hints: [closeHint],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: stateA, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.enterPanelFocus(fromEnd: false)
+        #expect(stateA.focusedKeyboardTarget?.stableID == "hint:close")
+
+        responder.configure(state: stateB, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(stateA.focusedKeyboardTarget == nil)
+        #expect(stateB.focusedKeyboardTarget == nil)
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received.isEmpty)
+    }
+
     @Test("Duplicate extension rows highlight and activate only the exact focused rowID and actionID")
     @MainActor func duplicateExtensionRowsFocusOnlyExactRowID() throws {
         var received: [StructuredListView.Action] = []

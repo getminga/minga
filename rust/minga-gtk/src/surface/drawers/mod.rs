@@ -93,10 +93,6 @@ struct Actions {
 }
 
 impl Actions {
-    fn send_current(&self, action_id: Vec<u8>, row_id: u64) {
-        self.send_for_offer(self.offer.get(), action_id, row_id);
-    }
-
     fn send_for_offer(&self, offer: u64, action_id: Vec<u8>, row_id: u64) {
         let stale_ok =
             self.surface == StructuredListSurface::InstallOutput && action_id == b"close";
@@ -161,12 +157,13 @@ fn connect_button(
     let pointer_press = Rc::clone(&pressed);
     capture.connect_event(move |_, event| {
         match event.event_type() {
-            gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+            gdk::EventType::ButtonPress | gdk::EventType::TouchBegin | gdk::EventType::KeyPress => {
                 pointer_press.set(Some(pointer_target()));
             }
             gdk::EventType::ButtonRelease
             | gdk::EventType::TouchEnd
-            | gdk::EventType::TouchCancel => {
+            | gdk::EventType::TouchCancel
+            | gdk::EventType::KeyRelease => {
                 let pressed = Rc::clone(&pointer_press);
                 let released = pressed.get();
                 glib::idle_add_local_once(move || {
@@ -283,25 +280,6 @@ fn try_restore_pending_focus(
         return true;
     }
     false
-}
-
-fn find_first_focusable_button(root: &gtk::Widget) -> Option<gtk::Button> {
-    if !root.is_visible() || !root.is_sensitive() {
-        return None;
-    }
-    if let Ok(button) = root.clone().downcast::<gtk::Button>()
-        && button.is_focusable()
-    {
-        return Some(button);
-    }
-    let mut child = root.first_child();
-    while let Some(widget) = child {
-        if let Some(found) = find_first_focusable_button(&widget) {
-            return Some(found);
-        }
-        child = widget.next_sibling();
-    }
-    None
 }
 
 fn row_has_enabled_focus_target(row: &StructuredListRow, focus: &DrawerFocus) -> bool {
@@ -1010,7 +988,7 @@ pub struct StructuredListDrawer {
     view_state: Rc<Cell<RowViewState>>,
     actions: Rc<Actions>,
     current: Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
-    last_hints: RefCell<Option<(bool, Vec<StructuredListHint>)>>,
+    last_hints: RefCell<Option<(bool, u64, Vec<StructuredListHint>)>>,
     last_controls: RefCell<Option<(bool, Vec<StructuredListControl>)>>,
     hint_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     control_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
@@ -1769,35 +1747,11 @@ impl StructuredListDrawer {
                 {
                     *self.pending_focus.borrow_mut() = None;
                 }
-            } else if self.pending_focus.borrow().is_none() {
-                if self.surface == StructuredListSurface::ExtensionSidebar
-                    && !same_offer
-                    && matches!(
-                        &focus,
-                        DrawerFocus::RowChevron(_)
-                            | DrawerFocus::RowPrimary(_)
-                            | DrawerFocus::RowAction(_, _)
-                    )
-                {
-                    let header_fallback = self
-                        .hint_buttons
-                        .borrow()
-                        .iter()
-                        .chain(self.control_buttons.borrow().iter())
-                        .find(|(_, btn)| btn.is_visible() && btn.is_sensitive())
-                        .map(|(_, btn)| btn.clone());
-                    if let Some(btn) = header_fallback {
-                        let _ = btn.grab_focus();
-                    } else if widget_has_focus(self.frame.upcast_ref())
-                        && let Some(root) = self.frame.root()
-                    {
-                        root.set_focus(None::<&gtk::Widget>);
-                    }
-                } else if !widget_has_focus(self.frame.upcast_ref())
-                    && let Some(btn) = find_first_focusable_button(self.frame.upcast_ref())
-                {
-                    let _ = btn.grab_focus();
-                }
+            } else if self.pending_focus.borrow().is_none()
+                && widget_has_focus(self.frame.upcast_ref())
+                && let Some(root) = self.frame.root()
+            {
+                root.set_focus(None::<&gtk::Widget>);
             }
         }
     }
@@ -1941,16 +1895,21 @@ impl StructuredListDrawer {
             self.status_label.set_visible(true);
         }
 
-        let hints_unchanged = self
-            .last_hints
-            .borrow()
-            .as_ref()
-            .is_some_and(|(prev_hits, hints)| *prev_hits == allows_hits && *hints == drawer.hints);
+        let hints_unchanged =
+            self.last_hints
+                .borrow()
+                .as_ref()
+                .is_some_and(|(prev_hits, prev_offer, hints)| {
+                    *prev_hits == allows_hits
+                        && *prev_offer == drawer.offer
+                        && *hints == drawer.hints
+                });
         if !hints_unchanged {
-            *self.last_hints.borrow_mut() = Some((allows_hits, drawer.hints.clone()));
+            *self.last_hints.borrow_mut() = Some((allows_hits, drawer.offer, drawer.hints.clone()));
             self.clear_hints();
             for hint in &drawer.hints {
-                let (widget, maybe_btn) = build_hint_widget(hint, &self.actions, allows_hits);
+                let (widget, maybe_btn) =
+                    build_hint_widget(hint, &self.actions, allows_hits, drawer.offer);
                 if let Some(btn) = maybe_btn {
                     self.hint_buttons
                         .borrow_mut()
@@ -2068,8 +2027,13 @@ impl StructuredListDrawer {
             toggle_class(&button, "minga-structured-list-selected", selected);
             button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
             let action_id = action.id.clone();
-            let actions = Rc::clone(&self.actions);
-            button.connect_clicked(move |_| actions.send_current(action_id.clone(), 0));
+            let actions_send = Rc::clone(&self.actions);
+            let presented_offer = drawer.offer;
+            connect_button(
+                &button,
+                move || (presented_offer != 0).then_some((presented_offer, 0)),
+                move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+            );
             wrapper.append(&button);
         }
         self.empty_box.append(&wrapper);
@@ -2238,6 +2202,7 @@ fn build_hint_widget(
     hint: &StructuredListHint,
     actions: &Rc<Actions>,
     allows_hits: bool,
+    presented_offer: u64,
 ) -> (gtk::Widget, Option<gtk::Button>) {
     let key_text = safe_text(&hint.key);
     let label_text = safe_text(&hint.label);
@@ -2280,8 +2245,12 @@ fn build_hint_widget(
             gtk::accessible::Property::KeyShortcuts(key_text.as_ref()),
         ]);
         let action_id = hint.action_id.clone();
-        let actions = Rc::clone(actions);
-        button.connect_clicked(move |_| actions.send_current(action_id.clone(), 0));
+        let actions_send = Rc::clone(actions);
+        connect_button(
+            &button,
+            move || (presented_offer != 0).then_some((presented_offer, 0)),
+            move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
+        );
         let tracked = button.clone();
         (button.upcast(), Some(tracked))
     }

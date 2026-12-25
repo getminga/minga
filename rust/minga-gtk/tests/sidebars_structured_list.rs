@@ -1125,6 +1125,12 @@ fn exercise_surfaces() {
         flags: 0,
         status: StructuredListStatus::Ready,
         title: b"Symbols".to_vec(),
+        hints: vec![StructuredListHint {
+            key: b"q".to_vec(),
+            label: b"close".to_vec(),
+            action_id: b"close".to_vec(),
+            accessibility_label: b"Close Symbols".to_vec(),
+        }],
         replace_rows: 1,
         rows: vec![StructuredListRow {
             id: 1,
@@ -1135,14 +1141,19 @@ fn exercise_surfaces() {
         ..Default::default()
     };
     session.apply(ext_offer_10, &sidebar, &timeline);
-    flush();
+    settle(&window);
     let foo_button = buttons_under(&sidebar.widget())
         .into_iter()
-        .find(|b| b.is_visible() && b.is_sensitive())
+        .find(|b| {
+            b.is_visible()
+                && b.is_sensitive()
+                && b.tooltip_text().as_deref() != Some("Close Symbols (q)")
+        })
         .expect("extension foo/1 row button");
     assert!(foo_button.grab_focus());
     flush();
     assert!(sidebar.focus_inside());
+    sent.borrow_mut().clear();
     let ext_offer_11 = GuiStructuredList {
         surface_id: StructuredListSurface::ExtensionSidebar,
         instance_id: 99,
@@ -1152,6 +1163,12 @@ fn exercise_surfaces() {
         flags: 0,
         status: StructuredListStatus::Ready,
         title: b"Symbols".to_vec(),
+        hints: vec![StructuredListHint {
+            key: b"q".to_vec(),
+            label: b"close".to_vec(),
+            action_id: b"close".to_vec(),
+            accessibility_label: b"Close Symbols".to_vec(),
+        }],
         replace_rows: 1,
         rows: vec![StructuredListRow {
             id: 1,
@@ -1169,8 +1186,86 @@ fn exercise_surfaces() {
     );
     assert!(
         !sidebar.focus_inside(),
-        "replacement extension row with same title must not inherit focus"
+        "replacement extension row and Close hint must not inherit focus"
     );
+    assert!(
+        !sent.borrow().iter().any(|(_, _, a, _)| a == b"close"),
+        "losing row identity must not fall back to Close"
+    );
+
+    // Hide ExtensionSidebar(99) so active_leading_sidebar shows Observatory for the following checks.
+    let hide_ext_99 = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 99,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 0,
+        ..Default::default()
+    };
+    session.apply(hide_ext_99, &sidebar, &timeline);
+
+    // Stale Close hint button bound to offer 150 must not close offer 151.
+    let obs_close_hint = || {
+        vec![StructuredListHint {
+            key: b"q".to_vec(),
+            label: b"close".to_vec(),
+            action_id: b"close".to_vec(),
+            accessibility_label: b"Close BEAM Observatory".to_vec(),
+        }]
+    };
+    let obs_hint_150 = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 150,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        hints: obs_close_hint(),
+        replace_rows: 1,
+        rows: Vec::new(),
+        ..Default::default()
+    };
+    session.apply(obs_hint_150, &sidebar, &timeline);
+    settle(&window);
+    let old_close_btn = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Close BEAM Observatory (q)"))
+        .expect("offer 150 Close button");
+    let obs_hint_151 = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 151,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        hints: obs_close_hint(),
+        replace_rows: 1,
+        rows: Vec::new(),
+        ..Default::default()
+    };
+    session.apply(obs_hint_151, &sidebar, &timeline);
+    flush();
+    sent.borrow_mut().clear();
+    old_close_btn.emit_clicked();
+    assert!(
+        sent.borrow().is_empty(),
+        "stale offer 150 Close button must not send close for offer 151: {:?}",
+        sent.borrow()
+    );
+    let new_close_btn = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Close BEAM Observatory (q)"))
+        .expect("offer 151 Close button");
+    new_close_btn.emit_clicked();
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::Observatory as u8,
+        151,
+        b"close".to_vec(),
+        0
+    )));
 
     // Direct click outside the drawer cancels pending row focus before idle/bind runs.
     let obs_click_a = GuiStructuredList {
@@ -1194,7 +1289,7 @@ fn exercise_surfaces() {
         ..Default::default()
     };
     session.apply(obs_click_a, &sidebar, &timeline);
-    flush();
+    settle(&window);
     let click_btn = buttons_under(&sidebar.widget())
         .into_iter()
         .find(|b| b.tooltip_text().as_deref() == Some("Inspect process"))

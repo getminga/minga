@@ -1491,7 +1491,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     private var kind: NativePanelFocusKind = .sidebar
     private weak var focusPolicy: (any EditorFocusControlling)?
     private var sendAction: ViewActionHandler<StructuredListView.Action>?
-    private var focusedEntry: (offer: UInt64, target: StructuredListKeyboardTarget)?
+    private var focusedEntry: (surface: Wire.StructuredListSurface, instanceID: UInt64, offer: UInt64, target: StructuredListKeyboardTarget)?
 
     override package var acceptsFirstResponder: Bool { true }
 
@@ -1508,6 +1508,9 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     ) {
         if self.focusPolicy !== focusPolicy || self.kind != kind {
             self.focusPolicy?.unregisterNativePanel(self, kind: self.kind)
+        }
+        if self.state !== state {
+            self.state?.focusedKeyboardTarget = nil
         }
         self.state = state
         self.kind = kind
@@ -1528,30 +1531,36 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         targets: [StructuredListKeyboardTarget],
         offer: UInt64
     ) -> StructuredListKeyboardTarget? {
-        guard let current = focusedEntry else { return nil }
+        guard let current = focusedEntry, let state else { return nil }
+        guard current.surface == state.list.surface,
+              current.instanceID == state.list.instanceID else {
+            focusedEntry = nil
+            state.focusedKeyboardTarget = nil
+            return nil
+        }
         if offer == current.offer {
             if targets.contains(current.target) {
                 return current.target
             }
             focusedEntry = nil
-            state?.focusedKeyboardTarget = nil
+            state.focusedKeyboardTarget = nil
             return nil
         }
         let allowsCrossOfferReconcile =
             current.target.rowID == 0
-            || state?.list.surface == .observatory
-            || state?.list.surface == .editTimeline
+            || state.list.surface == .observatory
+            || state.list.surface == .editTimeline
         if allowsCrossOfferReconcile {
             let matches = targets.filter { $0.stableID == current.target.stableID }
             if matches.count == 1 {
                 let matched = matches[0]
-                focusedEntry = (offer: offer, target: matched)
-                state?.focusedKeyboardTarget = matched
+                focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: offer, target: matched)
+                state.focusedKeyboardTarget = matched
                 return matched
             }
         }
         focusedEntry = nil
-        state?.focusedKeyboardTarget = nil
+        state.focusedKeyboardTarget = nil
         return nil
     }
 
@@ -1564,7 +1573,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         }
         let index = fromEnd ? targets.count - 1 : 0
         let chosen = targets[index]
-        focusedEntry = (offer: state.list.offer, target: chosen)
+        focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: state.list.offer, target: chosen)
         state.focusedKeyboardTarget = chosen
     }
 
@@ -1644,7 +1653,9 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         } else {
             chosen = delta >= 0 ? targets[0] : targets[targets.count - 1]
         }
-        focusedEntry = (offer: offer, target: chosen)
-        state?.focusedKeyboardTarget = chosen
+        if let state {
+            focusedEntry = (surface: state.list.surface, instanceID: state.list.instanceID, offer: offer, target: chosen)
+            state.focusedKeyboardTarget = chosen
+        }
     }
 }
