@@ -3089,36 +3089,41 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec record_timeout_unmoved_resync(EditorState.t(), String.t(), reference(), String.t()) ::
           EditorState.t()
   defp record_timeout_unmoved_resync(state, session_id, ref, target_path) do
-    {displaced_early, state} =
-      EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, :unmoved)
-
-    state =
-      state
-      |> retire_unresolved_early_failure(session_id, displaced_early)
-      |> publish_displaced_early_stop_notice(displaced_early)
-
     existing_resync = Map.get(state.agent_connection.pending_folder_resyncs, session_id)
 
-    state =
-      if can_claim_pending_resync?(existing_resync, ref) do
-        EditorState.put_pending_folder_resync(
-          state,
+    if can_claim_pending_resync?(existing_resync, ref) do
+      {displaced_early, state} =
+        EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, :unmoved)
+
+      state =
+        state
+        |> retire_unresolved_early_failure(session_id, displaced_early)
+        |> publish_displaced_early_stop_notice(displaced_early)
+        |> EditorState.put_pending_folder_resync(
           session_id,
           {:timeout_pending, ref, target_path, true}
         )
-      else
-        state
-      end
 
-    display = Project.collapse_home(target_path)
+      display = Project.collapse_home(target_path)
 
-    message =
-      "Move to #{display} timed out before confirming scratch transfer; waiting to see if the chat session confirms the move."
+      message =
+        "Move to #{display} timed out before confirming scratch transfer; waiting to see if the chat session confirms the move."
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message, [], id: unresolved_failure_id(session_id, ref))
-    |> MingaEditor.schedule_render(16)
+      state
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message, [], id: unresolved_failure_id(session_id, ref))
+      |> MingaEditor.schedule_render(16)
+    else
+      display = Project.collapse_home(target_path)
+
+      message =
+        "Move to #{display} timed out before moving scratch files (chat folder could not be confirmed); scratch files were not moved."
+
+      state
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message)
+      |> MingaEditor.schedule_render(16)
+    end
   end
 
   @spec can_claim_pending_resync?(term(), reference()) :: boolean()
@@ -4047,7 +4052,6 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:seq, reconcile_seq}
       )
       |> resolve_awaiting_folder_outcome(session_id, resync_entry, folder_fresh?)
-      |> resolve_timeout_pending_reconcile(session_id, resync_entry, committed, folder_fresh?)
       |> resolve_timeout_pending_reconcile(session_id, resync_entry, committed, folder_fresh?)
 
     state

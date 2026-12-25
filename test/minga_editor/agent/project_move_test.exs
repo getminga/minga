@@ -10010,6 +10010,49 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert rolled_back_2.shell_runtime.state.notice.message ==
                ProjectMove.format_error(:session_timeout)
+
+      # 3. Timeout on an earlier watched move while another move owns pending_folder_resyncs and
+      # early_exit_scratch_checks leaves both intact and emits a non-provisional timeout card.
+      other_ref = make_ref()
+      other_target = Path.join(dir, "other-claimed-target")
+      prior_early_ref = make_ref()
+      prior_early_target = Path.join(dir, "prior-early-target")
+
+      seeded_busy_resync =
+        exhausted_2
+        |> EditorState.put_pending_folder_resync(
+          id_2,
+          {:awaiting_folder, other_ref, other_target, {:ok, false, true}}
+        )
+        |> EditorState.put_early_exit_scratch_check(
+          id_2,
+          prior_early_ref,
+          prior_early_target,
+          :unmoved
+        )
+        |> elem(1)
+        |> ProjectMove.receive_event(
+          {:moved, id_2, canon_2, :tool, ref_2, old_2, 0, {:error, :session_timeout}}
+        )
+
+      assert {:awaiting_folder, ^other_ref, ^other_target, {:ok, false, true}} =
+               seeded_busy_resync.agent_connection.pending_folder_resyncs[id_2]
+
+      assert {^prior_early_ref, ^prior_early_target, :unmoved} =
+               seeded_busy_resync.agent_connection.early_exit_scratch_checks[id_2]
+
+      provisional_id_2 = "project_move:unresolved:#{id_2}:#{:erlang.ref_to_list(ref_2)}"
+
+      refute Enum.any?(
+               seeded_busy_resync.feedback.notifications.items,
+               &(&1.id == provisional_id_2)
+             )
+
+      assert Enum.any?(
+               seeded_busy_resync.feedback.notifications.items,
+               &(&1.title =~ "timed out before moving scratch files" and
+                   &1.title =~ "scratch files were not moved")
+             )
     end
 
     test "superseded move A arriving after move B and a second restart never claims chat remains in B until replacement confirms",
