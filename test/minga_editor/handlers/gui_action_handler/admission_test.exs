@@ -67,5 +67,23 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     assert Admission.admits?(picker_open, {:execute_command, "which_key_open"})
     assert Admission.admits?(picker_open, {:config_update, "theme", "catppuccin_frappe"})
     assert Admission.admits?(picker_open, {:picker_fit, 1, 10})
+    assert Admission.admits?(picker_open, {:focus_window, 2, 1})
+    assert Admission.admits?(picker_open, {:execute_command, "half_page_down"})
+    assert Admission.admits?(picker_open, {:execute_command, "quit_all"})
+
+    menu = ActMenu.new("Task", :neutral, nil, {:prompt, 1}, [], [])
+
+    with_menu = %{
+      state
+      | shell_runtime:
+          MingaEditor.Shell.Runtime.install_traditional_state(
+            state.shell_runtime,
+            ShellState.put_act_menu(state.shell_runtime.state, menu)
+          )
+    }
+
+    assert Admission.admits?(with_menu, {:execute_command, "quit_all"})
+    assert Admission.admits?(with_menu, {:tasks_drawer_action, {:click, 1, "y"}, {1, true}})
+    refute Admission.admits?(with_menu, {:execute_command, "extension_list"})
   end
 end

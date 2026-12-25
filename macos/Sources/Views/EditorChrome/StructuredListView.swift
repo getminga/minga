@@ -143,7 +143,7 @@ public struct StructuredListView: View {
                 .fixedSize()
             if !list.subtitle.isEmpty {
                 let parts = list.subtitle.components(separatedBy: " · ")
-                HStack(spacing: 12) {
+                HStack(spacing: Spacing.lg) {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         Text(part)
                             .font(Typography.font(.body))
@@ -480,6 +480,7 @@ public struct StructuredListView: View {
     }
 
     private func listRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList, metaWidth: CGFloat) -> some View {
+        let isExtensions = list.surface == .installOutput && !list.flags.contains(.contiguousIDs)
         let showCurrentArrow = list.flags.contains(.showCurrentArrow)
         let isCurrent = showCurrentArrow && row.id == list.currentID
         let isSelected = (!list.flags.contains(.selectionOnlyWhenFocused) || list.focused) && row.id == list.selectedID
@@ -565,7 +566,8 @@ public struct StructuredListView: View {
             }
         }
         .padding(.horizontal, ListDrawerMetrics.sideInset)
-        .frame(minHeight: 28)
+        .padding(.vertical, isExtensions ? 0 : Spacing.sm)
+        .frame(minHeight: isExtensions ? 28 : ListDrawerMetrics.rowHeight)
         .background {
             ZStack {
                 Rectangle().fill(row.flags.contains(.tinted) ? color.opacity(ListDrawerFill.tint) : Color.clear)

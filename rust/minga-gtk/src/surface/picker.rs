@@ -10,7 +10,7 @@ use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{cairo, gdk, gio, glib, graphene, pango};
+use gtk::{gdk, gio, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_wire::generated::enums::{PickerKeyPreview, PickerStatusTone};

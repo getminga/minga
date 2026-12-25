@@ -128,7 +128,7 @@ public struct PickerOverlay: View {
                         y: state.empty == nil ? 6 : 0
                     )
                     .anatomyPart("picker.panel", enabled: state.empty != nil)
-                    .padding(.top, 24)
+                    .padding(.top, Spacing.panel)
 
                     Spacer()
                 }
@@ -142,14 +142,14 @@ public struct PickerOverlay: View {
         let leftHints = state.hints.filter { !rightWords.contains($0.word) }
         let rightHints = state.hints.filter { rightWords.contains($0.word) }
 
-        return HStack(spacing: 12) {
-            HStack(spacing: 16) {
+        return HStack(spacing: Spacing.lg) {
+            HStack(spacing: Spacing.xl) {
                 ForEach(Array(leftHints.enumerated()), id: \.offset) { _, hint in
                     popupHintPair(hint)
                 }
             }
-            Spacer(minLength: 12)
-            HStack(spacing: 16) {
+            Spacer(minLength: Spacing.lg)
+            HStack(spacing: Spacing.xl) {
                 ForEach(Array(rightHints.enumerated()), id: \.offset) { _, hint in
                     popupHintPair(hint)
                 }
@@ -166,7 +166,7 @@ public struct PickerOverlay: View {
     }
 
     private func popupHintPair(_ hint: Wire.KeyHint) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Spacing.xs) {
             Text(hint.keys)
                 .font(Typography.font(.small, weight: .medium, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.focus))
@@ -341,7 +341,7 @@ public struct PickerOverlay: View {
 
     @ViewBuilder
     private var searchField: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Spacing.md) {
             Text(pickerTitle)
                 .font(Typography.font(.body, weight: .semibold))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -901,7 +901,7 @@ private struct PickerSectionHeader: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Spacing.md) {
             Text(title)
                 .font(Typography.font(.small, weight: .semibold))
                 .tracking(isDrawer ? 0 : 0.8)
@@ -919,8 +919,8 @@ private struct PickerSectionHeader: View {
             }
         }
         .padding(.horizontal, isDrawer ? ListDrawerMetrics.sideInset : Spacing.lg)
-        .padding(.top, isDrawer ? Spacing.sm : 8)
-        .padding(.bottom, 4)
+        .padding(.top, isDrawer ? Spacing.sm : Spacing.md)
+        .padding(.bottom, Spacing.xs)
         .frame(height: isDrawer ? PickerOverlay.sectionHeaderHeight : PickerOverlay.popupSectionHeaderHeight, alignment: isDrawer ? .bottomLeading : .center)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)

@@ -13,6 +13,9 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
           :service
           | :global
           | :keyboard_input
+          | :quit_command
+          | :picker_background
+          | :tasks_drawer
           | {:modal, :act_menu | :picker | :new_project | :onboarding | :minibuffer_choice}
           | :scope_which_key
           | :surface
@@ -82,6 +85,26 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
 
   def action_scope(%Target{surface: :command_completion}), do: {:modal, :minibuffer_choice}
 
+  def action_scope({:execute_command, cmd}) when cmd in ["quit_all", "quit", "force_quit"],
+    do: :quit_command
+
+  def action_scope({:focus_window, _, _}), do: :picker_background
+  def action_scope({:scroll_to_line, _}), do: :picker_background
+  def action_scope({:scroll_to_visual_rank, _}), do: :picker_background
+
+  def action_scope({:execute_command, cmd})
+      when cmd in [
+             "half_page_down",
+             "half_page_up",
+             "page_down",
+             "page_up",
+             "scroll_down",
+             "scroll_up"
+           ],
+      do: :picker_background
+
+  def action_scope({:tasks_drawer_action, _, _}), do: :tasks_drawer
+
   def action_scope({:execute_command, "which_key_open"}), do: :scope_which_key
   def action_scope({:which_key_press, _, _, _}), do: :scope_which_key
   def action_scope({:which_key_back, _}), do: :scope_which_key
@@ -107,6 +130,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   defp admits_modal?(modal, {:modal, :minibuffer_choice})
        when modal in [:quit_prompt, :prompt, :mode_prompt],
        do: true
+
+  defp admits_modal?(modal, :quit_command) when modal not in [:new_project, :conflict], do: true
+  defp admits_modal?(:picker, :picker_background), do: true
+  defp admits_modal?(:act_menu, :tasks_drawer), do: true
 
   defp admits_modal?(modal, :scope_which_key)
        when modal in [:picker, :prompt, :mode_prompt],

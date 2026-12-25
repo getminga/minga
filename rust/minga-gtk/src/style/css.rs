@@ -3133,9 +3133,7 @@ fn picker() -> String {
         spacing::XXL,
         spacing::PANEL,
     );
-    let card_r = conversation::CARD_RADIUS_PX;
     let (radius_accent, radius_sm, radius_md) = (radius::ACCENT, radius::SM, radius::MD);
-    let pad10 = md + hairline;
     let row_h = metrics::ROW_PITCH + xs;
     let stacked_h = row_h + xxl;
     let stacked_content_h = stacked_h.saturating_sub(2 * xs);
