@@ -2097,6 +2097,29 @@ defmodule MingaAgent.Session.PrefixReplayTest do
            }
   end
 
+  test "remote volatile recall and ack crash status omit driver receipts", _context do
+    receipt = "secret-driver-receipt-7744"
+    conv = make_ref()
+    recall_ref = make_ref()
+
+    for op <- [:recall_volatile_as, :ack_volatile_recall_as],
+        raw <- [
+          {op, {self(), receipt}, conv, recall_ref},
+          {:"$gen_call", {self(), make_ref()}, {op, {self(), receipt}, conv, recall_ref}}
+        ] do
+      status = Session.format_status(%{state: raw, log: [raw], message: raw, reason: raw})
+
+      assert status == %{
+               state: :redacted,
+               log: :redacted,
+               message: op,
+               reason: :redacted
+             }
+
+      refute inspect(status) =~ receipt
+    end
+  end
+
   defp first_task_reply(state) do
     receive do
       {[:alias | _], _} = reply ->

@@ -19,6 +19,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
   alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -77,7 +78,7 @@ defmodule MingaEditor.Input.Interrupt do
       state
     else
       state
-      |> ModalWorkflow.resolve_conflict(buf)
+      |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
       |> NoticeWorkflow.dismiss()
       |> run_interrupt()
       |> FileEventHandler.recheck_deferred_conflicts()
@@ -235,8 +236,12 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp mode_state_dirty?(_current, _fresh), do: true
 
+  defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: {:prompt, _}}}} = state, resets}) do
+    {PromptUI.cancel(state), ["modal dismissed" | resets]}
+  end
+
   defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do
-    if ModalOverlay.active?(modal) and not live_conflict_modal?(modal) do
+    if ModalOverlay.active?(modal) and not protected_modal?(modal) do
       {ModalWorkflow.dismiss(state), ["modal dismissed" | resets]}
     else
       reset
@@ -245,9 +250,10 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp maybe_dismiss_modal(reset), do: reset
 
-  @spec live_conflict_modal?(ModalOverlay.t()) :: boolean()
-  defp live_conflict_modal?({:conflict, %{buffer: buf}}), do: live_conflict_buffer?(buf)
-  defp live_conflict_modal?(_modal), do: false
+  @spec protected_modal?(ModalOverlay.t()) :: boolean()
+  defp protected_modal?({:conflict, %{buffer: buf}}), do: live_conflict_buffer?(buf)
+  defp protected_modal?({:onboarding, %MingaEditor.State.Onboarding{saving?: true}}), do: true
+  defp protected_modal?(_modal), do: false
 
   defp maybe_clear_whichkey(
          {%{shell_runtime: %{state: %{whichkey: %WhichKey{node: nil, show: false}}}}, _resets} =

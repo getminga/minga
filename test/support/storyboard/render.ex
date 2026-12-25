@@ -37,6 +37,10 @@ defmodule Minga.Test.Storyboard.Render do
     "code.references.no_server",
     "start.open_dir.restored"
   ]
+  @onboarding_compact_scenarios [
+    "start.onboarding.keys",
+    "start.onboarding.appearance"
+  ]
   @platform_dependent_scenarios [
     "edit.whichkey.leader",
     "start.empty.cua",
@@ -82,6 +86,22 @@ defmodule Minga.Test.Storyboard.Render do
   @spec tui_sizes() :: [{pos_integer(), pos_integer()}]
   def tui_sizes, do: @tui_sizes
 
+  @doc "Whether `id` is driven only on desktop frontends (`:macos` and `:gtk4`), never `:tui`."
+  @spec desktop_only?(String.t()) :: boolean()
+  def desktop_only?(id) when is_binary(id), do: String.starts_with?(id, "start.onboarding.")
+
+  @doc "The supported desktop frontends for `id`: `:macos`, plus `:gtk4` when `id` is platform-dependent."
+  @spec desktop_frontends(String.t()) :: [frontend()]
+  def desktop_frontends(id) when is_binary(id) do
+    if id in @platform_dependent_scenarios, do: [:macos, :gtk4], else: [:macos]
+  end
+
+  @doc "The terminal sizes `id` renders at, as `{cols, rows}`."
+  @spec tui_sizes(String.t()) :: [{pos_integer(), pos_integer()}]
+  def tui_sizes(id) when is_binary(id) do
+    if desktop_only?(id), do: [], else: @tui_sizes
+  end
+
   @doc "The standard render targets for every scenario."
   @spec targets() :: [target()]
   def targets do
@@ -95,8 +115,13 @@ defmodule Minga.Test.Storyboard.Render do
   @doc "The standard targets and any extra targets that exercise a distinct layout in this scenario."
   @spec targets(String.t()) :: [target()]
   def targets(id) do
+    base =
+      if desktop_only?(id),
+        do: Enum.reject(targets(), &(&1.frontend == :tui)),
+        else: targets()
+
     gtk4 = if id in @platform_dependent_scenarios, do: gtk4_targets(), else: []
-    targets() ++ gtk4 ++ extra_targets(id)
+    base ++ gtk4 ++ extra_targets(id)
   end
 
   @doc "The targets a journey strip renders at: the default theme, one size per frontend."
@@ -649,9 +674,9 @@ defmodule Minga.Test.Storyboard.Render do
        when id in ["start.empty", "start.open_dir.home"],
        do: [macos_target(@home_wrap_macos_size), macos_target(@compact_macos_size)]
 
-  defp extra_targets(id)
-       when id in ["start.onboarding.keys", "start.onboarding.appearance"],
-       do: [macos_target(@compact_macos_size)]
+  defp extra_targets(id) when id in @onboarding_compact_scenarios do
+    for frontend <- desktop_frontends(id), do: desktop_target(frontend, @compact_macos_size)
+  end
 
   defp extra_targets(_id), do: []
 
@@ -681,6 +706,10 @@ defmodule Minga.Test.Storyboard.Render do
   defp gtk4_targets do
     for theme <- @themes, do: %{gtk4_target(@standard_macos_size) | theme: theme}
   end
+
+  @spec desktop_target(frontend(), String.t()) :: target()
+  defp desktop_target(:macos, size), do: macos_target(size)
+  defp desktop_target(:gtk4, size), do: gtk4_target(size)
 
   @spec gtk4_target(String.t()) :: target()
   defp gtk4_target(size), do: %{macos_target(size) | frontend: :gtk4}

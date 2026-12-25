@@ -25,12 +25,24 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   @spec status_changed(EditorState.t(), pid() | nil, AgentState.display_status()) ::
           EditorState.t()
   def status_changed(%EditorState{} = state, session_pid, status) do
+    state = note_status_event_for_session(state, session_pid)
+
     state
+    |> maybe_clear_working_error(session_pid, status)
     |> transition_status(status)
+    |> sync_settled_conversation_status(session_pid, status)
     |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
     |> MingaEditor.schedule_render(16)
     |> log_status(status)
   end
+
+  @spec maybe_clear_working_error(EditorState.t(), pid() | nil, AgentState.display_status()) ::
+          EditorState.t()
+  defp maybe_clear_working_error(state, session_pid, status)
+       when status in [:thinking, :tool_executing],
+       do: MingaEditor.Commands.AgentSession.clear_restored_home_draft_error(state, session_pid)
+
+  defp maybe_clear_working_error(state, _session_pid, _status), do: state
 
   @doc "Updates presentation caches without changing execution status."
   @spec display_status_changed(EditorState.t(), pid(), AgentState.display_status()) ::
@@ -38,12 +50,31 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
   def display_status_changed(%EditorState{} = state, session, status) when is_pid(session) do
     state = sync_shell_agent_status(state, session, status)
     id = Conversations.id_for_session(state, session)
-    state = Conversations.update(state, id, &Conversation.set_status(&1, status))
+
+    state =
+      if is_binary(id) do
+        state
+        |> EditorState.note_conversation_status_event(id)
+        |> Conversations.update(id, &Conversation.set_status(&1, status))
+      else
+        state
+      end
 
     state
     |> apply_spinner_status(status)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session, status)
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec note_status_event_for_session(EditorState.t(), pid() | nil) :: EditorState.t()
+  defp note_status_event_for_session(state, session_pid) when is_pid(session_pid) do
+    case Conversations.id_for_session(state, session_pid) do
+      id when is_binary(id) -> EditorState.note_conversation_status_event(state, id)
+      _other -> state
+    end
+  end
+
+  defp note_status_event_for_session(state, _session_pid), do: state
 
   @doc "Updates the exact queue submission fence for the attached foreground Session."
   @spec queue_target_changed(EditorState.t(), pid(), MingaAgent.Session.queue_target() | nil) ::
@@ -78,7 +109,13 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
         end
 
       # The target is for input routing, not a fence for transcript content. Ask the Session for its atomic view.
-      if target == nil, do: AgentLifecycle.sync_transcript(state), else: state
+      if target == nil do
+        state
+        |> AgentLifecycle.sync_transcript()
+        |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session, :idle)
+      else
+        state
+      end
     else
       state
     end
@@ -127,6 +164,20 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
     )
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec sync_settled_conversation_status(
+          EditorState.t(),
+          pid() | nil,
+          AgentState.display_status()
+        ) ::
+          EditorState.t()
+  defp sync_settled_conversation_status(state, session_pid, status)
+       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
+    id = Conversations.id_for_session(state, session_pid)
+    Conversations.update(state, id, &Conversation.set_status(&1, status))
+  end
+
+  defp sync_settled_conversation_status(state, _session_pid, _status), do: state
 
   @spec transition_status(EditorState.t(), AgentState.display_status()) :: EditorState.t()
   defp transition_status(state, status) do

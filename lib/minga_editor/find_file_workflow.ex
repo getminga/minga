@@ -25,13 +25,28 @@ defmodule MingaEditor.FindFileWorkflow do
         PickerUI.open(state, FileSource, FindFileSession.project_context(session))
 
       {:ok, nil} ->
-        session = FindFileSession.new(launch_directory, home_directory, nil)
-        context = FilesystemContext.new(FilesystemQuery.initial(session))
-        PickerUI.open(state, DirectorySource, context)
+        open_filesystem(state, launch_directory, home_directory, nil)
 
       {:error, reason} ->
         PickerUI.open(state, FileSource, %{project_error: project_error(reason)})
     end
+  end
+
+  @doc "Opens the filesystem finder at the captured launch directory without project backing."
+  @spec open_filesystem(State.t(), String.t() | nil) :: State.t()
+  def open_filesystem(%State{} = state, conversation_origin \\ nil) do
+    open_filesystem(state, File.cwd!(), Path.expand("~"), conversation_origin)
+  end
+
+  @spec open_filesystem(State.t(), String.t(), String.t(), String.t() | nil) :: State.t()
+  defp open_filesystem(state, launch_directory, home_directory, conversation_origin) do
+    session =
+      FindFileSession.new(launch_directory, home_directory, nil,
+        conversation_origin: conversation_origin
+      )
+
+    context = FilesystemContext.new(FilesystemQuery.initial(session))
+    PickerUI.open(state, DirectorySource, context)
   end
 
   @doc """

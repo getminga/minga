@@ -2809,6 +2809,17 @@ defmodule Minga.Buffer.UndoHistory do
     end
   end
 
+  @doc "Returns the durable task ID of a parked rejected unit when it belongs to a named task."
+  @spec rejected_task_id(t(), rejected_unit()) :: Author.id() | nil
+  def rejected_task_id(%__MODULE__{} = history, {:rejected, id}) do
+    case Map.fetch(history.rejected, id) do
+      {:ok, {{:minga, task_id}, _groups, _expected, _lines}} when is_binary(task_id) -> task_id
+      _other -> nil
+    end
+  end
+
+  def rejected_task_id(%__MODULE__{}, _other), do: nil
+
   @doc "Restores a rejected unit only when its anchors still allow an exact reapplication."
   @spec restore_review(t(), rejected_unit(), Document.t()) ::
           {:ok, Restore.t(), t()}

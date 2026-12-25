@@ -35,6 +35,14 @@ defmodule MingaEditor.Agent.StartFailureTest do
           {StartFailure.session_error({:noproc, {GenServer, :call, []}}, @request),
            could_not_start, {:retry, @request}},
           {StartFailure.session_error(:noproc, @request), could_not_start, {:retry, @request}},
+          {StartFailure.session_error({:provider_unavailable, "demo", :disabled}, @request),
+           could_not_start, {:retry, @request}},
+          {StartFailure.session_error({:provider_unavailable, "demo", :not_found}, @request),
+           could_not_start, {:retry, @request}},
+          {StartFailure.session_error(
+             {:provider_unavailable, "demo", {:registry_unavailable, :noproc}},
+             @request
+           ), could_not_start, {:retry, @request}},
           {StartFailure.session_error({:badmatch, %{a: 1}}, @request), could_not_start,
            {:retry, @request}},
           {StartFailure.no_workspace(@request), could_not_start, {:retry, @request}},

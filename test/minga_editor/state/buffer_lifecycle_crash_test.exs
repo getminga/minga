@@ -61,4 +61,29 @@ defmodule MingaEditor.State.BufferLifecycleCrashTest do
 
     assert lifecycle == %BufferLifecycle{}
   end
+
+  test "recent_cursors keeps only the max_recent_cursors most recently recorded paths" do
+    cap = BufferLifecycle.max_recent_cursors()
+
+    lifecycle =
+      Enum.reduce(1..(cap + 10), %BufferLifecycle{}, fn i, acc ->
+        BufferLifecycle.record_cursor(acc, "/proj/file_#{i}.ex", i)
+      end)
+
+    assert map_size(lifecycle.recent_cursors) == cap
+    refute Map.has_key?(lifecycle.recent_cursors, "/proj/file_1.ex")
+    refute Map.has_key?(lifecycle.recent_cursors, "/proj/file_10.ex")
+    assert Map.get(lifecycle.recent_cursors, "/proj/file_11.ex") == 11
+    assert Map.get(lifecycle.recent_cursors, "/proj/file_#{cap + 10}.ex") == cap + 10
+
+    # Re-recording an existing entry refreshes its recency so the next insertion evicts file_12 instead.
+    refreshed =
+      lifecycle
+      |> BufferLifecycle.record_cursor("/proj/file_11.ex", 99)
+      |> BufferLifecycle.record_cursor("/proj/file_#{cap + 11}.ex", 1)
+
+    assert map_size(refreshed.recent_cursors) == cap
+    assert Map.get(refreshed.recent_cursors, "/proj/file_11.ex") == 99
+    refute Map.has_key?(refreshed.recent_cursors, "/proj/file_12.ex")
+  end
 end

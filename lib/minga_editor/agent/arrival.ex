@@ -11,6 +11,7 @@ defmodule MingaEditor.Agent.Arrival do
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State, as: EditorState
@@ -155,7 +156,7 @@ defmodule MingaEditor.Agent.Arrival do
 
   @doc "Waits for the ordered snapshot only for live controls; other events retain their effects."
   @spec dispatch_before_capture(EditorState.t(), pid(), term()) :: EditorState.t()
-  def dispatch_before_capture(state, _session, event)
+  def dispatch_before_capture(state, session, event)
       when elem(event, 0) in [
              :approval_pending,
              :approval_resolved,
@@ -167,7 +168,7 @@ defmodule MingaEditor.Agent.Arrival do
              :stop_target_changed,
              :continue_target_changed
            ],
-      do: state
+      do: MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(state, session, event)
 
   def dispatch_before_capture(state, session, {:connection_changed, _connection} = event) do
     waiting = state.workspace.agent_ui.chat_lifecycle
@@ -179,8 +180,8 @@ defmodule MingaEditor.Agent.Arrival do
     )
   end
 
-  def dispatch_before_capture(state, _session, {:error, message}),
-    do: SessionEventWorkflow.error(state, message, :arrival)
+  def dispatch_before_capture(state, session, {:error, message}),
+    do: SessionEventWorkflow.error(state, session, message, :arrival)
 
   def dispatch_before_capture(state, session, event), do: Events.dispatch(state, session, event)
 
@@ -229,13 +230,63 @@ defmodule MingaEditor.Agent.Arrival do
   @spec install_capture(EditorState.t(), t(), Session.editor_arrival()) :: EditorState.t()
   defp install_capture(
          state,
-         %__MODULE__{session: session},
+         %__MODULE__{conversation: id, session: session},
          {snapshot, _} = capture
        ) do
     state
+    |> maybe_settle_home_draft_from_snapshot(id, session, snapshot)
     |> AgentLifecycle.apply_editor_arrival(session, capture)
     |> StatusEventWorkflow.display_status_changed(session, snapshot.display_status)
+    |> maybe_publish_restored_home_draft_error(id, session, snapshot)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+  end
+
+  @spec maybe_settle_home_draft_from_snapshot(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          Session.editor_snapshot()
+        ) :: EditorState.t()
+  defp maybe_settle_home_draft_from_snapshot(state, id, session, snapshot) do
+    if snapshot_settles_home_draft?(snapshot) do
+      state
+      |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(session)
+      |> MingaEditor.Commands.AgentSession.clear_restored_home_draft_error_for_id(id, session)
+    else
+      state
+    end
+  end
+
+  @spec snapshot_settles_home_draft?(Session.editor_snapshot()) :: boolean()
+  defp snapshot_settles_home_draft?(snapshot) when is_map(snapshot) do
+    not is_nil(Map.get(snapshot, :pending_approval)) or
+      not is_nil(Map.get(snapshot, :pending_question)) or
+      match?([_ | _], Map.get(snapshot, :active_tools))
+  end
+
+  @spec maybe_publish_restored_home_draft_error(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          Session.editor_snapshot()
+        ) :: EditorState.t()
+  defp maybe_publish_restored_home_draft_error(state, id, session, snapshot) do
+    case Conversations.restored_home_draft_error(state, id, session) do
+      restored_reason when is_binary(restored_reason) and restored_reason != "" ->
+        reason =
+          case Map.get(snapshot, :error) do
+            snapshot_error when is_binary(snapshot_error) and snapshot_error != "" ->
+              snapshot_error
+
+            _none ->
+              restored_reason
+          end
+
+        NoticeWorkflow.publish(state, reason)
+
+      nil ->
+        state
+    end
   end
 
   @spec finish_child_inspect(EditorState.t(), t(), :ready | :unavailable) :: EditorState.t()

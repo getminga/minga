@@ -21,6 +21,7 @@ defmodule MingaEditor.State do
   alias MingaEditor.State.AgentConnection
   alias MingaEditor.State.Appearance
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ExtensionSurfaces
@@ -171,6 +172,26 @@ defmodule MingaEditor.State do
   @spec put_quickfix(t(), MingaEditor.Quickfix.t()) :: t()
   def put_quickfix(%__MODULE__{} = state, list),
     do: %{state | interaction: Interaction.put_quickfix(state.interaction, list)}
+
+  @doc "Records an in-flight onboarding save request and the wizard snapshot it owns."
+  @spec start_onboarding_save(t(), reference(), MingaEditor.State.Onboarding.t()) :: t()
+  def start_onboarding_save(%__MODULE__{} = state, request_id, snapshot)
+      when is_reference(request_id) do
+    %{
+      state
+      | interaction: Interaction.start_onboarding_save(state.interaction, request_id, snapshot)
+    }
+  end
+
+  @doc "Consumes the in-flight onboarding save when its exact request id matches."
+  @spec take_onboarding_save(t(), reference()) ::
+          {:ok, MingaEditor.State.Onboarding.t(), t()} | :stale
+  def take_onboarding_save(%__MODULE__{} = state, request_id) when is_reference(request_id) do
+    case Interaction.take_onboarding_save(state.interaction, request_id) do
+      {:ok, snapshot, interaction} -> {:ok, snapshot, %{state | interaction: interaction}}
+      :stale -> :stale
+    end
+  end
 
   @doc "Drops one feature source across the live workspace, tab snapshots, and shell stash."
   @spec drop_feature_state_source(t(), [Entry.t()], FeatureState.source()) :: t()
@@ -378,6 +399,880 @@ defmodule MingaEditor.State do
   def finish_agent_turn_request(%__MODULE__{} = state, token) do
     connection = AgentConnection.finish_turn_request(state.agent_connection, token)
     %{state | agent_connection: connection}
+  end
+
+  @doc "Starts a new move request identity for `session_id`, clearing superseded pending state."
+  @spec begin_project_move(t(), String.t(), reference()) :: t()
+  def begin_project_move(%__MODULE__{} = state, session_id, ref) do
+    connection = AgentConnection.begin_project_move(state.agent_connection, session_id, ref)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `ref` is still the active move request identity for `session_id`."
+  @spec current_project_move?(t(), String.t(), reference()) :: boolean()
+  def current_project_move?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.current_project_move?(state.agent_connection, session_id, ref)
+
+  @doc "Returns `{ref, settle_epoch, state}` for the active move request of `session_id`, allocating one if missing."
+  @spec ensure_project_move_attempt(t(), String.t()) :: {reference(), non_neg_integer(), t()}
+  def ensure_project_move_attempt(%__MODULE__{} = state, session_id) do
+    {ref, epoch, connection} =
+      AgentConnection.ensure_project_move_attempt(state.agent_connection, session_id)
+
+    {ref, epoch, %{state | agent_connection: connection}}
+  end
+
+  @doc "Advances the settle epoch on an active move request when `session_id` settles."
+  @spec note_project_move_settled(t(), String.t()) :: t()
+  def note_project_move_settled(%__MODULE__{} = state, session_id) do
+    connection = AgentConnection.note_project_move_settled(state.agent_connection, session_id)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns `{true, current_epoch}` if a settle event occurred after `attempt_epoch` for the active `ref`."
+  @spec project_move_settled_since?(t(), String.t(), reference() | nil, non_neg_integer()) ::
+          {true, non_neg_integer()} | false
+  def project_move_settled_since?(%__MODULE__{} = state, session_id, ref, attempt_epoch),
+    do:
+      AgentConnection.project_move_settled_since?(
+        state.agent_connection,
+        session_id,
+        ref,
+        attempt_epoch
+      )
+
+  @doc "Records an active move-preparation task for `session_id`."
+  @spec start_preparing_project_move(
+          t(),
+          String.t(),
+          reference(),
+          pid(),
+          String.t(),
+          :prompt | :tool
+        ) :: t()
+  def start_preparing_project_move(
+        %__MODULE__{} = state,
+        session_id,
+        ref,
+        session_pid,
+        input,
+        origin
+      ) do
+    connection =
+      AgentConnection.start_preparing_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid,
+        input,
+        origin
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Clears the active preparation entry for `session_id` if `{ref, session_pid}` matches."
+  @spec clear_preparing_project_move(t(), String.t(), reference() | nil, pid() | nil) :: t()
+  def clear_preparing_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+    connection =
+      AgentConnection.clear_preparing_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Records the latest concurrent tool-prepare request ref for `session_id` without replacing the in-flight request identity."
+  @spec start_concurrent_tool_prepare(t(), String.t(), reference()) :: t()
+  def start_concurrent_tool_prepare(%__MODULE__{} = state, session_id, ref) do
+    connection =
+      AgentConnection.start_concurrent_tool_prepare(state.agent_connection, session_id, ref)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `ref` is still the latest concurrent tool-prepare request for `session_id`."
+  @spec current_concurrent_tool_prepare?(t(), String.t(), reference() | nil) :: boolean()
+  def current_concurrent_tool_prepare?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.current_concurrent_tool_prepare?(state.agent_connection, session_id, ref)
+
+  @doc "Clears the latest concurrent tool-prepare request ref for `session_id` when it matches `ref`."
+  @spec clear_concurrent_tool_prepare(t(), String.t(), reference() | nil) :: t()
+  def clear_concurrent_tool_prepare(%__MODULE__{} = state, session_id, ref) do
+    connection =
+      AgentConnection.clear_concurrent_tool_prepare(state.agent_connection, session_id, ref)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Records the single in-flight move execution and worker monitor for `session_id`."
+  @spec start_in_flight_project_move(
+          t(),
+          String.t(),
+          {reference(), pid(), reference()},
+          {MingaAgent.WorkingFolder.t(), String.t(), boolean()},
+          :executing | {:crash_reconciling, term()}
+        ) :: t()
+  def start_in_flight_project_move(
+        %__MODULE__{} = state,
+        session_id,
+        worker_identity,
+        move_details,
+        phase \\ :executing
+      ) do
+    connection =
+      AgentConnection.start_in_flight_project_move(
+        state.agent_connection,
+        session_id,
+        worker_identity,
+        move_details,
+        phase
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `session_id` has a move execution worker currently running."
+  @spec in_flight_project_move?(t(), String.t()) :: boolean()
+  def in_flight_project_move?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.in_flight_project_move?(state.agent_connection, session_id)
+
+  @doc "Returns the active worker monitor ref for `session_id`, if any."
+  @spec in_flight_project_move_monitor(t(), String.t()) :: reference() | nil
+  def in_flight_project_move_monitor(%__MODULE__{} = state, session_id),
+    do: AgentConnection.in_flight_project_move_monitor(state.agent_connection, session_id)
+
+  @doc "Returns true when `{ref, session_pid}` matches the active in-flight execution for `session_id`."
+  @spec in_flight_project_move_matches?(t(), String.t(), reference() | nil, pid() | nil) ::
+          boolean()
+  def in_flight_project_move_matches?(%__MODULE__{} = state, session_id, ref, session_pid),
+    do:
+      AgentConnection.in_flight_project_move_matches?(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+  @doc "Clears the in-flight execution entry when `{ref, session_pid}` finishes, returning its monitor ref."
+  @spec clear_in_flight_project_move(t(), String.t(), reference() | nil, pid() | nil) ::
+          {reference() | nil, t()}
+  def clear_in_flight_project_move(%__MODULE__{} = state, session_id, ref, session_pid) do
+    {monitor_ref, connection} =
+      AgentConnection.clear_in_flight_project_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        session_pid
+      )
+
+    {monitor_ref, %{state | agent_connection: connection}}
+  end
+
+  @doc "Finds and removes the in-flight execution entry matching `monitor_ref`."
+  @spec pop_in_flight_project_move_by_monitor(t(), reference()) ::
+          {:ok,
+           {String.t(), reference(), pid(), MingaAgent.WorkingFolder.t(), String.t(), boolean(),
+            :executing | {:crash_reconciling, term()}}, t()}
+          | :error
+  def pop_in_flight_project_move_by_monitor(%__MODULE__{} = state, monitor_ref) do
+    case AgentConnection.pop_in_flight_project_move_by_monitor(
+           state.agent_connection,
+           monitor_ref
+         ) do
+      {:ok, entry, connection} -> {:ok, entry, %{state | agent_connection: connection}}
+      :error -> :error
+    end
+  end
+
+  @doc "Finishes a move request if `ref` still owns `session_id`."
+  @spec finish_project_move(t(), String.t(), reference() | nil) :: t()
+  def finish_project_move(%__MODULE__{} = state, session_id, ref) do
+    connection = AgentConnection.finish_project_move(state.agent_connection, session_id, ref)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Queues a tool-requested project move for `session_id`."
+  @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
+  def put_pending_project_move(%__MODULE__{} = state, session_id, canonical_path) do
+    connection =
+      AgentConnection.put_pending_project_move(state.agent_connection, session_id, canonical_path)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Pops any queued tool-requested project move for `session_id`."
+  @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
+  def pop_pending_project_move(%__MODULE__{} = state, session_id) do
+    {path, connection} =
+      AgentConnection.pop_pending_project_move(state.agent_connection, session_id)
+
+    {path, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains a scratch-file confirmation waiting to be presented for `session_id`."
+  @spec put_pending_project_move_confirm(t(), String.t(), map()) :: t()
+  def put_pending_project_move_confirm(%__MODULE__{} = state, session_id, pending) do
+    connection =
+      AgentConnection.put_pending_project_move_confirm(
+        state.agent_connection,
+        session_id,
+        pending
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Pops any retained scratch-file confirmation for `session_id`."
+  @spec pop_pending_project_move_confirm(t(), String.t()) :: {map() | nil, t()}
+  def pop_pending_project_move_confirm(%__MODULE__{} = state, session_id) do
+    {pending, connection} =
+      AgentConnection.pop_pending_project_move_confirm(state.agent_connection, session_id)
+
+    {pending, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any pending project move and retained scratch confirmation for `session_id`."
+  @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
+  def clear_pending_project_move(%__MODULE__{} = state, session_id) do
+    {cleared, connection} =
+      AgentConnection.clear_pending_project_move(state.agent_connection, session_id)
+
+    {cleared, %{state | agent_connection: connection}}
+  end
+
+  @doc "Advances the monotonic status event generation for `session_id`."
+  @spec note_conversation_status_event(t(), String.t()) :: t()
+  def note_conversation_status_event(%__MODULE__{} = state, session_id) do
+    connection =
+      AgentConnection.note_conversation_status_event(state.agent_connection, session_id)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Advances the monotonic folder event generation for `session_id`."
+  @spec note_conversation_folder_event(t(), String.t()) :: t()
+  def note_conversation_folder_event(%__MODULE__{} = state, session_id) do
+    connection =
+      AgentConnection.note_conversation_folder_event(state.agent_connection, session_id)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns `{status_gen, folder_gen}` for `session_id`."
+  @spec conversation_event_generations(t(), String.t()) ::
+          {non_neg_integer(), non_neg_integer()}
+  def conversation_event_generations(%__MODULE__{} = state, session_id),
+    do: AgentConnection.conversation_event_generations(state.agent_connection, session_id)
+
+  @doc "Pops any pending restart recovery entry for `session_id`."
+  @spec pop_restart_pending_project_move(t(), String.t()) ::
+          {{:retired_executing, reference(), MingaAgent.WorkingFolder.t(), String.t(), boolean()}
+           | {:interrupted_prepare, reference(), String.t()}
+           | nil, t()}
+  def pop_restart_pending_project_move(%__MODULE__{} = state, session_id) do
+    {entry, connection} =
+      AgentConnection.pop_restart_pending_project_move(state.agent_connection, session_id)
+
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when `session_id` has a pending restart recovery entry."
+  @spec has_restart_pending_project_move?(t(), String.t()) :: boolean()
+  def has_restart_pending_project_move?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_restart_pending_project_move?(state.agent_connection, session_id)
+
+  @doc "Returns true when `session_id` has a pending restart recovery entry belonging to `ref`."
+  @spec restart_pending_for_request?(t(), String.t(), reference()) :: boolean()
+  def restart_pending_for_request?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.restart_pending_for_request?(state.agent_connection, session_id, ref)
+
+  @doc "Sets the remaining restart-reconcile retry budget for `session_id`."
+  @spec put_restart_reconcile_retries(t(), String.t(), non_neg_integer()) :: t()
+  def put_restart_reconcile_retries(%__MODULE__{} = state, session_id, retries) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_restart_reconcile_retries(
+            state.agent_connection,
+            session_id,
+            retries
+          )
+    }
+  end
+
+  @doc "Consumes one restart-reconcile retry for `session_id` when remaining retries are positive."
+  @spec consume_restart_reconcile_retry(t(), String.t()) :: {:retry | :exhausted, t()}
+  def consume_restart_reconcile_retry(%__MODULE__{} = state, session_id) do
+    {outcome, connection} =
+      AgentConnection.consume_restart_reconcile_retry(state.agent_connection, session_id)
+
+    {outcome, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any restart-reconcile retry budget tracked for `session_id`."
+  @spec clear_restart_reconcile_retries(t(), String.t()) :: t()
+  def clear_restart_reconcile_retries(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_restart_reconcile_retries(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Records the active restart-reconcile token for `session_id`."
+  @spec put_restart_reconcile_token(t(), String.t(), reference()) :: t()
+  def put_restart_reconcile_token(%__MODULE__{} = state, session_id, token) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_restart_reconcile_token(state.agent_connection, session_id, token)
+    }
+  end
+
+  @doc "Atomically validates `token` for `session_id` and consumes both token and captured restart-reconcile sequence."
+  @spec consume_restart_reconcile(t(), String.t(), reference()) ::
+          {:ok, pos_integer(), t()} | :error
+  def consume_restart_reconcile(%__MODULE__{} = state, session_id, token) do
+    case AgentConnection.consume_restart_reconcile(state.agent_connection, session_id, token) do
+      {:ok, seq, connection} -> {:ok, seq, %{state | agent_connection: connection}}
+      :error -> :error
+    end
+  end
+
+  @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
+  @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
+  def has_restart_reconcile_in_flight?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_restart_reconcile_in_flight?(state.agent_connection, session_id)
+
+  @doc "Clears any active restart-reconcile token for `session_id`."
+  @spec clear_restart_reconcile_token(t(), String.t()) :: t()
+  def clear_restart_reconcile_token(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_restart_reconcile_token(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Records a pending folder resync entry for `session_id` when restart folder lookup failed."
+  @spec put_pending_folder_resync(
+          t(),
+          String.t(),
+          {:retired_executing, reference(), String.t(), boolean()}
+          | {:awaiting_folder, reference(), String.t(),
+             {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+          | {:timeout_pending, reference(), String.t(), boolean()}
+          | :folder_only
+        ) :: t()
+  def put_pending_folder_resync(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_pending_folder_resync(state.agent_connection, session_id, entry)
+    }
+  end
+
+  @doc "Pops any pending folder resync entry recorded for `session_id`."
+  @spec pop_pending_folder_resync(t(), String.t()) ::
+          {{:retired_executing, reference(), String.t(), boolean()}
+           | {:awaiting_folder, reference(), String.t(),
+              {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+           | {:timeout_pending, reference(), String.t(), boolean()}
+           | :folder_only
+           | nil, t()}
+  def pop_pending_folder_resync(%__MODULE__{} = state, session_id) do
+    {entry, connection} =
+      AgentConnection.pop_pending_folder_resync(state.agent_connection, session_id)
+
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when `session_id` has a pending folder resync entry."
+  @spec has_pending_folder_resync?(t(), String.t()) :: boolean()
+  def has_pending_folder_resync?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_pending_folder_resync?(state.agent_connection, session_id)
+
+  @doc "Clears any pending folder resync entry tracked for `session_id`."
+  @spec clear_pending_folder_resync(t(), String.t()) :: t()
+  def clear_pending_folder_resync(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_pending_folder_resync(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Converts a matching `:retired_executing` folder resync entry for `ref` to `:folder_only` once its worker outcome is known."
+  @spec downgrade_pending_folder_resync(t(), String.t(), reference()) :: t()
+  def downgrade_pending_folder_resync(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.downgrade_pending_folder_resync(state.agent_connection, session_id, ref)
+    }
+  end
+
+  @doc "Fetches a scratch-transfer watch entry by `ref`."
+  @spec fetch_scratch_transfer_watch(t(), reference()) ::
+          {:ok,
+           {String.t(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
+            :pending | {:resolved, term(), boolean()}}}
+          | :error
+  def fetch_scratch_transfer_watch(%__MODULE__{} = state, ref),
+    do: AgentConnection.fetch_scratch_transfer_watch(state.agent_connection, ref)
+
+  @doc "Pops a scratch-transfer watch entry by `ref`."
+  @spec pop_scratch_transfer_watch(t(), reference()) ::
+          {{String.t(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
+            :pending | {:resolved, term(), boolean()}}
+           | nil, t()}
+  def pop_scratch_transfer_watch(%__MODULE__{} = state, ref) do
+    {entry, connection} = AgentConnection.pop_scratch_transfer_watch(state.agent_connection, ref)
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retires all chat-only watches (`source == nil`) for `session_id` matching `committed_path`, returning their worker monitor refs."
+  @spec retire_confirmed_chat_only_watches(t(), String.t(), String.t()) :: {[reference()], t()}
+  def retire_confirmed_chat_only_watches(%__MODULE__{} = state, session_id, committed_path) do
+    {monitor_refs, connection} =
+      AgentConnection.retire_confirmed_chat_only_watches(
+        state.agent_connection,
+        session_id,
+        committed_path
+      )
+
+    {monitor_refs, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when `session_id` confirmed a newer folder change from a move ordered after `ref`."
+  @spec watched_move_stale?(t(), String.t(), reference()) :: boolean()
+  def watched_move_stale?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.watched_move_stale?(state.agent_connection, session_id, ref)
+
+  @doc "Returns true when `session_id`'s latest confirmed folder sequence matches `ref`'s attempt sequence."
+  @spec confirmed_folder_for_attempt?(t(), String.t(), reference()) :: boolean()
+  def confirmed_folder_for_attempt?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.confirmed_folder_for_attempt?(state.agent_connection, session_id, ref)
+
+  @doc "Records `seq` as the newest confirmed folder sequence for `session_id` when strictly newer."
+  @spec record_confirmed_folder_seq(t(), String.t(), pos_integer()) :: t()
+  def record_confirmed_folder_seq(%__MODULE__{} = state, session_id, seq) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_confirmed_folder_seq(state.agent_connection, session_id, seq)
+    }
+  end
+
+  @doc "Records the attempt sequence of `ref` as the newest confirmed folder sequence for `session_id`."
+  @spec record_confirmed_folder_seq_for_ref(t(), String.t(), reference()) :: t()
+  def record_confirmed_folder_seq_for_ref(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_confirmed_folder_seq_for_ref(
+            state.agent_connection,
+            session_id,
+            ref
+          )
+    }
+  end
+
+  @doc "Allocates and records a fresh monotonic confirmed folder sequence for `session_id`."
+  @spec record_next_confirmed_folder_seq(t(), String.t()) :: t()
+  def record_next_confirmed_folder_seq(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_next_confirmed_folder_seq(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Removes `ref` from `project_move_attempt_seqs` when no active or watched move record retains it."
+  @spec prune_attempt_seq_if_unused(t(), reference() | nil) :: t()
+  def prune_attempt_seq_if_unused(%__MODULE__{} = state, ref) do
+    %{
+      state
+      | agent_connection: AgentConnection.prune_attempt_seq_if_unused(state.agent_connection, ref)
+    }
+  end
+
+  @doc "Registers a pending scratch-transfer watch for `ref` and `session_id`."
+  @spec put_scratch_transfer_watch(
+          t(),
+          reference(),
+          String.t(),
+          reference(),
+          MingaAgent.WorkingFolder.t() | nil,
+          String.t()
+        ) :: t()
+  def put_scratch_transfer_watch(
+        %__MODULE__{} = state,
+        ref,
+        session_id,
+        monitor_ref,
+        source,
+        target_path
+      ) do
+    connection =
+      AgentConnection.put_scratch_transfer_watch(
+        state.agent_connection,
+        ref,
+        session_id,
+        monitor_ref,
+        source,
+        target_path
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Removes retained early-exit and timeout-resync entries belonging to `ref` for `session_id`."
+  @spec clear_retained_entries_for_ref(t(), String.t(), reference()) :: t()
+  def clear_retained_entries_for_ref(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_retained_entries_for_ref(state.agent_connection, session_id, ref)
+    }
+  end
+
+  @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
+  @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
+          {:ok, {reference(), String.t(), MingaAgent.WorkingFolder.t() | nil, String.t()}}
+          | :error
+  def fetch_scratch_transfer_watch_by_monitor(%__MODULE__{} = state, monitor_ref) do
+    AgentConnection.fetch_scratch_transfer_watch_by_monitor(
+      state.agent_connection,
+      monitor_ref
+    )
+  end
+
+  @doc "Records a resolved scratch-transfer outcome when restart reconciliation has not run yet."
+  @spec resolve_scratch_transfer_watch(t(), reference(), term(), boolean()) :: t()
+  def resolve_scratch_transfer_watch(%__MODULE__{} = state, ref, result, published? \\ false) do
+    connection =
+      AgentConnection.resolve_scratch_transfer_watch(
+        state.agent_connection,
+        ref,
+        result,
+        published?
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, sorted newest attempt first."
+  @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
+              term(), boolean()}
+           ], t()}
+  def pop_resolved_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_resolved_scratch_transfer_watches(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retires an in-flight move when `session_id` stops, keeping executing workers watched."
+  @spec retire_in_flight_for_stop(t(), String.t()) ::
+          {{:executing | :crash_reconciling, String.t(), boolean()} | nil, reference() | nil, t()}
+  def retire_in_flight_for_stop(%__MODULE__{} = state, session_id) do
+    {info, demonitor_ref, connection} =
+      AgentConnection.retire_in_flight_for_stop(state.agent_connection, session_id)
+
+    {info, demonitor_ref, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains an in-flight execution entry for restart/stop reconciliation after an early session exit reply."
+  @spec retain_exited_in_flight_move(
+          t(),
+          String.t(),
+          reference(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          boolean()
+        ) :: t()
+  def retain_exited_in_flight_move(
+        %__MODULE__{} = state,
+        session_id,
+        ref,
+        source,
+        target_path,
+        move_files?
+      ) do
+    connection =
+      AgentConnection.retain_exited_in_flight_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        source,
+        target_path,
+        move_files?
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Records an unverified early-exit scratch transfer target for `session_id`, returning any displaced entry."
+  @spec put_early_exit_scratch_check(
+          t(),
+          String.t(),
+          reference(),
+          String.t(),
+          :unmoved | :unconfirmed
+        ) :: {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
+  def put_early_exit_scratch_check(%__MODULE__{} = state, session_id, ref, target_path, kind) do
+    {displaced, connection} =
+      AgentConnection.put_early_exit_scratch_check(
+        state.agent_connection,
+        session_id,
+        ref,
+        target_path,
+        kind
+      )
+
+    {displaced, %{state | agent_connection: connection}}
+  end
+
+  @doc "Pops any pending unmoved/unconfirmed scratch verification entry recorded for `session_id`."
+  @spec pop_early_exit_scratch_check(t(), String.t()) ::
+          {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
+  def pop_early_exit_scratch_check(%__MODULE__{} = state, session_id) do
+    {entry, connection} =
+      AgentConnection.pop_early_exit_scratch_check(state.agent_connection, session_id)
+
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Clears any stale early-exit scratch verification entry matching `committed_path` for another request."
+  @spec clear_stale_early_exit_scratch_check(t(), String.t(), reference() | nil, String.t() | nil) ::
+          t()
+  def clear_stale_early_exit_scratch_check(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
+    connection =
+      AgentConnection.clear_stale_early_exit_scratch_check(
+        state.agent_connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `session_id` has an unverified early-exit scratch transfer target."
+  @spec has_early_exit_scratch_check?(t(), String.t()) :: boolean()
+  def has_early_exit_scratch_check?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_early_exit_scratch_check?(state.agent_connection, session_id)
+
+  @doc "Retains a displaced timeout folder resync entry for `session_id`."
+  @spec retain_timeout_resync(t(), String.t(), {reference(), String.t(), boolean()}) :: t()
+  def retain_timeout_resync(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.retain_timeout_resync(state.agent_connection, session_id, entry)
+    }
+  end
+
+  @doc "Pops all retained timeout folder resync entries for `session_id`."
+  @spec pop_retained_timeout_resyncs(t(), String.t()) ::
+          {[{reference(), String.t(), boolean()}], t()}
+  def pop_retained_timeout_resyncs(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_retained_timeout_resyncs(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains a displaced early-exit scratch check for `session_id`."
+  @spec retain_early_exit_scratch_check(
+          t(),
+          String.t(),
+          {reference(), String.t(), :unmoved | :unconfirmed}
+        ) :: t()
+  def retain_early_exit_scratch_check(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.retain_early_exit_scratch_check(
+            state.agent_connection,
+            session_id,
+            entry
+          )
+    }
+  end
+
+  @doc "Pops all retained early-exit scratch checks for `session_id`."
+  @spec pop_retained_early_exit_scratch_checks(t(), String.t()) ::
+          {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_retained_early_exit_scratch_checks(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_retained_early_exit_scratch_checks(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Pops retained early-exit scratch checks matching `committed_path` for another request."
+  @spec pop_stale_retained_early_exit_scratch_checks(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), :unmoved | :unconfirmed}], t()}
+  def pop_stale_retained_early_exit_scratch_checks(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
+    {matched, connection} =
+      AgentConnection.pop_stale_retained_early_exit_scratch_checks(
+        state.agent_connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    {matched, %{state | agent_connection: connection}}
+  end
+
+  @doc "Pops retained timeout resyncs matching `committed_path` for another request."
+  @spec pop_stale_retained_timeout_resyncs(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), boolean()}], t()}
+  def pop_stale_retained_timeout_resyncs(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
+    {matched, connection} =
+      AgentConnection.pop_stale_retained_timeout_resyncs(
+        state.agent_connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    {matched, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
+  @spec folder_unconfirmed?(t(), String.t()) :: boolean()
+  def folder_unconfirmed?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.folder_unconfirmed?(state.agent_connection, session_id)
+
+  @doc "Marks `session_id` as having confirmed its current session folder."
+  @spec confirm_session_folder(t(), String.t()) :: t()
+  def confirm_session_folder(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.confirm_session_folder(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Returns true when a move with `move_files?: true` has already transferred scratch files for `session_id`."
+  @spec scratch_transferred?(t(), String.t()) :: boolean()
+  def scratch_transferred?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.scratch_transferred?(state.agent_connection, session_id)
+
+  @doc "Records that scratch files have been transferred out of Scratch for `session_id`."
+  @spec mark_scratch_transferred(t(), String.t()) :: t()
+  def mark_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.mark_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Clears scratch-transferred tracking for `session_id`, deferring cleanup while pending watches remain."
+  @spec clear_scratch_transferred(t(), String.t()) :: t()
+  def clear_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Clears deferred scratch-transferred tracking once a stopped session's last pending watch resolves."
+  @spec prune_stopped_scratch_transferred(t(), String.t()) :: t()
+  def prune_stopped_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.prune_stopped_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Returns true when `session_id` has a pending scratch-transfer watch."
+  @spec has_pending_scratch_transfer_watch?(t(), String.t()) :: boolean()
+  def has_pending_scratch_transfer_watch?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_pending_scratch_transfer_watch?(state.agent_connection, session_id)
+
+  @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
+  @spec clear_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
+              :pending | {:resolved, term(), boolean()}}
+           ], t()}
+  def clear_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.clear_scratch_transfer_watches(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Records a dropped replacement pid for `session_id` when no live replacement could be attached."
+  @spec record_unattached_restart_pid(t(), String.t(), pid()) :: t()
+  def record_unattached_restart_pid(%__MODULE__{} = state, session_id, pid) do
+    connection =
+      AgentConnection.record_unattached_restart_pid(state.agent_connection, session_id, pid)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `pid` was previously recorded as an unattached restart target for `session_id`."
+  @spec unattached_restart_pid?(t(), String.t(), pid()) :: boolean()
+  def unattached_restart_pid?(%__MODULE__{} = state, session_id, pid),
+    do: AgentConnection.unattached_restart_pid?(state.agent_connection, session_id, pid)
+
+  @doc "Clears recorded unattached restart pids for `session_id` after attachment or termination."
+  @spec clear_unattached_restart_pids(t(), String.t()) :: t()
+  def clear_unattached_restart_pids(%__MODULE__{} = state, session_id) do
+    connection = AgentConnection.clear_unattached_restart_pids(state.agent_connection, session_id)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Reconciles preparing, executing, scratch-transfer, and retained confirmation state across a session restart."
+  @spec reconcile_project_move_session(t(), String.t(), pid(), pid()) ::
+          {reference() | nil, t()}
+  def reconcile_project_move_session(%__MODULE__{} = state, session_id, old_pid, new_pid) do
+    {demonitor_ref, connection} =
+      AgentConnection.reconcile_project_move_session(
+        state.agent_connection,
+        session_id,
+        old_pid,
+        new_pid
+      )
+
+    {demonitor_ref, %{state | agent_connection: connection}}
   end
 
   @doc "Records a contributed model route's reported status from its change event."
@@ -682,6 +1577,12 @@ defmodule MingaEditor.State do
       |> SessionState.set_buffers(buffers)
       |> SessionState.activate_buffer(buffers)
 
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     {_consumed_context, lifecycle} =
       BufferLifecycle.consume_buffer_context(state.buffer_lifecycle)
 
@@ -708,7 +1609,28 @@ defmodule MingaEditor.State do
         %ShellRuntime{} = runtime,
         %SessionState{} = workspace
       ) do
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     %{state | workspace: workspace, shell_runtime: runtime}
+  end
+
+  @doc "Activates a buffer selection on workspace state and releases any departing Home watches."
+  @spec activate_workspace_buffer(t(), SessionState.buffer_activation(), keyword()) :: t()
+  def activate_workspace_buffer(%__MODULE__{} = state, activation, opts \\ [])
+      when is_list(opts) do
+    workspace = SessionState.activate_buffer(state.workspace, activation, opts)
+
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
+    %{state | workspace: workspace}
   end
 
   @doc "Keeps a buffer in the Editor inventory even when no tab owns it."
@@ -756,7 +1678,23 @@ defmodule MingaEditor.State do
     %{state | buffer_lifecycle: lifecycle}
   end
 
-  @doc "Records the crash a monitored buffer announced before it exited."
+  @doc "Records recent 0-based cursor lines for file paths in `buffer_lifecycle`."
+  @spec record_recent_cursors(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_recent_cursors(%__MODULE__{} = state, entries) when is_list(entries) do
+    %{state | buffer_lifecycle: BufferLifecycle.record_cursors(state.buffer_lifecycle, entries)}
+  end
+
+  @doc "Records recent 0-based cursor lines for file paths not already tracked in `buffer_lifecycle`."
+  @spec record_recent_cursors_if_absent(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_recent_cursors_if_absent(%__MODULE__{} = state, entries) when is_list(entries) do
+    %{
+      state
+      | buffer_lifecycle:
+          BufferLifecycle.record_cursors_if_absent(state.buffer_lifecycle, entries)
+    }
+  end
+
+  @doc "Records crash-announcement metadata before a buffer exits."
   @spec record_buffer_crash(t(), Minga.Events.BufferCrashedEvent.t()) :: t()
   def record_buffer_crash(%__MODULE__{} = state, %Minga.Events.BufferCrashedEvent{} = crash),
     do: %{state | buffer_lifecycle: BufferLifecycle.record_crash(state.buffer_lifecycle, crash)}
@@ -794,7 +1732,11 @@ defmodule MingaEditor.State do
   @spec do_remove_buffer(t(), pid(), LSPState.t(), Feedback.t()) :: t()
   defp do_remove_buffer(state, pid, lsp, feedback) do
     parser = ParserState.retire_buffer(state.parser, pid)
-    lifecycle = BufferLifecycle.retire_monitor(state.buffer_lifecycle, pid)
+
+    lifecycle =
+      state.buffer_lifecycle
+      |> record_window_cursors_for_buffer(state.workspace.windows.map, pid)
+      |> BufferLifecycle.retire_monitor(pid)
 
     workspace =
       state.workspace
@@ -853,13 +1795,18 @@ defmodule MingaEditor.State do
   @doc "Enters the zero-buffer launchpad and retires every departing file tab operation."
   @spec enter_empty_state(t()) :: t()
   def enter_empty_state(%__MODULE__{} = state) do
-    state = retire_file_tab_operations(state)
+    state =
+      state
+      |> record_open_window_cursors()
+      |> retire_file_tab_operations()
+
     runtime = remove_file_tabs(state.shell_runtime)
 
     workspace = SessionState.enter_empty_state(state.workspace, home_opts(state))
 
     %{state | shell_runtime: runtime, workspace: workspace}
     |> prune_buffer_identities()
+    |> MingaEditor.State.Launchpad.refresh_readiness()
   end
 
   @doc "Marks the home's recent projects that have unsaved text waiting, when the home shows (startup recovery)."
@@ -881,6 +1828,8 @@ defmodule MingaEditor.State do
   """
   @spec show_home(t()) :: t()
   def show_home(%__MODULE__{} = state) do
+    state = record_open_window_cursors(state)
+
     case traditional_tab_bar(state.shell_runtime) do
       %TabBar{active_id: current_id} = tab_bar when is_integer(current_id) ->
         state = retire_file_tab_operations(state)
@@ -888,10 +1837,18 @@ defmodule MingaEditor.State do
         tab_bar = tab_bar |> TabBar.update_context(current_id, context) |> TabBar.step_aside()
         runtime = install_tab_bar(state.shell_runtime, tab_bar)
         workspace = SessionState.enter_home(state.workspace, home_opts(state))
-        %{state | shell_runtime: runtime, workspace: workspace}
+
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | shell_runtime: runtime,
+            workspace: workspace
+        })
 
       _no_active_tab ->
-        %{state | workspace: SessionState.enter_home(state.workspace, home_opts(state))}
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | workspace: SessionState.enter_home(state.workspace, home_opts(state))
+        })
     end
   end
 
@@ -903,6 +1860,26 @@ defmodule MingaEditor.State do
       events_registry: state.extension_surfaces.events_registry,
       editing_model: state.interaction.editing_model
     ]
+  end
+
+  @spec record_open_window_cursors(t()) :: t()
+  defp record_open_window_cursors(%__MODULE__{} = state) do
+    entries =
+      for {_id, %{content: {:buffer, pid}, cursor: {line, _col}}} <- state.workspace.windows.map,
+          path <- FileIdentities.local_paths(state.buffer_lifecycle.file_identities, pid),
+          do: {path, line}
+
+    record_recent_cursors_if_absent(state, entries)
+  end
+
+  @spec record_window_cursors_for_buffer(BufferLifecycle.t(), map(), pid()) :: BufferLifecycle.t()
+  defp record_window_cursors_for_buffer(lifecycle, windows_map, pid) do
+    entries =
+      for {_id, %{content: {:buffer, ^pid}, cursor: {line, _col}}} <- windows_map,
+          path <- FileIdentities.local_paths(lifecycle.file_identities, pid),
+          do: {path, line}
+
+    BufferLifecycle.record_cursors(lifecycle, entries)
   end
 
   @doc "Restores a tab context and installs synthesized defaults for a brand-new tab."

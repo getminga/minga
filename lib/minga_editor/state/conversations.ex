@@ -111,6 +111,34 @@ defmodule MingaEditor.State.Conversations do
     end)
   end
 
+  @doc "Returns the retained error reason for a restored Home draft still bound to `session`, or nil."
+  @spec restored_home_draft_error(EditorState.t(), pid() | nil) :: String.t() | nil
+  def restored_home_draft_error(%EditorState{} = state, session) when is_pid(session) do
+    case id_for_session(state, session) do
+      nil -> nil
+      id -> restored_home_draft_error(state, id, session)
+    end
+  end
+
+  def restored_home_draft_error(%EditorState{}, _session), do: nil
+
+  @doc "Returns the retained error reason for a restored Home draft in conversation `id` still bound to `session`."
+  @spec restored_home_draft_error(EditorState.t(), Conversation.id(), pid() | nil) ::
+          String.t() | nil
+  def restored_home_draft_error(%EditorState{} = state, id, session)
+      when is_binary(id) and is_pid(session) do
+    case fetch(state, id) do
+      {:ok, %Conversation{session: ^session, restored_home_draft_error: reason}}
+      when is_binary(reason) and reason != "" ->
+        reason
+
+      _other ->
+        nil
+    end
+  end
+
+  def restored_home_draft_error(%EditorState{}, _id, _session), do: nil
+
   @spec open_in_split(EditorState.t(), Conversation.id()) :: EditorState.t()
   def open_in_split(%EditorState{} = state, id) when is_binary(id),
     do: ConversationWorkflow.open(state, id)

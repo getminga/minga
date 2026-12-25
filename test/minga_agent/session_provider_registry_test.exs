@@ -52,14 +52,12 @@ defmodule MingaAgent.SessionProviderRegistryTest do
     Application.delete_env(:minga, :test_provider_module)
     ProviderRegistry.unregister_source(NativeProviderPack.source())
 
-    assert {:error, {%ArgumentError{message: message}, _stack}} =
+    assert {:error, {:provider_unavailable, "native", :not_found}} =
              Session.start_link(
                model_name: "anthropic:test",
                provider_opts: [provider: "anthropic", model: "anthropic:test"],
                persist?: false
              )
-
-    assert message =~ ~s(agent provider "native" is not available: :not_found)
   end
 
   test "source-owned sessions do not restart providers after source cleanup" do

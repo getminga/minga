@@ -14,8 +14,8 @@ defmodule MingaEditor.UI.Picker.FileSource do
   alias Minga.Log
   alias Minga.Language.Devicon
   alias MingaEditor.Handlers.BufferRegistry
-  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.FindFileSession
@@ -150,27 +150,33 @@ defmodule MingaEditor.UI.Picker.FileSource do
   @typep candidate_result ::
            {:ok, {[Item.t()], WorkspaceSnapshot.activation_id()}} | {:error, String.t()}
 
-  @doc "Captures the directory activation under which a conversation opened this picker."
-  @spec conversation_context(MingaEditor.State.t(), String.t()) :: map()
+  @doc """
+  Captures the directory activation under which a conversation opened this picker,
+  or `:no_workspace` when the workspace has no directory root.
+  """
+  @spec conversation_context(MingaEditor.State.t(), String.t()) :: map() | :no_workspace
   def conversation_context(state, origin) do
+    case FileTreeState.workspace_root(state.workspace.file_tree) do
+      nil ->
+        :no_workspace
+
+      root_path ->
+        rooted_conversation_context(state.interaction.project_server, root_path, origin)
+    end
+  end
+
+  @spec rooted_conversation_context(GenServer.server(), String.t(), String.t()) :: map()
+  defp rooted_conversation_context(project_server, root_path, origin) do
     context = %{conversation_origin: origin}
 
     with {:ok, %WorkspaceSnapshot{root: root, activation_id: id}} <-
-           active_workspace(state.interaction.project_server),
-         {:ok, path} <- conversation_root(state.workspace),
+           active_workspace(project_server),
+         {:ok, path} <- Root.canonical_path(root_path),
          ^path <- root.path do
       Map.put(context, :directory_activation, {root, id})
     else
       {:error, message} when is_binary(message) -> Map.put(context, :project_error, message)
       _inactive -> Map.put(context, :project_error, @inactive_workspace)
-    end
-  end
-
-  @spec conversation_root(SessionState.t()) :: {:ok, String.t()} | {:error, term()}
-  defp conversation_root(workspace) do
-    case SessionState.project_root(workspace) do
-      root when is_binary(root) -> Root.canonical_path(root)
-      nil -> {:error, "No directory workspace active. Open a folder or switch project."}
     end
   end
 
