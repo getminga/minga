@@ -2624,6 +2624,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.mkdir_p!(Path.join(target_ok, ".git"))
       {:ok, canon_ok} = Minga.Project.Root.canonical_path(target_ok)
 
+      on_exit(fn ->
+        target_ro_ok = Path.join(target_ok, "ro_sub")
+        if File.exists?(target_ro_ok), do: File.chmod(target_ro_ok, 0o700)
+      end)
+
       session_ok =
         start_session(
           session_id: id_ok,
@@ -2677,6 +2682,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target_conflict = Path.join(dir, "retire-conflict-target")
       File.mkdir_p!(Path.join(target_conflict, ".git"))
       {:ok, canon_conflict} = Minga.Project.Root.canonical_path(target_conflict)
+
+      on_exit(fn ->
+        target_ro_conflict = Path.join(target_conflict, "ro_sub")
+        if File.exists?(target_ro_conflict), do: File.chmod(target_ro_conflict, 0o700)
+      end)
 
       session_conflict =
         start_session(
