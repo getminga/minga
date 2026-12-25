@@ -12,6 +12,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.State, as: EditorState
@@ -90,13 +91,48 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     |> MingaEditor.schedule_render(16)
   end
 
-  @doc "Restores queued prompts after an agent error and installs the visible error state."
-  @spec error(EditorState.t(), String.t(), :regular | :arrival) :: EditorState.t()
-  def error(%EditorState{} = state, message, mode \\ :regular) when is_binary(message) do
+  @doc "Restores queued prompts and any pending Home draft after an agent error and installs the visible error state."
+  @spec error(EditorState.t(), String.t()) :: EditorState.t()
+  def error(%EditorState{} = state, message) when is_binary(message) do
+    error(state, Conversations.session(state), message, :regular)
+  end
+
+  @doc "Restores queued prompts and any pending Home draft for `session_pid` or `mode` after an agent error."
+  @spec error(EditorState.t(), pid() | nil | String.t(), String.t() | :regular | :arrival) ::
+          EditorState.t()
+  def error(%EditorState{} = state, message, mode)
+      when is_binary(message) and mode in [:regular, :arrival] do
+    error(state, Conversations.session(state), message, mode)
+  end
+
+  def error(%EditorState{} = state, session_pid, message)
+      when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) do
+    error(state, session_pid, message, :regular)
+  end
+
+  @doc "Restores queued prompts and any pending Home draft for `session_pid` after an agent error."
+  @spec error(EditorState.t(), pid() | nil, String.t(), :regular | :arrival) :: EditorState.t()
+  def error(%EditorState{} = state, session_pid, message, mode)
+      when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) and
+             mode in [:regular, :arrival] do
     state
+    |> restore_pending_home_draft_and_publish_notice(session_pid, message)
     |> restore_queued_prompts_after_error(mode)
     |> TraditionalWorkflow.install_agent_error(message)
     |> MingaEditor.schedule_render(16)
+  end
+
+  @spec restore_pending_home_draft_and_publish_notice(EditorState.t(), pid() | nil, String.t()) ::
+          EditorState.t()
+  defp restore_pending_home_draft_and_publish_notice(state, session_pid, message) do
+    case MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error_result(
+           state,
+           session_pid,
+           message
+         ) do
+      {:restored, reason, restored} -> NoticeWorkflow.publish(restored, reason)
+      :unchanged -> state
+    end
   end
 
   @doc "Installs the originating Session's canonical connection facts without moving focus."
@@ -125,6 +161,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
     |> AgentRetainedOutputSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> QueueWorkflow.refresh(session_pid)
+    |> MingaEditor.State.Launchpad.refresh_readiness()
     |> MingaEditor.schedule_render(16)
   end
 
@@ -139,6 +176,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
           EditorState.t()
   def session_unreachable(%EditorState{} = state, session, lifecycle) when is_pid(session) do
     id = Conversations.id_for_session(state, session)
+    state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, session)
 
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{ui: ui}} when state.last_conversation == id ->
@@ -167,6 +205,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
       UIState.project_credential_readiness(state.workspace.agent_ui, readiness)
     )
     |> AgentLifecycle.restyle_transcript()
+    |> MingaEditor.State.Launchpad.refresh_readiness()
     |> MingaEditor.schedule_render(16)
   end
 

@@ -9,6 +9,8 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry
   alias MingaAgent.InferenceRoute.{Model, Request, Response}
+  alias MingaAgent.ModelResolver
+  alias MingaAgent.ModelSelection
   alias MingaAgent.Providers.Native.{InferenceRouteCancel, InferenceRouteRequest}
   alias MingaAgent.Providers.Native.InferenceRouteResponse
   alias ReqLLM.StreamResponse
@@ -18,6 +20,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
   @typedoc "Failure before any stream exists."
   @type start_error ::
           {:inference_route_unavailable, String.t()}
+          | {:inference_route_selection_invalid, String.t(), String.t()}
           | {:inference_route_failed, String.t(), term()}
           | {:request_admission_refused, term()}
           | InferenceRouteRequest.error()
@@ -37,6 +40,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
         ) :: {:ok, StreamResponse.t()} | {:error, term()}
   def start(registry, route_id, model_id, llm_model, messages, opts) do
     with {:ok, entry} <- fetch_route(registry, route_id),
+         :ok <- validate_selection(entry, opts),
          {:ok, model} <- route_model(entry, model_id),
          {:ok, request} <-
            InferenceRouteRequest.build(
@@ -51,6 +55,22 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
       |> watch_cancel(route_id)
       |> translate(llm_model, messages)
       |> hold_lease(lease, route_id)
+    end
+  end
+
+  @spec validate_selection(Entry.t(), keyword()) :: :ok | {:error, start_error()}
+  defp validate_selection(%Entry{spec: %{id: route_id}} = entry, opts) do
+    case Keyword.get(opts, :minga_model_selection) do
+      %ModelSelection{} = selection ->
+        selection_to_validate = ModelResolver.bind_initial_contributed_account(selection, entry)
+
+        case ModelResolver.validate_contributed_selection(selection_to_validate, entry) do
+          :ok -> :ok
+          {:error, message} -> {:error, {:inference_route_selection_invalid, route_id, message}}
+        end
+
+      nil ->
+        :ok
     end
   end
 

@@ -567,9 +567,24 @@ defmodule MingaEditor.Commands.Agent do
 
     state
     |> show_started_turn(request.session, answer)
+    |> maybe_clear_restored_home_draft_error(request.conversation, request.session, outcome)
     |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
     |> publish_send_notice(notice)
   end
+
+  @spec maybe_clear_restored_home_draft_error(
+          state(),
+          String.t() | nil,
+          pid(),
+          MingaEditor.Agent.DraftWorkflow.send_answer()
+        ) :: state()
+  defp maybe_clear_restored_home_draft_error(state, id, session, {:sent, _toast}),
+    do: AgentSession.clear_restored_home_draft_error_for_id(state, id, session)
+
+  defp maybe_clear_restored_home_draft_error(state, id, session, {:sent_attached, _revision}),
+    do: AgentSession.clear_restored_home_draft_error_for_id(state, id, session)
+
+  defp maybe_clear_restored_home_draft_error(state, _id, _session, _outcome), do: state
 
   # A send that started a turn names that turn's queue target in its answer. It is installed before
   # the press waiting behind the send runs, so that press queues into the new turn. The Session's
@@ -1524,9 +1539,21 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Starts a new empty conversation without submitting a prompt, with its composer focused for typing."
   @spec new_agent_session(state()) :: state()
   def new_agent_session(state) do
+    if MingaEditor.Input.EmptyState.showing_home?(state) do
+      case MingaEditor.Commands.Launchpad.new_chat_start_opts(state) do
+        {:ok, start_opts} -> do_new_agent_session(state, start_opts)
+        {:error, reason} -> NoticeWorkflow.publish(state, reason)
+      end
+    else
+      do_new_agent_session(state, [])
+    end
+  end
+
+  @spec do_new_agent_session(state(), keyword()) :: state()
+  defp do_new_agent_session(state, start_opts) do
     started =
       state
-      |> AgentSession.start_conversation([])
+      |> AgentSession.start_conversation(start_opts)
       |> MingaEditor.Handlers.Notifications.dismiss_conversation_read_only()
 
     if is_binary(Conversations.focused_id(started)), do: scope_focus_input(started), else: started

@@ -64,6 +64,7 @@ defmodule MingaEditor.State.AgentConnection do
           preparing_project_moves: %{
             optional(String.t()) => {reference(), pid(), String.t(), :prompt | :tool}
           },
+          concurrent_tool_prepare_refs: %{optional(String.t()) => reference()},
           restart_pending_project_moves: %{
             optional(String.t()) =>
               {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
@@ -128,6 +129,7 @@ defmodule MingaEditor.State.AgentConnection do
             project_move_requests: %{},
             in_flight_project_moves: %{},
             preparing_project_moves: %{},
+            concurrent_tool_prepare_refs: %{},
             restart_pending_project_moves: %{},
             scratch_transfer_watches: %{},
             project_move_attempt_seqs: %{},
@@ -338,6 +340,8 @@ defmodule MingaEditor.State.AgentConnection do
         pending_project_move_confirms:
           Map.delete(connection.pending_project_move_confirms, session_id),
         preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+        concurrent_tool_prepare_refs:
+          Map.delete(connection.concurrent_tool_prepare_refs, session_id),
         restart_pending_project_moves:
           Map.delete(connection.restart_pending_project_moves, session_id),
         scratch_transferred_sessions:
@@ -459,6 +463,49 @@ defmodule MingaEditor.State.AgentConnection do
 
   def clear_preparing_project_move(%__MODULE__{} = connection, _session_id, _ref, _session_pid),
     do: connection
+
+  @doc "Records the latest concurrent tool-prepare request ref for `session_id` without replacing the in-flight request identity."
+  @spec start_concurrent_tool_prepare(t(), String.t(), reference()) :: t()
+  def start_concurrent_tool_prepare(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    %{
+      connection
+      | concurrent_tool_prepare_refs:
+          Map.put(connection.concurrent_tool_prepare_refs, session_id, ref)
+    }
+  end
+
+  @doc "Returns true when `ref` is still the latest concurrent tool-prepare request for `session_id`."
+  @spec current_concurrent_tool_prepare?(t(), String.t(), reference() | nil) :: boolean()
+  def current_concurrent_tool_prepare?(
+        %__MODULE__{concurrent_tool_prepare_refs: refs},
+        session_id,
+        ref
+      )
+      when is_binary(session_id) and is_reference(ref) do
+    Map.get(refs, session_id) == ref
+  end
+
+  def current_concurrent_tool_prepare?(_connection, _session_id, _ref), do: false
+
+  @doc "Clears the latest concurrent tool-prepare request ref for `session_id` when it matches `ref`."
+  @spec clear_concurrent_tool_prepare(t(), String.t(), reference() | nil) :: t()
+  def clear_concurrent_tool_prepare(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    case Map.get(connection.concurrent_tool_prepare_refs, session_id) do
+      ^ref ->
+        %{
+          connection
+          | concurrent_tool_prepare_refs:
+              Map.delete(connection.concurrent_tool_prepare_refs, session_id)
+        }
+
+      _other ->
+        connection
+    end
+  end
+
+  def clear_concurrent_tool_prepare(%__MODULE__{} = connection, _session_id, _ref), do: connection
 
   @doc "Records the single in-flight move execution and worker monitor for `session_id`."
   @spec start_in_flight_project_move(
@@ -1559,6 +1606,8 @@ defmodule MingaEditor.State.AgentConnection do
             project_move_requests: remaining_requests,
             in_flight_project_moves: remaining_in_flight,
             preparing_project_moves: remaining_preparing,
+            concurrent_tool_prepare_refs:
+              Map.delete(connection.concurrent_tool_prepare_refs, session_id),
             restart_pending_project_moves: remaining_restart,
             restart_reconcile_retries: remaining_retries,
             restart_reconcile_tokens: remaining_tokens,
@@ -1855,15 +1904,21 @@ defmodule MingaEditor.State.AgentConnection do
   defp reconcile_preparing_on_restart(connection, session_id, old_pid) do
     case Map.get(connection.preparing_project_moves, session_id) do
       {ref, ^old_pid, input, :tool} ->
+        should_queue? =
+          (current_project_move?(connection, session_id, ref) or
+             current_concurrent_tool_prepare?(connection, session_id, ref)) and
+            not Map.has_key?(connection.pending_project_moves, session_id)
+
         connection = %{
           connection
-          | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id)
+          | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+            concurrent_tool_prepare_refs:
+              Map.delete(connection.concurrent_tool_prepare_refs, session_id)
         }
 
-        if current_project_move?(connection, session_id, ref) and
-             not Map.has_key?(connection.pending_project_moves, session_id),
-           do: put_pending_project_move(connection, session_id, input),
-           else: connection
+        if should_queue?,
+          do: put_pending_project_move(connection, session_id, input),
+          else: connection
 
       {ref, ^old_pid, input, :prompt} ->
         remaining_requests =
@@ -1886,13 +1941,19 @@ defmodule MingaEditor.State.AgentConnection do
         %{
           connection
           | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
+            concurrent_tool_prepare_refs:
+              Map.delete(connection.concurrent_tool_prepare_refs, session_id),
             project_move_requests: remaining_requests,
             restart_pending_project_moves: restart_pending,
             restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
         }
 
       _other ->
-        connection
+        %{
+          connection
+          | concurrent_tool_prepare_refs:
+              Map.delete(connection.concurrent_tool_prepare_refs, session_id)
+        }
     end
   end
 end

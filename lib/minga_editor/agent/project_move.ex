@@ -1824,33 +1824,40 @@ defmodule MingaEditor.Agent.ProjectMove do
          origin,
          result
        ) do
-    cond do
-      EditorState.in_flight_project_move?(state, session_id) and
-          in_flight_origin(state, session_id) == :prompt ->
-        handle_prompt_in_flight_concurrent_prepared(
-          state,
-          attempt,
-          session_id,
-          input,
-          origin,
-          result
-        )
+    if EditorState.current_concurrent_tool_prepare?(state, session_id, attempt.ref) do
+      state = EditorState.clear_concurrent_tool_prepare(state, session_id, attempt.ref)
 
-      EditorState.in_flight_project_move?(state, session_id) ->
-        handle_in_flight_concurrent_prepared(state, attempt, session_id, input, result)
+      cond do
+        EditorState.in_flight_project_move?(state, session_id) and
+            in_flight_origin(state, session_id) == :prompt ->
+          handle_prompt_in_flight_concurrent_prepared(
+            state,
+            attempt,
+            session_id,
+            input,
+            origin,
+            result
+          )
 
-      committed_sequence(state, session_id, attempt.session) > Map.get(attempt, :committed_seq, 0) ->
-        new_ref = make_ref()
-        opts = [ref: new_ref, session_call_opts: Map.get(attempt, :session_call_opts, [])]
+        EditorState.in_flight_project_move?(state, session_id) ->
+          handle_in_flight_concurrent_prepared(state, attempt, session_id, input, result)
 
-        state
-        |> supersede_pending_move(session_id, new_ref)
-        |> start_prepare(session_id, attempt.session, input, origin, opts)
+        committed_sequence(state, session_id, attempt.session) >
+            Map.get(attempt, :committed_seq, 0) ->
+          new_ref = make_ref()
+          opts = [ref: new_ref, session_call_opts: Map.get(attempt, :session_call_opts, [])]
 
-      true ->
-        state
-        |> supersede_pending_move(session_id, attempt.ref)
-        |> handle_current_prepared(attempt, session_id, input, origin, result)
+          state
+          |> supersede_pending_move(session_id, new_ref)
+          |> start_prepare(session_id, attempt.session, input, origin, opts)
+
+        true ->
+          state
+          |> supersede_pending_move(session_id, attempt.ref)
+          |> handle_current_prepared(attempt, session_id, input, origin, result)
+      end
+    else
+      state
     end
   end
 
@@ -1962,13 +1969,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t()
         ) :: EditorState.t()
   defp queue_concurrent_prompt_move(state, attempt, session_id, target_path) do
-    if Map.has_key?(pending_tool_moves(state), session_id) do
-      state
-    else
-      state
-      |> supersede_pending_move(session_id, attempt.ref)
-      |> put_pending_tool_move(session_id, target_path)
-    end
+    state
+    |> supersede_pending_move(session_id, attempt.ref)
+    |> put_pending_tool_move(session_id, target_path)
   end
 
   @spec handle_in_flight_concurrent_prepared(
@@ -6738,6 +6741,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         {0, state}
       end
 
+    started_in_flight? = Keyword.get(opts, :started_while_in_flight?, false)
+
     attempt =
       state
       |> new_move_attempt(session_id, session)
@@ -6746,10 +6751,15 @@ defmodule MingaEditor.Agent.ProjectMove do
       end)
       |> Map.put(:attempt_epoch, attempt_epoch)
       |> Map.put(:committed_seq, committed_sequence(state, session_id, session))
-      |> maybe_put_started_while_in_flight(Keyword.get(opts, :started_while_in_flight?, false))
+      |> maybe_put_started_while_in_flight(started_in_flight?)
       |> maybe_put_session_call_opts(Keyword.get(opts, :session_call_opts, []))
 
     state = put_active_attempt(state, session_id, session, attempt.ref)
+
+    state =
+      if started_in_flight?,
+        do: EditorState.start_concurrent_tool_prepare(state, session_id, attempt.ref),
+        else: state
 
     work = fn ->
       result =
@@ -6786,7 +6796,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> maybe_finish_prepare_failure(
           session_id,
           attempt.ref,
-          Map.get(attempt, :started_while_in_flight?, false)
+          started_in_flight?
         )
         |> NoticeWorkflow.publish("Could not start move-to-project check.")
         |> MingaEditor.schedule_render(16)
@@ -6801,7 +6811,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec maybe_finish_prepare_failure(EditorState.t(), String.t(), reference(), boolean()) ::
           EditorState.t()
-  defp maybe_finish_prepare_failure(state, _session_id, _ref, true), do: state
+  defp maybe_finish_prepare_failure(state, session_id, ref, true),
+    do: EditorState.clear_concurrent_tool_prepare(state, session_id, ref)
 
   defp maybe_finish_prepare_failure(state, session_id, ref, false) do
     state

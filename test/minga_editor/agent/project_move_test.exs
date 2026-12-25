@@ -2125,10 +2125,140 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
     end
 
-    defp deferred_cwf_session_loop(owner, folder, seq, hold) do
+    test "supersedes earlier concurrent tool preparation when a newer tool approval arrives while prompt move is held, in both reply orders",
+         %{tmp_dir: dir} do
+      for order <- [:b_then_c, :c_then_b] do
+        session_id =
+          "session-concurrent-order-#{order}-#{System.unique_integer([:positive])}"
+
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        File.mkdir_p!(scratch_dir)
+        scratch_file = Path.join(scratch_dir, "notes.ex")
+        File.write!(scratch_file, "from scratch #{order}\n")
+
+        proj_a = Path.join(dir, "concurrent-order-a-#{order}")
+        proj_b = Path.join(dir, "concurrent-order-b-#{order}")
+        proj_c = Path.join(dir, "concurrent-order-c-#{order}")
+        File.mkdir_p!(Path.join(proj_a, ".git"))
+        File.mkdir_p!(Path.join(proj_b, ".git"))
+        File.mkdir_p!(Path.join(proj_c, ".git"))
+        {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+        {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+        {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
+
+        parent = self()
+        session = spawn(fn -> deferred_cwf_session_loop(parent, scratch, 0, nil) end)
+        on_exit(fn -> send(session, :stop) end)
+
+        state_0 =
+          make_state(dir)
+          |> attach_session(session_id, session)
+          |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+
+        prompted_1 =
+          state_0
+          |> ProjectMove.submit_target(canon_a)
+          |> await_event()
+
+        assert {:prompt,
+                %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_1}}}} =
+                 prompted_1.shell_runtime.state.modal
+
+        send(session, :hold_next_cwf)
+
+        executing_1 =
+          MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), %{
+            pending: pending_1
+          })
+
+        assert_receive {:cwf_held, {:project, ^canon_a}}
+
+        # Hold :working_folder reads so tool approvals B and C both start preparing before either replies.
+        send(session, :hold_fences)
+
+        after_req_b = ProjectMove.handle_tool_request(executing_1, session_id, canon_b, false)
+        assert_receive {:fence_held, from_b}
+
+        after_req_c = ProjectMove.handle_tool_request(after_req_b, session_id, canon_c, false)
+        assert_receive {:fence_held, from_c}
+
+        send(session, :release_fences)
+
+        after_both_replies =
+          case order do
+            :b_then_c ->
+              send(session, {:reply_fence, from_b})
+              after_b = await_event(after_req_c)
+              # Stale B reply must be dropped and never claim the queue or show a modal.
+              assert after_b.shell_runtime.state.modal == :none
+              assert ProjectMove.pending_tool_moves(after_b) == %{}
+
+              send(session, {:reply_fence, from_c})
+              after_c = await_event(after_b)
+              assert after_c.shell_runtime.state.modal == :none
+              assert ProjectMove.pending_tool_moves(after_c) == %{session_id => canon_c}
+              after_c
+
+            :c_then_b ->
+              send(session, {:reply_fence, from_c})
+              after_c = await_event(after_req_c)
+              assert after_c.shell_runtime.state.modal == :none
+              assert ProjectMove.pending_tool_moves(after_c) == %{session_id => canon_c}
+
+              send(session, {:reply_fence, from_b})
+              after_b = await_event(after_c)
+              # Stale B reply arriving second must never displace C.
+              assert after_b.shell_runtime.state.modal == :none
+              assert ProjectMove.pending_tool_moves(after_b) == %{session_id => canon_c}
+              after_b
+          end
+
+        # Move 1 settles without committing -> queued Move C drains and opens confirmation for C.
+        send(session, {:fail_held_cwf, {:error, :session_busy}})
+
+        prompted_c =
+          after_both_replies
+          |> await_event()
+          |> await_event()
+
+        assert {:prompt,
+                %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending_c}}}} =
+                 prompted_c.shell_runtime.state.modal
+
+        assert {:existing, ^canon_c} = pending_c.target
+        assert EditorState.current_project_move?(prompted_c, session_id, pending_c.request_id)
+        assert ProjectMove.pending_tool_moves(prompted_c) == %{}
+
+        final_state =
+          MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_c), %{
+            pending: pending_c
+          })
+          |> await_event()
+
+        assert GenServer.call(session, :working_folder) == {:project, canon_c}
+        assert final_state.workspace.file_tree.project_root == canon_c
+        assert File.read!(Path.join(canon_c, "notes.ex")) == "from scratch #{order}\n"
+        refute File.exists?(Path.join(canon_b, "notes.ex"))
+        refute File.exists?(scratch_dir)
+      end
+    end
+
+    defp deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence? \\ false) do
       receive do
         :hold_next_cwf ->
-          deferred_cwf_session_loop(owner, folder, seq, :arm)
+          deferred_cwf_session_loop(owner, folder, seq, :arm, hold_fence?)
+
+        :hold_fences ->
+          deferred_cwf_session_loop(owner, folder, seq, hold, true)
+
+        :release_fences ->
+          deferred_cwf_session_loop(owner, folder, seq, hold, false)
+
+        {:reply_fence, from} ->
+          GenServer.reply(from, folder)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         :release_held_cwf ->
           case hold do
@@ -2136,41 +2266,46 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               next_seq = seq + 1
               reply = if receipt?, do: {:ok, {:committed, next_seq}}, else: :ok
               GenServer.reply(from, reply)
-              deferred_cwf_session_loop(owner, new_folder, next_seq, nil)
+              deferred_cwf_session_loop(owner, new_folder, next_seq, nil, hold_fence?)
 
             _other ->
-              deferred_cwf_session_loop(owner, folder, seq, nil)
+              deferred_cwf_session_loop(owner, folder, seq, nil, hold_fence?)
           end
 
         {:fail_held_cwf, error_reply} ->
           case hold do
             {from, _new_folder, _receipt?} ->
               GenServer.reply(from, error_reply)
-              deferred_cwf_session_loop(owner, folder, seq, nil)
+              deferred_cwf_session_loop(owner, folder, seq, nil, hold_fence?)
 
             _other ->
-              deferred_cwf_session_loop(owner, folder, seq, nil)
+              deferred_cwf_session_loop(owner, folder, seq, nil, hold_fence?)
           end
 
         {:"$gen_call", from, :active?} ->
           GenServer.reply(from, false)
-          deferred_cwf_session_loop(owner, folder, seq, hold)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, :move_eligibility_fence} ->
           GenServer.reply(from, {:ok, {folder, seq}})
-          deferred_cwf_session_loop(owner, folder, seq, hold)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, :working_folder} ->
-          GenServer.reply(from, folder)
-          deferred_cwf_session_loop(owner, folder, seq, hold)
+          if hold_fence? do
+            send(owner, {:fence_held, from})
+          else
+            GenServer.reply(from, folder)
+          end
+
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, {:working_folder_snapshot, _token}} ->
           GenServer.reply(from, {folder, seq, :not_committed})
-          deferred_cwf_session_loop(owner, folder, seq, hold)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, :working_folder_snapshot} ->
           GenServer.reply(from, {folder, seq})
-          deferred_cwf_session_loop(owner, folder, seq, hold)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, cwf_msg}
         when is_tuple(cwf_msg) and elem(cwf_msg, 0) == :change_working_folder ->
@@ -2178,13 +2313,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
           if hold == :arm do
             send(owner, {:cwf_held, new_folder})
-            deferred_cwf_session_loop(owner, folder, seq, {from, new_folder, receipt?})
+
+            deferred_cwf_session_loop(
+              owner,
+              folder,
+              seq,
+              {from, new_folder, receipt?},
+              hold_fence?
+            )
           else
             run_before_commit(before_commit)
             next_seq = seq + 1
             reply = if receipt?, do: {:ok, {:committed, next_seq}}, else: :ok
             GenServer.reply(from, reply)
-            deferred_cwf_session_loop(owner, new_folder, next_seq, hold)
+            deferred_cwf_session_loop(owner, new_folder, next_seq, hold, hold_fence?)
           end
 
         :stop ->

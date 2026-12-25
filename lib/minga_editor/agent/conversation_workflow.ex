@@ -224,8 +224,10 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   # With no home left to show, closing enters a fresh home, as it always has.
   # A replaced conversation keeps the workspace as it is, because the next conversation takes the pane at once.
   @spec home_after(EditorState.t(), :close | :replace) :: EditorState.t()
-  defp home_after(%EditorState{workspace: %{launchpad: nil}} = state, :close),
-    do: %{state | workspace: SessionState.enter_home(state.workspace, [])}
+  defp home_after(%EditorState{workspace: %{launchpad: nil}} = state, :close) do
+    %{state | workspace: SessionState.enter_home(state.workspace, [])}
+    |> MingaEditor.State.Launchpad.refresh_readiness()
+  end
 
   defp home_after(state, _intent), do: state
 

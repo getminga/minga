@@ -47,13 +47,19 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(
         %EditorState{} = state,
-        _session_pid,
-        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running} = event}
+        session_pid,
+        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running} = event} = msg
       ),
-      do: ToolEventWorkflow.started(state, event.tool_call_id, event.name, event.args)
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+        |> ToolEventWorkflow.started(event.tool_call_id, event.name, event.args)
 
-  def dispatch(%EditorState{} = state, _session_pid, {:tool_executing, id, name, args}),
-    do: ToolEventWorkflow.started(state, id, name, args)
+  def dispatch(%EditorState{} = state, session_pid, {:tool_executing, id, name, args} = msg),
+    do:
+      state
+      |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+      |> ToolEventWorkflow.started(id, name, args)
 
   def dispatch(
         %EditorState{} = state,
@@ -102,21 +108,38 @@ defmodule MingaEditor.Agent.Events do
     })
   end
 
-  def dispatch(%EditorState{} = state, session_pid, {:approval_pending, approval}),
-    do: SessionEventWorkflow.approval_pending(state, session_pid, approval)
+  def dispatch(%EditorState{} = state, session_pid, {:approval_pending, approval} = msg),
+    do:
+      state
+      |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+      |> SessionEventWorkflow.approval_pending(session_pid, approval)
 
   def dispatch(%EditorState{} = state, session_pid, {:approval_resolved, target, decision}),
     do: SessionEventWorkflow.approval_resolved(state, session_pid, target, decision)
 
-  def dispatch(%EditorState{} = state, session_pid, {:question_requested, target, question}),
-    do: SessionEventWorkflow.question_requested(state, session_pid, target, question)
+  def dispatch(
+        %EditorState{} = state,
+        session_pid,
+        {:question_requested, target, question} = msg
+      ),
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(session_pid, msg)
+        |> SessionEventWorkflow.question_requested(session_pid, target, question)
 
   def dispatch(%EditorState{} = state, session_pid, {event, target})
       when event in [:question_answered, :question_cancelled, :question_interrupted],
       do: SessionEventWorkflow.question_retired(state, session_pid, target)
 
-  def dispatch(%EditorState{} = state, _session_pid, {:error, message}),
-    do: SessionEventWorkflow.error(state, message)
+  def dispatch(%EditorState{} = state, session_pid, {:error, message}),
+    do: SessionEventWorkflow.error(state, session_pid, message)
+
+  def dispatch(%EditorState{} = state, session_pid, event)
+      when event in [:turn_completed, :turn_aborted],
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(session_pid)
+        |> MingaEditor.Commands.AgentSession.clear_restored_home_draft_error(session_pid)
 
   def dispatch(%EditorState{} = state, _session_pid, {:model_limit_reached, message}),
     do:

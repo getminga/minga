@@ -509,6 +509,7 @@ defmodule MingaEditor.WindowFocus do
       state
       |> blur_drawer()
       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+      |> MingaEditor.State.Launchpad.refresh_readiness()
 
     {:ok, repaired}
   end

@@ -465,6 +465,29 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Records the latest concurrent tool-prepare request ref for `session_id` without replacing the in-flight request identity."
+  @spec start_concurrent_tool_prepare(t(), String.t(), reference()) :: t()
+  def start_concurrent_tool_prepare(%__MODULE__{} = state, session_id, ref) do
+    connection =
+      AgentConnection.start_concurrent_tool_prepare(state.agent_connection, session_id, ref)
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `ref` is still the latest concurrent tool-prepare request for `session_id`."
+  @spec current_concurrent_tool_prepare?(t(), String.t(), reference() | nil) :: boolean()
+  def current_concurrent_tool_prepare?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.current_concurrent_tool_prepare?(state.agent_connection, session_id, ref)
+
+  @doc "Clears the latest concurrent tool-prepare request ref for `session_id` when it matches `ref`."
+  @spec clear_concurrent_tool_prepare(t(), String.t(), reference() | nil) :: t()
+  def clear_concurrent_tool_prepare(%__MODULE__{} = state, session_id, ref) do
+    connection =
+      AgentConnection.clear_concurrent_tool_prepare(state.agent_connection, session_id, ref)
+
+    %{state | agent_connection: connection}
+  end
+
   @doc "Records the single in-flight move execution and worker monitor for `session_id`."
   @spec start_in_flight_project_move(
           t(),
@@ -1763,6 +1786,7 @@ defmodule MingaEditor.State do
 
     %{state | shell_runtime: runtime, workspace: workspace}
     |> prune_buffer_identities()
+    |> MingaEditor.State.Launchpad.refresh_readiness()
   end
 
   @doc "Marks the home's recent projects that have unsaved text waiting, when the home shows (startup recovery)."
@@ -1793,10 +1817,18 @@ defmodule MingaEditor.State do
         tab_bar = tab_bar |> TabBar.update_context(current_id, context) |> TabBar.step_aside()
         runtime = install_tab_bar(state.shell_runtime, tab_bar)
         workspace = SessionState.enter_home(state.workspace, home_opts(state))
-        %{state | shell_runtime: runtime, workspace: workspace}
+
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | shell_runtime: runtime,
+            workspace: workspace
+        })
 
       _no_active_tab ->
-        %{state | workspace: SessionState.enter_home(state.workspace, home_opts(state))}
+        MingaEditor.State.Launchpad.refresh_readiness(%{
+          state
+          | workspace: SessionState.enter_home(state.workspace, home_opts(state))
+        })
     end
   end
 

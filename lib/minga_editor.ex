@@ -432,6 +432,7 @@ defmodule MingaEditor do
     EventBus.subscribe(:inference_route_status_changed, events_registry)
     EventBus.subscribe(:agent_provider_status_changed, events_registry)
     EventBus.subscribe(:agent_model_discovery_changed, events_registry)
+    EventBus.subscribe(:agent_shared_model_discovery_changed, events_registry)
 
     if state.frontend.backend != :headless do
       Startup.announce_git_extended_opt_in(state.workspace.file_tree.project_root)

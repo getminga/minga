@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Remote
   alias MingaEditor.State.Conversation.RemoteSession
   alias MingaEditor.UI.Picker.AgentModelSource
@@ -169,10 +170,13 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> EditorState.record_inference_route_status(event)
       |> AgentModelSource.route_status_changed()
+      |> Launchpad.refresh_readiness()
+      |> MingaEditor.Commands.Launchpad.resume_pending_submit()
 
-    if next.agent_connection.route_usage == state.agent_connection.route_usage,
-      do: next,
-      else: MingaEditor.schedule_render(next, 16)
+    if next.agent_connection.route_usage == state.agent_connection.route_usage and
+         is_nil(next.workspace.launchpad),
+       do: next,
+       else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(
@@ -185,8 +189,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       state
       |> AgentModelSource.route_status_changed()
       |> MingaEditor.Commands.AgentSubStates.provider_choices_changed()
+      |> Launchpad.refresh_readiness()
 
-    if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
+    if next == state and is_nil(next.workspace.launchpad),
+      do: state,
+      else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(state, :agent_model_discovery_changed, %{session: session}, _msg)
@@ -197,6 +204,18 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> MingaEditor.Commands.AgentSubStates.model_discovery_changed(session)
 
     if next == state, do: state, else: MingaEditor.schedule_render(next, 16)
+  end
+
+  def dispatch(state, :agent_shared_model_discovery_changed, _payload, _msg) do
+    next =
+      state
+      |> AgentModelSource.shared_discovery_changed()
+      |> Launchpad.refresh_readiness()
+      |> MingaEditor.Commands.Launchpad.resume_pending_submit()
+
+    if next == state and is_nil(next.workspace.launchpad),
+      do: state,
+      else: MingaEditor.schedule_render(next, 16)
   end
 
   def dispatch(state, :command_done, _payload, _msg), do: state
@@ -266,7 +285,20 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       |> MingaEditor.refresh_gui_config_state()
       |> Renderer.render_or_async()
     else
-      state
+      if option_source_matches?(source, state.interaction.options_server) and
+           name in [
+             :agent_model,
+             :agent_thinking_level,
+             :agent_provider,
+             :agent_thinking_level_model_overrides
+           ] and
+           not is_nil(state.workspace.launchpad) do
+        state
+        |> Launchpad.refresh_readiness()
+        |> MingaEditor.schedule_render(16)
+      else
+        state
+      end
     end
   end
 
@@ -511,6 +543,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
         updated = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
 
+        updated =
+          if status in [:thinking, :tool_executing],
+            do: Conversation.clear_restored_home_draft_error(updated),
+            else: updated
+
         if status in [:idle, :stopped, :error],
           do: Conversation.set_status(updated, status),
           else: updated
@@ -578,6 +615,27 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
+  def background_conversation_event(state, id, session_pid, {:error, message}) do
+    case Conversations.fetch(state, id) do
+      {:ok,
+       %Conversation{
+         session: ^session_pid,
+         pending_home_draft: draft,
+         pending_home_draft_session: ^session_pid
+       }}
+      when is_binary(draft) and draft != "" ->
+        state
+        |> Conversations.update(id, &Conversation.set_status(&1, :error))
+        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+          session_pid,
+          message
+        )
+
+      _other ->
+        state
+    end
+  end
+
   def background_conversation_event(
         state,
         id,
@@ -615,7 +673,21 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, _id, _session_pid, _event), do: state
+  def background_conversation_event(state, id, session_pid, event) do
+    if MingaEditor.Commands.AgentSession.settles_pending_home_draft?(event) do
+      Conversations.update(state, id, fn
+        %Conversation{session: ^session_pid} = entry ->
+          entry
+          |> Conversation.clear_pending_home_draft(session_pid)
+          |> Conversation.clear_restored_home_draft_error()
+
+        other ->
+          other
+      end)
+    else
+      state
+    end
+  end
 
   @spec drain_background_pending_move(EditorState.t(), String.t(), pid(), atom()) ::
           EditorState.t()
@@ -720,18 +792,19 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         end)
         |> SessionEventWorkflow.session_unreachable(pid, :unavailable)
 
-      {:ok, %Conversation{session: ^pid, ui: ui, remote_driver: driver}} ->
+      {:ok, %Conversation{session: ^pid, ui: _ui, remote_driver: driver}} ->
         retire_remote_driver(driver)
-        finish_conversation(state, id, pid, ui, reason)
+        state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
+        finish_conversation(state, id, pid, reason)
 
-      {:ok, %Conversation{remote_session: nil, ui: ui, remote_driver: driver}} ->
-        maybe_finish_unattached_restart(state, id, pid, ui, driver, reason)
+      {:ok, %Conversation{remote_session: nil, ui: _ui, remote_driver: driver}} ->
+        maybe_finish_unattached_restart(state, id, pid, driver, reason)
 
       :error ->
         MingaEditor.Commands.BufferManagement.handle_agent_session_down(state, pid, reason)
 
       _detached ->
-        state
+        MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
     end
   end
 
@@ -739,16 +812,16 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           EditorState.t(),
           String.t(),
           pid(),
-          UIState.t(),
           pid() | nil,
           term()
         ) :: EditorState.t()
-  defp maybe_finish_unattached_restart(state, id, pid, ui, driver, reason) do
+  defp maybe_finish_unattached_restart(state, id, pid, driver, reason) do
     if EditorState.unattached_restart_pid?(state, id, pid) do
       retire_remote_driver(driver)
-      finish_conversation(state, id, pid, ui, reason)
+      state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
+      finish_conversation(state, id, pid, reason)
     else
-      state
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
     end
   end
 
@@ -760,9 +833,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     :ok
   end
 
-  @spec finish_conversation(EditorState.t(), String.t(), pid(), UIState.t(), term()) ::
+  @spec finish_conversation(EditorState.t(), String.t(), pid(), term()) ::
           EditorState.t()
-  defp finish_conversation(state, id, pid, ui, reason) do
+  defp finish_conversation(state, id, pid, reason) do
     {status, lifecycle} =
       case reason do
         reason when reason in [:normal, :shutdown] -> {:idle, :unavailable}
@@ -770,7 +843,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         _ -> {:error, {:failed, MingaEditor.Agent.StartFailure.session_crashed(pid)}}
       end
 
-    ui = UIState.restore_chat(ui, lifecycle)
+    ui =
+      case Conversations.fetch(state, id) do
+        {:ok, %Conversation{ui: current_ui}} -> UIState.restore_chat(current_ui, lifecycle)
+        :error -> UIState.restore_chat(UIState.new(), lifecycle)
+      end
+
     state = Conversations.ended(state, id, status)
     state = EditorState.note_conversation_status_event(state, id)
     state = EditorState.clear_unattached_restart_pids(state, id)
@@ -874,6 +952,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         state =
           state
           |> EditorState.clear_unattached_restart_pids(id)
+          |> restore_restarted_home_draft(old, event.old_pid)
           |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, live_pid))
           |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
           |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
@@ -893,6 +972,24 @@ defmodule MingaEditor.Handlers.EventDispatcher do
           |> EditorState.record_unattached_restart_pid(id, live_pid)
 
         {:stale, state}
+    end
+  end
+
+  @spec restore_restarted_home_draft(EditorState.t(), pid(), pid()) :: EditorState.t()
+  defp restore_restarted_home_draft(state, old, event_old_pid) do
+    reason = "Agent session restarted before sending your prompt."
+
+    state =
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(state, old, reason)
+
+    if event_old_pid != old do
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+        state,
+        event_old_pid,
+        reason
+      )
+    else
+      state
     end
   end
 
