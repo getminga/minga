@@ -1008,7 +1008,7 @@ defmodule Minga.Config.OnboardingWriterTest do
                  :worker_lost
                )
 
-      # :missing snapshot: verified absence -> :restored; forward receipt present -> :not_restored; modified -> :ambiguous.
+      # :missing snapshot: absent -> :restored; receipt present -> :not_restored; modified -> :ambiguous.
       absent_path = Path.join(root, "absent_config.exs")
       assert {:ok, :missing} = OnboardingWriter.snapshot(absent_path)
 
@@ -1069,7 +1069,7 @@ defmodule Minga.Config.OnboardingWriterTest do
                  :noproc
                )
 
-      # {:missing_target, target} dangling symlink: verified absent target -> :restored; receipt present -> :not_restored.
+      # {:missing_target, target} symlink: absent target -> :restored; receipt present -> :not_restored.
       dangling_target = Path.join(root, "dangling_target.exs")
       dangling_link = Path.join(root, "dangling_config.exs")
       File.ln_s!(dangling_target, dangling_link)
@@ -1312,6 +1312,79 @@ defmodule Minga.Config.OnboardingWriterTest do
                OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
 
       assert File.read!(path) == original
+    end
+
+    test "write_with_outcome/2 captures staged_identity and rejects external identical-bytes replacement" do
+      root = tmp_dir("onboarding-staged-identity")
+      path = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Case 1: write_with_outcome binds staged_identity; identical external copies fail receipt/restore.
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      assert {_, _, _, :regular} = receipt.staged_identity
+      assert :ok = OnboardingWriter.verify_written_receipt(path, receipt)
+
+      {:ok, info} = Minga.Config.Writer.inspect_target(path)
+      written_bytes = File.read!(path)
+      assert :ok = Minga.Config.Writer.write_target_preserving(info, written_bytes)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.verify_written_receipt(path, receipt)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, snap, expected_receipt: receipt)
+
+      # Case 2: Replacement between commit and stamp returns :write_target_changed; reconcile stays :ambiguous.
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:post_commit_stamp_error, :write_target_changed, intended2}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 stamp_fn: fn target ->
+                   {:ok, t_info} = Minga.Config.Writer.inspect_target(target)
+                   :ok = Minga.Config.Writer.write_target_preserving(t_info, File.read!(target))
+                   Minga.Project.WriteTarget.file_stamp(target)
+                 end
+               )
+
+      assert {_, _, _, :regular} = intended2.staged_identity
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :committed)
+
+      # Case 3: External byte-identical write on :worker_lost without verified staged_identity stays :ambiguous.
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap3} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:write_outcome_unconfirmed, intended3}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap3,
+                 write_fn: fn target_info, bytes, _stat, _opts ->
+                   File.write!(target_info.target_path, bytes)
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert intended3.staged_identity == nil
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap3, intended3, :worker_lost)
     end
   end
 

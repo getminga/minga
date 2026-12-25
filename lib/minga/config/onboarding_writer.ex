@@ -47,14 +47,16 @@ defmodule Minga.Config.OnboardingWriter do
           symlink?: boolean(),
           mode: non_neg_integer(),
           stamp: WriteTarget.stamp(),
-          content_hash: binary()
+          content_hash: binary(),
+          staged_identity: FileIdentity.t() | nil
         }
   @type intended_revision :: %{
           requested_path: String.t(),
           target_path: String.t(),
           symlink?: boolean(),
           bytes: binary(),
-          content_hash: binary()
+          content_hash: binary(),
+          staged_identity: FileIdentity.t() | nil
         }
   @type pair_config_comp ::
           :not_written
@@ -570,19 +572,25 @@ defmodule Minga.Config.OnboardingWriter do
           mode: expected_mode,
           stamp: expected_stamp,
           content_hash: expected_hash
-        }
+        } = receipt
       )
       when is_binary(config_path) do
+    expected_identity = Map.get(receipt, :staged_identity)
+
     with {:ok,
           %{
             exists?: true,
             target_path: ^expected_target,
             symlink?: ^expected_symlink?,
-            stat: %File.Stat{mode: current_mode}
+            stat: %File.Stat{mode: current_mode} = stat
           }} <- Writer.inspect_target(config_path),
          {:ok, ^expected_stamp} <- WriteTarget.file_stamp(expected_target),
          {:ok, bytes} <- File.read(expected_target) do
-      if band(current_mode, 0o7777) == expected_mode and
+      identity_ok? =
+        is_nil(expected_identity) or FileIdentity.from_stat(stat) == expected_identity
+
+      if identity_ok? and
+           band(current_mode, 0o7777) == expected_mode and
            :crypto.hash(:sha256, bytes) == expected_hash do
         :ok
       else
@@ -598,13 +606,19 @@ defmodule Minga.Config.OnboardingWriter do
           :ok | {:error, :rollback_conflict}
   defp verify_receipt_revision(
          target_path,
-         %{mode: expected_mode, stamp: expected_stamp, content_hash: expected_hash}
+         %{mode: expected_mode, stamp: expected_stamp, content_hash: expected_hash} = receipt
        ) do
-    with {:ok, %File.Stat{type: :regular, mode: current_mode}} <-
+    expected_identity = Map.get(receipt, :staged_identity)
+
+    with {:ok, %File.Stat{type: :regular, mode: current_mode} = stat} <-
            File.lstat(target_path, time: :posix),
          {:ok, ^expected_stamp} <- WriteTarget.file_stamp(target_path),
          {:ok, bytes} <- File.read(target_path) do
-      if band(current_mode, 0o7777) == expected_mode and
+      identity_ok? =
+        is_nil(expected_identity) or FileIdentity.from_stat(stat) == expected_identity
+
+      if identity_ok? and
+           band(current_mode, 0o7777) == expected_mode and
            :crypto.hash(:sha256, bytes) == expected_hash do
         :ok
       else
@@ -798,8 +812,16 @@ defmodule Minga.Config.OnboardingWriter do
          intended_bytes,
          outcome_kind
        ) do
+    {staged_ok?, receipt_identity} =
+      config_staged_identity_matches?(
+        current.stat,
+        Map.get(intended, :staged_identity),
+        outcome_kind
+      )
+
     cond do
-      committed_intended_config?(current_stamp, current_bytes, snapshot, intended_bytes) ->
+      staged_ok? and
+          committed_intended_config?(current_stamp, current_bytes, snapshot, intended_bytes) ->
         {:committed,
          %{
            requested_path: intended.requested_path,
@@ -807,7 +829,8 @@ defmodule Minga.Config.OnboardingWriter do
            symlink?: current.symlink?,
            mode: band(current.stat.mode, 0o7777),
            stamp: current_stamp,
-           content_hash: intended.content_hash
+           content_hash: intended.content_hash,
+           staged_identity: receipt_identity
          }}
 
       snapshot_unchanged?(current_stamp, current_bytes, snapshot) and
@@ -818,6 +841,18 @@ defmodule Minga.Config.OnboardingWriter do
         :ambiguous
     end
   end
+
+  @spec config_staged_identity_matches?(
+          File.Stat.t(),
+          FileIdentity.t() | nil,
+          :committed | Writer.unconfirmed_outcome()
+        ) :: {boolean(), FileIdentity.t() | nil}
+  defp config_staged_identity_matches?(stat, {_, _, _, _} = expected_identity, _outcome_kind) do
+    {FileIdentity.from_stat(stat) == expected_identity, expected_identity}
+  end
+
+  defp config_staged_identity_matches?(_stat, nil, :committed), do: {true, nil}
+  defp config_staged_identity_matches?(_stat, nil, _outcome_kind), do: {false, nil}
 
   @spec committed_intended_config?(WriteTarget.stamp(), binary(), snapshot(), binary()) ::
           boolean()
@@ -1000,12 +1035,16 @@ defmodule Minga.Config.OnboardingWriter do
          write_opts,
          hooks
        ) do
+    staged_ref = make_ref()
+    intended_hash = :crypto.hash(:sha256, bytes)
+
     intended = %{
       requested_path: requested_path,
       target_path: target_path,
       symlink?: symlink?,
       bytes: bytes,
-      content_hash: :crypto.hash(:sha256, bytes)
+      content_hash: intended_hash,
+      staged_identity: nil
     }
 
     write_fn = Keyword.get(hooks, :write_fn, &Writer.write_target_preserving/4)
@@ -1017,29 +1056,112 @@ defmodule Minga.Config.OnboardingWriter do
         %{exists?: false} -> 0o600
       end
 
-    case write_fn.(target_info, bytes, nil, write_opts) do
-      :ok ->
-        case stamp_fn.(target_path) do
-          {:ok, stamp} ->
-            {:ok,
-             %{
-               requested_path: requested_path,
-               target_path: target_path,
-               symlink?: symlink?,
-               mode: receipt_mode,
-               stamp: stamp,
-               content_hash: intended.content_hash
-             }}
+    result =
+      write_fn.(
+        target_info,
+        bytes,
+        nil,
+        Keyword.put(write_opts, :staged_identity_ref, staged_ref)
+      )
 
-          {:error, reason} ->
-            {:error, {:post_commit_stamp_error, reason, intended}}
-        end
+    staged_identity = take_writer_staged_identity(staged_ref)
+    intended = %{intended | staged_identity: staged_identity}
+
+    case result do
+      :ok ->
+        build_committed_config_receipt(
+          target_path,
+          stamp_fn,
+          receipt_mode,
+          intended
+        )
 
       {:error, :write_outcome_unconfirmed} ->
         {:error, {:write_outcome_unconfirmed, intended}}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec build_committed_config_receipt(
+          String.t(),
+          (String.t() -> {:ok, WriteTarget.stamp()} | {:error, term()}),
+          non_neg_integer(),
+          intended_revision()
+        ) ::
+          {:ok, write_receipt()}
+          | {:error, {:post_commit_stamp_error, term(), intended_revision()}}
+  defp build_committed_config_receipt(target_path, stamp_fn, receipt_mode, intended) do
+    case stamp_fn.(target_path) do
+      {:ok, stamp} ->
+        verify_post_commit_config_target(target_path, stamp, receipt_mode, intended)
+
+      {:error, reason} ->
+        {:error, {:post_commit_stamp_error, reason, intended}}
+    end
+  end
+
+  @spec verify_post_commit_config_target(
+          String.t(),
+          WriteTarget.stamp(),
+          non_neg_integer(),
+          intended_revision()
+        ) ::
+          {:ok, write_receipt()}
+          | {:error, {:post_commit_stamp_error, term(), intended_revision()}}
+  defp verify_post_commit_config_target(
+         target_path,
+         stamp,
+         receipt_mode,
+         %{staged_identity: {_, _, _, _} = staged_identity, content_hash: expected_hash} =
+           intended
+       ) do
+    with {:ok, %File.Stat{type: :regular, mode: mode} = stat} <-
+           File.lstat(target_path, time: :posix),
+         {:ok, bytes} <- File.read(target_path) do
+      if FileIdentity.from_stat(stat) == staged_identity and
+           band(mode, 0o7777) == receipt_mode and
+           WriteTarget.regular_stamp(stat) == stamp and
+           :crypto.hash(:sha256, bytes) == expected_hash do
+        {:ok,
+         %{
+           requested_path: intended.requested_path,
+           target_path: target_path,
+           symlink?: intended.symlink?,
+           mode: receipt_mode,
+           stamp: stamp,
+           content_hash: expected_hash,
+           staged_identity: staged_identity
+         }}
+      else
+        {:error, {:post_commit_stamp_error, :write_target_changed, intended}}
+      end
+    else
+      _mismatch ->
+        {:error, {:post_commit_stamp_error, :write_target_changed, intended}}
+    end
+  end
+
+  defp verify_post_commit_config_target(target_path, stamp, receipt_mode, intended) do
+    {:ok,
+     %{
+       requested_path: intended.requested_path,
+       target_path: target_path,
+       symlink?: intended.symlink?,
+       mode: receipt_mode,
+       stamp: stamp,
+       content_hash: intended.content_hash,
+       staged_identity: nil
+     }}
+  end
+
+  @spec take_writer_staged_identity(reference()) :: FileIdentity.t() | nil
+  defp take_writer_staged_identity(staged_ref) do
+    receive do
+      {:writer_staged_identity, ^staged_ref, {_, _, _, _} = identity} -> identity
+    after
+      0 -> nil
     end
   end
 
@@ -1198,6 +1320,31 @@ defmodule Minga.Config.OnboardingWriter do
 
     cap_wire_error(
       "#{config_display} changed before setup finished (#{detail}); restored original target #{target_display} while keeping #{config_display} and #{gui_display} untouched. Recovery: review #{config_display} before re-running :setup."
+    )
+  end
+
+  @doc "Returns an actionable message when clearing GUI settings failed and an owned config target was reverted after its symlink changed."
+  @spec format_retargeted_config_restored_after_clear_error(
+          String.t(),
+          String.t(),
+          String.t(),
+          term()
+        ) :: String.t()
+  def format_retargeted_config_restored_after_clear_error(
+        config_path,
+        original_target_path,
+        gui_settings_path,
+        clear_reason
+      )
+      when is_binary(config_path) and is_binary(original_target_path) and
+             is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    target_display = bounded_display_path(original_target_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    clear_msg = error_detail(clear_reason)
+
+    cap_wire_error(
+      "Could not write #{gui_display}: #{clear_msg}; restored original target #{target_display} while keeping #{config_display} untouched. Recovery: review #{config_display} before re-running :setup."
     )
   end
 

@@ -2479,6 +2479,178 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(gui4) =~ "set :theme, :catppuccin_latte"
     end
 
+    test "Finish omits config secrets from logs, rejects unowned copies, and restores retargeted config" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      test_pid = self()
+
+      # 1. Pair divergence + config rollback conflict never leaks config file bytes (secrets) to warning log.
+      config1 = Path.join(dir, "config_secret.exs")
+      gui1 = Path.join(dir, "gui_secret.exs")
+      secret_token = "SECRET_TOKEN_CR20_#{System.unique_integer([:positive])}"
+
+      original_config1 =
+        "use Minga.Config\n# #{secret_token}\nset :theme, :catppuccin_latte\n"
+
+      original_gui1 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(config1, original_config1)
+      File.write!(gui1, original_gui1)
+      File.chmod!(config1, 0o600)
+      File.chmod!(gui1, 0o600)
+
+      writer1 =
+        start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w_sec)
+
+      newer_config1 = "use Minga.Config\nset :tab_width, 9\n"
+
+      proxy1 =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            writer1,
+            fn -> :ok end,
+            fn -> File.write!(config1, newer_config1) end
+          )
+        end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          st1 =
+            OnboardingCommands.open(sync_state(ctx),
+              origin: :setup,
+              config_path: config1,
+              gui_settings_path: gui1
+            )
+            |> OnboardingCommands.set_theme(:astrodark)
+            |> OnboardingCommands.finish(writer_server: proxy1)
+
+          assert %Onboarding{} = onb1 = current_onboarding(st1)
+          assert onb1.save_error =~ "restored"
+        end)
+
+      assert log =~ "Setup config/settings pair diverged"
+      refute log =~ secret_token
+
+      # 2. Unconfirmed :worker_lost config.exs replacement with identical bytes (mismatched inode)
+      # stays :ambiguous and does NOT proceed to clear gui_settings.exs.
+      config2 = Path.join(dir, "config_ext.exs")
+      gui2 = Path.join(dir, "gui_ext.exs")
+      File.write!(config2, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.write!(gui2, original_gui1)
+      File.chmod!(config2, 0o600)
+      File.chmod!(gui2, 0o600)
+
+      writer2 =
+        start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w_ext)
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer2,
+          config_write_opts: [
+            write_fn: fn target_info, bytes, _stat, opts ->
+              # External atomic save lands identical bytes (new inode); worker lost with wrong identity.
+              :ok = Writer.write_target_preserving(target_info, bytes)
+              observer = Keyword.get(opts, :commit_observer)
+
+              if match?({_pid, _token}, observer) do
+                {pid, token} = observer
+                send(pid, {:staged_identity, token, {0, 0, 999_999_999, :regular}})
+              end
+
+              spawn_simulated_participant(observer, fn -> {:unconfirmed, :worker_lost} end)
+              {:error, :write_outcome_unconfirmed}
+            end
+          ]
+        )
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "Could not confirm"
+      assert File.read!(gui2) == original_gui1
+
+      # 3. Config symlink retargeted after config write and before GUI clear refusal or exit ->
+      # rollback_config restores original target config3_a while preserving config3_link -> config3_b.
+      config3_a = Path.join(dir, "config3_a.exs")
+      config3_b = Path.join(dir, "config3_b.exs")
+      config3_link = Path.join(dir, "config3.exs")
+      gui3 = Path.join(dir, "gui3_retarget.exs")
+      original_config3_a = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      stale_config3_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(config3_a, original_config3_a)
+      File.write!(config3_b, stale_config3_b)
+      File.chmod!(config3_a, 0o600)
+      File.chmod!(config3_b, 0o600)
+      File.ln_s!(config3_a, config3_link)
+      File.write!(gui3, original_gui1)
+
+      # Subcase A: GUI clear refuses with :eacces after config3_link retargets.
+      gated3a = start_gated_writer(test_pid, gui3)
+
+      init3a =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config3_link,
+          gui_settings_path: gui3
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task3a =
+        Task.async(fn ->
+          OnboardingCommands.finish(init3a, writer_server: gated3a)
+        end)
+
+      assert_receive {:clear_options_called, ^gated3a}
+      File.rm!(config3_link)
+      File.ln_s!(config3_b, config3_link)
+      send(gated3a, {:reply_clear, {:error, :eacces}})
+
+      st3a = Task.await(task3a, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb3a = current_onboarding(st3a)
+      assert onb3a.save_error =~ "permission denied"
+      assert onb3a.save_error =~ config3_a
+      assert onb3a.save_error =~ "restored original target"
+      assert File.read!(config3_a) == original_config3_a
+      assert File.read!(config3_b) == stale_config3_b
+      assert File.read_link!(config3_link) == config3_b
+
+      # Subcase B: GUI writer exits before participant starts after config3_link retargets.
+      File.rm!(config3_link)
+      File.ln_s!(config3_a, config3_link)
+      gated3b = start_gated_writer(test_pid, gui3)
+
+      init3b =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config3_link,
+          gui_settings_path: gui3
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task3b =
+        Task.async(fn ->
+          OnboardingCommands.finish(init3b, writer_server: gated3b)
+        end)
+
+      assert_receive {:clear_options_called, ^gated3b}
+      File.rm!(config3_link)
+      File.ln_s!(config3_b, config3_link)
+      Process.exit(gated3b, :kill)
+
+      st3b = Task.await(task3b, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb3b = current_onboarding(st3b)
+      assert onb3b.save_error =~ "settings writer exited"
+      assert onb3b.save_error =~ config3_a
+      assert onb3b.save_error =~ "restored original target"
+      assert File.read!(config3_a) == original_config3_a
+      assert File.read!(config3_b) == stale_config3_b
+      assert File.read_link!(config3_link) == config3_b
+    end
+
     test "Finish runs off the Editor process via EffectScheduler and guards duplicate Finish actions" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
