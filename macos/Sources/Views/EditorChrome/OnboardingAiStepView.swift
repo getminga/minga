@@ -116,6 +116,8 @@ struct OnboardingAiStepView: View {
             verifyGateway()
         case .gatewayDiscard:
             discardGatewayDraft()
+        case .gatewayClearToken:
+            clearGatewayToken()
         case .gatewayManualTools:
             manualModelTools.toggle()
         case .gatewayManualAdd:
@@ -946,13 +948,8 @@ struct OnboardingAiStepView: View {
                 if editing { keyboard.focusedControl = .gatewayToken }
                 sendAction?(.aiInputFocus(editing))
             },
-            onTextChange: { newValue in
-                sendAction?(.gatewayUpdate(.setToken(newValue)))
-            },
+            onTextChange: nil,
             onSubmit: {
-                if hasNonEmptyGatewayTokenDraft {
-                    sendAction?(.gatewayUpdate(.setToken(gatewayTokenDraft)))
-                }
                 sendAction?(.aiInputFocus(false))
             },
             onCancel: {
@@ -960,9 +957,6 @@ struct OnboardingAiStepView: View {
                 sendAction?(.aiInputFocus(false))
             },
             onTab: { backward in
-                if hasNonEmptyGatewayTokenDraft {
-                    sendAction?(.gatewayUpdate(.setToken(gatewayTokenDraft)))
-                }
                 sendAction?(.aiInputFocus(false))
                 keyboard.advanceFocus(backward: backward)
             }
@@ -995,6 +989,28 @@ struct OnboardingAiStepView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
+
+            if gw.hasToken {
+                Button {
+                    clearGatewayToken()
+                } label: {
+                    Text("Clear token")
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .padding(.horizontal, Spacing.md)
+                        .frame(height: OnboardingMetrics.compactButtonHeight)
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor(isEnabled: true)
+                .id(OnboardingKeyboardController.Control.gatewayClearToken)
+                .onboardingFocusRing(
+                    active: keyboard.focusedControl == .gatewayClearToken,
+                    cornerRadius: Radius.md,
+                    color: theme.roleColor(.focus)
+                )
+                .anatomyPart("onboarding.gatewayClearToken", text: "Clear token", font: .small)
+            }
 
             if showDiscardGateway {
                 Button {
@@ -1095,12 +1111,41 @@ struct OnboardingAiStepView: View {
         }
     }
 
-    private func verifyGateway() {
-        guard canVerifyGateway else { return }
-        if hasNonEmptyGatewayTokenDraft {
-            sendAction?(.gatewayUpdate(.setToken(gatewayTokenDraft)))
+    static func verifyGatewayActions(
+        localToken: String,
+        hasStagedToken: Bool,
+        canVerify: Bool,
+        verifyStatus: UInt8
+    ) -> [OnboardingView.Action] {
+        let trimmed = localToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canVerify, verifyStatus != 1, !trimmed.isEmpty || hasStagedToken else {
+            return []
         }
-        sendAction?(.gatewayVerify)
+        var actions: [OnboardingView.Action] = []
+        if !trimmed.isEmpty {
+            actions.append(.gatewayUpdate(.setToken(trimmed)))
+        }
+        actions.append(.gatewayVerify)
+        return actions
+    }
+
+    private func verifyGateway() {
+        let actions = Self.verifyGatewayActions(
+            localToken: gatewayTokenDraft,
+            hasStagedToken: ai.gateway.hasToken,
+            canVerify: ai.gateway.canVerify,
+            verifyStatus: ai.gateway.verifyStatus
+        )
+        guard !actions.isEmpty else { return }
+        gatewayTokenDraft = ""
+        for action in actions {
+            sendAction?(action)
+        }
+    }
+
+    private func clearGatewayToken() {
+        gatewayTokenDraft = ""
+        sendAction?(.gatewayUpdate(.setToken("")))
     }
 
     private func discardGatewayDraft() {

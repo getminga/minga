@@ -359,6 +359,7 @@ final class OnboardingKeyboardController {
         case gatewayBaseURL
         case gatewayToken
         case gatewayVerify
+        case gatewayClearToken
         case gatewayDiscard
         case gatewayModel(String)
         case gatewayManualID
@@ -383,7 +384,7 @@ final class OnboardingKeyboardController {
                  .customFontField, .aiPlugin, .appleIntelligence, .oauthAction,
                  .apiKeyProvider, .apiKeyField, .apiKeySave, .apiKeyDelete,
                  .gatewayToggle, .gatewayName, .gatewayBaseURL, .gatewayToken,
-                 .gatewayVerify, .gatewayDiscard, .gatewayModel,
+                 .gatewayVerify, .gatewayClearToken, .gatewayDiscard, .gatewayModel,
                  .gatewayManualID, .gatewayManualContext, .gatewayManualMaxOutput,
                  .gatewayManualTools, .gatewayManualAdd, .gatewayManualRemove,
                  .copyConfigPreview, .statusWarnings:
@@ -414,14 +415,15 @@ final class OnboardingKeyboardController {
     var customFontFocusRequestID: Int = 0
     var aiFieldFocusRequestID: Int = 0
     var pendingAiActivation: AiActivation?
-    var hasApiKeyDraft: Bool = false
-    var hasGatewayTokenDraft: Bool = false
+    var copyConfigTriggerID: Int = 0
 
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
     @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?
     @ObservationIgnored private var hasOverflowWarnings: Bool = false
     @ObservationIgnored private var toggleStatusWarnings: (() -> Void)?
+    @ObservationIgnored private var hasApiKeyDraft: Bool = false
+    @ObservationIgnored private var hasGatewayTokenDraft: Bool = false
     @ObservationIgnored var openFontMenu: (() -> Void)?
     @ObservationIgnored private var pendingMoves = PendingMoves()
 
@@ -538,6 +540,9 @@ final class OnboardingKeyboardController {
                 controls.append(.gatewayName)
                 controls.append(.gatewayBaseURL)
                 controls.append(.gatewayToken)
+                if ai.gateway.hasToken {
+                    controls.append(.gatewayClearToken)
+                }
                 if ai.gateway.hasDraft || hasGatewayTokenDraft {
                     controls.append(.gatewayDiscard)
                 }
@@ -740,12 +745,13 @@ final class OnboardingKeyboardController {
         case .gatewayManualRemove(let id):
             sendAction?(.gatewayUpdate(.removeManualModel(modelID: id)))
             return true
-        case .apiKeyProvider, .apiKeySave, .gatewayVerify, .gatewayDiscard,
+        case .apiKeyProvider, .apiKeySave, .gatewayVerify, .gatewayClearToken, .gatewayDiscard,
              .gatewayManualTools, .gatewayManualAdd:
             let nextID = (pendingAiActivation?.id ?? 0) &+ 1
             pendingAiActivation = AiActivation(id: nextID, control: control)
             return true
         case .copyConfigPreview:
+            copyConfigTriggerID &+= 1
             sendAction?(.copyConfigPreview)
             return true
         case .back:
@@ -2899,6 +2905,9 @@ struct OnboardingConfigPreviewCard: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
         )
+        .onChange(of: keyboard.copyConfigTriggerID) { _, _ in
+            showCopiedFeedback()
+        }
         .onDisappear {
             copiedResetTask?.cancel()
             copiedResetTask = nil
@@ -2956,6 +2965,10 @@ struct OnboardingConfigPreviewCard: View {
 
     private func triggerCopy() {
         sendAction?(.copyConfigPreview)
+        showCopiedFeedback()
+    }
+
+    private func showCopiedFeedback() {
         copiedResetTask?.cancel()
         copiedConfig = true
         copiedResetTask = Task { @MainActor in

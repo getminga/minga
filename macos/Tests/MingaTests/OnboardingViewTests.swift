@@ -717,11 +717,41 @@ struct OnboardingViewTests {
         #expect(controller.handleKeyDown(returnEvent))
         #expect(actions == [.oauthStart])
 
-        // Space on Apple Intelligence toggles default preference.
+        // Space on Apple Intelligence toggles default preference on and back off.
         actions.removeAll()
         controller.focusedControl = .appleIntelligence
         #expect(controller.handleKeyDown(spaceEvent))
         #expect(actions == [.setAppleIntelligence(true)])
+
+        state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(
+            appleIntelligence: OnboardingAppleIntelligence(
+                visible: true,
+                status: 1,
+                reason: "",
+                selected: true,
+                canToggle: true,
+                sourceLabel: "",
+                label: "Use Apple Intelligence as default"
+            )
+        ))
+        controller.sync(state: state, sendAction: { actions.append($0) })
+        actions.removeAll()
+        controller.focusedControl = .appleIntelligence
+        #expect(controller.handleKeyDown(spaceEvent))
+        #expect(actions == [.setAppleIntelligence(false)])
+
+        // Space/Return on Copy sends copyConfigPreview and triggers Copied ✓ feedback signal.
+        actions.removeAll()
+        let beforeCopyTrigger = controller.copyConfigTriggerID
+        controller.focusedControl = .copyConfigPreview
+        #expect(controller.handleKeyDown(spaceEvent))
+        #expect(actions == [.copyConfigPreview])
+        #expect(controller.copyConfigTriggerID == beforeCopyTrigger + 1)
+
+        actions.removeAll()
+        #expect(controller.handleKeyDown(returnEvent))
+        #expect(actions == [.copyConfigPreview])
+        #expect(controller.copyConfigTriggerID == beforeCopyTrigger + 2)
 
         // Advancing onto a Step 3 text field emits aiInputFocus(true) and Return is not hijacked.
         actions.removeAll()
@@ -783,6 +813,73 @@ struct OnboardingViewTests {
         #expect(cancels == 1)
         #expect(focusEvents == [true, true, true])
         policy.detach()
+    }
+
+    @Test("Gateway bearer token is write-only on Verify /models and never sent on typing, submit, or tab-out")
+    func gatewayBearerTokenWriteOnlyOnVerify() {
+        // First verify with local token sends [setToken, gatewayVerify].
+        let firstActions = OnboardingAiStepView.verifyGatewayActions(
+            localToken: "  secret-tok-1  ",
+            hasStagedToken: false,
+            canVerify: true,
+            verifyStatus: 0
+        )
+        #expect(firstActions == [
+            .gatewayUpdate(.setToken("secret-tok-1")),
+            .gatewayVerify,
+        ])
+
+        // Retry verify after local field was cleared (BEAM holds staged token) sends [gatewayVerify] alone.
+        let retryActions = OnboardingAiStepView.verifyGatewayActions(
+            localToken: "",
+            hasStagedToken: true,
+            canVerify: true,
+            verifyStatus: 3
+        )
+        #expect(retryActions == [.gatewayVerify])
+
+        // Empty token with nothing staged sends nothing.
+        #expect(OnboardingAiStepView.verifyGatewayActions(
+            localToken: "   ",
+            hasStagedToken: false,
+            canVerify: true,
+            verifyStatus: 0
+        ).isEmpty)
+
+        // In-flight verifying suppresses duplicate requests.
+        #expect(OnboardingAiStepView.verifyGatewayActions(
+            localToken: "secret",
+            hasStagedToken: true,
+            canVerify: true,
+            verifyStatus: 1
+        ).isEmpty)
+
+        // Typing/tabbing/submitting the OnboardingSecureTextField used for gatewayToken emits zero setToken actions.
+        var actions: [OnboardingView.Action] = []
+        let field = OnboardingNSSecureTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        field.isEditable = true
+        var draft = ""
+        let coordinator = OnboardingTextField.Coordinator(
+            text: Binding(get: { draft }, set: { draft = $0 }),
+            onFocusChange: { actions.append(.aiInputFocus($0)) },
+            onTextChange: nil,
+            onSubmit: { actions.append(.aiInputFocus(false)) },
+            onCancel: { actions.append(.aiInputFocus(false)) },
+            onTab: { _ in actions.append(.aiInputFocus(false)) }
+        )
+        field.delegate = coordinator
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        field.stringValue = "secret-tok-1"
+        coordinator.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        let editor = (field.currentEditor() as? NSTextView) ?? NSTextView()
+        _ = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        coordinator.controlTextDidBeginEditing(Notification(name: NSControl.textDidBeginEditingNotification, object: field))
+        _ = coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:)))
+        #expect(!actions.contains(where: {
+            if case .gatewayUpdate(.setToken) = $0 { return true }
+            return false
+        }))
+        #expect(draft == "secret-tok-1")
     }
 
     @Test("Finish handles restart-pending and failed save states on the 3-step macOS shell")
