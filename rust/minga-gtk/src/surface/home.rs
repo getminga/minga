@@ -1611,7 +1611,7 @@ impl HomeInner {
         self.composer_controls_box.append(&spacer);
 
         let send_btn = gtk::Button::builder()
-            .sensitive(!text.trim().is_empty())
+            .sensitive(!displayed.trim().is_empty())
             .css_classes(["minga-home-send"])
             .build();
         send_btn.update_property(&[gtk::accessible::Property::Label("Send prompt")]);

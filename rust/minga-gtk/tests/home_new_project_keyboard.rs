@@ -1441,13 +1441,14 @@ fn child() {
     );
 
     // Typing "/", pressing Return before validation arrives, and continuing to type "/srv/app"
-    // ignores the delayed validation Error("/") (same generation, older acknowledged_edit_seq),
-    // while a real submit failure (bumped generation) adopts immediately.
-    let empty_modal = GuiNewProjectModal {
+    // ignores the delayed validation Error("/") (same generation, older acknowledged_edit_seq)
+    // including its error banner and disabled Create button, while a real submit failure
+    // (bumped generation) updates the entry, error banner, and Create button immediately.
+    let valid_seed_modal = GuiNewProjectModal {
         submitting: 0,
-        can_submit: 0,
-        path_text: Vec::new(),
-        resolved_path: Vec::new(),
+        can_submit: 1,
+        path_text: b"/srv/seed".to_vec(),
+        resolved_path: b"/srv/seed".to_vec(),
         error: Vec::new(),
         generation: 15,
         acknowledged_edit_seq: 0,
@@ -1469,13 +1470,47 @@ fn child() {
         25,
         &frappe.roles,
         GuiEmptyState::Visible(home.clone()),
-        empty_modal,
+        valid_seed_modal,
     );
     present_frame(reopen_slash);
     flush_events();
     assert!(modal.entry_has_focus());
 
-    delegate.emit_insert_at_cursor("/");
+    let submit_btn = find_widget_with_class(&modal.widget(), "minga-new-project-primary")
+        .expect("NewProjectModal exposes primary submit button")
+        .downcast::<gtk::Button>()
+        .expect("primary submit widget is gtk::Button");
+    assert!(
+        submit_btn.is_sensitive(),
+        "valid seed frame must enable Create button"
+    );
+
+    sent.borrow_mut().clear();
+    modal.entry().set_text("/");
+    modal.entry().set_position(1);
+    flush_events();
+    let slash_seq = sent
+        .borrow()
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Outbound::GuiAction(GuiAction::SurfaceActionPayload {
+                surface_id,
+                offer,
+                action_id,
+                row_id: 0,
+                aux_id,
+                payload,
+            }) if *surface_id == SURFACE_NEW_PROJECT_MODAL
+                && *offer == SINGLETON_OFFER
+                && action_id == b"change"
+                && payload == b"/" =>
+            {
+                Some(*aux_id as u32)
+            }
+            _ => None,
+        })
+        .expect("setting entry to \"/\" emits sequenced change");
     assert!(emit_key(
         &window_keys,
         gdk::Key::Return,
@@ -1493,7 +1528,7 @@ fn child() {
         resolved_path: Vec::new(),
         error: b"Pick a dedicated subfolder instead of /.".to_vec(),
         generation: 15,
-        acknowledged_edit_seq: 1,
+        acknowledged_edit_seq: slash_seq,
         ..reopen_modal.clone()
     };
     let delayed_slash_frame = stage_frame(
@@ -1510,6 +1545,18 @@ fn child() {
         modal.entry().text().as_str(),
         "/srv/app",
         "delayed validation Error(\"/\") after pressing Return and continuing to type must not clobber /srv/app"
+    );
+    assert!(
+        find_widget_with_class(&modal.widget(), "minga-new-project-error").is_none(),
+        "stale validation Error(\"/\") must not apply error CSS class to the dialog card"
+    );
+    assert!(
+        find_widget_with_class(&modal.widget(), "minga-new-project-banner-error").is_none(),
+        "stale validation Error(\"/\") must not render the error banner over newer draft"
+    );
+    assert!(
+        submit_btn.is_sensitive(),
+        "stale validation Error(\"/\") must not disable the Create button for the newer draft"
     );
 
     assert!(emit_key(
@@ -1548,4 +1595,30 @@ fn child() {
         "/srv/app",
         "submit failure with bumped generation must adopt the failed BEAM path"
     );
+    assert!(
+        find_widget_with_class(&modal.widget(), "minga-new-project-error").is_some(),
+        "submit failure with bumped generation must apply error CSS class to the dialog card"
+    );
+    assert!(
+        find_widget_with_class(&modal.widget(), "minga-new-project-banner-error").is_some(),
+        "submit failure with bumped generation must render the error banner"
+    );
+    assert!(
+        !submit_btn.is_sensitive(),
+        "submit failure with bumped generation must disable the Create button"
+    );
+}
+
+fn find_widget_with_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    if root.has_css_class(class) {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find_widget_with_class(&current, class) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
 }

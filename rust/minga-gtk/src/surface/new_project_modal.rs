@@ -599,6 +599,15 @@ impl ModalInner {
     }
 
     fn render(&self, modal: &GuiNewProjectModal, state: ModalVisualState) {
+        let path_text = decode_utf8(&modal.path_text);
+        let Some(adopted) = self.path_reconciler.borrow_mut().reconcile(
+            modal.generation,
+            modal.acknowledged_edit_seq,
+            &path_text,
+        ) else {
+            return;
+        };
+
         self.card.remove_css_class("minga-new-project-error");
         self.card.remove_css_class("minga-new-project-submitting");
         match state {
@@ -615,24 +624,16 @@ impl ModalInner {
         };
         self.title_label.set_label(&format!("{title} ›"));
 
-        let path_text = decode_utf8(&modal.path_text);
         let is_submitting = state == ModalVisualState::Submitting;
-        let adopted = self.path_reconciler.borrow_mut().reconcile(
-            modal.generation,
-            modal.acknowledged_edit_seq,
-            &path_text,
-        );
-        if let Some(adopted) = adopted {
-            *self.last_adopted_path.borrow_mut() = adopted.clone();
-            let current = self.entry.text();
-            if current.as_str() != adopted {
-                let prev_pos = self.entry.position();
-                let caret = adopted_caret_position(prev_pos, current.as_str(), &adopted);
-                self.applying_text.set(true);
-                self.entry.set_text(&adopted);
-                self.entry.set_position(caret);
-                self.applying_text.set(false);
-            }
+        *self.last_adopted_path.borrow_mut() = adopted.clone();
+        let current = self.entry.text();
+        if current.as_str() != adopted {
+            let prev_pos = self.entry.position();
+            let caret = adopted_caret_position(prev_pos, current.as_str(), &adopted);
+            self.applying_text.set(true);
+            self.entry.set_text(&adopted);
+            self.entry.set_position(caret);
+            self.applying_text.set(false);
         }
         if is_submitting {
             self.composing.set(false);
