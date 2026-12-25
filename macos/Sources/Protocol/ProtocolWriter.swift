@@ -434,6 +434,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .applicationQuitRequest, .applicationQuitDecision, .mouse, .editorText, .textPresentationState, .scrollBatch,
              .pickerItemActivate, .tasksDrawerKey,
              .actMenuAction, .actMenuKey, .reviewRibbonAct, .actMenuTarget(.picker), .actMenuTarget(.fold),
+             .onboardingRetryFailed, .onboardingOpenHome,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,

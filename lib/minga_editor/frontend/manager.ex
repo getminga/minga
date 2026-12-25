@@ -34,7 +34,9 @@ defmodule MingaEditor.Frontend.Manager do
 
   @behaviour MingaEditor.Frontend.Adapter
 
+  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry
+  alias Minga.Protocol.Opcodes
   alias Minga.Telemetry.StartupTimer
   alias MingaEditor.Frontend.Manager.OutputHandler
   alias MingaEditor.Frontend.Manager.OutputPressure
@@ -185,6 +187,10 @@ defmodule MingaEditor.Frontend.Manager do
     # spawned renderer to exit before the VM does.
     Process.flag(:trap_exit, true)
 
+    # Keep raw inbound Port frames (including onboarding credentials) out of
+    # OTP crash reports and sys:get_status dumps.
+    Process.flag(:sensitive, true)
+
     # Port.Manager sends large binary render commands every frame.
     # Frequent full sweeps reclaim binary refs promptly.
     Process.flag(:fullsweep_after, 20)
@@ -291,6 +297,58 @@ defmodule MingaEditor.Frontend.Manager do
     {:reply, admission, state}
   end
 
+  @op_gui_action Opcodes.gui_action()
+  @gui_action_onboarding_api_key_save Opcodes.gui_action_onboarding_api_key_save()
+  @gui_action_onboarding_gateway_update Opcodes.gui_action_onboarding_gateway_update()
+
+  @impl true
+  @spec format_status(map()) :: map()
+  def format_status(status) do
+    status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
+
+    if sensitive_port_message?(Map.get(status, :message)) do
+      status
+      |> Map.replace(:message, :redacted_credential_frame)
+      |> Map.replace(:reason, :redacted)
+    else
+      status
+    end
+  end
+
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if sensitive_port_message?(msg), do: :redacted_credential_frame, else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
+  @spec sensitive_port_message?(term()) :: boolean()
+  defp sensitive_port_message?(
+         {_port, {:data, <<@op_gui_action, @gui_action_onboarding_api_key_save, _rest::binary>>}}
+       ),
+       do: true
+
+  defp sensitive_port_message?(
+         {_port,
+          {:data, <<@op_gui_action, @gui_action_onboarding_gateway_update, 2::8, _rest::binary>>}}
+       ),
+       do: true
+
+  defp sensitive_port_message?({:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}),
+    do: true
+
+  defp sensitive_port_message?(
+         {:minga_input, {:gui_action, {:onboarding_gateway_update, {:set_token, _}}}}
+       ),
+       do: true
+
+  defp sensitive_port_message?(_message), do: false
+
   @impl true
   @spec handle_cast(term(), state()) :: {:noreply, state()}
   def handle_cast({:report_frame_timeout, generation, frame_seq}, state) do
@@ -305,9 +363,15 @@ defmodule MingaEditor.Frontend.Manager do
         handle_decoded_event(event, state)
 
       {:error, reason} ->
+        opcode =
+          case data do
+            <<op, _rest::binary>> -> "0x" <> Integer.to_string(op, 16)
+            <<>> -> "none"
+          end
+
         Minga.Log.warning(
           :port,
-          "Failed to decode event: #{inspect(reason)}, data: #{inspect(data)}"
+          "Failed to decode event: #{inspect(reason)}, opcode: #{opcode}, bytes: #{byte_size(data)}"
         )
 
         {:noreply, state}
@@ -623,9 +687,25 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   defp handle_decoded_event(event, state) do
-    broadcast(state.subscribers, {:minga_input, event})
+    broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
     {:noreply, state}
   end
+
+  @spec seal_onboarding_credentials(term()) :: term()
+  defp seal_onboarding_credentials({:gui_action, {:onboarding_api_key_save, provider_id, key}})
+       when is_binary(key) do
+    {:gui_action, {:onboarding_api_key_save, provider_id, MingaAgent.Credentials.Secret.new(key)}}
+  end
+
+  defp seal_onboarding_credentials(
+         {:gui_action, {:onboarding_gateway_update, {:set_token, token}}}
+       )
+       when is_binary(token) and token != "" do
+    {:gui_action,
+     {:onboarding_gateway_update, {:set_token, MingaAgent.Credentials.Secret.new(token)}}}
+  end
+
+  defp seal_onboarding_credentials(event), do: event
 
   @spec handle_ready(
           state(),

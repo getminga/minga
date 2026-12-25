@@ -90,6 +90,20 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope({:onboarding_set_font_ligatures, _}), do: {:modal, :onboarding}
   def action_scope(:onboarding_copy_config_preview), do: {:modal, :onboarding}
   def action_scope({:onboarding_set_available_fonts, _}), do: {:modal, :onboarding}
+  def action_scope({:onboarding_toggle_ai_plugin, _, _}), do: {:modal, :onboarding}
+  def action_scope({:onboarding_set_apple_intelligence, _}), do: {:modal, :onboarding}
+  def action_scope(:onboarding_oauth_start), do: {:modal, :onboarding}
+  def action_scope(:onboarding_oauth_cancel), do: {:modal, :onboarding}
+  def action_scope(:onboarding_oauth_sign_out), do: {:modal, :onboarding}
+  def action_scope({:onboarding_api_key_save, _, _}), do: {:modal, :onboarding}
+  def action_scope({:onboarding_api_key_delete, _}), do: {:modal, :onboarding}
+  def action_scope({:onboarding_gateway_toggle, _}), do: {:modal, :onboarding}
+  def action_scope({:onboarding_gateway_update, _}), do: {:modal, :onboarding}
+  def action_scope(:onboarding_gateway_verify), do: {:modal, :onboarding}
+  def action_scope(:onboarding_gateway_discard_draft), do: {:modal, :onboarding}
+  def action_scope({:onboarding_ai_input_focus, _}), do: {:modal, :onboarding}
+  def action_scope(:onboarding_retry_failed), do: {:modal, :onboarding}
+  def action_scope(:onboarding_open_home), do: {:modal, :onboarding}
   def action_scope({:surface_action, 194, 1, _, _}), do: {:modal, :onboarding}
   def action_scope({:surface_action_payload, 194, 1, _, 0, 0, _}), do: {:modal, :onboarding}
 

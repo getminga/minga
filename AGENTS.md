@@ -200,6 +200,14 @@ Render and command code selects the semantic path with `Capabilities.semantic_ui
 
 When adding chrome data (diagnostic counts, indent info, selection size, etc.), design the semantic model fields first, extend the wire format in `docs/PROTOCOL.md` / `docs/GUI_PROTOCOL.md`, update the adapter encoder, its tests under `test/minga/frontend/adapter/gui/` and the golden fixtures, then ensure each frontend that should display it decodes and renders the new fields. Cross-frontend coverage must include macOS SwiftUI and the Linux Rust/GTK4 frontend (see `rust/AGENTS.md` for its spec and surface rules).
 
+### Default to generic UI archetypes and `surface_action`
+
+Before adding any new opcode to `docs/protocol_schema.toml`, reuse the generic shared primitives:
+
+- **Inbound surfaces:** Default new list drawers, sidebars, horizontal strips, and tree panels to `gui_structured_list` (`0xBB`). Default new transient popovers, tooltips, and docked or floating cards to `gui_popover_card` (`0xBC`). Reserve bespoke inbound structs for flagship interactive screens whose local-presentation rules do not fit either archetype (for example `gui_empty_state`, `gui_new_project_modal`, `gui_onboarding`, `gui_agent_chat`, `gui_picker`, `gui_file_tree`, `gui_tasks_drawer`, and `gui_task_review`).
+- **Outbound intents:** Default new frontend-to-BEAM button clicks, toggles, row activations, and field edits to `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`, which carries `row_id: u64`, `aux_id: u64` for sequence numbers or secondary IDs, and `payload: bytes`). Do not mint per-button `gui_action` opcodes for a new feature or screen. Add a bespoke outbound opcode only when an interaction requires structured multi-field input that does not fit `(surface_id, offer, action_id, row_id, aux_id, payload)`.
+- **Disjoint `surface_id` ranges:** Keep `0..127` for `StructuredList` surfaces, `128..191` for `PopoverCard` surfaces, and `192..255` for bespoke singleton interactive screens (`192` empty state, `193` new project modal, `194` onboarding).
+
 ### Development recipes
 
 - **New command:** `docs/recipes/new-command.md`

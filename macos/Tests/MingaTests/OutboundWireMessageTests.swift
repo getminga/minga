@@ -22,7 +22,7 @@ struct OutboundWireMessageTests {
         case ready, keyPress, resize, frontendForeground, requestKeyframe, frameApplied, frameRejected, windowReferenceMiss
         case operationNativeResult, nativePresentationObservation, applicationQuitRequest, applicationQuitDecision, fileDialogResult
         case mouse, editorText, textPresentationState, agentPromptFit, agentPromptScroll, scrollBatch, horizontalPan, inputBarrier
-        case paste, textCommit, log, emptyStateActivate
+        case paste, textCommit, log, emptyStateActivate, onboardingRetryFailed, onboardingOpenHome
         case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
@@ -65,6 +65,8 @@ struct OutboundWireMessageTests {
             case .textCommit: self = .textCommit
             case .log: self = .log
             case .emptyStateActivate: self = .emptyStateActivate
+            case .onboardingRetryFailed: self = .onboardingRetryFailed
+            case .onboardingOpenHome: self = .onboardingOpenHome
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -229,6 +231,8 @@ struct OutboundWireMessageTests {
         (.surfaceActionPayload(surface: .singleton(.newProjectModal), offer: Wire.SurfaceID.singletonOffer, actionID: "change", rowID: 0, auxID: 0, payload: "~/code/pulse-cli"), .payload(Self.surfaceActionPayloadBytes(193, 1, "change", 0, 0, "~/code/pulse-cli"))),
         (.surfaceAction(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "set_font_size", rowID: 14), .payload(Self.surfaceActionBytes(194, 1, "set_font_size", 14))),
         (.surfaceActionPayload(surface: .singleton(.onboarding), offer: Wire.SurfaceID.singletonOffer, actionID: "select_step", rowID: 0, auxID: 0, payload: "keys"), .payload(Self.surfaceActionPayloadBytes(194, 1, "select_step", 0, 0, "keys"))),
+        (.onboardingRetryFailed, .fixture("gui_action.onboarding_retry_failed.empty")),
+        (.onboardingOpenHome, .fixture("gui_action.onboarding_open_home.empty")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),

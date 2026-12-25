@@ -195,11 +195,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
              {:surface_action_payload, 194, 1, "set_theme", 0, 0, "catppuccin_frappe"}
            )
 
+    assert Admission.admits?(with_onboarding, :onboarding_oauth_start)
+    assert Admission.admits?(with_onboarding, {:onboarding_toggle_ai_plugin, "claude", true})
+    assert Admission.admits?(with_onboarding, :onboarding_open_home)
+
     picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
     ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
     picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
     refute Admission.admits?(picker_open, {:surface_action, 193, 1, "submit", 0})
     refute Admission.admits?(picker_open, {:surface_action, 194, 1, "next", 0})
+    refute Admission.admits?(picker_open, :onboarding_oauth_start)
+    refute Admission.admits?(picker_open, {:onboarding_toggle_ai_plugin, "claude", true})
+    refute Admission.admits?(picker_open, :onboarding_open_home)
   end
 
   defp lifecycle_port_loop(parent) do

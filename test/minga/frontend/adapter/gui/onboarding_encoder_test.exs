@@ -270,6 +270,86 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert_no_raw_secret_keys(save_failed["expected"])
   end
 
+  test "encodes active ai and finish sections without raw secrets" do
+    model = %Onboarding{
+      visible?: true,
+      step_index: 2,
+      steps: [
+        %Step{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed?: true},
+        %Step{
+          id: "appearance",
+          label: "Appearance",
+          subtitle: "Frappé · Menlo 13",
+          completed?: true
+        },
+        %Step{id: "ai", label: "AI and models", subtitle: "Claude · Apple", completed?: false}
+      ],
+      header: %Header{status_label: "3 of 3"},
+      ai: %Minga.RenderModel.UI.Onboarding.AiSection{
+        plugins: [
+          %Minga.RenderModel.UI.Onboarding.AiPlugin{
+            id: "claude_bridge",
+            name: "Claude Code",
+            cli_name: "claude",
+            cli_status: :detected,
+            cli_status_text: "claude detected",
+            selected?: true,
+            restart_hint: "Saved for next launch"
+          }
+        ],
+        apple_intelligence: %Minga.RenderModel.UI.Onboarding.AppleIntelligence{
+          visible?: true,
+          status: :available,
+          selected?: true,
+          can_toggle?: true,
+          label: "Use Apple Intelligence as default"
+        },
+        oauth: %Minga.RenderModel.UI.Onboarding.OAuthState{
+          status: :signed_in,
+          status_label: "Signed in",
+          action_label: "Sign out"
+        },
+        saved_api_keys: [
+          %Minga.RenderModel.UI.Onboarding.SavedApiKey{
+            provider_id: "anthropic",
+            provider_label: "Anthropic",
+            masked_value: "sk-a••••123"
+          }
+        ],
+        gateway: %Minga.RenderModel.UI.Onboarding.Gateway{
+          expanded?: true,
+          has_existing?: true,
+          name: "acme",
+          base_url: "https://gw.acme.example/v1",
+          has_token?: true,
+          verify_status: :verified,
+          can_verify?: true,
+          has_draft?: true
+        },
+        credentials_note: "Saved API keys and completed OAuth sign-ins survive Cancel.",
+        config_preview_footnote:
+          "API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel."
+      },
+      finish: %Minga.RenderModel.UI.Onboarding.FinishResult{
+        phase: :completed,
+        apply_outcome: :saved_for_next_launch,
+        status_text: "Saved for next launch",
+        restart_summary:
+          "Restart Minga to activate Claude Code before starting a chat from Home.",
+        can_open_home?: true
+      }
+    }
+
+    wire = OnboardingEncoder.to_wire(model)
+    assert wire.ai.gateway.has_token == 1
+    assert wire.ai.apple_intelligence.visible == 1
+    assert wire.ai.oauth.status == :signed_in
+    assert wire.finish.apply_outcome == :saved_for_next_launch
+    assert wire.finish.can_open_home == 1
+    assert_no_raw_secret_keys(wire)
+    assert is_binary(OnboardingEncoder.encode_command(model))
+  end
+
   defp assert_no_raw_secret_keys(map) when is_map(map) do
     forbidden = MapSet.new(["token", "api_key", "secret", "bearer_token", "password"])
 

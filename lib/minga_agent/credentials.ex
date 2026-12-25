@@ -321,6 +321,157 @@ defmodule MingaAgent.Credentials do
     end
   end
 
+  @doc """
+  Claims a brand-new gateway credential entry without overwriting an existing entry.
+
+  Returns `{:ok, connection_id}` when written, or `{:error, :already_exists}` if `routes.<route_id>` already exists in `credentials.json`.
+  """
+  @spec claim_new_gateway(ModelGateway.t(), String.t(), [String.t()], keyword()) ::
+          {:ok, String.t()} | {:error, :already_exists | term()}
+  def claim_new_gateway(gateway, token, ids, opts \\ []) do
+    path = credentials_path(opts)
+    id = ModelGateway.route_id(gateway)
+    connection_id = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    env = %{
+      "MINGA_GATEWAY_URL" => gateway.base_url,
+      "MINGA_GATEWAY_TOKEN" => token,
+      "MINGA_GATEWAY_MODELS" => JSON.encode!(ids),
+      "MINGA_GATEWAY_CONNECTION" => connection_id,
+      "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
+    }
+
+    with :ok <- ensure_directory(Path.dirname(path)),
+         :ok <- claim_gateway_locked(path, id, env) do
+      notify_discovery(path)
+      {:ok, connection_id}
+    end
+  end
+
+  @spec claim_gateway_locked(String.t(), String.t(), map()) ::
+          :ok | {:error, :already_exists | term()}
+  defp claim_gateway_locked(configured_path, id, env) do
+    with_credentials_lock(fn ->
+      with {:ok, path} <- credential_write_target(configured_path, 0),
+           {:ok, existing} <- read_credentials_file(path),
+           false <- gateway_entry_exists?(existing, id) do
+        replace_credentials_file(path, :json.format(put_gateway_env(existing, id, env)))
+      else
+        true -> {:error, :already_exists}
+        {:error, _reason} = error -> error
+      end
+    end)
+  end
+
+  @doc """
+  Rolls back a gateway credential entry only if its connection revision matches `connection_id`.
+
+  Leaves unrelated credentials and any subsequently replaced gateway entry untouched.
+  """
+  @spec rollback_new_gateway(ModelGateway.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def rollback_new_gateway(gateway, connection_id, opts \\ []) when is_binary(connection_id) do
+    path = credentials_path(opts)
+    id = ModelGateway.route_id(gateway)
+
+    result =
+      with_credentials_lock(fn ->
+        with {:ok, target} <- credential_write_target(path, 0),
+             {:ok, existing} <- read_credentials_file(target) do
+          delete_matching_gateway(target, existing, id, connection_id)
+        end
+      end)
+
+    case result do
+      :ok -> notify_discovery(path)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec delete_matching_gateway(String.t(), map(), String.t(), String.t()) ::
+          :ok | {:error, term()}
+  defp delete_matching_gateway(target, existing, id, connection_id) do
+    case get_in(existing, ["routes", id, "env", "MINGA_GATEWAY_CONNECTION"]) do
+      ^connection_id ->
+        routes = existing |> Map.get("routes", %{}) |> Map.delete(id)
+
+        updated =
+          if map_size(routes) == 0,
+            do: Map.delete(existing, "routes"),
+            else: Map.put(existing, "routes", routes)
+
+        replace_credentials_file(target, :json.format(updated))
+
+      _other ->
+        :ok
+    end
+  end
+
+  @doc "Returns the gateway names that currently have entries under `routes` in `credentials.json`, without exposing secret values."
+  @spec gateway_credential_names(keyword()) :: MapSet.t(String.t())
+  def gateway_credential_names(opts \\ []) do
+    opts
+    |> acquire_stored_credentials()
+    |> Map.get("routes")
+    |> extract_gateway_route_names()
+  end
+
+  @spec extract_gateway_route_names(term()) :: MapSet.t(String.t())
+  defp extract_gateway_route_names(routes) when is_map(routes) do
+    routes
+    |> Map.keys()
+    |> Enum.flat_map(&gateway_name_from_key/1)
+    |> MapSet.new()
+  end
+
+  defp extract_gateway_route_names(_missing), do: MapSet.new()
+
+  @spec gateway_name_from_key(term()) :: [String.t()]
+  defp gateway_name_from_key(route_id) when is_binary(route_id) do
+    case ModelGateway.name_from_route_id(route_id) do
+      {:ok, name} -> [name]
+      :error -> []
+    end
+  end
+
+  defp gateway_name_from_key(_other), do: []
+
+  @doc "Returns BEAM-masked summaries for API keys stored in `credentials.json`, never returning raw secrets."
+  @spec saved_api_key_summaries(keyword()) :: [{provider(), String.t()}]
+  def saved_api_key_summaries(opts \\ []) do
+    stored = acquire_stored_credentials(opts)
+
+    @known_providers
+    |> Enum.flat_map(fn provider ->
+      case Map.get(stored, provider) do
+        key when is_binary(key) and key != "" -> [{provider, mask_secret(key)}]
+        _missing -> []
+      end
+    end)
+  end
+
+  @doc "Masks a secret value for display: `first4••••last3` when byte length >= 10, else `••••••`."
+  @spec mask_secret(String.t()) :: String.t()
+  def mask_secret(key) when is_binary(key) do
+    if byte_size(key) >= 10 and String.valid?(key) do
+      first = binary_part(key, 0, 4)
+      last = binary_part(key, byte_size(key) - 3, 3)
+
+      if String.valid?(first) and String.valid?(last) do
+        first <> "••••" <> last
+      else
+        "••••••"
+      end
+    else
+      "••••••"
+    end
+  end
+
+  @spec gateway_entry_exists?(map(), String.t()) :: boolean()
+  defp gateway_entry_exists?(%{"routes" => routes}, id) when is_map(routes),
+    do: Map.has_key?(routes, id)
+
+  defp gateway_entry_exists?(_existing, _id), do: false
+
   @doc "Reads the latest catalog for the exact connected credential, including its verification time."
   @spec gateway_catalog(ModelGateway.t(), RouteCredential.t(), keyword()) ::
           {[String.t()], integer()}
@@ -746,6 +897,7 @@ defmodule MingaAgent.Credentials do
   defp update_credentials(configured_path, update),
     do: with_credentials_lock(fn -> merge_credentials(configured_path, update) end)
 
+  # shortcut: credential writes use Elixir :global.trans (single-VM serialization, matching OAuth.Store)
   @spec with_credentials_lock((-> :ok | {:error, term()})) :: :ok | {:error, term()}
   defp with_credentials_lock(write) do
     :global.trans({{__MODULE__, :credential_updates}, self()}, write, [node()], :infinity)

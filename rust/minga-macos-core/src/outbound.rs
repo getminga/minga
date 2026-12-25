@@ -507,6 +507,8 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
         op::GUI_ACTION_EMPTY_STATE_ACTIVATE => GuiAction::EmptyStateActivate {
             item_id: s.bytes(0),
         },
+        op::GUI_ACTION_ONBOARDING_RETRY_FAILED => GuiAction::OnboardingRetryFailed,
+        op::GUI_ACTION_ONBOARDING_OPEN_HOME => GuiAction::OnboardingOpenHome,
         op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM => GuiAction::ChatScrolledAwayFromBottom,
         op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM => GuiAction::ChatReturnedToBottom,
         // chat_visible_anchor: u32s[0] epoch, u32s[1] entry id, i32s[0] block index (-1 whole entry/rail, >= 0 code block).
