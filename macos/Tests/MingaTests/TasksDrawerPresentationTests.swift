@@ -272,6 +272,94 @@ struct TasksDrawerPresentationTests {
         #expect(sink.values == originalActions + staleActions + freshActions)
     }
 
+    @Test("Multi-line detail requires every line to fit before marking the approval offer visible")
+    func multiLineDetailVisibilityRequiresAllLinesInViewport() async throws {
+        let moveRow = Wire.TasksDrawer.Row(
+            id: "move-request",
+            depth: 0,
+            isLastChild: false,
+            isSelected: true,
+            state: .needsYou,
+            title: "Move conversation to project",
+            words: "Needs you · wants to move chat",
+            age: "1m",
+            detail: [
+                "/Users/example/projects/acme",
+                "New project directory",
+                "Will create and initialize with git init"
+            ],
+            actions: [.init(key: "y", label: "Allow once"), .init(key: "n", label: "Deny")],
+            approvalOffer: 91
+        )
+        let model = drawer(focused: true, rows: [moveRow])
+        let state = TasksDrawerState(drawer: model)
+        let sink = Actions()
+        let theme = PreviewFixtures.theme()
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        func drawerView(availableHeight: CGFloat) -> some View {
+            TasksDrawerView(state: state, sendAction: { sink.values.append($0) }, availableHeight: availableHeight)
+                .environment(\.themeColors, theme)
+        }
+
+        // Start tall so RetainListDrawerViewport keeps scroll at top and every detail line fits.
+        let host = NSHostingView(rootView: drawerView(availableHeight: 800))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if state.requestPresentation.visibleOffer == 91 { break }
+            await Task.yield()
+        }
+        #expect(state.requestPresentation.visibleOffer == 91)
+
+        let tallButtons = try drawerView(availableHeight: 800).inspect().findAll(ViewType.Button.self)
+        let tallAllowOnce = try #require(tallButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try tallAllowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "move-request", action: "y", offer: 91, targetVisible: true))
+
+        // Measure line 0 vs last line in the tall drawer, then resize to sit cleanly between them
+        // so line 0 remains fully inside the scroll viewport while the creation-status line is clipped below it.
+        let tallHeader = try #require(recorder.frames.last { $0.name == "drawer.header" })
+        let tallDetails = recorder.frames.filter { $0.name == "listRow.request" }
+        #expect(tallDetails.count >= 3)
+        let line0 = tallDetails[tallDetails.count - 3]
+        let lastLine = tallDetails[tallDetails.count - 1]
+        let clippedHeight = max(
+            ceil((line0.frame.maxY + lastLine.frame.maxY) / 2.0),
+            ListDrawerMetrics.minimumHeight
+        )
+        let clippedAvailableHeight = ceil(clippedHeight / ListDrawerMetrics.defaultShare)
+
+        let shortRecorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = shortRecorder
+        window.setContentSize(NSSize(width: 720, height: clippedHeight))
+        host.rootView = drawerView(availableHeight: clippedAvailableHeight)
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            await Task.yield()
+        }
+
+        let shortDrawer = try #require(shortRecorder.frames.last { $0.name == "drawer" })
+        #expect(tallHeader.frame.maxY <= line0.frame.minY)
+        #expect(line0.frame.maxY <= shortDrawer.frame.maxY + 0.5)
+        #expect(lastLine.frame.maxY > shortDrawer.frame.maxY + 0.5)
+        #expect(state.requestPresentation.visibleOffer == nil)
+
+        let shortButtons = try drawerView(availableHeight: clippedAvailableHeight).inspect().findAll(ViewType.Button.self)
+        let allowOnce = try #require(shortButtons.first { (try? $0.accessibilityLabel().string()) == "Allow once" })
+        try allowOnce.tap()
+        #expect(sink.values.last == .rowAction(rowID: "move-request", action: "y", offer: 91, targetVisible: false))
+    }
+
     @Test("Tasks focus dims the source without changing its frame or mouse recipient")
     func focusDimmingDoesNotMoveOrShieldSource() throws {
         func editorFrame(drawer: Wire.TasksDrawer) throws -> CGRect {

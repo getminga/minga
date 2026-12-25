@@ -416,7 +416,7 @@ struct TasksDrawerRowView: View {
             }
             if expanded {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    ForEach(Array(row.detail.enumerated()), id: \.offset) { index, line in
+                    ForEach(Array(row.detail.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(Typography.font(.body, design: .monospaced))
                             .lineSpacing(ListDrawerMetrics.monoLineSpacing)
@@ -424,13 +424,13 @@ struct TasksDrawerRowView: View {
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .anatomyPart("listRow.request", text: line, font: .body, monospaced: true)
-                            .background {
-                                if let requestPresentation, index == 0, !line.isEmpty {
-                                    ApprovalKeyboardDrawProbe(state: requestPresentation, offer: row.approvalOffer,
-                                                              ownsKeyboard: focused)
-                                        .allowsHitTesting(false)
-                                }
-                            }
+                    }
+                }
+                .background {
+                    if let requestPresentation, row.detail.contains(where: { !$0.isEmpty }) {
+                        ApprovalKeyboardDrawProbe(state: requestPresentation, offer: row.approvalOffer,
+                                                  ownsKeyboard: focused)
+                            .allowsHitTesting(false)
                     }
                 }
                 .padding(.leading, titleInset)

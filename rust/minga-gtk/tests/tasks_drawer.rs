@@ -1148,6 +1148,146 @@ fn child() {
     let (_, clamped_min_h, _, _) = drawer.widget().measure(gtk::Orientation::Vertical, 1440);
     assert_eq!(clamped_min_h, MINIMUM_HEIGHT_PX);
 
+    // ── 9b. Multi-line detail requires every line in viewport (line 0 only -> false) ───
+    let move_drawer = GuiTasksDrawer {
+        visible: 1,
+        focused: 1,
+        name: b"*minga-tasks*".to_vec(),
+        title: b"Agents".to_vec(),
+        note: Vec::new(),
+        counts: vec![count(SpineState::NeedsYou, 1)],
+        hints: vec![hint("q", "close")],
+        rows: vec![make_row(RowSpec {
+            id: "move-request",
+            depth: 0,
+            last_child: false,
+            selected: true,
+            state: SpineState::NeedsYou,
+            title: "Move conversation to project",
+            words: "Needs you · wants to move chat",
+            age: "1m",
+            detail: &[
+                "/Users/example/projects/acme",
+                "Will create and initialize with git init",
+            ],
+            actions: &[("y", "Allow once"), ("n", "Deny")],
+            approval_offer: 91,
+        })],
+        key_offer: 91,
+        ..GuiTasksDrawer::default()
+    };
+    let short_drawer = TasksDrawer::new(sink.clone());
+    short_drawer.set_drawer(Some(&move_drawer), Some(&frappe.roles));
+    let short_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["minga-surface"])
+        .build();
+    let short_spacer = gtk::Box::builder().vexpand(true).build();
+    short_box.append(&short_spacer);
+    short_box.append(&short_drawer.widget());
+    let short_win = gtk::Window::builder()
+        .default_width(720)
+        .default_height(720)
+        .child(&short_box)
+        .build();
+    short_win.present();
+    short_drawer.set_available_height(720);
+    settle(&short_win);
+    assert!(
+        short_drawer.request_visible(91),
+        "tall drawer fits all detail lines and marks offer 91 visible"
+    );
+
+    let body_scroll: gtk::ScrolledWindow =
+        find_descendant(&short_drawer.widget(), &|_: &gtk::ScrolledWindow| true)
+            .expect("body ScrolledWindow exists");
+    let body_box: gtk::Box = find_descendant(&short_drawer.widget(), &|b: &gtk::Box| {
+        b.has_css_class("minga-tasks-body")
+    })
+    .expect("body box exists");
+    let mut detail_labels = Vec::new();
+    collect_descendants(
+        &short_drawer.widget(),
+        &|l: &gtk::Label| l.has_css_class("minga-tasks-detail"),
+        &mut detail_labels,
+    );
+    assert_eq!(detail_labels.len(), 2);
+    let line0_bounds = detail_labels[0]
+        .compute_bounds(&body_box)
+        .expect("line 0 has bounds");
+    let line1_bounds = detail_labels[1]
+        .compute_bounds(&body_box)
+        .expect("line 1 has bounds");
+    let scroll_bounds = body_scroll
+        .compute_bounds(&short_drawer.widget())
+        .expect("body_scroll has bounds");
+    let header_h = f64::from(scroll_bounds.y());
+    let mid_body_h = (f64::from(line0_bounds.y() + line0_bounds.height())
+        + f64::from(line1_bounds.y() + line1_bounds.height()))
+        / 2.0;
+    let clipped_drawer_h = (header_h + mid_body_h).round() as i32;
+    let clipped_avail_h = (f64::from(clipped_drawer_h) / DEFAULT_SHARE).round() as i32;
+    short_drawer.set_available_height(clipped_avail_h);
+    settle(&short_win);
+
+    let adj = body_scroll.vadjustment();
+    let line0_after = detail_labels[0]
+        .compute_bounds(&body_box)
+        .expect("line 0 has bounds after shrink");
+    let line1_after = detail_labels[1]
+        .compute_bounds(&body_box)
+        .expect("line 1 has bounds after shrink");
+    assert!(
+        f64::from(line0_after.y() + line0_after.height()) <= adj.value() + adj.page_size() + 0.5,
+        "line 0 must still fit inside viewport"
+    );
+    assert!(
+        f64::from(line1_after.y() + line1_after.height()) > adj.value() + adj.page_size() + 0.5,
+        "line 1 must overflow viewport in clipped drawer"
+    );
+    assert!(
+        !short_drawer.request_visible(91),
+        "clipped second detail line must withhold request_visible(91)"
+    );
+
+    let short_allow_once: gtk::Button =
+        find_descendant(&short_drawer.widget(), &|b: &gtk::Button| {
+            b.has_css_class("minga-tasks-action-btn")
+                && find_descendant(b, &|l: &gtk::Label| l.text().as_str() == "Allow once").is_some()
+        })
+        .expect("Allow once button exists");
+    short_allow_once.emit_clicked();
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Outbound::GuiAction(GuiAction::TasksDrawerAction {
+            offer: 91,
+            target_visible: false,
+            input: TasksDrawerInput::Click {
+                row_id: b"move-request".to_vec(),
+                action: b"y".to_vec(),
+            },
+        }))
+    );
+
+    short_drawer.set_available_height(720);
+    settle(&short_win);
+    assert!(short_drawer.request_visible(91));
+    short_allow_once.emit_clicked();
+    assert_eq!(
+        sent.borrow().last(),
+        Some(&Outbound::GuiAction(GuiAction::TasksDrawerAction {
+            offer: 91,
+            target_visible: true,
+            input: TasksDrawerInput::Click {
+                row_id: b"move-request".to_vec(),
+                action: b"y".to_vec(),
+            },
+        }))
+    );
+    short_win.close();
+
     // Closing hides the drawer cleanly.
     publish_frame(
         &mut model,

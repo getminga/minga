@@ -2158,5 +2158,110 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert :ok = Session.load_session(reopened, session_id)
       assert Session.working_folder(reopened) == scratch
     end
+
+    test "cross-volume (:exdev) 3-tuple cp_r and rm_rf errors normalize without crashing and keep all sources intact on failure",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-rollback-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-exdev-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "a-first.txt"), "first")
+      File.write!(Path.join(scratch_dir, "z-second.txt"), "second")
+
+      target = Path.join(dir, "exdev-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      # Case 1: Entry 1 succeeds via :exdev staging (source preserved until all succeed),
+      # entry 2 hits :exdev and File.cp_r returns a 3-tuple {:error, :eacces, path}.
+      exdev_move_fn = fn _src, _dst -> {:error, :exdev} end
+
+      failing_cp_r = fn src, stage ->
+        if Path.basename(src) == "z-second.txt" do
+          File.write!(stage, "partial")
+          {:error, :eacces, src}
+        else
+          File.cp_r(src, stage)
+        end
+      end
+
+      failing_second_path = Path.join(scratch_dir, "z-second.txt")
+
+      assert {:error, {:file_move_failed, ^failing_second_path, {:eacces, ^failing_second_path}}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: exdev_move_fn,
+                 cp_r_fn: failing_cp_r
+               )
+
+      assert File.read!(Path.join(scratch_dir, "a-first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
+      refute File.exists?(canon_target)
+      assert Session.working_folder(session) == scratch
+      assert :sys.get_state(Session.get_provider(session))[:project_root] == scratch_dir
+      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+
+      # Case 2: Both entries stage via :exdev into an existing target, then rm_rf fails with a 3-tuple on entry 1.
+      existing = Path.join(dir, "exdev-existing")
+      File.mkdir_p!(Path.join(existing, ".git"))
+      {:ok, existing_binding} = MoveBinding.pin(existing)
+      canon_existing = existing_binding.canonical_path
+      first_src = Path.join(scratch_dir, "a-first.txt")
+
+      failing_rm_rf = fn path ->
+        if path == first_src do
+          {:error, :eacces, first_src}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:file_move_failed, ^first_src, {:eacces, ^first_src}}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 existing_binding.target,
+                 true,
+                 move_binding: existing_binding,
+                 session_id: session_id,
+                 move_fn: exdev_move_fn,
+                 rm_rf_fn: failing_rm_rf
+               )
+
+      assert File.read!(Path.join(scratch_dir, "a-first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
+      refute File.exists?(Path.join(canon_existing, "a-first.txt"))
+      refute File.exists?(Path.join(canon_existing, "z-second.txt"))
+
+      assert Enum.filter(File.ls!(canon_existing), &String.starts_with?(&1, ".minga-move-stage-")) ==
+               []
+
+      assert Session.working_folder(session) == scratch
+    end
   end
 end
