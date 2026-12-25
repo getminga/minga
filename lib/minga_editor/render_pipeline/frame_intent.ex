@@ -571,11 +571,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp home_file_errors(%EditorState{
          workspace: %{
            launchpad: %Launchpad{place: place, recents: recents, root: root} = home
-         }
+         },
+         buffer_lifecycle: %{file_identities: identities}
        })
        when place != :outside and recents != [] do
     if is_pid(Process.whereis(Diagnostics)) do
-      collect_recent_errors(recents, root, home.canonical_root)
+      collect_recent_errors(
+        recents,
+        root,
+        home.canonical_root,
+        FileIdentities.alias_map(identities)
+      )
     else
       %{}
     end
@@ -583,18 +589,31 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp home_file_errors(%EditorState{}), do: %{}
 
-  @spec collect_recent_errors([String.t()], String.t() | nil, String.t() | nil) ::
-          %{String.t() => non_neg_integer()}
-  defp collect_recent_errors(recents, root, canonical_root) do
+  @spec collect_recent_errors(
+          [String.t()],
+          String.t() | nil,
+          String.t() | nil,
+          %{optional(String.t()) => [String.t()]}
+        ) :: %{String.t() => non_neg_integer()}
+  defp collect_recent_errors(recents, root, canonical_root, aliases) do
     roots = [root, canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
     for path <- Enum.take(recents, EmptyState.max_primary_rows()),
         abs_path <- expand_under_roots(path, roots),
-        errors = safe_diagnostic_error_count(abs_path),
+        errors = diagnostic_error_count_with_aliases(abs_path, aliases),
         errors > 0,
         into: %{} do
       {abs_path, errors}
     end
+  end
+
+  @spec diagnostic_error_count_with_aliases(
+          String.t(),
+          %{optional(String.t()) => [String.t()]}
+        ) :: non_neg_integer()
+  defp diagnostic_error_count_with_aliases(abs_path, aliases) do
+    [abs_path | Map.get(aliases, abs_path, [])]
+    |> Enum.reduce(0, fn path, acc -> max(acc, safe_diagnostic_error_count(path)) end)
   end
 
   @spec safe_diagnostic_error_count(String.t()) :: non_neg_integer()

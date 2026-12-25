@@ -287,6 +287,77 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert [%{filename: "real.ex", line_hint: "Ln 12"}] = recent.items
   end
 
+  test "diagnostics published under a file symlink URI appear on its canonical recent row on Home",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "symlink-diag-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule DiagSym.MixProject, do: nil\n")
+
+    real_file = Path.join(root, "lib/real.ex")
+    alias_file = Path.join(root, "alias.ex")
+    File.write!(real_file, "defmodule Real, do: nil\n")
+    File.ln_s!(real_file, alias_file)
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_alias = Path.join(canonical_root, "alias.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/real.ex"]})
+
+    source = {__MODULE__, self()}
+    on_exit(fn -> Diagnostics.clear_source(source) end)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_alias)
+    :ok = Minga.Project.record_file(project, canonical_alias)
+    assert ["lib/real.ex"] = Minga.Project.recent_files(project)
+
+    Diagnostics.publish(source, SyncServer.path_to_uri(canonical_alias), [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5},
+        severity: :error,
+        message: "alias error"
+      }
+    ])
+
+    send_keys_sync(ctx, "<Space>ph")
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "real.ex", error_count: 1}] = recent.items
+  end
+
   test "opening Home does not wait on a stalled background buffer and still updates the active buffer line",
        %{tmp_dir: tmp} do
     root = Path.join(tmp, "stalled-bg")

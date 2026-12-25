@@ -968,44 +968,51 @@ defmodule MingaEditor.State.Launchpad do
       {:pending, cand} ->
         stop_root = tracked_git_root(cand, canonical(cand)) || root
 
-        maybe_request_nested_git(
+        request_recent_git_dir(
           Path.dirname(cand),
+          root,
+          canonical_root,
           stop_root,
-          canonical(stop_root),
+          stop_root,
           registry,
           acc
         )
 
       :not_tracked ->
-        request_untracked_recent_git(
-          primary,
+        request_recent_git_dir(
+          Path.dirname(primary),
           root,
-          canonical_root || canonical(root),
+          canonical_root,
+          root,
+          root,
           registry,
           acc
         )
     end
   end
 
-  @spec request_untracked_recent_git(
+  @spec request_recent_git_dir(
           String.t(),
+          String.t(),
+          String.t() | nil,
           String.t(),
           String.t(),
           Minga.Events.registry(),
           map()
         ) :: map()
-  defp request_untracked_recent_git(primary, stop_root, stop_canonical, registry, acc) do
-    dir = Path.dirname(primary)
+  defp request_recent_git_dir(dir, root, canonical_root, stop_root, fallback_key, registry, acc) do
+    stop_canonical = canonical(stop_root)
 
     case nearest_dot_git_dir(Path.expand(dir), Path.expand(stop_root)) ||
            nearest_dot_git_dir(canonical(dir), stop_canonical) do
       nil ->
-        key =
-          if path_in_git_root?(dir, canonical(dir), stop_root, stop_canonical),
-            do: stop_root,
-            else: dir
+        root_canonical = canonical_root || canonical(root)
 
-        request_git_status_once(dir, key, registry, acc)
+        if path_in_git_root?(dir, canonical(dir), root, root_canonical) do
+          request_git_status_once(root, fallback_key, registry, acc)
+        else
+          request_git_status_once(dir, dir, registry, acc)
+        end
 
       found ->
         request_git_status_once(found, found, registry, acc)

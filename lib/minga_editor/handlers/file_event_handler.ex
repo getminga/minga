@@ -35,7 +35,9 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.UI.Highlight
 
@@ -476,19 +478,20 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   defp showing_home_with_recent_uri?(
          %{
            workspace: %{
-             launchpad: %MingaEditor.State.Launchpad{place: place, recents: recents} = home
-           }
+             launchpad: %Launchpad{place: place, recents: recents} = home
+           },
+           buffer_lifecycle: %{file_identities: identities}
          } = state,
          uri
        )
        when place != :outside and recents != [] do
     if MingaEditor.Input.EmptyState.showing_home?(state) do
       path = SyncServer.uri_to_path(uri)
-      roots = [home.root, home.canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
+      aliases = FileIdentities.alias_map(identities)
 
       recents
       |> Enum.take(EmptyState.max_primary_rows())
-      |> Enum.any?(&recent_matches_path?(&1, path, roots))
+      |> Enum.any?(&recent_matches_path?(&1, path, home, aliases))
     else
       false
     end
@@ -496,14 +499,21 @@ defmodule MingaEditor.Handlers.FileEventHandler do
 
   defp showing_home_with_recent_uri?(_state, _uri), do: false
 
-  @spec recent_matches_path?(String.t(), String.t(), [String.t()]) :: boolean()
-  defp recent_matches_path?(recent, path, roots) do
+  @spec recent_matches_path?(
+          String.t(),
+          String.t(),
+          Launchpad.t(),
+          %{optional(String.t()) => [String.t()]}
+        ) :: boolean()
+  defp recent_matches_path?(recent, path, home, aliases) do
     expanded = Path.expand(path)
 
-    case Path.type(recent) do
-      :absolute -> Path.expand(recent) == expanded
-      _relative -> Enum.any?(roots, &(Path.expand(recent, &1) == expanded))
-    end
+    recent
+    |> Launchpad.expanded_candidate_paths(home.root, home.canonical_root)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
+    |> Enum.any?(fn cand ->
+      cand == expanded or expanded in Map.get(aliases, cand, [])
+    end)
   end
 
   @spec handle_file_changed(EditorState.t(), String.t()) :: {EditorState.t(), [file_effect()]}

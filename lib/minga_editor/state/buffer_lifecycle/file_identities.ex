@@ -95,6 +95,21 @@ defmodule MingaEditor.State.BufferLifecycle.FileIdentities do
     end
   end
 
+  @doc "Returns a map from canonical key to distinct visited local paths for open symlinked buffers."
+  @spec alias_map(t()) :: %{optional(String.t()) => [String.t()]}
+  def alias_map(%__MODULE__{by_pid: by_pid}) when map_size(by_pid) == 0, do: %{}
+
+  def alias_map(%__MODULE__{by_pid: by_pid}) do
+    Enum.reduce(by_pid, %{}, fn
+      {_pid, {:local, %{path: path, key: key}}}, acc
+      when is_binary(path) and is_binary(key) and path != key ->
+        Map.update(acc, key, [path], &[path | List.delete(&1, path)])
+
+      _other, acc ->
+        acc
+    end)
+  end
+
   @doc "Returns whether a tracked path belongs to a named remote buffer, not a local file."
   @spec remote_path?(t(), pid()) :: boolean()
   def remote_path?(%__MODULE__{by_pid: by_pid}, pid),

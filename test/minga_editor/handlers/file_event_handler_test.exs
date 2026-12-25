@@ -310,6 +310,75 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
       assert effects == []
     end
 
+    test "diagnostics for a symlinked file alias matching a canonical recent path schedule a Home render",
+         %{tmp_dir: tmp_dir} do
+      real_file = Path.join(tmp_dir, "lib/real.ex")
+      alias_file = Path.join(tmp_dir, "alias.ex")
+      File.mkdir_p!(Path.dirname(real_file))
+      File.write!(real_file, "defmodule Real, do: nil\n")
+      File.ln_s!(real_file, alias_file)
+
+      {:ok, canonical_root} = Minga.Project.Root.canonical_path(tmp_dir)
+      canonical_real = Path.join(canonical_root, "lib/real.ex")
+      canonical_alias = Path.join(canonical_root, "alias.ex")
+
+      {:ok, buffer} = BufferProcess.start_link(file_path: canonical_alias)
+
+      state = base_state()
+      empty_win = MingaEditor.Window.new_empty_state(1, 24, 80)
+
+      home =
+        MingaEditor.State.Launchpad.new(
+          project_root: canonical_root,
+          place: :project,
+          recents: ["lib/real.ex"],
+          projects: []
+        )
+
+      lifecycle =
+        MingaEditor.State.BufferLifecycle.record_file_identity(
+          state.buffer_lifecycle,
+          buffer,
+          {:local,
+           %{
+             key: canonical_real,
+             path: canonical_alias,
+             visit: canonical_alias,
+             basename: "alias.ex",
+             root_paths: nil
+           }}
+        )
+
+      empty_windows = %MingaEditor.State.Windows{
+        tree: {:leaf, 1},
+        map: %{1 => empty_win},
+        active: 1,
+        next_id: 2
+      }
+
+      state = %{
+        state
+        | buffer_lifecycle: lifecycle,
+          workspace: %{
+            state.workspace
+            | launchpad: home,
+              windows: empty_windows,
+              file_tree: %FileTreeState{}
+          }
+      }
+
+      uri = Minga.LSP.SyncServer.path_to_uri(canonical_alias)
+
+      {_state, effects} =
+        FileEventHandler.handle(state, {
+          :minga_event,
+          :diagnostics_updated,
+          %Minga.Events.DiagnosticsUpdatedEvent{uri: uri, source: :test}
+        })
+
+      assert effects == [{:render, 16}]
+    end
+
     test "buffer changes under the tree root schedule render", %{tmp_dir: tmp_dir} do
       file_path = Path.join(tmp_dir, "alpha.ex")
       File.write!(file_path, "alpha")

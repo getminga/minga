@@ -293,13 +293,17 @@ defmodule MingaEditor.State.LaunchpadTest do
              expected
   end
 
-  test "a cold Folder Home inside a Git repository discovers and tracks its enclosing repo for recent file badges",
+  test "a cold Folder Home inside a Git repository discovers and tracks its enclosing repo for recent file badges across subdirectories",
        %{tmp_dir: dir} do
     repo = Path.join(dir, "repo")
     docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_two = Path.join(docs, "two")
     File.mkdir_p!(Path.join(repo, ".git"))
-    File.mkdir_p!(docs)
-    File.write!(Path.join(docs, "guide.md"), "# Guide\n")
+    File.mkdir_p!(docs_one)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
 
     {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
     {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
@@ -314,7 +318,8 @@ defmodule MingaEditor.State.LaunchpadTest do
     Minga.Git.Stub.set_branch(canonical_repo, "main")
 
     Minga.Git.Stub.set_status(canonical_repo, [
-      %Minga.Git.StatusEntry{path: "docs/guide.md", status: :modified, staged: false}
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
     ])
 
     on_exit(fn ->
@@ -329,7 +334,7 @@ defmodule MingaEditor.State.LaunchpadTest do
       Launchpad.new(
         project_root: docs,
         place: :folder,
-        recents: ["guide.md"],
+        recents: ["one/a.ex", "two/b.ex"],
         projects: [],
         events_registry: registry
       )
@@ -342,19 +347,131 @@ defmodule MingaEditor.State.LaunchpadTest do
 
     updated = Launchpad.accept_git(folder_home, event)
     assert updated.git == nil
-    assert updated.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
 
     reopened =
       Launchpad.new(
         project_root: docs,
         place: :folder,
-        recents: ["guide.md"],
+        recents: ["one/a.ex", "two/b.ex"],
         projects: [],
         events_registry: registry
       )
 
     assert reopened.git == nil
-    assert reopened.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+
+    assert reopened.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+  end
+
+  test "Folder Home widens a pending enclosing Git.Repo scoped to one subdirectory so sibling recent files receive badges",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "pending-folder-repo")
+    docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_two = Path.join(docs, "two")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs_one)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+    canonical_one = Path.join(canonical_docs, "one")
+
+    registry = :"pending_folder_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_repo, canonical_one, registry)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    assert_receive {:minga_event, :git_status_changed, %Minga.Events.GitStatusEvent{}}
+
+    blocker =
+      spawn_link(fn ->
+        receive do
+          :finish -> :ok
+        end
+      end)
+
+    # Reset the repo back to an in-flight initial refresh scoped only to docs/one with nil ETS snapshot.
+    :sys.replace_state(repo_pid, fn s ->
+      {nil, _prev} =
+        Registry.update_value(Minga.Git.Repo.Registry, canonical_repo, fn _prev -> nil end)
+
+      %{
+        s
+        | project_root: canonical_one,
+          entries_base_path: canonical_one,
+          entries: [],
+          refresh_task: %{
+            pid: blocker,
+            ref: Process.monitor(blocker),
+            project_root: canonical_one
+          }
+      }
+    end)
+
+    on_exit(fn ->
+      send(blocker, :finish)
+
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    # Wait until the widening call reached repo_pid, then complete the in-flight narrow task.
+    Enum.reduce_while(1..50, :wait, fn _, _ ->
+      if :sys.get_state(repo_pid).refresh_pending? do
+        {:halt, :ok}
+      else
+        :erlang.yield()
+        {:cont, :wait}
+      end
+    end)
+
+    send(blocker, :finish)
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs
+                    } = widened_event}
+
+    updated = Launchpad.accept_git(folder_home, widened_event)
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
   end
 
   describe "accept_git/2" do
