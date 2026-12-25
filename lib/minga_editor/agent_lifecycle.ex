@@ -56,13 +56,17 @@ defmodule MingaEditor.AgentLifecycle do
   def apply_session_snapshot(state, session_pid, snapshot) when is_pid(session_pid) do
     agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
 
+    error =
+      Map.get(snapshot, :error) ||
+        MingaEditor.State.Conversations.restored_home_draft_error(state, session_pid)
+
     agent =
       agent
       |> AgentState.apply_session_snapshot(
         session_pid,
         Map.get(snapshot, :status, :idle),
         Map.get(snapshot, :pending_approval),
-        Map.get(snapshot, :error),
+        error,
         Map.get(snapshot, :active_tool_name)
       )
       |> AgentState.project_question(

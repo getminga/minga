@@ -11,6 +11,7 @@ defmodule MingaEditor.Agent.Arrival do
   alias MingaEditor.Agent.StatusEventWorkflow
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
   alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State, as: EditorState
@@ -229,13 +230,31 @@ defmodule MingaEditor.Agent.Arrival do
   @spec install_capture(EditorState.t(), t(), Session.editor_arrival()) :: EditorState.t()
   defp install_capture(
          state,
-         %__MODULE__{session: session},
+         %__MODULE__{conversation: id, session: session},
          {snapshot, _} = capture
        ) do
     state
     |> AgentLifecycle.apply_editor_arrival(session, capture)
     |> StatusEventWorkflow.display_status_changed(session, snapshot.display_status)
+    |> maybe_publish_restored_home_draft_error(id, session, snapshot)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+  end
+
+  @spec maybe_publish_restored_home_draft_error(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          Session.editor_snapshot()
+        ) :: EditorState.t()
+  defp maybe_publish_restored_home_draft_error(state, id, session, snapshot) do
+    if is_nil(Map.get(snapshot, :error)) do
+      case Conversations.restored_home_draft_error(state, id, session) do
+        reason when is_binary(reason) and reason != "" -> NoticeWorkflow.publish(state, reason)
+        nil -> state
+      end
+    else
+      state
+    end
   end
 
   @spec finish_child_inspect(EditorState.t(), t(), :ready | :unavailable) :: EditorState.t()

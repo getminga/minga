@@ -357,12 +357,18 @@ defmodule MingaEditor.Commands.AgentSession do
   def track_pending_home_draft(state, _id, _session, _draft), do: state
 
   @doc "Restores and clears a pending Home draft if the originating Session's initial request fails or exits."
-  @spec restore_pending_home_draft(state(), pid() | nil) :: state()
-  def restore_pending_home_draft(state, session) when is_pid(session) do
+  @spec restore_pending_home_draft(state(), pid() | nil, String.t() | nil) :: state()
+  def restore_pending_home_draft(state, session, error_reason \\ nil)
+
+  def restore_pending_home_draft(state, session, error_reason) when is_pid(session) do
     case pending_home_draft_for_session(state, session) do
       {id, draft} ->
         state
-        |> Conversations.update(id, &Conversation.clear_pending_home_draft(&1, session))
+        |> Conversations.update(id, fn conv ->
+          conv
+          |> Conversation.clear_pending_home_draft(session)
+          |> maybe_record_restored_home_draft_error(error_reason)
+        end)
         |> restore_home_draft(id, draft)
 
       nil ->
@@ -370,7 +376,32 @@ defmodule MingaEditor.Commands.AgentSession do
     end
   end
 
-  def restore_pending_home_draft(state, _session), do: state
+  def restore_pending_home_draft(state, _session, _error_reason), do: state
+
+  @doc "Restores a pending Home draft and preserves a non-empty failure reason on the originating conversation."
+  @spec restore_pending_home_draft_with_error(state(), pid() | nil, term()) :: state()
+  def restore_pending_home_draft_with_error(state, session, message) when is_pid(session),
+    do: restore_pending_home_draft(state, session, normalize_home_draft_error(message))
+
+  def restore_pending_home_draft_with_error(state, _session, _message), do: state
+
+  @spec maybe_record_restored_home_draft_error(Conversation.t(), String.t() | nil) ::
+          Conversation.t()
+  defp maybe_record_restored_home_draft_error(conv, reason)
+       when is_binary(reason) and reason != "",
+       do: Conversation.set_restored_home_draft_error(conv, reason)
+
+  defp maybe_record_restored_home_draft_error(conv, _reason), do: conv
+
+  @spec normalize_home_draft_error(term()) :: String.t()
+  defp normalize_home_draft_error(message) when is_binary(message) do
+    if String.trim(message) != "",
+      do: message,
+      else: "Agent provider stopped before sending your prompt."
+  end
+
+  defp normalize_home_draft_error(_other),
+    do: "Agent provider stopped before sending your prompt."
 
   @doc """
   Restores and clears `draft` into conversation `id` only while `pending_home_draft` still matches `draft` for `session`.
@@ -437,10 +468,43 @@ defmodule MingaEditor.Commands.AgentSession do
   @doc "Clears a pending Home draft if `event` proves the initial Home request settled or produced work."
   @spec maybe_clear_pending_home_draft(state(), pid() | nil, term()) :: state()
   def maybe_clear_pending_home_draft(state, session, event) do
-    if settles_pending_home_draft?(event),
-      do: clear_pending_home_draft(state, session),
-      else: state
+    if settles_pending_home_draft?(event) do
+      state
+      |> clear_pending_home_draft(session)
+      |> clear_restored_home_draft_error(session)
+    else
+      state
+    end
   end
+
+  @doc "Clears any retained restored-draft error for `session` and the active foreground cache when matching."
+  @spec clear_restored_home_draft_error(state(), pid() | nil) :: state()
+  def clear_restored_home_draft_error(state, session) when is_pid(session) do
+    case Conversations.id_for_session(state, session) do
+      nil -> state
+      id -> clear_restored_home_draft_error_for_id(state, id, session)
+    end
+  end
+
+  def clear_restored_home_draft_error(state, _session), do: state
+
+  @doc "Clears a retained restored-draft error on conversation `id` when still bound to `session`."
+  @spec clear_restored_home_draft_error_for_id(state(), String.t() | nil, pid() | nil) ::
+          state()
+  def clear_restored_home_draft_error_for_id(state, id, session)
+      when is_binary(id) and is_pid(session) do
+    had_restored_error? = is_binary(Conversations.restored_home_draft_error(state, id, session))
+
+    state =
+      Conversations.update(state, id, &Conversation.clear_restored_home_draft_error(&1, session))
+
+    if had_restored_error? and state.last_conversation == id and
+         Conversations.session(state) == session,
+       do: TraditionalWorkflow.clear_agent_error(state),
+       else: state
+  end
+
+  def clear_restored_home_draft_error_for_id(state, _id, _session), do: state
 
   @doc "Clears a previously restored Home draft if the composer still matches `draft` verbatim."
   @spec clear_matching_home_draft(state(), String.t(), String.t()) :: state()

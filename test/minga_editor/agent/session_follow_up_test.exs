@@ -1083,6 +1083,217 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         send(bg_session, :stop)
       end
     end
+
+    test "background provider crash and recovery while another chat is open preserves restored Home draft error until the next turn",
+         %{state: base} do
+      {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+
+      supervisor =
+        start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: :bg_crash_sup)
+
+      manager =
+        start_supervised!(
+          {MingaAgent.SessionManager,
+           name: :"bg_crash_mgr_#{System.unique_integer([:positive])}",
+           session_supervisor: supervisor,
+           events: Minga.Events.default_registry()},
+          id: :bg_crash_mgr
+        )
+
+      state = %{
+        base
+        | agent_connection: %{
+            base.agent_connection
+            | session_manager: manager,
+              agent_ingest: ingest
+          }
+      }
+
+      id_a = unique_id("home-bg-crash-a")
+      id_b = unique_id("home-bg-crash-b")
+
+      {:ok, ^id_a, session_a} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id_a,
+          provider: HoldingTurnProvider,
+          provider_opts: [model: "mock-model"],
+          persist?: false,
+          restart_backoff_base_ms: 10
+        )
+
+      {:ok, ^id_b, session_b} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id_b,
+          provider: HoldingTurnProvider,
+          provider_opts: [model: "mock-model"],
+          persist?: false
+        )
+
+      :ok = Session.subscribe(session_a, ingest)
+      :ok = Session.subscribe(session_b, ingest)
+
+      conv_a =
+        Conversation.attach(
+          Conversation.new(id_a, UIState.set_model_name(UIState.new(), "mock-model")),
+          session_a
+        )
+
+      conv_b =
+        Conversation.attach(
+          Conversation.new(id_b, UIState.set_model_name(UIState.new(), "mock-model")),
+          session_b
+        )
+
+      # Arm and send the first Home draft in chat A.
+      sent_a =
+        state
+        |> Conversations.open(conv_a)
+        |> Conversations.open(conv_b)
+        |> Conversations.open_in_split(id_a)
+        |> MingaEditor.Agent.SessionFollowUp.run(
+          id_a,
+          session_a,
+          {:home_prompt, "Home draft before crash"}
+        )
+        |> settle_through_editor()
+
+      # Switch away to chat B before chat A's provider crashes.
+      on_b = MingaEditor.Agent.ConversationWorkflow.open(sent_a, id_b)
+      assert Conversations.focused_id(on_b) == id_b
+      assert on_b.last_conversation == id_b
+
+      # A background error on a conversation without pending_home_draft does not retain a draft error.
+      unrelated_error =
+        MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+          on_b,
+          id_b,
+          {:error, "Unrelated error"}
+        )
+
+      assert {:ok, %{restored_home_draft_error: nil}} = Conversations.fetch(unrelated_error, id_b)
+
+      # Wait until session A's initial provider process is running, then kill it.
+      provider_a =
+        Enum.reduce_while(1..20, nil, fn _attempt, _acc ->
+          case Session.get_provider(session_a) do
+            pid when is_pid(pid) ->
+              {:halt, pid}
+
+            nil ->
+              Process.sleep(5)
+              {:cont, nil}
+          end
+        end)
+
+      assert is_pid(provider_a)
+      Process.exit(provider_a, :kill)
+
+      assert_receive {:agent_event, ^session_a, {:error, crash_message}} = crash_event
+      assert crash_message =~ "Agent provider crashed"
+
+      {:noreply, after_bg_crash} = MingaEditor.handle_info(crash_event, on_b)
+
+      assert {:ok,
+              %{
+                pending_home_draft: nil,
+                pending_home_draft_session: nil,
+                restored_home_draft_error: ^crash_message,
+                ui: crashed_ui_a
+              }} = Conversations.fetch(after_bg_crash, id_a)
+
+      assert PromptBuffer.prompt_text(crashed_ui_a) == "Home draft before crash"
+
+      # Let session A's provider restart cleanly while chat B stays open.
+      after_bg_recovery =
+        receive do
+          {:agent_event, ^session_a, {:connection_changed, %{provider_phase: :running}}} =
+              recovered_conn ->
+            {:noreply, next} = MingaEditor.handle_info(recovered_conn, after_bg_crash)
+
+            receive do
+              {:agent_event, ^session_a, {:display_status_changed, :idle}} = recovered_idle ->
+                {:noreply, idle_state} = MingaEditor.handle_info(recovered_idle, next)
+                idle_state
+            after
+              wait_timeout() -> next
+            end
+        after
+          wait_timeout() -> flunk("expected session A provider to recover")
+        end
+
+      # Verify session A's snapshot itself has already cleared its error on recovery.
+      assert %{error: nil, display_status: :idle} = Session.editor_snapshot(session_a)
+
+      # Switch back to chat A and complete its arrival.
+      returning = MingaEditor.Agent.ConversationWorkflow.open(after_bg_recovery, id_a)
+      assert Conversations.focused_id(returning) == id_a
+
+      returned =
+        case returning.agent_connection.arrival do
+          nil ->
+            returning
+
+          %{session: ^session_a, token: token} ->
+            assert_receive {:agent_event, ^session_a, {:editor_arrival_ready, ^token, _capture}} =
+                             arrival_msg
+
+            {:noreply, arrived} = MingaEditor.handle_info(arrival_msg, returning)
+            arrived
+        end
+
+      assert PromptBuffer.prompt_text(returned.workspace.agent_ui) == "Home draft before crash"
+
+      assert MingaEditor.Shell.Traditional.State.agent(returned.shell_runtime.state).error ==
+               crash_message
+
+      assert returned.shell_runtime.state.notice.message == crash_message
+
+      # Submitting the restored draft once the provider is healthy clears the retained error.
+      resubmitted =
+        returned
+        |> AgentCommands.submit_prompt()
+        |> settle_through_editor()
+
+      assert resubmitted.agent_connection.turn_requests == %{}
+      assert {:ok, %{restored_home_draft_error: nil}} = Conversations.fetch(resubmitted, id_a)
+
+      assert MingaEditor.Shell.Traditional.State.agent(resubmitted.shell_runtime.state).error ==
+               nil
+    end
+
+    test "settling or working events with restored_home_draft_error: nil preserve an unrelated agent.error",
+         %{state: base} do
+      session =
+        start_supervised!(
+          {Task, fn -> receive do: (:stop -> :ok) end},
+          id: :preserve_agent_error_session
+        )
+
+      id = unique_id("preserve-error")
+      conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+      state =
+        base
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.Shell.Traditional.Workflow.install_agent_error("Existing agent error")
+
+      assert {:ok, %{restored_home_draft_error: nil}} = Conversations.fetch(state, id)
+
+      for event <- [
+            :turn_aborted,
+            :turn_completed,
+            {:status_changed, :thinking},
+            {:tool_executing, "tc1", "shell", %{}}
+          ] do
+        {:noreply, next} = MingaEditor.handle_info({:agent_event, session, event}, state)
+
+        assert MingaEditor.Shell.Traditional.State.agent(next.shell_runtime.state).error ==
+                 "Existing agent error"
+      end
+
+      send(session, :stop)
+    end
   end
 
   describe "an Inline Ask seed into a started session" do
@@ -1405,8 +1616,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
   # Delivers the session's replies through the Editor's message handling until no follow-up is outstanding.
   @spec settle_through_editor(MingaEditor.State.t()) :: MingaEditor.State.t()
-  defp settle_through_editor(%{agent_connection: %{session_follow_ups: pending}} = state)
-       when map_size(pending) == 0,
+  defp settle_through_editor(
+         %{
+           agent_connection: %{session_follow_ups: follow_ups, turn_requests: turn_requests}
+         } = state
+       )
+       when map_size(follow_ups) == 0 and map_size(turn_requests) == 0,
        do: state
 
   defp settle_through_editor(state) do

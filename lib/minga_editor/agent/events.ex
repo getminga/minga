@@ -136,7 +136,10 @@ defmodule MingaEditor.Agent.Events do
 
   def dispatch(%EditorState{} = state, session_pid, event)
       when event in [:turn_completed, :turn_aborted],
-      do: MingaEditor.Commands.AgentSession.clear_pending_home_draft(state, session_pid)
+      do:
+        state
+        |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(session_pid)
+        |> MingaEditor.Commands.AgentSession.clear_restored_home_draft_error(session_pid)
 
   def dispatch(%EditorState{} = state, _session_pid, {:model_limit_reached, message}),
     do:

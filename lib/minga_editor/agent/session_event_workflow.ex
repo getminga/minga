@@ -115,7 +115,10 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
       when (is_pid(session_pid) or is_nil(session_pid)) and is_binary(message) and
              mode in [:regular, :arrival] do
     state
-    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft(session_pid)
+    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+      session_pid,
+      message
+    )
     |> restore_queued_prompts_after_error(mode)
     |> TraditionalWorkflow.install_agent_error(message)
     |> MingaEditor.schedule_render(16)

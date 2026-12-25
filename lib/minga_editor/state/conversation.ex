@@ -19,6 +19,7 @@ defmodule MingaEditor.State.Conversation do
           initial_model_selection: MingaAgent.ModelSelection.t() | nil,
           pending_home_draft: String.t() | nil,
           pending_home_draft_session: pid() | nil,
+          restored_home_draft_error: String.t() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
@@ -35,6 +36,7 @@ defmodule MingaEditor.State.Conversation do
     :initial_model_selection,
     :pending_home_draft,
     :pending_home_draft_session,
+    :restored_home_draft_error,
     :project_root,
     opened_order: 0,
     status: :idle,
@@ -81,12 +83,44 @@ defmodule MingaEditor.State.Conversation do
 
   def set_pending_home_draft(%__MODULE__{session: session} = conversation, draft)
       when is_binary(draft),
-      do: %{conversation | pending_home_draft: draft, pending_home_draft_session: session}
+      do: %{
+        conversation
+        | pending_home_draft: draft,
+          pending_home_draft_session: session,
+          restored_home_draft_error: nil
+      }
 
   @spec set_pending_home_draft(t(), String.t(), pid()) :: t()
   def set_pending_home_draft(%__MODULE__{} = conversation, draft, session)
       when is_binary(draft) and is_pid(session),
-      do: %{conversation | pending_home_draft: draft, pending_home_draft_session: session}
+      do: %{
+        conversation
+        | pending_home_draft: draft,
+          pending_home_draft_session: session,
+          restored_home_draft_error: nil
+      }
+
+  @doc "Records the error reason associated with a restored pending Home draft."
+  @spec set_restored_home_draft_error(t(), String.t()) :: t()
+  def set_restored_home_draft_error(%__MODULE__{} = conversation, reason)
+      when is_binary(reason) and reason != "",
+      do: %{conversation | restored_home_draft_error: reason}
+
+  @doc "Clears any retained error reason from a restored pending Home draft."
+  @spec clear_restored_home_draft_error(t()) :: t()
+  def clear_restored_home_draft_error(%__MODULE__{restored_home_draft_error: nil} = conversation),
+    do: conversation
+
+  def clear_restored_home_draft_error(%__MODULE__{} = conversation),
+    do: %{conversation | restored_home_draft_error: nil}
+
+  @doc "Clears a retained restored-draft error only for its currently attached Session."
+  @spec clear_restored_home_draft_error(t(), pid() | nil) :: t()
+  def clear_restored_home_draft_error(%__MODULE__{session: session} = conversation, session)
+      when is_pid(session),
+      do: clear_restored_home_draft_error(conversation)
+
+  def clear_restored_home_draft_error(%__MODULE__{} = conversation, _session), do: conversation
 
   @doc "Clears a pending Home draft only when settled by its originating Session."
   @spec clear_pending_home_draft(t(), pid() | nil) :: t()
@@ -105,7 +139,13 @@ defmodule MingaEditor.State.Conversation do
 
   @spec session_ended(t(), :idle | :error) :: t()
   def session_ended(%__MODULE__{} = conversation, status),
-    do: %{conversation | session: nil, status: status, remote_driver: nil}
+    do: %{
+      conversation
+      | session: nil,
+        status: status,
+        remote_driver: nil,
+        restored_home_draft_error: nil
+    }
 
   @spec refresh_session_pid(t(), pid(), pid()) :: t()
   def refresh_session_pid(%__MODULE__{session: previous} = conversation, previous, replacement),

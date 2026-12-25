@@ -532,7 +532,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state =
       Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
         activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
-        Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+        updated = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+
+        if status in [:thinking, :tool_executing],
+          do: Conversation.clear_restored_home_draft_error(updated),
+          else: updated
       end)
 
     drain_background_pending_move(state, id, status)
@@ -584,7 +588,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, canonical_path, create?)
   end
 
-  def background_conversation_event(state, id, {:error, _message}) do
+  def background_conversation_event(state, id, {:error, message}) do
     case Conversations.fetch(state, id) do
       {:ok,
        %Conversation{
@@ -594,12 +598,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
        }}
       when is_binary(draft) and draft != "" ->
         state
-        |> Conversations.update(id, fn entry ->
-          entry
-          |> Conversation.clear_pending_home_draft(session)
-          |> Conversation.set_status(:error)
-        end)
-        |> MingaEditor.Commands.AgentSession.restore_home_draft(id, draft)
+        |> Conversations.update(id, &Conversation.set_status(&1, :error))
+        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+          session,
+          message
+        )
 
       _other ->
         state
@@ -631,7 +634,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   def background_conversation_event(state, id, event) do
     if MingaEditor.Commands.AgentSession.settles_pending_home_draft?(event) do
-      Conversations.update(state, id, &Conversation.clear_pending_home_draft(&1, &1.session))
+      Conversations.update(state, id, fn entry ->
+        entry
+        |> Conversation.clear_pending_home_draft(entry.session)
+        |> Conversation.clear_restored_home_draft_error()
+      end)
     else
       state
     end
@@ -836,7 +843,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          :ok <- subscribe_to_restarted_session(state, event) do
       state =
         state
-        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft(old)
+        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+          old,
+          "Agent session restarted before sending your prompt."
+        )
         |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, new))
         |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
         |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, new)

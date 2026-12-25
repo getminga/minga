@@ -567,9 +567,24 @@ defmodule MingaEditor.Commands.Agent do
 
     state
     |> show_started_turn(request.session, answer)
+    |> maybe_clear_restored_home_draft_error(request.conversation, request.session, outcome)
     |> DraftWorkflow.send_answered(request.conversation, request.token, raw, outcome)
     |> publish_send_notice(notice)
   end
+
+  @spec maybe_clear_restored_home_draft_error(
+          state(),
+          String.t() | nil,
+          pid(),
+          MingaEditor.Agent.DraftWorkflow.send_answer()
+        ) :: state()
+  defp maybe_clear_restored_home_draft_error(state, id, session, {:sent, _toast}),
+    do: AgentSession.clear_restored_home_draft_error_for_id(state, id, session)
+
+  defp maybe_clear_restored_home_draft_error(state, id, session, {:sent_attached, _revision}),
+    do: AgentSession.clear_restored_home_draft_error_for_id(state, id, session)
+
+  defp maybe_clear_restored_home_draft_error(state, _id, _session, _outcome), do: state
 
   # A send that started a turn names that turn's queue target in its answer. It is installed before
   # the press waiting behind the send runs, so that press queues into the new turn. The Session's
