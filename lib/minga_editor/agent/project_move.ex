@@ -2220,18 +2220,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, dst_fd} ->
         opened_identity = fd_identity(dst_fd)
 
+        # Preserve dst on error: inode identity alone cannot rule out a concurrent same-inode edit.
         with {:ok, opened_id} <- require_opened_identity(dst, dst_fd, opened_identity),
              {:ok, sha, size} <- copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode),
-             :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
-             {:ok, dst_fp} <- build_copied_fingerprint(dst, opened_id, sha, size) do
-          {:ok, dst_fp}
-        else
-          {:error, {:destination_identity_mismatch, _path}} = mismatch ->
-            mismatch
-
-          {:error, reason} ->
-            remove_if_identity_matches(dst, opened_identity)
-            {:error, reason}
+             :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
+          build_copied_fingerprint(dst, opened_id, sha, size)
         end
 
       {:error, reason} ->
@@ -2706,44 +2699,329 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec cleanup_staged_sources([staged_item()], String.t(), String.t()) ::
           :ok | {:error, move_error()}
   defp cleanup_staged_sources(staged, scratch_dir, target_dir) do
-    case verify_all_staged_destinations(staged) do
-      :ok ->
-        chmodded_dirs = unlock_matching_source_dirs(staged)
-        {unlinked_count, retained, first_failure} = unlink_verified_sources(staged, chmodded_dirs)
-        all_retained = add_remaining_scratch_entries(scratch_dir, retained)
-        classify_cleanup_result(unlinked_count, all_retained, first_failure, target_dir)
-
-      {:error, {:destination_changed, src, dst}} ->
-        {:error, {:destination_changed, src, dst}}
+    with :ok <- verify_all_staged_destinations(staged),
+         :ok <- map_source_cleanup_check(verify_all_staged_sources(staged)),
+         :ok <- map_source_cleanup_check(verify_no_unlisted_source_entries(scratch_dir, staged)) do
+      retire_and_delete_sources(staged, scratch_dir, target_dir)
     end
   end
 
-  @spec classify_cleanup_result(
-          non_neg_integer(),
-          [String.t()],
-          term() | nil,
+  @spec map_source_cleanup_check(:ok | {:error, move_error()}) ::
+          :ok | {:error, {:cleanup_failed_before_unlink, String.t(), term()}}
+  defp map_source_cleanup_check(:ok), do: :ok
+
+  defp map_source_cleanup_check({:error, {:file_move_failed, src, reason}}),
+    do: {:error, {:cleanup_failed_before_unlink, src, reason}}
+
+  @spec retire_and_delete_sources([staged_item()], String.t(), String.t()) ::
+          :ok | {:error, move_error()}
+  defp retire_and_delete_sources([], _scratch_dir, _target_dir), do: :ok
+
+  defp retire_and_delete_sources(staged, scratch_dir, target_dir) do
+    parent = Path.dirname(scratch_dir)
+
+    case create_private_retire_dir(parent, 5) do
+      {:ok, retire_dir, retire_dir_id} ->
+        run_reversible_retirement(staged, scratch_dir, retire_dir, retire_dir_id, target_dir)
+
+      {:error, reason} ->
+        {:error, {:cleanup_failed_before_unlink, scratch_dir, reason}}
+    end
+  end
+
+  @spec create_private_retire_dir(String.t(), pos_integer()) ::
+          {:ok, String.t(), FileIdentity.t()} | {:error, term()}
+  defp create_private_retire_dir(parent, attempts_left) do
+    token = Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+    retire_dir = Path.join(parent, ".minga-retire-#{token}")
+
+    case File.mkdir(retire_dir) do
+      :ok ->
+        finish_private_retire_dir(retire_dir)
+
+      {:error, :eexist} when attempts_left > 1 ->
+        create_private_retire_dir(parent, attempts_left - 1)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec finish_private_retire_dir(String.t()) ::
+          {:ok, String.t(), FileIdentity.t()} | {:error, term()}
+  defp finish_private_retire_dir(retire_dir) do
+    case File.lstat(retire_dir) do
+      {:ok, %File.Stat{type: :directory} = stat} ->
+        retire_dir_id = FileIdentity.from_stat(stat)
+
+        case File.chmod(retire_dir, 0o700) do
+          :ok ->
+            {:ok, retire_dir, retire_dir_id}
+
+          {:error, reason} ->
+            rmdir_if_identity_matches(retire_dir, retire_dir_id)
+            {:error, reason}
+        end
+
+      {:ok, _other} ->
+        {:error, {:destination_identity_mismatch, retire_dir}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec run_reversible_retirement(
+          [staged_item()],
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
           String.t()
         ) :: :ok | {:error, move_error()}
-  defp classify_cleanup_result(_unlinked, [], _first_failure, _target_dir), do: :ok
+  defp run_reversible_retirement(staged, scratch_dir, retire_dir, retire_dir_id, target_dir) do
+    top_level =
+      staged
+      |> Enum.filter(&(Path.dirname(staged_src(&1)) == scratch_dir))
+      |> Enum.sort_by(&staged_src/1)
 
-  defp classify_cleanup_result(0, retained, nil, target_dir),
-    do: {:error, {:incomplete_transfer, target_dir, retained |> Enum.uniq() |> Enum.sort()}}
+    case retire_top_level_entries(top_level, staged, retire_dir, []) do
+      {:ok, retired} ->
+        finalize_retirement(staged, scratch_dir, retire_dir, retire_dir_id, retired, target_dir)
 
-  defp classify_cleanup_result(0, _retained, first_failure, _target_dir),
-    do: {:error, first_failure}
-
-  defp classify_cleanup_result(_unlinked, retained, _first_failure, target_dir) do
-    {:error, {:incomplete_transfer, target_dir, retained |> Enum.uniq() |> Enum.sort()}}
+      {:error, failure, retired} ->
+        restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
+    end
   end
 
-  @spec add_remaining_scratch_entries(String.t(), [String.t()]) :: [String.t()]
-  defp add_remaining_scratch_entries(scratch_dir, retained) do
-    case File.ls(scratch_dir) do
-      {:ok, []} -> retained
-      {:ok, names} -> Enum.map(names, &Path.join(scratch_dir, &1)) ++ retained
-      {:error, :enoent} -> retained
-      {:error, _reason} -> [scratch_dir | retained]
+  @spec retire_top_level_entries(
+          [staged_item()],
+          [staged_item()],
+          String.t(),
+          [{String.t(), String.t(), entry_fingerprint()}]
+        ) ::
+          {:ok, [{String.t(), String.t(), entry_fingerprint()}]}
+          | {:error, term(), [{String.t(), String.t(), entry_fingerprint()}]}
+  defp retire_top_level_entries([], _staged, _retire_dir, retired), do: {:ok, retired}
+
+  defp retire_top_level_entries([top_item | rest], staged, retire_dir, retired) do
+    top_src = staged_src(top_item)
+    retired_path = Path.join(retire_dir, Path.basename(top_src))
+    subtree = Enum.filter(staged, &inside_subtree?(staged_src(&1), top_src))
+
+    with :ok <- verify_subtree_for_retirement(subtree),
+         :ok <- rename_retired_top_level(top_item, top_src, retired_path) do
+      entry = {top_src, retired_path, staged_src_fp(top_item)}
+      retire_top_level_entries(rest, staged, retire_dir, [entry | retired])
+    else
+      {:error, reason} -> {:error, reason, retired}
     end
+  end
+
+  @spec rename_retired_top_level(staged_item(), String.t(), String.t()) :: :ok | {:error, term()}
+  defp rename_retired_top_level({:dir, _src, _dst, _src_fp, _dst_fp, mode}, top_src, retired_path) do
+    case File.chmod(top_src, 0o700) do
+      :ok ->
+        case File.rename(top_src, retired_path) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            _ = apply_mode(top_src, mode)
+            {:error, {:cleanup_failed_before_unlink, top_src, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, {:cleanup_failed_before_unlink, top_src, reason}}
+    end
+  end
+
+  defp rename_retired_top_level(_entry, top_src, retired_path) do
+    rename_if_absent(top_src, retired_path)
+  end
+
+  @spec inside_subtree?(String.t(), String.t()) :: boolean()
+  defp inside_subtree?(path, root) do
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
+  @spec verify_subtree_for_retirement([staged_item()]) :: :ok | {:error, term()}
+  defp verify_subtree_for_retirement(subtree) do
+    Enum.reduce_while(subtree, :ok, fn item, :ok ->
+      verify_one_for_retirement(item)
+    end)
+  end
+
+  @spec verify_one_for_retirement(staged_item()) :: {:cont, :ok} | {:halt, {:error, term()}}
+  defp verify_one_for_retirement({:entry, src, dst, src_fp, dst_fp}) do
+    verify_pair_for_retirement(src, dst, src_fp, dst_fp)
+  end
+
+  defp verify_one_for_retirement({:dir, src, dst, src_fp, dst_fp, _mode}) do
+    verify_pair_for_retirement(src, dst, src_fp, dst_fp)
+  end
+
+  @spec verify_pair_for_retirement(
+          String.t(),
+          String.t(),
+          entry_fingerprint(),
+          entry_fingerprint()
+        ) ::
+          {:cont, :ok} | {:halt, {:error, term()}}
+  defp verify_pair_for_retirement(src, dst, src_fp, dst_fp) do
+    cond do
+      not matches_fingerprint?(dst, dst_fp) ->
+        {:halt, {:error, {:destination_changed, src, dst}}}
+
+      not matches_fingerprint?(src, src_fp) ->
+        {:halt, {:error, {:cleanup_failed_before_unlink, src, :source_changed}}}
+
+      true ->
+        {:cont, :ok}
+    end
+  end
+
+  @spec rename_if_absent(String.t(), String.t()) :: :ok | {:error, term()}
+  defp rename_if_absent(src, dst) do
+    case File.rename(src, dst) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:cleanup_failed_before_unlink, src, reason}}
+    end
+  end
+
+  @spec finalize_retirement(
+          [staged_item()],
+          String.t(),
+          String.t(),
+          FileIdentity.t(),
+          [{String.t(), String.t(), entry_fingerprint()}],
+          String.t()
+        ) :: :ok | {:error, move_error()}
+  defp finalize_retirement(staged, scratch_dir, retire_dir, retire_dir_id, retired, target_dir) do
+    case File.ls(scratch_dir) do
+      {:ok, []} ->
+        delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id)
+
+      {:ok, [extra | _]} ->
+        failure = {:cleanup_failed_before_unlink, Path.join(scratch_dir, extra), :source_changed}
+        restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
+
+      {:error, :enoent} ->
+        delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id)
+
+      {:error, reason} ->
+        failure = {:cleanup_failed_before_unlink, scratch_dir, reason}
+        restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure)
+    end
+  end
+
+  @spec restore_after_failed_retirement(
+          [{String.t(), String.t(), entry_fingerprint()}],
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          term()
+        ) :: {:error, move_error()}
+  defp restore_after_failed_retirement(retired, retire_dir, retire_dir_id, target_dir, failure) do
+    unrestored =
+      Enum.reduce(retired, [], fn entry, acc ->
+        case restore_retired_entry(entry) do
+          :ok -> acc
+          :error -> [elem(entry, 0) | acc]
+        end
+      end)
+
+    case unrestored do
+      [] ->
+        rmdir_if_identity_matches(retire_dir, retire_dir_id)
+        {:error, failure}
+
+      paths ->
+        {:error, {:incomplete_transfer, target_dir, Enum.sort(paths)}}
+    end
+  end
+
+  @spec require_fingerprint(String.t(), entry_fingerprint()) :: :ok | :error
+  defp require_fingerprint(path, fp) do
+    if matches_fingerprint?(path, fp), do: :ok, else: :error
+  end
+
+  @spec restore_retired_entry({String.t(), String.t(), entry_fingerprint()}) :: :ok | :error
+  defp restore_retired_entry({top_src, retired_path, {:regular, id, _size, _sha} = fp}) do
+    with :ok <- require_fingerprint(retired_path, fp),
+         :ok <- File.ln(retired_path, top_src),
+         :ok <- verify_stat_identity(top_src, id) do
+      _ = File.rm(retired_path)
+      :ok
+    else
+      _failed -> :error
+    end
+  end
+
+  defp restore_retired_entry({top_src, retired_path, {:symlink, _id, target} = fp}) do
+    with :ok <- require_fingerprint(retired_path, fp),
+         :ok <- File.ln_s(target, top_src),
+         {:ok, %File.Stat{type: :symlink}} <- File.lstat(top_src),
+         {:ok, ^target} <- File.read_link(top_src) do
+      _ = File.rm(retired_path)
+      :ok
+    else
+      _failed -> :error
+    end
+  end
+
+  defp restore_retired_entry({top_src, retired_path, {:dir, _id, mode} = fp}) do
+    with :ok <- require_fingerprint(retired_path, fp),
+         {:error, :enoent} <- File.lstat(top_src),
+         :ok <- File.rename(retired_path, top_src) do
+      _ = apply_mode(top_src, mode)
+      :ok
+    else
+      _failed -> :error
+    end
+  end
+
+  @spec delete_retired_entries([staged_item()], String.t(), String.t(), FileIdentity.t()) :: :ok
+  defp delete_retired_entries(staged, scratch_dir, retire_dir, retire_dir_id) do
+    retired_items =
+      Enum.map(staged, fn
+        {:entry, src, dst, src_fp, dst_fp} ->
+          {:entry, rebase_path(src, scratch_dir, retire_dir), dst, src_fp, dst_fp}
+
+        {:dir, src, dst, src_fp, dst_fp, mode} ->
+          {:dir, rebase_path(src, scratch_dir, retire_dir), dst, src_fp, dst_fp, mode}
+      end)
+
+    chmodded_dirs = unlock_matching_source_dirs(retired_items)
+    unlink_retired_items(retired_items, chmodded_dirs)
+    rmdir_if_identity_matches(retire_dir, retire_dir_id)
+    :ok
+  end
+
+  @spec unlink_retired_items([staged_item()], MapSet.t(String.t())) :: :ok
+  defp unlink_retired_items(retired_items, chmodded_dirs) do
+    Enum.each(retired_items, &unlink_one_retired_item(&1, chmodded_dirs))
+  end
+
+  @spec unlink_one_retired_item(staged_item(), MapSet.t(String.t())) :: :ok
+  defp unlink_one_retired_item({:entry, retired_src, dst, src_fp, dst_fp}, _chmodded_dirs) do
+    if matches_fingerprint?(dst, dst_fp) and matches_fingerprint?(retired_src, src_fp) do
+      _ = File.rm(retired_src)
+    end
+
+    :ok
+  end
+
+  defp unlink_one_retired_item({:dir, retired_src, dst, src_fp, dst_fp, mode}, chmodded_dirs) do
+    if MapSet.member?(chmodded_dirs, retired_src) and
+         matches_fingerprint?(dst, dst_fp) and
+         matches_fingerprint?(retired_src, src_fp) do
+      case File.rmdir(retired_src) do
+        :ok -> :ok
+        {:error, _preserved} -> _ = apply_mode(retired_src, mode)
+      end
+    end
+
+    :ok
   end
 
   @spec staged_src(staged_item()) :: String.t()
@@ -2804,69 +3082,6 @@ defmodule MingaEditor.Agent.ProjectMove do
       _entry, acc ->
         acc
     end)
-  end
-
-  @spec unlink_verified_sources([staged_item()], MapSet.t(String.t())) ::
-          {non_neg_integer(), [String.t()], term() | nil}
-  defp unlink_verified_sources(staged, chmodded_dirs) do
-    Enum.reduce(staged, {0, [], nil}, &unlink_one_verified_source(&1, &2, chmodded_dirs))
-  end
-
-  @spec unlink_one_verified_source(
-          staged_item(),
-          {non_neg_integer(), [String.t()], term() | nil},
-          MapSet.t(String.t())
-        ) :: {non_neg_integer(), [String.t()], term() | nil}
-  defp unlink_one_verified_source(
-         {:entry, src, dst, src_fp, dst_fp},
-         {count, retained, first_failure},
-         _chmodded_dirs
-       ) do
-    cond do
-      not matches_fingerprint?(dst, dst_fp) ->
-        {count, [src | retained], first_failure || {:destination_changed, src, dst}}
-
-      not matches_fingerprint?(src, src_fp) ->
-        {count, [src | retained],
-         first_failure || {:cleanup_failed_before_unlink, src, :source_changed}}
-
-      true ->
-        case File.rm(src) do
-          :ok ->
-            {count + 1, retained, first_failure}
-
-          {:error, reason} ->
-            {count, [src | retained],
-             first_failure || {:cleanup_failed_before_unlink, src, reason}}
-        end
-    end
-  end
-
-  defp unlink_one_verified_source(
-         {:dir, src, dst, src_fp, dst_fp, mode},
-         {count, retained, first_failure},
-         chmodded_dirs
-       ) do
-    cond do
-      not matches_fingerprint?(dst, dst_fp) ->
-        {count, [src | retained], first_failure || {:destination_changed, src, dst}}
-
-      not MapSet.member?(chmodded_dirs, src) or not matches_fingerprint?(src, src_fp) ->
-        {count, [src | retained],
-         first_failure || {:cleanup_failed_before_unlink, src, :source_changed}}
-
-      true ->
-        case File.rmdir(src) do
-          :ok ->
-            {count + 1, retained, first_failure}
-
-          {:error, reason} ->
-            _ = apply_mode(src, mode)
-
-            {count, [src | retained],
-             first_failure || {:cleanup_failed_before_unlink, src, reason}}
-        end
-    end
   end
 
   @spec remove_unlocked_dir(

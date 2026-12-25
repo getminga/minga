@@ -2349,6 +2349,41 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Bitwise.band(secret_stat.mode, 0o777) == 0o600
       assert Bitwise.band(script_stat.mode, 0o777) == 0o755
       refute File.exists?(scratch_dir)
+
+      # 3. Copy-fallback preserves dst on validation error instead of unlinking by inode alone.
+      id_preserve = "session-enotsup-preserve-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_preserve} = folder_preserve = WorkingFolder.scratch(id_preserve)
+      on_exit(fn -> File.rm_rf(scratch_preserve) end)
+      src_mutated = Path.join(scratch_preserve, "edited.txt")
+      File.write!(src_mutated, "v1")
+
+      preserve_target = Path.join(dir, "enotsup-preserve-target")
+      File.mkdir_p!(preserve_target)
+      {:ok, canon_preserve} = Minga.Project.Root.canonical_path(preserve_target)
+
+      session_preserve =
+        start_session(
+          session_id: id_preserve,
+          provider_opts: [working_folder: folder_preserve, project_root: scratch_preserve]
+        )
+
+      mutate_src_then_enotsup = fn _tmp, _dst ->
+        File.write!(src_mutated, "v2-same-inode-edit")
+        {:error, :enotsup}
+      end
+
+      assert {:error, {:file_move_failed, ^src_mutated, :source_changed}} =
+               ProjectMove.execute_move_io(
+                 session_preserve,
+                 folder_preserve,
+                 {:existing, canon_preserve},
+                 true,
+                 link_fn: mutate_src_then_enotsup
+               )
+
+      assert Session.working_folder(session_preserve) == folder_preserve
+      assert File.read!(src_mutated) == "v2-same-inode-edit"
+      assert File.read!(Path.join(canon_preserve, "edited.txt")) == "v2-same-inode-edit"
     end
 
     test "newly created target reports collision when a dangling symlink or file appears at target path before rename",
@@ -2476,7 +2511,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(late_before) == "added-late"
       refute File.exists?(Path.join(canon_before, "a_first.txt"))
 
-      # Case 2: file added to scratch during snapshot rename is reported as retained instead of :ok.
+      # Case 2: file added to scratch during snapshot rename restores scratch and the complete source set.
       store_dir = Path.join(dir, "late-after-store")
       File.mkdir_p!(store_dir)
       id_after = "session-late-after-#{System.unique_integer([:positive])}"
@@ -2507,7 +2542,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: folder_after, project_root: scratch_after]
         )
 
-      assert {:error, {:incomplete_transfer, ^canon_after, [^late_after]}} =
+      assert {:error, {:file_move_failed, ^late_after, {:cleanup_failed, :source_changed}}} =
                ProjectMove.execute_move_io(
                  session_after,
                  folder_after,
@@ -2515,7 +2550,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true
                )
 
+      assert Session.working_folder(session_after) == folder_after
+      assert File.read!(Path.join(scratch_after, "a_first.txt")) == "first"
       assert File.read!(late_after) == "appeared-during-rename"
+      refute File.exists?(Path.join(canon_after, "a_first.txt"))
       assert File.dir?(scratch_after)
     end
 
