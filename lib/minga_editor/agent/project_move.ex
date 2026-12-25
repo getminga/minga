@@ -1096,28 +1096,54 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @typep mode_spec :: :leaf | {:dir, non_neg_integer(), [{String.t(), mode_spec()}]}
+
   @spec staged_copy(String.t(), String.t(), keyword()) :: {:ok, :copied} | {:error, term()}
   defp staged_copy(src, dst, opts) do
-    staging_root =
-      Path.join(Path.dirname(dst), ".minga-stage-#{System.unique_integer([:positive])}")
+    staging_root = resolve_staging_root(dst, opts)
 
+    case create_private_dir(staging_root) do
+      :ok ->
+        populate_and_publish_stage(src, dst, staging_root, opts)
+
+      {:error, reason} ->
+        {:error, {:copy_failed, staging_root, reason}}
+    end
+  end
+
+  @spec resolve_staging_root(String.t(), keyword()) :: String.t()
+  defp resolve_staging_root(dst, opts) do
+    case Keyword.get(opts, :staging_root) do
+      path when is_binary(path) ->
+        path
+
+      nil ->
+        suffix = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+        Path.join(Path.dirname(dst), ".minga-stage-#{suffix}")
+    end
+  end
+
+  @spec populate_and_publish_stage(String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, :copied} | {:error, term()}
+  defp populate_and_publish_stage(src, dst, staging_root, opts) do
     staged_dst = Path.join(staging_root, Path.basename(dst))
 
-    with :ok <- create_private_dir(staging_root),
-         :ok <- copy_tree_preserving_mode(src, staged_dst) do
-      publish_staged_copy(staged_dst, dst, staging_root, opts)
-    else
+    case copy_tree_preserving_mode(src, staged_dst) do
+      {:ok, mode_spec} ->
+        publish_staged_copy(staged_dst, dst, mode_spec, staging_root, opts)
+
       {:error, reason} ->
         _ = File.rm_rf(staging_root)
         {:error, {:copy_failed, staged_dst, reason}}
     end
   end
 
-  @spec publish_staged_copy(String.t(), String.t(), String.t(), keyword()) ::
+  @spec publish_staged_copy(String.t(), String.t(), mode_spec(), String.t(), keyword()) ::
           {:ok, :copied} | {:error, term()}
-  defp publish_staged_copy(staged_dst, dst, staging_root, opts) do
+  defp publish_staged_copy(staged_dst, dst, mode_spec, staging_root, opts) do
     case move_same_volume(staged_dst, dst, opts) do
       :ok ->
+        _ = apply_dir_modes(dst, mode_spec)
         _ = File.rmdir(staging_root)
         {:ok, :copied}
 
@@ -1131,30 +1157,56 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec apply_dir_modes(String.t(), mode_spec()) :: :ok | {:error, term()}
+  defp apply_dir_modes(_path, :leaf), do: :ok
+
+  defp apply_dir_modes(dir_path, {:dir, mode, children}) do
+    Enum.each(children, fn {name, child_spec} ->
+      _ = apply_dir_modes(Path.join(dir_path, name), child_spec)
+    end)
+
+    File.chmod(dir_path, mode)
+  end
+
   @spec create_private_dir(String.t()) :: :ok | {:error, term()}
   defp create_private_dir(path) do
     with :ok <- File.mkdir(path) do
-      File.chmod(path, 0o700)
+      chmod_created_dir(path)
     end
   end
 
-  @spec copy_tree_preserving_mode(String.t(), String.t()) :: :ok | {:error, term()}
+  @spec chmod_created_dir(String.t()) :: :ok | {:error, term()}
+  defp chmod_created_dir(path) do
+    case File.chmod(path, 0o700) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        _ = File.rmdir(path)
+        {:error, reason}
+    end
+  end
+
+  @spec copy_tree_preserving_mode(String.t(), String.t()) ::
+          {:ok, mode_spec()} | {:error, term()}
   defp copy_tree_preserving_mode(src, dst) do
     case File.lstat(src) do
       {:ok, %File.Stat{type: :regular, mode: mode}} ->
-        with {:ok, _bytes} <- File.copy(src, dst) do
-          File.chmod(dst, mode)
+        with {:ok, _bytes} <- File.copy(src, dst),
+             :ok <- File.chmod(dst, mode) do
+          {:ok, :leaf}
         end
 
       {:ok, %File.Stat{type: :symlink}} ->
-        with {:ok, target} <- File.read_link(src) do
-          File.ln_s(target, dst)
+        with {:ok, target} <- File.read_link(src),
+             :ok <- File.ln_s(target, dst) do
+          {:ok, :leaf}
         end
 
       {:ok, %File.Stat{type: :directory, mode: mode}} ->
         with :ok <- create_private_dir(dst),
-             :ok <- copy_directory_children(src, dst) do
-          File.chmod(dst, mode)
+             {:ok, child_specs} <- copy_directory_children(src, dst) do
+          {:ok, {:dir, mode, child_specs}}
         end
 
       {:ok, %File.Stat{type: other}} ->
@@ -1165,23 +1217,34 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec copy_directory_children(String.t(), String.t()) :: :ok | {:error, term()}
+  @spec copy_directory_children(String.t(), String.t()) ::
+          {:ok, [{String.t(), mode_spec()}]} | {:error, term()}
   defp copy_directory_children(src_dir, dst_dir) do
     with {:ok, children} <- File.ls(src_dir) do
       children
       |> Enum.sort()
-      |> Enum.reduce_while(:ok, &copy_child_entry(&1, src_dir, dst_dir, &2))
+      |> Enum.reduce_while({:ok, []}, &copy_child_entry(&1, src_dir, dst_dir, &2))
+      |> reverse_child_specs()
     end
   end
 
-  @spec copy_child_entry(String.t(), String.t(), String.t(), :ok) ::
-          {:cont, :ok} | {:halt, {:error, term()}}
-  defp copy_child_entry(name, src_dir, dst_dir, :ok) do
+  @spec copy_child_entry(
+          String.t(),
+          String.t(),
+          String.t(),
+          {:ok, [{String.t(), mode_spec()}]}
+        ) :: {:cont, {:ok, [{String.t(), mode_spec()}]}} | {:halt, {:error, term()}}
+  defp copy_child_entry(name, src_dir, dst_dir, {:ok, specs}) do
     case copy_tree_preserving_mode(Path.join(src_dir, name), Path.join(dst_dir, name)) do
-      :ok -> {:cont, :ok}
+      {:ok, spec} -> {:cont, {:ok, [{name, spec} | specs]}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
+
+  @spec reverse_child_specs({:ok, [{String.t(), mode_spec()}]} | {:error, term()}) ::
+          {:ok, [{String.t(), mode_spec()}]} | {:error, term()}
+  defp reverse_child_specs({:ok, specs}), do: {:ok, Enum.reverse(specs)}
+  defp reverse_child_specs({:error, _reason} = error), do: error
 
   @spec move_same_volume(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   defp move_same_volume(src, dst, opts) do
@@ -1226,11 +1289,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       {:ok, %File.Stat{type: :directory, mode: mode}} ->
-        with :ok <- create_private_dir(dst),
-             :ok <- move_directory_children(src, dst) do
-          _ = File.chmod(dst, mode)
-          File.rmdir(src)
-        end
+        move_directory_no_replace(src, dst, mode)
 
       {:ok, %File.Stat{type: other}} ->
         {:error, {:unsupported_file_type, other}}
@@ -1240,21 +1299,107 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec move_directory_children(String.t(), String.t()) :: :ok | {:error, term()}
-  defp move_directory_children(src_dir, dst_dir) do
-    with {:ok, children} <- File.ls(src_dir) do
-      children
-      |> Enum.sort()
-      |> Enum.reduce_while(:ok, &move_child_no_replace(&1, src_dir, dst_dir, &2))
+  @spec move_directory_no_replace(String.t(), String.t(), non_neg_integer()) ::
+          :ok | {:error, term()}
+  defp move_directory_no_replace(src, dst, mode) do
+    with :ok <- create_private_dir(dst) do
+      move_directory_with_unlock(src, dst, mode)
     end
   end
 
-  @spec move_child_no_replace(String.t(), String.t(), String.t(), :ok) ::
-          {:cont, :ok} | {:halt, {:error, term()}}
-  defp move_child_no_replace(name, src_dir, dst_dir, :ok) do
+  @spec move_directory_with_unlock(String.t(), String.t(), non_neg_integer()) ::
+          :ok | {:error, term()}
+  defp move_directory_with_unlock(src, dst, mode) do
+    case maybe_unlock_owner_write(src, mode) do
+      {:ok, unlocked?} ->
+        run_tracked_directory_move(src, dst, mode, unlocked?)
+
+      {:error, reason} ->
+        _ = File.rmdir(dst)
+        {:error, reason}
+    end
+  end
+
+  @spec maybe_unlock_owner_write(String.t(), non_neg_integer()) ::
+          {:ok, boolean()} | {:error, term()}
+  defp maybe_unlock_owner_write(src, mode) do
+    if Bitwise.band(mode, 0o500) == 0o500 and Bitwise.band(mode, 0o200) == 0 do
+      with :ok <- File.chmod(src, Bitwise.bor(mode, 0o200)) do
+        {:ok, true}
+      end
+    else
+      {:ok, false}
+    end
+  end
+
+  @spec run_tracked_directory_move(String.t(), String.t(), non_neg_integer(), boolean()) ::
+          :ok | {:error, term()}
+  defp run_tracked_directory_move(src, dst, mode, unlocked?) do
+    case move_directory_children_tracked(src, dst) do
+      {:ok, moved_children} ->
+        finalize_moved_directory(src, dst, mode, unlocked?, moved_children)
+
+      {:error, reason, moved_children} ->
+        rollback_directory_move(src, dst, mode, unlocked?, moved_children, reason)
+    end
+  end
+
+  @spec finalize_moved_directory(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          boolean(),
+          [String.t()]
+        ) :: :ok | {:error, term()}
+  defp finalize_moved_directory(src, dst, mode, unlocked?, moved_children) do
+    case File.rmdir(src) do
+      :ok ->
+        _ = File.chmod(dst, mode)
+        :ok
+
+      {:error, reason} ->
+        rollback_directory_move(src, dst, mode, unlocked?, moved_children, reason)
+    end
+  end
+
+  @spec rollback_directory_move(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          boolean(),
+          [String.t()],
+          term()
+        ) :: {:error, term()}
+  defp rollback_directory_move(src, dst, mode, unlocked?, moved_children, reason) do
+    Enum.each(moved_children, fn name ->
+      _ = move_entry_no_replace(Path.join(dst, name), Path.join(src, name))
+    end)
+
+    if unlocked?, do: _ = File.chmod(src, mode)
+    _ = File.rmdir(dst)
+    {:error, reason}
+  end
+
+  @spec move_directory_children_tracked(String.t(), String.t()) ::
+          {:ok, [String.t()]} | {:error, term(), [String.t()]}
+  defp move_directory_children_tracked(src_dir, dst_dir) do
+    case File.ls(src_dir) do
+      {:ok, children} ->
+        children
+        |> Enum.sort()
+        |> Enum.reduce_while({:ok, []}, &move_child_no_replace(&1, src_dir, dst_dir, &2))
+
+      {:error, reason} ->
+        {:error, reason, []}
+    end
+  end
+
+  @spec move_child_no_replace(String.t(), String.t(), String.t(), {:ok, [String.t()]}) ::
+          {:cont, {:ok, [String.t()]}} | {:halt, {:error, term(), [String.t()]}}
+  defp move_child_no_replace(name, src_dir, dst_dir, {:ok, moved}) do
     case move_entry_no_replace(Path.join(src_dir, name), Path.join(dst_dir, name)) do
-      :ok -> {:cont, :ok}
-      {:error, reason} -> {:halt, {:error, reason}}
+      :ok -> {:cont, {:ok, [name | moved]}}
+      {:error, reason} -> {:halt, {:error, reason, moved}}
     end
   end
 

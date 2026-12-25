@@ -1285,6 +1285,130 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(dst_a) == "original-a"
       assert File.read!(file_b) == "original-b"
     end
+
+    test "moves a non-empty 0o555 directory cleanly on the same volume without losing permissions",
+         %{tmp_dir: dir} do
+      session_id = "session-same-0555-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      target = Path.join(dir, "same-0555-target")
+      File.mkdir_p!(target)
+
+      ro_dir = Path.join(scratch_dir, "readonly")
+      sub_ro = Path.join(ro_dir, "sub")
+      data_file = Path.join(sub_ro, "data.txt")
+      dst_ro = Path.join(target, "readonly")
+      dst_sub_ro = Path.join(dst_ro, "sub")
+
+      on_exit(fn ->
+        for path <- [sub_ro, ro_dir, dst_sub_ro, dst_ro],
+            File.exists?(path),
+            do: File.chmod(path, 0o700)
+
+        File.rm_rf(scratch_dir)
+      end)
+
+      File.mkdir_p!(sub_ro)
+      File.write!(data_file, "read-only-tree")
+      File.chmod!(sub_ro, 0o555)
+      File.chmod!(ro_dir, 0o555)
+
+      assert :ok = ProjectMove.move_scratch_files(scratch_dir, target)
+      refute File.exists?(scratch_dir)
+      assert File.lstat!(dst_ro).mode == 0o40555
+      assert File.lstat!(dst_sub_ro).mode == 0o40555
+      assert File.read!(Path.join(dst_sub_ro, "data.txt")) == "read-only-tree"
+    end
+
+    test "copies a non-empty 0o555 directory cleanly cross-volume without getting stuck at 0o700",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-0555-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      target = Path.join(dir, "exdev-0555-target")
+      File.mkdir_p!(target)
+
+      ro_dir = Path.join(scratch_dir, "readonly")
+      sub_ro = Path.join(ro_dir, "sub")
+      data_file = Path.join(sub_ro, "data.txt")
+      dst_ro = Path.join(target, "readonly")
+      dst_sub_ro = Path.join(dst_ro, "sub")
+
+      on_exit(fn ->
+        for path <- [sub_ro, ro_dir, dst_sub_ro, dst_ro],
+            File.exists?(path),
+            do: File.chmod(path, 0o700)
+
+        File.rm_rf(scratch_dir)
+      end)
+
+      File.mkdir_p!(sub_ro)
+      File.write!(data_file, "read-only-tree")
+      File.chmod!(sub_ro, 0o555)
+      File.chmod!(ro_dir, 0o555)
+
+      assert {:ok_with_warning, [{:source_retained_recoverable, ^ro_dir, ^dst_ro}]} =
+               ProjectMove.move_scratch_files(scratch_dir, target, exdev_fn: fn _ -> true end)
+
+      assert File.lstat!(dst_ro).mode == 0o40555
+      assert File.lstat!(dst_sub_ro).mode == 0o40555
+      assert File.read!(Path.join(dst_sub_ro, "data.txt")) == "read-only-tree"
+      assert File.lstat!(ro_dir).mode == 0o40555
+      assert File.read!(data_file) == "read-only-tree"
+      refute Enum.any?(File.ls!(target), &String.starts_with?(&1, ".minga-stage-"))
+    end
+
+    test "rolls back already-moved children and removes empty dst on mid-directory failure",
+         %{tmp_dir: dir} do
+      session_id = "session-mid-dir-rollback-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      target = Path.join(dir, "mid-dir-target")
+      File.mkdir_p!(target)
+
+      dir_a = Path.join(scratch_dir, "dir_a")
+      locked_child = Path.join(dir_a, "z_locked")
+      first_child = Path.join(dir_a, "a_first.txt")
+
+      on_exit(fn ->
+        for path <- [dir_a, locked_child], File.exists?(path), do: File.chmod(path, 0o700)
+        File.rm_rf(scratch_dir)
+      end)
+
+      File.mkdir_p!(locked_child)
+      File.write!(first_child, "first-child")
+      File.chmod!(locked_child, 0o000)
+      File.chmod!(dir_a, 0o555)
+
+      assert {:error, {:file_move_failed, ^dir_a, :eacces}} =
+               ProjectMove.move_scratch_files(scratch_dir, target)
+
+      assert File.read!(first_child) == "first-child"
+      assert File.lstat!(dir_a).mode == 0o40555
+      refute File.exists?(Path.join(target, "dir_a"))
+    end
+
+    test "leaves an existing staging directory untouched when staging_root hits :eexist",
+         %{tmp_dir: dir} do
+      session_id = "session-stage-eexist-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_file = Path.join(scratch_dir, "notes.txt")
+      File.write!(src_file, "scratch-notes")
+
+      target = Path.join(dir, "stage-eexist-target")
+      existing_stage = Path.join(target, ".minga-stage-existing")
+      File.mkdir_p!(existing_stage)
+      keep_file = Path.join(existing_stage, "keep.txt")
+      File.write!(keep_file, "precious")
+
+      assert {:error, {:file_move_failed, ^src_file, {:copy_failed, ^existing_stage, :eexist}}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 exdev_fn: fn _ -> true end,
+                 staging_root: existing_stage
+               )
+
+      assert File.read!(keep_file) == "precious"
+      assert File.read!(src_file) == "scratch-notes"
+    end
   end
 
   describe "per-session pending tool-requested moves" do
