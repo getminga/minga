@@ -4484,6 +4484,184 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       after_stop = ProjectMove.session_stopped(after_exit_stop_reply, id_s)
       assert after_stop.agent_connection.restart_pending_project_moves == %{}
       assert after_stop.shell_runtime.state.notice.message =~ "the chat session ended"
+
+      # 3. Scratch transfer Yes + early exit with persisted folder: reports unmoved scratch files
+      # both directly and persistently even when a queued replacement move succeeds.
+      id_y = "session-exit-scratch-yes-#{System.unique_integer([:positive])}"
+      {:scratch, dir_y} = scratch_y = WorkingFolder.scratch(id_y)
+      File.mkdir_p!(dir_y)
+      File.write!(Path.join(dir_y, "proto.ex"), "defmodule ProtoExitYes do end")
+      on_exit(fn -> File.rm_rf(dir_y) end)
+
+      old_y = spawn(fn -> blocking_session_loop(parent, scratch_y, true) end)
+      target_y1 = Path.join(outside_base, "exit-yes-persisted")
+      target_y2 = Path.join(outside_base, "exit-yes-replacement")
+      File.mkdir_p!(Path.join(target_y1, ".git"))
+      File.mkdir_p!(Path.join(target_y2, ".git"))
+      {:ok, canon_y1} = Minga.Project.Root.canonical_path(target_y1)
+      {:ok, canon_y2} = Minga.Project.Root.canonical_path(target_y2)
+
+      prompted_y =
+        reconciled
+        |> attach_session(id_y, old_y)
+        |> ConversationWorkflow.open(id_y)
+        |> dispatch_editor_event(
+          {:agent_event, old_y, {:move_to_project_requested, id_y, target_y1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_y}}} =
+               prompted_y.shell_runtime.state.modal
+
+      in_flight_y =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_y), ctx_y)
+
+      assert_receive {:change_working_folder_blocked, _worker_y, {:project, ^canon_y1}}
+
+      # Queue a superseding replacement move, then kill old_y so CWF exits before scratch transfer runs.
+      queued_y =
+        dispatch_editor_event(
+          in_flight_y,
+          {:agent_event, old_y, {:move_to_project_requested, id_y, target_y2, true}}
+        )
+
+      Process.exit(old_y, :kill)
+      after_exit_y = await_editor_move_event(queued_y)
+
+      assert {:retired_executing, _, ^scratch_y, ^target_y1, true} =
+               after_exit_y.agent_connection.restart_pending_project_moves[id_y]
+
+      new_y =
+        start_session(
+          session_id: id_y,
+          provider_opts: [working_folder: {:project, canon_y1}, project_root: canon_y1]
+        )
+
+      done_y =
+        after_exit_y
+        |> Conversations.update(id_y, &Conversation.refresh_session_pid(&1, old_y, new_y))
+        |> ProjectMove.session_restarted(id_y, old_y, new_y)
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert Session.working_folder(new_y) == {:project, canon_y2}
+      assert {:ok, %{project_root: ^canon_y2}} = Conversations.fetch(done_y, id_y)
+      assert File.exists?(Path.join(dir_y, "proto.ex"))
+      assert [err_card] = done_y.feedback.notifications.items
+      assert err_card.repeat_count == 1
+      assert err_card.title =~ "Moved chat to"
+      assert err_card.title =~ "scratch files were not moved"
+
+      # 4. Scratch transfer Yes + early exit with persisted folder and no queued replacement.
+      id_y2 = "session-exit-scratch-yes-solo-#{System.unique_integer([:positive])}"
+      {:scratch, dir_y2} = scratch_y2 = WorkingFolder.scratch(id_y2)
+      File.mkdir_p!(dir_y2)
+      File.write!(Path.join(dir_y2, "proto.ex"), "defmodule ProtoExitSolo do end")
+      on_exit(fn -> File.rm_rf(dir_y2) end)
+
+      old_y2 = spawn(fn -> blocking_session_loop(parent, scratch_y2, true) end)
+      target_solo = Path.join(outside_base, "exit-yes-solo-persisted")
+      File.mkdir_p!(Path.join(target_solo, ".git"))
+      {:ok, canon_solo} = Minga.Project.Root.canonical_path(target_solo)
+
+      prompted_y2 =
+        %{
+          done_y
+          | feedback: %{done_y.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_y2, old_y2)
+        |> ConversationWorkflow.open(id_y2)
+        |> dispatch_editor_event(
+          {:agent_event, old_y2, {:move_to_project_requested, id_y2, target_solo, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_y2}}} =
+               prompted_y2.shell_runtime.state.modal
+
+      in_flight_y2 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_y2), ctx_y2)
+
+      assert_receive {:change_working_folder_blocked, _worker_y2, {:project, ^canon_solo}}
+      Process.exit(old_y2, :kill)
+      after_exit_y2 = await_editor_move_event(in_flight_y2)
+
+      new_y2 =
+        start_session(
+          session_id: id_y2,
+          provider_opts: [working_folder: {:project, canon_solo}, project_root: canon_solo]
+        )
+
+      reconciled_solo =
+        after_exit_y2
+        |> Conversations.update(id_y2, &Conversation.refresh_session_pid(&1, old_y2, new_y2))
+        |> ProjectMove.session_restarted(id_y2, old_y2, new_y2)
+        |> await_editor_move_event()
+
+      assert File.exists?(Path.join(dir_y2, "proto.ex"))
+      assert reconciled_solo.shell_runtime.state.notice.message =~ "Moved chat to"
+      assert reconciled_solo.shell_runtime.state.notice.message =~ "scratch files were not moved"
+      assert [solo_card] = reconciled_solo.feedback.notifications.items
+      assert solo_card.repeat_count == 1
+      assert solo_card.title =~ "scratch files were not moved"
+    end
+
+    test "reports which hidden scratch confirmation was superseded when a background chat gets a newer approval",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: session_a
+      } =
+        setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule ProtoBg do end"}])
+
+      target_1 = Path.join(dir, "bg-hidden-first")
+      target_2 = Path.join(dir, "bg-hidden-second")
+      File.mkdir_p!(Path.join(target_1, ".git"))
+      File.mkdir_p!(Path.join(target_2, ".git"))
+
+      # Switch away to chat B, then send two move approvals for chat A while A remains in the background.
+      with_hidden_confirm =
+        state
+        |> ConversationWorkflow.open(id_b)
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_1, false}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(with_hidden_confirm), id_a)
+      assert with_hidden_confirm.shell_runtime.state.modal == :none
+
+      superseded =
+        with_hidden_confirm
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :thinking}})
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_2, false}}
+        )
+
+      assert ProjectMove.pending_scratch_confirmations(superseded) == %{}
+      assert ProjectMove.pending_tool_moves(superseded) == %{id_a => target_2}
+      assert superseded.shell_runtime.state.notice.message =~ "Superseded"
+      assert superseded.shell_runtime.state.notice.message =~ Project.collapse_home(target_1)
+
+      # Returning to A does not show target_1; once A settles, target_2 prompts cleanly.
+      returned_and_settled =
+        superseded
+        |> ConversationWorkflow.open(id_a)
+        |> then(fn current ->
+          assert current.shell_runtime.state.modal == :none
+          current
+        end)
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               returned_and_settled.shell_runtime.state.modal
+
+      assert elem(ctx_2.pending.target, 1) == target_2
     end
   end
 

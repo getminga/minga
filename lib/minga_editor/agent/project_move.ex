@@ -214,10 +214,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   def handle_tool_request(state, session_id, canonical_path, _create?)
       when is_binary(session_id) and is_binary(canonical_path) do
     ref = make_ref()
-    {_dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
+    {dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
+    {retained_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
 
     state =
       state
+      |> maybe_publish_superseded_confirm(dismissed_pending || retained_confirm)
       |> flush_resolved_scratch_watches(session_id)
       |> EditorState.begin_project_move(session_id, ref)
 
@@ -234,6 +236,20 @@ defmodule MingaEditor.Agent.ProjectMove do
         put_pending_tool_move(state, session_id, canonical_path)
     end
   end
+
+  @spec maybe_publish_superseded_confirm(EditorState.t(), pending_target() | nil) ::
+          EditorState.t()
+  defp maybe_publish_superseded_confirm(state, %{target: {_kind, old_target}})
+       when is_binary(old_target) do
+    display = Project.collapse_home(old_target)
+
+    NoticeWorkflow.publish(
+      state,
+      "Superseded pending move to #{display}; scratch confirmation cleared."
+    )
+  end
+
+  defp maybe_publish_superseded_confirm(state, _other), do: state
 
   @doc "Advances the move settle epoch and executes any pending tool-requested move for the exact `session_pid` that transitioned to `:idle`, `:stopped`, or `:error`."
   @spec run_pending_if_idle(EditorState.t(), pid() | nil, atom()) :: EditorState.t()
@@ -1570,6 +1586,19 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
+         {_target_path, committed_target, true},
+         {true, true},
+         :none
+       ) do
+    state
+    |> maybe_publish_early_exit_unmoved_scratch(committed_target)
+    |> run_pending_for_session(session_id, live_session)
+  end
+
+  defp apply_retired_restart_outcome(
+         state,
+         session_id,
+         live_session,
          _targets,
          {true, _folder_fresh?},
          _watch_status
@@ -1657,6 +1686,24 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _session_id,
          _live_session,
+         {target_path, committed_target, true},
+         {false, true},
+         :none
+       ) do
+    if is_binary(committed_target) do
+      publish_early_exit_unmoved_scratch(state, committed_target)
+    else
+      NoticeWorkflow.publish(
+        state,
+        "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+      )
+    end
+  end
+
+  defp apply_retired_restart_outcome(
+         state,
+         _session_id,
+         _live_session,
          {target_path, committed_target, _move_files?},
          {false, true},
          _watch_status
@@ -1669,6 +1716,26 @@ defmodule MingaEditor.Agent.ProjectMove do
         "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
       )
     end
+  end
+
+  @spec maybe_publish_early_exit_unmoved_scratch(EditorState.t(), String.t() | nil) ::
+          EditorState.t()
+  defp maybe_publish_early_exit_unmoved_scratch(state, committed_target)
+       when is_binary(committed_target),
+       do: publish_early_exit_unmoved_scratch(state, committed_target)
+
+  defp maybe_publish_early_exit_unmoved_scratch(state, _other), do: state
+
+  @spec publish_early_exit_unmoved_scratch(EditorState.t(), String.t()) :: EditorState.t()
+  defp publish_early_exit_unmoved_scratch(state, committed_target) do
+    display = Project.collapse_home(committed_target)
+
+    message =
+      "Moved chat to #{display}, but scratch files were not moved and remain in Scratch."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
   end
 
   @spec publish_reconciled_with_watch_result(
