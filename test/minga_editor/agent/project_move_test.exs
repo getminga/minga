@@ -1201,6 +1201,154 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(dst_child)
     end
 
+    test "retains a scratch entry whose executable permission bit changed after :exdev copy",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-exdev-chmod-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_script = Path.join(scratch_dir, "script.sh")
+      File.write!(src_script, "#!/bin/sh\necho ok\n")
+      File.chmod!(src_script, 0o644)
+
+      target = Path.join(dir, "exdev-chmod-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_script = Path.join(canon_target, "script.sh")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      parent = self()
+
+      assert {:ok_with_warning, ^canon_target, false, true,
+              [{:source_modified_after_copy, ^src_script, ^dst_script}]} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 cp_fn: fn src, dst ->
+                   with {:ok, copied} <- File.cp_r(src, dst) do
+                     File.chmod!(src, 0o755)
+                     {:ok, copied}
+                   end
+                 end,
+                 rm_fn: fn path ->
+                   send(parent, {:unexpected_rm, path})
+                   File.rm_rf(path)
+                 end
+               )
+
+      refute_received {:unexpected_rm, _}
+      assert File.lstat!(src_script).mode == 0o100755
+      assert File.lstat!(dst_script).mode == 0o100644
+    end
+
+    test "retains a late child write added during destination verification instead of deleting it",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-exdev-late-child-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_nested = Path.join(scratch_dir, "nested")
+      File.mkdir_p!(src_nested)
+      File.write!(Path.join(src_nested, "initial.txt"), "initial")
+
+      target = Path.join(dir, "exdev-late-child-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_nested = Path.join(canon_target, "nested")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      parent = self()
+
+      assert {:ok_with_warning, ^canon_target, false, true,
+              [{:source_modified_after_copy, ^src_nested, ^dst_nested}]} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 quarantine_fn: fn src, staged_src ->
+                   File.write!(Path.join(src, "late.txt"), "late-child")
+                   File.rename(src, staged_src)
+                 end,
+                 rm_fn: fn path ->
+                   send(parent, {:unexpected_rm, path})
+                   File.rm_rf(path)
+                 end
+               )
+
+      refute_received {:unexpected_rm, _}
+      assert File.read!(Path.join(src_nested, "initial.txt")) == "initial"
+      assert File.read!(Path.join(src_nested, "late.txt")) == "late-child"
+      assert File.read!(Path.join(dst_nested, "initial.txt")) == "initial"
+      refute File.exists?(Path.join(dst_nested, "late.txt"))
+    end
+
+    test "retains quarantined source without overwriting a concurrent write at the live source path",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-exdev-quarantine-live-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_notes = Path.join(scratch_dir, "notes.md")
+      File.write!(src_notes, "v1")
+
+      target = Path.join(dir, "exdev-quarantine-live-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_notes = Path.join(canon_target, "notes.md")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      parent = self()
+
+      assert {:ok_with_warning, ^canon_target, false, true,
+              [{:source_modified_after_copy, retained_path, ^dst_notes}]} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 quarantine_fn: fn src, staged_src ->
+                   File.write!(src, "v2-quarantined")
+                   :ok = File.rename(src, staged_src)
+                   File.write!(src, "v3-live")
+                   :ok
+                 end,
+                 rm_fn: fn path ->
+                   send(parent, {:unexpected_rm, path})
+                   File.rm_rf(path)
+                 end
+               )
+
+      refute_received {:unexpected_rm, _}
+      refute retained_path == src_notes
+      assert File.read!(src_notes) == "v3-live"
+      assert File.read!(retained_path) == "v2-quarantined"
+      assert File.read!(dst_notes) == "v1"
+    end
+
     test "keeps entire :exdev source tree intact in scratch when Session refuses the move",
          %{tmp_dir: dir} do
       session_id = "session-exdev-refusal-#{System.unique_integer([:positive])}"

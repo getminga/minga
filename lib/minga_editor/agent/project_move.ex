@@ -1060,14 +1060,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec retire_copied_sources([transferred_entry()], keyword()) ::
           :ok | {:warning, [cleanup_warning()]}
   defp retire_copied_sources(transferred, opts) do
-    rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
-
     warnings =
       transferred
       |> Enum.reverse()
       |> Enum.reduce([], fn
         {:copied, _name, src, dst, verification}, acc ->
-          case retire_one_copied_source(src, dst, verification, rm_fn) do
+          case retire_one_copied_source(src, dst, verification, opts) do
             :ok -> acc
             {:warning, warning} -> [warning | acc]
           end
@@ -1082,41 +1080,148 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec retire_one_copied_source(String.t(), String.t(), copy_verification(), function()) ::
+  @spec retire_one_copied_source(String.t(), String.t(), copy_verification(), keyword()) ::
           :ok | {:warning, cleanup_warning()}
-  defp retire_one_copied_source(src, dst, verification, rm_fn) do
+  defp retire_one_copied_source(src, dst, :unverified, _opts),
+    do: {:warning, {:source_modified_after_copy, src, dst}}
+
+  defp retire_one_copied_source(src, dst, verification, opts) do
     case File.lstat(src) do
       {:error, :enoent} -> :ok
       {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
-      {:ok, _stat} -> unlink_verified_source(src, dst, verification, rm_fn)
+      {:ok, _stat} -> quarantine_and_retire(src, dst, verification, opts)
     end
   end
 
-  @spec unlink_verified_source(String.t(), String.t(), copy_verification(), function()) ::
+  @spec quarantine_and_retire(String.t(), String.t(), map(), keyword()) ::
           :ok | {:warning, cleanup_warning()}
-  defp unlink_verified_source(src, dst, verification, rm_fn) do
-    with :ok <- verify_copied_entry(src, dst, verification) do
-      case rm_fn.(src) do
-        {:ok, _removed} -> :ok
-        {:error, reason, _path} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
-      end
-    end
-  end
+  defp quarantine_and_retire(src, dst, %{dst_digest: expected_digest} = verification, opts) do
+    rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
+    quarantine_fn = Keyword.get(opts, :quarantine_fn, &File.rename/2)
 
-  @spec verify_copied_entry(String.t(), String.t(), copy_verification()) ::
-          :ok | {:warning, cleanup_warning()}
-  defp verify_copied_entry(src, dst, :unverified),
-    do: {:warning, {:source_modified_after_copy, src, dst}}
-
-  defp verify_copied_entry(src, dst, %{src_identity: expected_id, dst_digest: expected_digest}) do
-    with {:ok, %{identity: ^expected_id, digest: ^expected_digest}} <- snapshot_entry(src),
-         {:ok, %{digest: ^expected_digest}} <- snapshot_entry(dst) do
-      :ok
+    with :ok <- verify_dst_for_cleanup(src, dst, expected_digest),
+         {:ok, quarantine_dir, staged_src} <- quarantine_source(src, dst, quarantine_fn) do
+      verify_and_remove_quarantined(staged_src, quarantine_dir, src, dst, verification, rm_fn)
     else
-      {:ok, _changed} -> {:warning, {:source_modified_after_copy, src, dst}}
-      {:error, :enoent} -> {:warning, {:source_modified_after_copy, src, dst}}
+      :already_gone -> :ok
+      {:warning, _warning} = warning -> warning
+    end
+  end
+
+  @spec verify_dst_digest(String.t(), term()) ::
+          :ok | {:mismatch, :dst} | {:error, term()}
+  defp verify_dst_digest(dst, expected_digest) do
+    case snapshot_entry(dst) do
+      {:ok, %{digest: ^expected_digest}} -> :ok
+      {:ok, _changed} -> {:mismatch, :dst}
+      {:error, :enoent} -> {:mismatch, :dst}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Adapts verify_dst_digest cleanly for quarantine_and_retire without nested branches.
+  @spec verify_dst_for_cleanup(String.t(), String.t(), term()) ::
+          :ok | {:warning, cleanup_warning()}
+  defp verify_dst_for_cleanup(src, dst, expected_digest) do
+    case verify_dst_digest(dst, expected_digest) do
+      :ok -> :ok
+      {:mismatch, :dst} -> {:warning, {:source_modified_after_copy, src, dst}}
       {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
     end
+  end
+
+  @spec quarantine_source(String.t(), String.t(), function()) ::
+          {:ok, String.t(), String.t()} | :already_gone | {:warning, cleanup_warning()}
+  defp quarantine_source(src, dst, quarantine_fn) do
+    quarantine_dir =
+      Path.join(Path.dirname(src), ".minga-retire-#{System.unique_integer([:positive])}")
+
+    staged_src = Path.join(quarantine_dir, Path.basename(src))
+
+    case File.mkdir_p(quarantine_dir) do
+      :ok -> rename_to_quarantine(src, staged_src, quarantine_dir, dst, quarantine_fn)
+      {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
+    end
+  end
+
+  @spec rename_to_quarantine(String.t(), String.t(), String.t(), String.t(), function()) ::
+          {:ok, String.t(), String.t()} | :already_gone | {:warning, cleanup_warning()}
+  defp rename_to_quarantine(src, staged_src, quarantine_dir, dst, quarantine_fn) do
+    case quarantine_fn.(src, staged_src) do
+      :ok ->
+        {:ok, quarantine_dir, staged_src}
+
+      {:error, :enoent} ->
+        _ = File.rmdir(quarantine_dir)
+        :already_gone
+
+      {:error, reason} ->
+        _ = File.rmdir(quarantine_dir)
+        {:warning, {:source_cleanup_failed, src, dst, reason}}
+    end
+  end
+
+  @spec verify_and_remove_quarantined(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          map(),
+          function()
+        ) :: :ok | {:warning, cleanup_warning()}
+  defp verify_and_remove_quarantined(
+         staged_src,
+         quarantine_dir,
+         src,
+         dst,
+         %{src_identity: expected_id, dst_digest: expected_digest},
+         rm_fn
+       ) do
+    case snapshot_entry(staged_src) do
+      {:ok, %{identity: ^expected_id, digest: ^expected_digest}} ->
+        remove_quarantined_source(staged_src, quarantine_dir, src, dst, rm_fn)
+
+      {:ok, _changed} ->
+        retained = restore_quarantined_source(staged_src, src, quarantine_dir)
+        {:warning, {:source_modified_after_copy, retained, dst}}
+
+      {:error, :enoent} ->
+        retained = restore_quarantined_source(staged_src, src, quarantine_dir)
+        {:warning, {:source_modified_after_copy, retained, dst}}
+
+      {:error, reason} ->
+        retained = restore_quarantined_source(staged_src, src, quarantine_dir)
+        {:warning, {:source_cleanup_failed, retained, dst, reason}}
+    end
+  end
+
+  @spec remove_quarantined_source(String.t(), String.t(), String.t(), String.t(), function()) ::
+          :ok | {:warning, cleanup_warning()}
+  defp remove_quarantined_source(staged_src, quarantine_dir, src, dst, rm_fn) do
+    case rm_fn.(staged_src) do
+      {:ok, _removed} ->
+        _ = File.rmdir(quarantine_dir)
+        :ok
+
+      {:error, reason, _path} ->
+        retained = restore_quarantined_source(staged_src, src, quarantine_dir)
+        {:warning, {:source_cleanup_failed, retained, dst, reason}}
+    end
+  end
+
+  @spec restore_quarantined_source(String.t(), String.t(), String.t()) :: String.t()
+  defp restore_quarantined_source(staged_src, src, quarantine_dir) do
+    retained =
+      case File.lstat(src) do
+        {:error, :enoent} ->
+          if File.rename(staged_src, src) == :ok, do: src, else: staged_src
+
+        _existing_or_error ->
+          staged_src
+      end
+
+    _ = File.rmdir(quarantine_dir)
+    retained
   end
 
   @spec halt_with_error({:error, move_error()}) :: {:halt, {:error, move_error()}}
@@ -1167,18 +1272,26 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, %{identity: term(), digest: term()}} | {:error, term()}
   defp snapshot_entry(path) do
     case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime, inode: inode}} ->
+      {:ok, %File.Stat{type: :regular, size: size, mode: mode, mtime: mtime, inode: inode}} ->
         with {:ok, hash} <- sha256_file(path) do
-          {:ok, %{identity: {:regular, size, mtime, inode}, digest: {:regular, size, hash}}}
+          {:ok,
+           %{
+             identity: {:regular, size, mode, mtime, inode},
+             digest: {:regular, size, mode, hash}
+           }}
         end
 
-      {:ok, %File.Stat{type: :symlink, mtime: mtime, inode: inode}} ->
+      {:ok, %File.Stat{type: :symlink, mode: mode, mtime: mtime, inode: inode}} ->
         with {:ok, target} <- File.read_link(path) do
-          {:ok, %{identity: {:symlink, target, mtime, inode}, digest: {:symlink, target}}}
+          {:ok,
+           %{
+             identity: {:symlink, target, mode, mtime, inode},
+             digest: {:symlink, target}
+           }}
         end
 
-      {:ok, %File.Stat{type: :directory, inode: inode}} ->
-        snapshot_directory(path, inode)
+      {:ok, %File.Stat{type: :directory, mode: mode, inode: inode}} ->
+        snapshot_directory(path, mode, inode)
 
       {:ok, %File.Stat{type: other}} ->
         {:error, {:unsupported_file_type, other}}
@@ -1188,14 +1301,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec snapshot_directory(String.t(), term()) ::
+  @spec snapshot_directory(String.t(), non_neg_integer(), term()) ::
           {:ok, %{identity: term(), digest: term()}} | {:error, term()}
-  defp snapshot_directory(path, inode) do
+  defp snapshot_directory(path, mode, inode) do
     with {:ok, children} <- File.ls(path) do
       children
       |> Enum.sort()
       |> Enum.reduce_while({:ok, [], []}, &collect_child_snapshot(path, &1, &2))
-      |> finalize_directory_snapshot(inode)
+      |> finalize_directory_snapshot(mode, inode)
     end
   end
 
@@ -1218,17 +1331,18 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec finalize_directory_snapshot(
           {:ok, [{String.t(), term()}], [{String.t(), term()}]} | {:error, term()},
+          non_neg_integer(),
           term()
         ) :: {:ok, %{identity: term(), digest: term()}} | {:error, term()}
-  defp finalize_directory_snapshot({:ok, ids, digests}, inode) do
+  defp finalize_directory_snapshot({:ok, ids, digests}, mode, inode) do
     {:ok,
      %{
-       identity: {:directory, inode, Enum.reverse(ids)},
-       digest: {:directory, Enum.reverse(digests)}
+       identity: {:directory, mode, inode, Enum.reverse(ids)},
+       digest: {:directory, mode, Enum.reverse(digests)}
      }}
   end
 
-  defp finalize_directory_snapshot({:error, reason}, _inode), do: {:error, reason}
+  defp finalize_directory_snapshot({:error, reason}, _mode, _inode), do: {:error, reason}
 
   @spec sha256_file(String.t()) :: {:ok, binary()} | {:error, term()}
   defp sha256_file(path) do
