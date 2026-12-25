@@ -142,6 +142,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.focused?(
              send_keys_sync(ctx, "<CR>")
            )
+
     send_keys_sync(ctx, "q")
     assert TaskReviewWorkflow.focused(editor_state(ctx))
     send_keys_sync(ctx, "j<CR>")
