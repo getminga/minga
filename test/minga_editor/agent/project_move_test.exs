@@ -4914,5 +4914,120 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session_win) ==
                {:unavailable, {:interrupted_move, scratch_win, canon_win}}
     end
+
+    test "pre-persist clean rollback persists rolled_back_move_token before checkpoint cleanup so :eacces removal still reopens writable",
+         %{tmp_dir: dir} do
+      session_id = "session-pre-persist-eacces-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-pre-persist-eacces-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "keep.txt"), "pre-persist rollback keep")
+
+      proj_a = Path.join(dir, "pre-persist-proj-a")
+      proj_b = Path.join(dir, "pre-persist-proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      link = Path.join(dir, "pre-persist-alias")
+      File.ln_s!(proj_a, link)
+      {:ok, binding} = MoveBinding.pin(link)
+
+      injector = fn
+        :before_folder_rollback_remove -> {:error, :eacces}
+        _other -> :ok
+      end
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before pre-persist rollback")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      # Swap symlink right after transfer (inside before_commit) so finalize_folder_commit
+      # fails validate_move_binding_for_change before candidate persist, marks rollback_in_progress,
+      # restores files, writes rolled_back_move_token, and survives :eacces checkpoint cleanup.
+      swap_after_transfer = fn src, dst ->
+        res = File.rename(src, dst)
+        File.rm!(link)
+        File.ln_s!(proj_b, link)
+        res
+      end
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: swap_after_transfer
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "keep.txt")) == "pre-persist rollback keep"
+      stop_and_wait(session)
+
+      assert {:ok, reopened_record} = SessionStore.load_recoverable(session_id, store_dir)
+      assert reopened_record.stored_working_folder == WorkingFolder.stored(scratch)
+
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:project, dir}, project_root: dir]
+        )
+
+      assert :ok = Session.load_session(reopened, session_id)
+      assert Session.working_folder(reopened) == scratch
+    end
+
+    test "cross-volume copy detects in-place source content change on same inode and preserves modified source",
+         %{tmp_dir: dir} do
+      session_id = "session-exdev-inplace-src-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      src_file = Path.join(scratch_dir, "notes.txt")
+      File.write!(src_file, "initial bytes")
+
+      dest = Path.join(dir, "exdev-inplace-dest")
+      File.mkdir_p!(Path.join(dest, ".git"))
+      {:ok, binding} = MoveBinding.pin(dest)
+      canon = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      cp_and_mutate_src_in_place = fn src, stage ->
+        result = File.cp_r(src, stage)
+        # Write in-place to the same inode after cp_r captured the initial bytes.
+        {:ok, io} = :file.open(String.to_charlist(src), [:write, :raw])
+        :ok = :file.write(io, "concurrent edit after copy")
+        :ok = :file.close(io)
+        result
+      end
+
+      assert {:error, {:file_move_failed, ^src_file, :source_changed}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: cp_and_mutate_src_in_place
+               )
+
+      assert File.read!(src_file) == "concurrent edit after copy"
+      refute File.exists?(Path.join(canon, "notes.txt"))
+      assert Session.working_folder(session) == scratch
+    end
   end
 end

@@ -708,34 +708,78 @@ defmodule MingaAgent.WorkingFolder do
   end
 
   @spec expand_target(String.t()) :: String.t()
-  defp expand_target(trimmed) do
-    trimmed
-    |> Project.expand_home()
-    |> Path.expand()
-  end
+  defp expand_target(trimmed), do: Project.expand_home(trimmed)
 
-  # Resolves symlinks on the deepest existing ancestor so a symlink to `~` or `/` is caught even
-  # when the new leaf directory does not exist yet.
+  # Resolves path components strictly left-to-right against the filesystem so symlinks are
+  # resolved before any following `..` component (instead of lexical `Path.expand/1` collapse),
+  # and so a symlink to `~` or `/` is caught even when the new leaf directory does not exist yet.
   @spec resolve_target_canonical(String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
   defp resolve_target_canonical(path) do
-    resolve_ancestor(path, [])
+    case Path.split(path) do
+      [anchor | parts] when anchor != "" -> resolve_target_components(parts, anchor)
+      [] -> {:error, :invalid_path}
+    end
   end
 
-  @spec resolve_ancestor(String.t(), [String.t()]) :: {:ok, String.t()} | {:error, :invalid_path}
-  defp resolve_ancestor(current, tail) do
-    case Root.canonical_path(current) do
-      {:ok, canonical} ->
-        {:ok, Enum.reduce(tail, canonical, &Path.join(&2, &1))}
+  @spec resolve_target_components([String.t()], String.t()) ::
+          {:ok, String.t()} | {:error, :invalid_path}
+  defp resolve_target_components([], current), do: {:ok, current}
 
-      {:error, _missing} ->
-        parent = Path.dirname(current)
+  defp resolve_target_components(["." | rest], current),
+    do: resolve_target_components(rest, current)
 
-        if parent == current do
-          {:error, :invalid_path}
-        else
-          resolve_ancestor(parent, [Path.basename(current) | tail])
-        end
+  defp resolve_target_components([".." | rest], current),
+    do: resolve_target_components(rest, Path.dirname(current))
+
+  defp resolve_target_components([part | rest], current) do
+    candidate = Path.join(current, part)
+
+    case File.lstat(candidate) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        resolve_symlink_target_component(candidate, rest)
+
+      {:ok, %File.Stat{type: :directory}} ->
+        resolve_target_components(rest, candidate)
+
+      {:ok, _other_stat} ->
+        resolve_non_directory_tail(candidate, rest)
+
+      {:error, :enoent} ->
+        append_missing_target_tail(candidate, rest)
+
+      {:error, _reason} ->
+        {:error, :invalid_path}
     end
+  end
+
+  @spec resolve_symlink_target_component(String.t(), [String.t()]) ::
+          {:ok, String.t()} | {:error, :invalid_path}
+  defp resolve_symlink_target_component(candidate, rest) do
+    case Root.canonical_path(candidate) do
+      {:ok, resolved} ->
+        resolve_target_components(rest, resolved)
+
+      {:error, :enoent} ->
+        append_missing_target_tail(candidate, rest)
+
+      {:error, _reason} ->
+        {:error, :invalid_path}
+    end
+  end
+
+  @spec resolve_non_directory_tail(String.t(), [String.t()]) ::
+          {:ok, String.t()} | {:error, :invalid_path}
+  defp resolve_non_directory_tail(candidate, []), do: {:ok, candidate}
+
+  defp resolve_non_directory_tail(candidate, rest),
+    do: append_missing_target_tail(candidate, rest)
+
+  @spec append_missing_target_tail(String.t(), [String.t()]) ::
+          {:ok, String.t()} | {:error, :invalid_path}
+  defp append_missing_target_tail(base, rest) do
+    if Enum.any?(rest, &(&1 in [".", ".."])),
+      do: {:error, :invalid_path},
+      else: {:ok, Enum.reduce(rest, base, &Path.join(&2, &1))}
   end
 
   @spec check_not_broad(String.t()) :: :ok | {:error, {:too_broad, String.t()}}

@@ -826,6 +826,37 @@ defmodule MingaAgent.WorkingFolderTest do
       assert {:error, {:too_broad, ^home}} = WorkingFolder.validate_move_target(home_link)
     end
 
+    test "resolves symlinks left-to-right before .. instead of lexical collapse", %{tmp_dir: dir} do
+      real_parent = Path.join(dir, "real-parent")
+      real_sub = Path.join(real_parent, "sub")
+      real_sibling = Path.join(real_parent, "sibling")
+      File.mkdir_p!(real_sub)
+      File.mkdir_p!(real_sibling)
+
+      alias_dir = Path.join(dir, "alias-holder")
+      File.mkdir_p!(alias_dir)
+      File.mkdir_p!(Path.join(alias_dir, "wrong-sibling"))
+      link = Path.join(alias_dir, "link")
+      File.ln_s!(real_sub, link)
+
+      {:ok, canon_parent} = Minga.Project.Root.canonical_path(real_parent)
+      {:ok, canon_sibling} = Minga.Project.Root.canonical_path(real_sibling)
+
+      assert {:ok, {:existing, ^canon_sibling}} =
+               WorkingFolder.validate_move_target(Path.join([link, "..", "sibling"]))
+
+      missing_under_real = Path.join(canon_parent, "new-sibling")
+
+      assert {:ok, {:create, ^missing_under_real}} =
+               WorkingFolder.validate_move_target(Path.join([link, "..", "new-sibling"]))
+
+      # Traversing .. after a missing directory cannot resolve through a real symlinked parent.
+      assert {:error, :invalid_path} =
+               WorkingFolder.validate_move_target(
+                 Path.join([alias_dir, "missing-dir", "..", "wrong-sibling"])
+               )
+    end
+
     test "stored and restored round-trip {:unavailable, {:uncertain_move, path}} as read-only", %{
       tmp_dir: dir
     } do

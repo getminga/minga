@@ -18717,19 +18717,7 @@ defmodule MingaAgent.Session do
         persist_staged_folder_candidate(ctx, stage_result)
 
       {:error, reason} ->
-        rollback_reason = begin_pre_persist_rollback(ctx, stage_result, reason)
-
-        if rollback_reason == reason do
-          clear_persisted_folder_transfer_pending(ctx.candidate)
-          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
-        end
-
-        restored =
-          ctx.restarted
-          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
-          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
-
-        reply_folder_change_failure(restored, rollback_reason)
+        complete_pre_persist_rollback(ctx, stage_result, reason)
     end
   end
 
@@ -18757,19 +18745,77 @@ defmodule MingaAgent.Session do
         handle_uncertain_folder_commit(ctx, uncertain_reason, stage_result)
 
       {:error, reason} ->
-        rollback_reason = begin_pre_persist_rollback(ctx, stage_result, reason)
+        complete_pre_persist_rollback(ctx, stage_result, reason)
+    end
+  end
 
-        if rollback_reason == reason do
-          clear_persisted_folder_transfer_pending(ctx.candidate)
-          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+  @spec complete_pre_persist_rollback(
+          map(),
+          {:staged | :already_staged, String.t()} | :disabled,
+          term()
+        ) :: {:reply, {:error, term()}, state()}
+  defp complete_pre_persist_rollback(ctx, stage_result, reason) do
+    rollback_reason = begin_pre_persist_rollback(ctx, stage_result, reason)
+    restored = rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+    if not is_nil(ctx.transfer_rollback) and rollback_reason == reason do
+      finish_pre_persist_marked_rollback(restored, stage_result, reason)
+    else
+      if rollback_reason == reason do
+        clear_persisted_folder_transfer_pending(ctx.candidate)
+        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+      end
+
+      locked = maybe_lock_interrupted_move(restored, ctx.previous, ctx.new_root, rollback_reason)
+      reply_folder_change_failure(locked, rollback_reason)
+    end
+  end
+
+  @spec finish_pre_persist_marked_rollback(
+          state(),
+          {:staged | :already_staged, String.t()} | :disabled,
+          term()
+        ) :: {:reply, {:error, term()}, state()}
+  defp finish_pre_persist_marked_rollback(restored, :disabled, reason),
+    do: reply_folder_change_failure(restored, reason)
+
+  defp finish_pre_persist_marked_rollback(restored, stage_result, reason) do
+    case persist_session_transition(restored, rolled_back_save_opts(stage_result)) do
+      {:ok, saved} ->
+        _ = clear_persisted_folder_rollback_result(saved)
+        reply_folder_change_failure(saved, reason)
+
+      {:error, persist_reason} ->
+        if clear_newly_staged_checkpoint_result(restored, stage_result) == :ok do
+          reply_folder_change_failure(restored, reason)
+        else
+          reported = report_session_transition_failure(restored, persist_reason)
+          {:reply, {:error, {:rollback_persist_failed, reason, persist_reason}}, reported}
         end
+    end
+  end
 
-        restored =
-          ctx.restarted
-          |> rollback_working_folder_change(ctx.previous, ctx.previous_running?)
-          |> maybe_lock_interrupted_move(ctx.previous, ctx.new_root, rollback_reason)
+  @spec clear_newly_staged_checkpoint_result(
+          state(),
+          {:staged | :already_staged, String.t()} | :disabled
+        ) :: :ok | {:error, term()}
+  defp clear_newly_staged_checkpoint_result(state, {:staged, _token}),
+    do: clear_persisted_folder_rollback_result(state)
 
-        reply_folder_change_failure(restored, rollback_reason)
+  defp clear_newly_staged_checkpoint_result(_state, _other),
+    do: {:error, :already_staged_checkpoint}
+
+  @spec clear_persisted_folder_rollback_result(state()) :: :ok | {:error, term()}
+  defp clear_persisted_folder_rollback_result(state) do
+    if Persistence.enabled?(state.persistence) and
+         not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
+      SessionStore.clear_folder_rollback(
+        state.session_id,
+        state.session_store_dir,
+        artifact_store_opts(state)
+      )
+    else
+      :ok
     end
   end
 

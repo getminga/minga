@@ -1584,7 +1584,10 @@ defmodule MingaAgent.SessionStore do
 
   @spec carry_previous_move_tokens(map(), map() | nil) :: map()
   defp carry_previous_move_tokens(conversation, %{} = prev_conv) do
-    if Map.get(prev_conv, "working_folder") == Map.get(conversation, "working_folder") do
+    if same_move_folder_root?(
+         Map.get(prev_conv, "working_folder"),
+         Map.get(conversation, "working_folder")
+       ) do
       conversation
       |> maybe_carry_move_token(prev_conv, "settled_move_token")
       |> maybe_carry_move_token(prev_conv, "rolled_back_move_token")
@@ -1594,6 +1597,19 @@ defmodule MingaAgent.SessionStore do
   end
 
   defp carry_previous_move_tokens(conversation, _prev_conv), do: clear_move_tokens(conversation)
+
+  @spec same_move_folder_root?(term(), term()) :: boolean()
+  defp same_move_folder_root?(folder, folder), do: true
+
+  defp same_move_folder_root?(
+         %{"kind" => prev_kind, "root" => root},
+         %{"kind" => next_kind, "root" => root}
+       )
+       when prev_kind in ["folder", "project"] and next_kind in ["folder", "project"] and
+              is_binary(root) and root != "",
+       do: true
+
+  defp same_move_folder_root?(_prev, _next), do: false
 
   @spec maybe_carry_move_token(map(), map(), String.t()) :: map()
   defp maybe_carry_move_token(conversation, prev_conv, key) do

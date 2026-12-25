@@ -3622,6 +3622,51 @@ defmodule MingaAgent.SessionStoreTest do
                "target" => canon_target
              }
     end
+
+    test "ordinary save preserves settled_move_token across folder and project kind reclassification at the same root",
+         %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch-reclassify")
+      target_dir = Path.join(dir, "target-reclassify")
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(target_dir)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+      {:ok, target_stat} = File.lstat(canon_target)
+      target_id = Minga.Core.FileIdentity.from_stat(target_stat)
+
+      id = "reclassify-token-keep"
+      initial = sample_data(id) |> Map.put(:working_folder, {:scratch, scratch_dir})
+      moved_as_folder = Map.put(initial, :working_folder, {:folder, canon_target})
+      assert :ok = SessionStore.save(initial, dir)
+
+      assert {:ok, {:staged, token}} =
+               SessionStore.stage_folder_rollback(id, dir,
+                 destination_binding: %{
+                   source_dir: scratch_dir,
+                   target_dir: canon_target,
+                   target_identity: target_id
+                 }
+               )
+
+      assert :ok =
+               SessionStore.save(moved_as_folder, dir,
+                 keep_folder_rollback: true,
+                 supersede_folder_rollback: token
+               )
+
+      # Later git init reclassifies the same root from :folder to :project; ordinary save with
+      # :eacces checkpoint cleanup still carries settled_move_token.
+      File.mkdir_p!(Path.join(canon_target, ".git"))
+      moved_as_project = Map.put(moved_as_folder, :working_folder, {:project, canon_target})
+
+      assert :ok =
+               SessionStore.save(moved_as_project, dir,
+                 fault_injector: %{before_folder_rollback_remove: {:error, :eacces}}
+               )
+
+      assert {:ok, reopened} = SessionStore.load_recoverable(id, dir)
+      assert reopened.stored_working_folder == %{"kind" => "project", "root" => canon_target}
+      assert reopened.settled_move_token == token
+    end
   end
 
   @spec start_faulted_store(
