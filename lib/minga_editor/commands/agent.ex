@@ -1693,7 +1693,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Cycles the thinking level (off → low → medium → high)."
   @spec cycle_thinking_level(state()) :: state()
-  def cycle_thinking_level(state) do
+  def cycle_thinking_level(state),
+    do: guard_read_only_peek(state, &do_cycle_thinking_level/1)
+
+  @spec do_cycle_thinking_level(state()) :: state()
+  defp do_cycle_thinking_level(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session")
@@ -1742,7 +1746,11 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Sets the thinking level to the given provider-supported value."
   @spec set_thinking_level(state(), String.t()) :: state()
-  def set_thinking_level(state, level) when is_binary(level) do
+  def set_thinking_level(state, level) when is_binary(level),
+    do: guard_read_only_peek(state, &do_set_thinking_level(&1, level))
+
+  @spec do_set_thinking_level(state(), String.t()) :: state()
+  defp do_set_thinking_level(state, level) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         NoticeWorkflow.publish(state, "No agent session")

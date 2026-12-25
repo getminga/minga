@@ -2097,6 +2097,52 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert after_gui_queue.shell_runtime.state.notice.message =~
              ~r/Read-only peek|The draft changed/
 
+    # Thinking-level commands/picker and model/connection mutations are guarded during peek.
+    target = MingaAgent.Session.ConnectionTarget.new(live_pid, id, nil, make_ref())
+
+    snapshot = %MingaAgent.Session.ConnectionSnapshot{
+      target: target,
+      credential_readiness: :configured,
+      model_selection: nil,
+      provider_phase: :running,
+      operation: :idle,
+      problem: nil
+    }
+
+    conn_ui = %{peeked_wired.workspace.agent_ui | connection: snapshot}
+
+    peeked_conn =
+      peeked_wired
+      |> MingaEditor.State.Conversations.put_ui(id, conn_ui)
+      |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(conn_ui)
+
+    model_selection_before = MingaAgent.Session.model_selection(live_pid)
+
+    after_set_thinking = MingaEditor.Commands.Agent.set_thinking_level(peeked_conn, "high")
+    assert after_set_thinking.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_cycle_thinking = MingaEditor.Commands.Agent.cycle_thinking_level(peeked_conn)
+    assert after_cycle_thinking.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_picker_thinking =
+      MingaEditor.UI.Picker.ThinkingLevelSource.on_select(
+        %MingaEditor.UI.Picker.Item{id: "high", label: "High"},
+        peeked_conn
+      )
+
+    assert after_picker_thinking.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_set_model = MingaEditor.Commands.Agent.set_model(peeked_conn, "other-model")
+    assert after_set_model.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_conn_schedule =
+      MingaEditor.Agent.ConnectionAction.schedule(peeked_conn, target, {:model, "other-model"})
+
+    assert after_conn_schedule.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    assert MingaAgent.Session.model_selection(live_pid) == model_selection_before
+    refute_receive {:agent_event, ^live_pid, {:thinking_level_result, _}}, 50
+
     assert Process.alive?(live_pid)
     refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(live_pid))
   end
