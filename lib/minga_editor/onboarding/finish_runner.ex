@@ -108,6 +108,33 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
+  @doc """
+  Re-runs ONLY the Apply phase against the already-saved `config.exs`, skipping Save and duplicate-name rechecks.
+
+  Used by `retry_failed` when `config_saved?` is true after a `:rejected` or `:partially_applied` reload.
+  """
+  @spec apply_saved(
+          %{
+            required(:config_path) => String.t(),
+            optional(:changed_extensions) => [OnboardingExtensions.extension_id()]
+          },
+          keyword()
+        ) :: outcome()
+  def apply_saved(request, opts \\ []) when is_map(request) do
+    loader_server = Keyword.get(opts, :loader_server, Loader)
+    reload_fun = Keyword.get(opts, :reload_fun)
+    restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
+    changed_extensions = Map.get(request, :changed_extensions, [])
+
+    source =
+      case File.read(request.config_path) do
+        {:ok, bytes} -> bytes
+        {:error, _reason} -> ""
+      end
+
+    apply_after_save(source, changed_extensions, loader_server, reload_fun, restart_reason_fun)
+  end
+
   # ── Save phase helpers ────────────────────────────────────────────────────
 
   @spec recheck_gateway_name(gateway_commit() | nil, keyword()) :: :ok | {:error, String.t()}

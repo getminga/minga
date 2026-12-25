@@ -112,7 +112,9 @@ defmodule MingaEditor.State.Onboarding do
           oauth_status: OAuthState.status(),
           oauth_error: String.t(),
           oauth_ref: reference() | nil,
+          oauth_worker_pid: pid() | nil,
           oauth_owner: GenServer.server() | nil,
+          oauth_owner_owned?: boolean(),
           # Direct API keys (credentials.json, BEAM-masked summaries only)
           saved_api_keys: [SavedApiKey.t()],
           # Company gateway (new-name-only draft)
@@ -131,7 +133,8 @@ defmodule MingaEditor.State.Onboarding do
           # Shared Finish execution state
           finish: FinishResult.t(),
           finish_ref: reference() | nil,
-          config_saved?: boolean()
+          config_saved?: boolean(),
+          gateway_saved?: boolean()
         }
 
   @enforce_keys [:config_path, :gui_settings_path, :rollback_snapshot]
@@ -173,7 +176,9 @@ defmodule MingaEditor.State.Onboarding do
             oauth_status: :idle,
             oauth_error: "",
             oauth_ref: nil,
+            oauth_worker_pid: nil,
             oauth_owner: nil,
+            oauth_owner_owned?: false,
             saved_api_keys: [],
             gateway_expanded?: false,
             gateway_has_existing?: false,
@@ -189,7 +194,8 @@ defmodule MingaEditor.State.Onboarding do
             gateway_verify_ref: nil,
             finish: %FinishResult{},
             finish_ref: nil,
-            config_saved?: false
+            config_saved?: false,
+            gateway_saved?: false
 
   @doc "Returns the ordered list of steps exposed on desktop platforms by default."
   @spec steps() :: [step_id()]
@@ -768,27 +774,33 @@ defmodule MingaEditor.State.Onboarding do
   # ── Step 3: ChatGPT OAuth ──────────────────────────────────────────────────
 
   @doc "Records a newly started OAuth attempt."
-  @spec set_oauth_waiting(t(), reference()) :: t()
-  def set_oauth_waiting(%__MODULE__{} = state, ref) when is_reference(ref) do
-    %{state | oauth_status: :waiting, oauth_error: "", oauth_ref: ref}
+  @spec set_oauth_waiting(t(), reference(), pid() | nil) :: t()
+  def set_oauth_waiting(%__MODULE__{} = state, ref, worker_pid \\ nil) when is_reference(ref) do
+    %{
+      state
+      | oauth_status: :waiting,
+        oauth_error: "",
+        oauth_ref: ref,
+        oauth_worker_pid: worker_pid
+    }
   end
 
   @doc "Cancels any waiting OAuth attempt in local state."
   @spec set_oauth_idle(t()) :: t()
   def set_oauth_idle(%__MODULE__{} = state) do
-    %{state | oauth_status: :idle, oauth_error: "", oauth_ref: nil}
+    %{state | oauth_status: :idle, oauth_error: "", oauth_ref: nil, oauth_worker_pid: nil}
   end
 
   @doc "Applies an async OAuth completion result matching `ref`."
   @spec apply_oauth_result(t(), reference(), :ok | {:error, term()}) :: t()
   def apply_oauth_result(%__MODULE__{oauth_ref: ref} = state, ref, :ok)
       when is_reference(ref) do
-    %{state | oauth_status: :signed_in, oauth_error: "", oauth_ref: nil}
+    %{state | oauth_status: :signed_in, oauth_error: "", oauth_ref: nil, oauth_worker_pid: nil}
   end
 
   def apply_oauth_result(%__MODULE__{oauth_ref: ref} = state, ref, {:error, :cancelled})
       when is_reference(ref) do
-    %{state | oauth_status: :idle, oauth_error: "", oauth_ref: nil}
+    %{state | oauth_status: :idle, oauth_error: "", oauth_ref: nil, oauth_worker_pid: nil}
   end
 
   def apply_oauth_result(%__MODULE__{oauth_ref: ref} = state, ref, {:error, reason})
@@ -797,7 +809,8 @@ defmodule MingaEditor.State.Onboarding do
       state
       | oauth_status: :failed,
         oauth_error: oauth_error_text(reason),
-        oauth_ref: nil
+        oauth_ref: nil,
+        oauth_worker_pid: nil
     }
   end
 
@@ -1102,8 +1115,7 @@ defmodule MingaEditor.State.Onboarding do
     }
 
     case OnboardingWriter.build_gateway(draft,
-           config_path: state.config_path,
-           gui_settings_path: state.gui_settings_path
+           existing_names: state.gateway_existing_names
          ) do
       {:ok, gw} -> gw
       {:error, _reason} -> nil
@@ -1324,6 +1336,9 @@ defmodule MingaEditor.State.Onboarding do
           {boolean(), String.t()}
   defp initial_apple_state(_saved, {:ok, @apple_model_id, label}),
     do: {true, "Set in #{label}"}
+
+  defp initial_apple_state(_saved, {:ok, _other_model, label}),
+    do: {false, "Set in #{label}"}
 
   defp initial_apple_state(@apple_model_id, :none),
     do: {true, ""}

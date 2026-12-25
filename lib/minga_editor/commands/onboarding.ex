@@ -25,6 +25,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.Onboarding.OAuthOwner
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
@@ -421,26 +422,23 @@ defmodule MingaEditor.Commands.Onboarding do
     {owner, state} = ensure_oauth_owner(state, onboarding, opts)
     {:ok, ref} = OAuthOwner.begin(owner)
     caller = Keyword.get(opts, :notify_pid, self())
-    flow_fun = Keyword.get(opts, :oauth_flow_fun, fn -> OAuthFlow.run() end)
+    flow_fun = Keyword.get(opts, :oauth_flow_fun, &OAuthFlow.run/1)
     expire_fun = Keyword.get(opts, :expire_manual_fun, &PendingFlow.expire/1)
 
-    _ =
+    {:ok, worker_pid} =
       Task.start(fn ->
         run_oauth_worker(owner, ref, caller, flow_fun, expire_fun)
       end)
 
     current = current_onboarding(state) || onboarding
-    put_onboarding(state, Onboarding.set_oauth_waiting(current, ref))
+    put_onboarding(state, Onboarding.set_oauth_waiting(current, ref, worker_pid))
   end
 
   @doc "Cancels the active waiting ChatGPT OAuth attempt through the serialized `OAuthOwner`."
   @spec oauth_cancel(state()) :: state()
   def oauth_cancel(state) do
     with_onboarding(state, fn onboarding ->
-      if onboarding.oauth_owner != nil and is_reference(onboarding.oauth_ref) do
-        safe_oauth_cancel(onboarding.oauth_owner, onboarding.oauth_ref)
-      end
-
+      cancel_pending_oauth(onboarding)
       put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
     end)
   end
@@ -612,7 +610,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc """
   Cancels onboarding.
 
-  Locked while Finish is actively running. On `:setup`, immediately restores pre-wizard options in memory and leaves `config.exs` and `gui_settings.exs` untouched on disk (while immediate API key saves and completed OAuth sign-ins survive).
+  Locked while Finish is actively running. On `:setup`, immediately restores pre-wizard options in memory and leaves `config.exs` and `gui_settings.exs` untouched on disk (while immediate API key saves and completed OAuth sign-ins survive). When closing after a successful Save, publishes a clear notice that saved choices remain on disk.
   On `:first_run`, writes the minimal default `config.exs` via `skip/2` so subsequent launches never loop back into onboarding.
   """
   @spec cancel(state(), keyword()) :: state()
@@ -626,11 +624,12 @@ defmodule MingaEditor.Commands.Onboarding do
           skip(state, opts)
 
         true ->
-          cancel_pending_oauth(onboarding)
+          teardown_oauth(onboarding)
 
           state
           |> restore_snapshot(onboarding.rollback_snapshot)
           |> ModalWorkflow.close()
+          |> maybe_publish_saved_on_exit(onboarding)
       end
     end)
   end
@@ -650,11 +649,12 @@ defmodule MingaEditor.Commands.Onboarding do
           state
 
         onboarding.origin == :setup ->
-          cancel_pending_oauth(onboarding)
+          teardown_oauth(onboarding)
 
           state
           |> restore_snapshot(onboarding.rollback_snapshot)
           |> ModalWorkflow.close()
+          |> maybe_publish_saved_on_exit(onboarding)
 
         true ->
           skip_first_run(state, onboarding)
@@ -666,11 +666,12 @@ defmodule MingaEditor.Commands.Onboarding do
   defp skip_first_run(state, onboarding) do
     case OnboardingWriter.write(%{}, path: onboarding.config_path, mode: :minimal) do
       :ok ->
-        cancel_pending_oauth(onboarding)
+        teardown_oauth(onboarding)
 
         state
         |> restore_snapshot(onboarding.rollback_snapshot)
         |> ModalWorkflow.close()
+        |> maybe_publish_saved_on_exit(onboarding)
 
       {:error, reason} ->
         error = OnboardingWriter.format_error(onboarding.config_path, reason)
@@ -694,14 +695,19 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
-  @doc "Retries a failed Finish when `finish.can_retry?` is true."
+  @doc "Retries a failed Finish when `finish.can_retry?` is true. Skips Save and re-runs only Apply when `config_saved?` is already true."
   @spec retry_failed(state(), keyword()) :: state()
   def retry_failed(state, opts \\ []) do
     with_onboarding(state, fn onboarding ->
-      if onboarding.finish.can_retry? and not Onboarding.finish_running?(onboarding) do
-        run_finish(state, onboarding, opts)
-      else
-        state
+      cond do
+        not onboarding.finish.can_retry? or Onboarding.finish_running?(onboarding) ->
+          state
+
+        onboarding.config_saved? ->
+          run_retry_apply(state, onboarding, opts)
+
+        true ->
+          run_finish(state, onboarding, opts)
       end
     end)
   end
@@ -711,6 +717,7 @@ defmodule MingaEditor.Commands.Onboarding do
   def open_home(state) do
     with_onboarding(state, fn onboarding ->
       if onboarding.finish.can_open_home? or onboarding.finish.can_continue_to_home? do
+        teardown_oauth(onboarding)
         ModalWorkflow.close(state)
       else
         state
@@ -760,33 +767,57 @@ defmodule MingaEditor.Commands.Onboarding do
     end
   end
 
+  @spec run_retry_apply(state(), Onboarding.t(), keyword()) :: state()
+  defp run_retry_apply(state, onboarding, opts) do
+    request = %{
+      config_path: onboarding.config_path,
+      changed_extensions: Onboarding.changed_extensions(onboarding)
+    }
+
+    if Keyword.get(opts, :async?, false) do
+      ref = make_ref()
+      caller = Keyword.get(opts, :notify_pid, self())
+
+      _ =
+        Task.start(fn ->
+          outcome = FinishRunner.apply_saved(request, opts)
+          send(caller, {:onboarding_finish_result, ref, outcome})
+        end)
+
+      put_onboarding(state, Onboarding.set_finish_running(onboarding, ref))
+    else
+      outcome = FinishRunner.apply_saved(request, opts)
+      apply_finish_outcome(state, onboarding, outcome, opts)
+    end
+  end
+
   @spec apply_finish_outcome(state(), Onboarding.t(), FinishRunner.outcome(), keyword()) ::
           state()
   defp apply_finish_outcome(state, onboarding, outcome, opts) do
     hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
     changes = Onboarding.draft_changes(onboarding)
+    gateway_saved_now? = Onboarding.gateway_commit(onboarding) != nil
 
     case outcome do
       {:ok, %FinishResult{apply_outcome: :applied} = result} ->
-        state = apply_committed_draft(state, changes.options)
+        state = apply_committed_draft(state, changes.options, changes.clear_options)
+        updated = mark_finish_saved(onboarding, result, gateway_saved_now?)
 
         if hold_result? do
-          put_onboarding(state, Onboarding.set_finish_result(onboarding, result))
+          put_onboarding(state, updated)
         else
+          teardown_oauth(onboarding)
+
           state
-          |> put_onboarding(
-            onboarding
-            |> Onboarding.clear_save_error()
-            |> Onboarding.set_finish_result(result)
-          )
+          |> put_onboarding(Onboarding.clear_save_error(updated))
           |> ModalWorkflow.close()
         end
 
       {:ok, %FinishResult{} = result} ->
         # Saved for next launch: keep in-memory preview options applied and hold on FinishResult.
         state
-        |> apply_committed_draft(changes.options)
-        |> put_onboarding(Onboarding.set_finish_result(onboarding, result))
+        |> apply_committed_draft(changes.options, changes.clear_options)
+        |> put_onboarding(mark_finish_saved(onboarding, result, gateway_saved_now?))
 
       {:error, %FinishResult{apply_outcome: :pending} = result, message} ->
         # Save failed: Apply never ran; keep wizard open with inline save_error and Home disabled.
@@ -799,17 +830,40 @@ defmodule MingaEditor.Commands.Onboarding do
 
       {:error, %FinishResult{} = result, _message} ->
         # Saved on disk, but reload rejected or partially applied: stay open with FinishResult.
-        put_onboarding(state, Onboarding.set_finish_result(onboarding, result))
+        put_onboarding(state, mark_finish_saved(onboarding, result, gateway_saved_now?))
     end
   end
+
+  @spec mark_finish_saved(Onboarding.t(), FinishResult.t(), boolean()) :: Onboarding.t()
+  defp mark_finish_saved(onboarding, result, gateway_saved_now?) do
+    updated = Onboarding.set_finish_result(onboarding, result)
+    %{updated | gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?}
+  end
+
+  @spec maybe_publish_saved_on_exit(state(), Onboarding.t()) :: state()
+  defp maybe_publish_saved_on_exit(state, %Onboarding{config_saved?: true} = onboarding) do
+    stores =
+      if onboarding.gateway_saved? do
+        "#{onboarding.config_path_display} and credentials.json"
+      else
+        onboarding.config_path_display
+      end
+
+    NoticeWorkflow.publish(
+      state,
+      "Setup choices remain saved in #{stores} and will apply after reload or restart."
+    )
+  end
+
+  defp maybe_publish_saved_on_exit(state, _onboarding), do: state
 
   # ── Internal Step 3 helpers ───────────────────────────────────────────────
 
   @spec ensure_oauth_owner(state(), Onboarding.t(), keyword()) :: {GenServer.server(), state()}
   defp ensure_oauth_owner(state, %Onboarding{oauth_owner: nil} = onboarding, opts) do
     oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
-    {:ok, pid} = OAuthOwner.start_link(oauth_path: oauth_path)
-    {pid, put_onboarding(state, %{onboarding | oauth_owner: pid})}
+    {:ok, pid} = GenServer.start(OAuthOwner, oauth_path: oauth_path)
+    {pid, put_onboarding(state, %{onboarding | oauth_owner: pid, oauth_owner_owned?: true})}
   end
 
   defp ensure_oauth_owner(state, %Onboarding{oauth_owner: owner}, _opts), do: {owner, state}
@@ -818,36 +872,99 @@ defmodule MingaEditor.Commands.Onboarding do
           GenServer.server(),
           reference(),
           pid(),
-          (-> term()),
+          (keyword() -> term()),
           (String.t() -> term())
         ) :: :ok
   defp run_oauth_worker(owner, ref, caller, flow_fun, expire_fun) do
-    case flow_fun.() do
-      {:ok, %Secret{} = secret} ->
-        result = OAuthOwner.commit_oauth(owner, ref, secret)
-        send(caller, {:onboarding_oauth_result, ref, result})
+    Process.flag(:sensitive, true)
+    owner_monitor = Process.monitor(caller)
+    session_monitor = if is_pid(owner), do: Process.monitor(owner), else: nil
+    monitors = {owner_monitor, session_monitor}
 
-      {:manual_required, _url, flow_ref} when is_binary(flow_ref) ->
-        _ = expire_fun.(flow_ref)
-        _ = OAuthOwner.fail(owner, ref)
-        send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
+    flow_opts = [
+      operation_ref: ref,
+      monitors: monitors,
+      write_fun: fn tokens ->
+        OAuthOwner.commit_oauth(owner, ref, Secret.new(tokens))
+      end
+    ]
 
-      {:manual_required, _url, _flow_ref} ->
-        _ = OAuthOwner.fail(owner, ref)
-        send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
-
-      {:error, reason} ->
-        _ = OAuthOwner.fail(owner, ref)
-        send(caller, {:onboarding_oauth_result, ref, {:error, reason}})
+    try do
+      flow_fun.(flow_opts)
+      |> dispatch_oauth_flow_result(owner, ref, caller, expire_fun)
+    after
+      Process.demonitor(owner_monitor, [:flush])
+      if is_reference(session_monitor), do: Process.demonitor(session_monitor, [:flush])
     end
 
     :ok
   end
 
+  @spec dispatch_oauth_flow_result(
+          term(),
+          GenServer.server(),
+          reference(),
+          pid(),
+          (String.t() -> term())
+        ) :: :ok
+  defp dispatch_oauth_flow_result({:ok, :openai}, _owner, ref, caller, _expire_fun) do
+    send(caller, {:onboarding_oauth_result, ref, :ok})
+    :ok
+  end
+
+  defp dispatch_oauth_flow_result(
+         {:manual_required, _url, flow_ref},
+         owner,
+         ref,
+         caller,
+         expire_fun
+       ) do
+    if is_binary(flow_ref), do: expire_fun.(flow_ref)
+    _ = OAuthOwner.fail(owner, ref)
+    send(caller, {:onboarding_oauth_result, ref, {:error, :browser_launch_failed}})
+    :ok
+  end
+
+  defp dispatch_oauth_flow_result({:error, :cancelled}, owner, ref, caller, _expire_fun) do
+    _ = OAuthOwner.fail(owner, ref)
+    send(caller, {:onboarding_oauth_result, ref, {:error, :cancelled}})
+    :ok
+  end
+
+  defp dispatch_oauth_flow_result({:error, reason}, owner, ref, caller, _expire_fun) do
+    _ = OAuthOwner.fail(owner, ref)
+    send(caller, {:onboarding_oauth_result, ref, {:error, reason}})
+    :ok
+  end
+
+  @spec teardown_oauth(Onboarding.t()) :: :ok
+  defp teardown_oauth(%Onboarding{} = onboarding) do
+    cancel_pending_oauth(onboarding)
+
+    if onboarding.oauth_owner_owned? and is_pid(onboarding.oauth_owner) do
+      safe_stop_owner(onboarding.oauth_owner)
+    end
+
+    :ok
+  end
+
+  @spec safe_stop_owner(pid()) :: :ok
+  defp safe_stop_owner(pid) do
+    GenServer.stop(pid, :normal)
+  catch
+    :exit, _reason -> :ok
+  end
+
   @spec cancel_pending_oauth(Onboarding.t()) :: :ok
-  defp cancel_pending_oauth(%Onboarding{oauth_owner: owner, oauth_ref: ref})
-       when owner != nil and is_reference(ref) do
-    safe_oauth_cancel(owner, ref)
+  defp cancel_pending_oauth(%Onboarding{
+         oauth_worker_pid: worker,
+         oauth_owner: owner,
+         oauth_ref: ref
+       })
+       when is_reference(ref) do
+    if is_pid(worker), do: send(worker, {:connection_cancelled, ref})
+    if owner != nil, do: safe_oauth_cancel(owner, ref)
+    :ok
   end
 
   defp cancel_pending_oauth(_onboarding), do: :ok
@@ -1041,8 +1158,12 @@ defmodule MingaEditor.Commands.Onboarding do
     EditorState.reset_frontend_render_state(state)
   end
 
-  @spec apply_committed_draft(state(), OnboardingWriter.options_map()) :: state()
-  defp apply_committed_draft(%EditorState{} = state, draft) do
+  @spec apply_committed_draft(
+          state(),
+          OnboardingWriter.options_map(),
+          [OnboardingWriter.managed_option_key()]
+        ) :: state()
+  defp apply_committed_draft(%EditorState{} = state, draft, clear_options) do
     opts = state.interaction.options_server
     safe_set(opts, :editing_model, draft.editing_model)
     safe_set(opts, :theme, draft.theme)
@@ -1050,8 +1171,15 @@ defmodule MingaEditor.Commands.Onboarding do
     safe_set(opts, :font_size, draft.font_size)
     safe_set(opts, :font_ligatures, draft.font_ligatures)
 
-    if Map.has_key?(draft, :agent_model) do
-      safe_set(opts, :agent_model, Map.fetch!(draft, :agent_model))
+    cond do
+      Map.has_key?(draft, :agent_model) ->
+        safe_set(opts, :agent_model, Map.fetch!(draft, :agent_model))
+
+      :agent_model in clear_options ->
+        safe_set(opts, :agent_model, nil)
+
+      true ->
+        :ok
     end
 
     state =

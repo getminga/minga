@@ -77,7 +77,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert Options.get(opts, :agent_model) == "apple:system"
       assert File.read!(config_path) =~ ~s|Elixir.Minga.Config.set(:agent_model, "apple:system")|
 
-      # Reopen and clear the wizard-owned choice; removes only :agent_model.
+      # Reopen and clear the wizard-owned choice; removes only :agent_model and resets in-memory option.
       reopened =
         open_step3(st,
           platform: :macos,
@@ -96,6 +96,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
 
       refute File.read!(config_path) =~ ":agent_model"
+      assert Options.get(opts, :agent_model) == nil
       assert current_onboarding(cleared).finish.phase == :completed
 
       # Linux omits the row completely.
@@ -140,6 +141,30 @@ defmodule MingaEditor.OnboardingStep3Test do
       # Cancel preserves prior option.
       _cancelled = OnboardingCommands.cancel(st)
       assert Options.get(opts, :agent_model) == "openai:gpt-5"
+    end
+
+    test "flags and disables Apple Intelligence toggle when external file sets a non-Apple agent_model" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(
+        Path.join(dir, "after.exs"),
+        ~s|use Minga.Config\nset :agent_model, "anthropic:claude-sonnet-4"\n|
+      )
+
+      st =
+        open_step3(state(ctx),
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+
+      onb = current_onboarding(st)
+      refute onb.apple_selected?
+      assert onb.apple_source_label == "Set in after.exs"
+      refute Onboarding.apple_can_toggle?(onb)
     end
 
     test "unsupported Mac shows :unavailable with reason" do
@@ -227,7 +252,9 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       st =
         OnboardingCommands.oauth_start(st,
-          oauth_flow_fun: fn -> {:manual_required, "https://auth.openai.com/x", "flow-ref-1"} end,
+          oauth_flow_fun: fn _opts ->
+            {:manual_required, "https://auth.openai.com/x", "flow-ref-1"}
+          end,
           expire_manual_fun: fn flow_ref ->
             send(test_pid, {:expired, flow_ref})
             :ok
@@ -246,12 +273,21 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert model.ai.config_preview_footnote =~ "oauth.json"
       assert model.ai.config_preview_footnote =~ "Cancel"
 
-      # Retry starts a fresh operation with a new ref.
+      # Retry starts a fresh operation with a new ref and commits via real write_fun + {:ok, :openai}.
       st2 =
         OnboardingCommands.oauth_start(st,
-          oauth_flow_fun: fn ->
-            {:ok,
-             Secret.new(%{access: "new-tok", refresh: nil, expires: nil, account_id: "acct"})}
+          oauth_flow_fun: fn flow_opts ->
+            write_fun = Keyword.fetch!(flow_opts, :write_fun)
+
+            :ok =
+              write_fun.(%{
+                access: "new-tok",
+                refresh: nil,
+                expires: nil,
+                account_id: "acct"
+              })
+
+            {:ok, :openai}
           end
         )
 
@@ -260,6 +296,100 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert_receive {:onboarding_oauth_result, ^second_ref, :ok}
       st2 = OnboardingCommands.handle_oauth_result(st2, second_ref, :ok)
       assert current_onboarding(st2).oauth_status == :signed_in
+      assert File.read!(oauth_path) =~ "new-tok"
+    end
+
+    test "real OAuthFlow.run/1 commits via OAuthOwner, cancels cleanly, and stops owned OAuthOwner on close" do
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+      test_pid = self()
+      ctx = start_editor("")
+
+      # Spawn without injecting oauth_owner so Commands.Onboarding owns and tears down OAuthOwner.
+      st = open_step3(state(ctx), oauth_path: oauth_path)
+
+      fake_server = fn _bandit_opts ->
+        Agent.start(fn -> :ok end)
+      end
+
+      # 1. Start real OAuthFlow.run/1 and cancel it mid-wait; verify listener/registration releases.
+      st =
+        OnboardingCommands.oauth_start(st,
+          oauth_path: oauth_path,
+          oauth_flow_fun: fn flow_opts ->
+            MingaAgent.OAuth.Flow.run(
+              Keyword.merge(flow_opts,
+                port: 14_550,
+                fallback_port: 14_551,
+                start_server_fun: fake_server,
+                launch_fun: fn _url ->
+                  send(test_pid, :browser_launched)
+                  :ok
+                end
+              )
+            )
+          end
+        )
+
+      owned_owner = current_onboarding(st).oauth_owner
+      flow_pid = current_onboarding(st).oauth_worker_pid
+      assert is_pid(owned_owner)
+      assert is_pid(flow_pid)
+      assert Process.alive?(owned_owner)
+      first_ref = current_onboarding(st).oauth_ref
+      assert_receive :browser_launched
+      assert Process.whereis(:minga_oauth_flow) == flow_pid
+
+      st = OnboardingCommands.oauth_cancel(st)
+      assert_receive {:onboarding_oauth_result, ^first_ref, {:error, :cancelled}}
+      # Give the worker a moment to finish its after block and unregister.
+      ref = Process.monitor(flow_pid)
+      assert_receive {:DOWN, ^ref, :process, ^flow_pid, _reason}
+      assert Process.whereis(:minga_oauth_flow) == nil
+      refute File.exists?(oauth_path)
+
+      # 2. Retry immediately succeeds through real OAuthFlow.run/1 + write_fun -> {:ok, :openai}.
+      st2 =
+        OnboardingCommands.oauth_start(st,
+          oauth_path: oauth_path,
+          oauth_flow_fun: fn flow_opts ->
+            worker_pid = self()
+
+            MingaAgent.OAuth.Flow.run(
+              Keyword.merge(flow_opts,
+                port: 14_550,
+                fallback_port: 14_551,
+                start_server_fun: fake_server,
+                launch_fun: fn url ->
+                  state_param =
+                    url
+                    |> URI.parse()
+                    |> Map.fetch!(:query)
+                    |> URI.decode_query()
+                    |> Map.fetch!("state")
+
+                  send(worker_pid, {:oauth_callback, "auth-code", state_param})
+                  :ok
+                end,
+                exchange_fun: fn "auth-code", _verifier, _port ->
+                  {:ok,
+                   %{access: "real-flow-tok", refresh: nil, expires: nil, account_id: "acct-1"}}
+                end
+              )
+            )
+          end
+        )
+
+      second_ref = current_onboarding(st2).oauth_ref
+      assert_receive {:onboarding_oauth_result, ^second_ref, :ok}
+      st2 = OnboardingCommands.handle_oauth_result(st2, second_ref, :ok)
+      assert current_onboarding(st2).oauth_status == :signed_in
+      assert File.read!(oauth_path) =~ "real-flow-tok"
+
+      # 3. Closing wizard stops the owned OAuthOwner process cleanly.
+      owner_ref = Process.monitor(owned_owner)
+      _closed = OnboardingCommands.cancel(st2)
+      assert_receive {:DOWN, ^owner_ref, :process, ^owned_owner, :normal}
     end
   end
 
@@ -499,6 +629,112 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert OnboardingCommands.back(st) == st
       assert OnboardingCommands.cancel(st) == st
       assert {:handled, ^st} = OnboardingInput.handle_key(st, 27, 0)
+    end
+
+    test "retry_failed after rejected reload on gateway save skips Save and cancel publishes saved-on-disk notice" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      cred_opts = [config_dir: dir]
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      registry = start_supervised!({InferenceRouteRegistry, name: nil})
+      ctx = start_editor("")
+
+      st =
+        open_step3(state(ctx),
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          credential_opts: cred_opts,
+          route_registry: registry
+        )
+        |> OnboardingCommands.gateway_toggle(true)
+        |> OnboardingCommands.gateway_update({:set_name, "acme"})
+        |> OnboardingCommands.gateway_update({:set_base_url, "https://acme.example/v1"})
+        |> OnboardingCommands.gateway_update({:set_token, "tok"})
+        |> OnboardingCommands.gateway_verify(
+          credential_opts: cred_opts,
+          route_registry: registry,
+          verify_fun: fn _gw, _tok -> {:ok, ["m1"]} end
+        )
+
+      vref = current_onboarding(st).gateway_verify_ref
+      fp = Onboarding.gateway_draft_fingerprint(current_onboarding(st))
+      assert_receive {:onboarding_gateway_verify_result, ^vref, ^fp, {:ok, ["m1"]}}
+      st = OnboardingCommands.handle_gateway_verify_result(st, vref, fp, {:ok, ["m1"]})
+
+      # Initial Finish saves config + gateway credential, but reload is rejected.
+      st =
+        OnboardingCommands.finish(st,
+          writer_server: writer,
+          route_registry: registry,
+          credential_opts: cred_opts,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "temporary lock"} end
+        )
+
+      onb = current_onboarding(st)
+      assert onb.config_saved?
+      assert onb.gateway_saved?
+      assert onb.finish.apply_outcome == :rejected
+      assert onb.finish.can_retry?
+      assert onb.finish.can_continue_to_home?
+
+      # Retry while still rejected skips Save (no duplicate gateway error!) and keeps can_continue_to_home?.
+      st_still_rejected =
+        OnboardingCommands.retry_failed(st,
+          writer_server: writer,
+          route_registry: registry,
+          credential_opts: cred_opts,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "still locked"} end
+        )
+
+      assert current_onboarding(st_still_rejected).finish.apply_outcome == :rejected
+      assert current_onboarding(st_still_rejected).finish.can_continue_to_home?
+
+      # Cancel after successful Save emits a clear notice mentioning config.exs and credentials.json.
+      cancelled = OnboardingCommands.cancel(st_still_rejected)
+      assert current_onboarding(cancelled) == nil
+      notice_msg = MingaEditor.Shell.Traditional.NoticeWorkflow.message(cancelled)
+      assert notice_msg =~ "remain saved"
+      assert notice_msg =~ "config.exs"
+      assert notice_msg =~ "credentials.json"
+
+      # Retry once reload succeeds completes cleanly without re-saving.
+      st_ok =
+        OnboardingCommands.retry_failed(st_still_rejected,
+          writer_server: writer,
+          route_registry: registry,
+          credential_opts: cred_opts,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end
+        )
+
+      assert current_onboarding(st_ok).finish.phase == :completed
+      assert current_onboarding(st_ok).finish.apply_outcome == :applied
+      assert current_onboarding(st_ok).finish.can_open_home?
+    end
+
+    test "verified_gateway_struct/1 uses cached gateway_existing_names without hitting global registry" do
+      ctx = start_editor("")
+      st = open_step3(state(ctx))
+
+      onb =
+        current_onboarding(st)
+        |> Onboarding.set_existing_gateway_names(MapSet.new(["taken"]))
+        |> Onboarding.set_gateway_name("taken")
+        |> Onboarding.set_gateway_base_url("https://taken.example/v1")
+        |> Onboarding.set_gateway_token("tok")
+
+      assert Onboarding.verified_gateway_struct(%{onb | gateway_verify_status: :verified}) == nil
+
+      fresh_onb =
+        onb
+        |> Onboarding.set_gateway_name("fresh")
+        |> Onboarding.set_gateway_base_url("https://fresh.example/v1")
+
+      assert %ModelGateway{name: "fresh"} =
+               Onboarding.verified_gateway_struct(%{fresh_onb | gateway_verify_status: :verified})
     end
   end
 

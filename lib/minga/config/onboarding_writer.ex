@@ -284,7 +284,7 @@ defmodule Minga.Config.OnboardingWriter do
     base_url = draft |> Map.get(:base_url, "") |> String.trim()
     manual_models = Map.get(draft, :manual_models, [])
 
-    with :ok <- validate_new_gateway_name(name, opts),
+    with :ok <- check_gateway_name(name, opts),
          {:ok, model_specs} <- build_manual_model_specs(manual_models) do
       gateway_opts =
         if model_specs == [] do
@@ -294,6 +294,34 @@ defmodule Minga.Config.OnboardingWriter do
         end
 
       ModelGateway.new(name, gateway_opts)
+    end
+  end
+
+  @spec check_gateway_name(String.t(), keyword()) :: :ok | {:error, String.t()}
+  defp check_gateway_name(name, opts) do
+    case Keyword.fetch(opts, :existing_names) do
+      {:ok, names} -> validate_gateway_name_against(name, names)
+      :error -> validate_new_gateway_name(name, opts)
+    end
+  end
+
+  @spec validate_gateway_name_against(String.t(), MapSet.t(String.t())) ::
+          :ok | {:error, String.t()}
+  defp validate_gateway_name_against(trimmed, existing_names) do
+    cond do
+      trimmed == "" ->
+        {:error, "Enter a gateway name."}
+
+      not Regex.match?(~r/^[a-z][a-z0-9_-]*$/, trimmed) ->
+        {:error,
+         "Use lowercase letters, numbers, dashes, or underscores (starting with a letter)."}
+
+      MapSet.member?(existing_names, trimmed) ->
+        {:error,
+         "Gateway \"#{trimmed}\" is already configured. Choose an unused name, edit config.exs to change endpoints, or use /model to rotate tokens."}
+
+      true ->
+        :ok
     end
   end
 
