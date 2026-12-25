@@ -1733,7 +1733,9 @@ defmodule Minga.Test.Storyboard.Session do
       onb
       |> MingaEditor.State.Onboarding.toggle_gateway(true)
       |> MingaEditor.State.Onboarding.set_gateway_name("work")
-      |> MingaEditor.State.Onboarding.set_gateway_base_url("http://llm-proxy.company.internal/v1")
+      |> MingaEditor.State.Onboarding.set_gateway_base_url(
+        "https://llm-proxy.company.internal/v1"
+      )
       |> MingaEditor.State.Onboarding.set_gateway_token("demo-token")
       |> MingaEditor.State.Onboarding.start_gateway_verify(ref)
 
@@ -1741,7 +1743,7 @@ defmodule Minga.Test.Storyboard.Session do
       draft,
       ref,
       MingaEditor.State.Onboarding.gateway_draft_fingerprint(draft),
-      {:error, "Model gateways require https:// so bearer tokens never traverse plain HTTP."}
+      {:error, "Could not verify /models (HTTP 401): check your bearer token and try again."}
     )
   end
 

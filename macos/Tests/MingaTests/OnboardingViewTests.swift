@@ -938,6 +938,45 @@ struct OnboardingViewTests {
         }
     }
 
+    @Test("ChatGPT OAuth displays failed sign-out error while keeping Sign out available")
+    func oauthSignedInShowsSignOutError() {
+        let signOutError = "Could not sign out of ChatGPT. Please try again."
+        let signedInWithError = OnboardingOAuthState(
+            status: 2,
+            error: signOutError,
+            statusLabel: "Signed in",
+            actionLabel: "Sign out"
+        )
+        #expect(OnboardingAiStepView.visibleOAuthError(for: signedInWithError) == signOutError)
+
+        let state = OnboardingState()
+        state.update(snapshot: PreviewFixtures.onboardingAiSnapshot(oauth: signedInWithError))
+        let view = host(OnboardingView(state: state, sendAction: nil), size: CGSize(width: 1160, height: 860))
+        #expect(view.bounds.width == 1160)
+
+        var actions: [OnboardingView.Action] = []
+        let controller = OnboardingKeyboardController()
+        controller.sync(state: state, sendAction: { actions.append($0) })
+        controller.focusedControl = .oauthAction
+        let spaceEvent = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        )
+        if let spaceEvent {
+            #expect(controller.handleKeyDown(spaceEvent))
+        }
+        #expect(actions == [.oauthSignOut])
+
+        let signedInClean = OnboardingOAuthState(
+            status: 2,
+            error: "",
+            statusLabel: "Signed in",
+            actionLabel: "Sign out"
+        )
+        #expect(OnboardingAiStepView.visibleOAuthError(for: signedInClean) == nil)
+        #expect(OnboardingAiStepView.visibleOAuthError(for: OnboardingOAuthState(status: 3, error: "", statusLabel: "Sign-in failed", actionLabel: "Retry sign-in")) != nil)
+    }
+
     @Test("Finish handles restart-pending and failed save states on the 3-step macOS shell")
     func threeStepFinishStates() {
         let restartPending = OnboardingState()

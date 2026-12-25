@@ -228,6 +228,16 @@ public struct OnboardingView: View {
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
                             .scrollIndicators(.automatic)
+                            .onAppear {
+                                if activeStepID == "ai", state.ai?.gateway.expanded == true {
+                                    scrollProxy.scrollTo("onboarding.gatewayCard", anchor: .bottom)
+                                }
+                            }
+                            .onChange(of: state.ai?.gateway.expanded == true) { _, isExpanded in
+                                if activeStepID == "ai", isExpanded {
+                                    scrollProxy.scrollTo("onboarding.gatewayCard", anchor: .bottom)
+                                }
+                            }
                             .onChange(of: keyboard.focusedControl) { _, target in
                                 if let target, target.isBodyControl {
                                     scrollProxy.scrollTo(target, anchor: .center)

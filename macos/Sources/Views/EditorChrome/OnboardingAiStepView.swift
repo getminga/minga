@@ -412,13 +412,24 @@ struct OnboardingAiStepView: View {
 
     // MARK: - ChatGPT OAuth
 
+    static func visibleOAuthError(for oauth: OnboardingOAuthState) -> String? {
+        if !oauth.error.isEmpty {
+            return oauth.error
+        }
+        if oauth.status == 3 {
+            return "Browser sign-in timed out or was cancelled. Try again to open your browser."
+        }
+        return nil
+    }
+
     private var oauthRow: some View {
         let oauth = ai.oauth
         let isWaiting = oauth.status == 1
         let isSignedIn = oauth.status == 2
         let isFailed = oauth.status == 3
+        let visibleError = Self.visibleOAuthError(for: oauth)
         let borderColor: Color = {
-            if isFailed { return theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity) }
+            if isFailed || visibleError != nil { return theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity) }
             if isWaiting { return theme.roleColor(.focus).opacity(OnboardingMetrics.choiceSelectedBorderOpacity) }
             if isSignedIn { return theme.roleColor(.done).opacity(OnboardingMetrics.choiceSelectedBorderOpacity) }
             return theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity)
@@ -496,12 +507,8 @@ struct OnboardingAiStepView: View {
                 .anatomyPart("onboarding.oauthAction", text: actionLabel, font: .body)
             }
 
-            if isFailed {
-                inlineErrorBanner(
-                    oauth.error.isEmpty
-                        ? "Browser sign-in timed out or was cancelled. Try again to open your browser."
-                        : oauth.error
-                )
+            if let visibleError {
+                inlineErrorBanner(visibleError)
             }
         }
         .padding(.horizontal, OnboardingMetrics.stepPaddingH + Spacing.hairline)
@@ -811,6 +818,7 @@ struct OnboardingAiStepView: View {
             RoundedRectangle(cornerRadius: OnboardingMetrics.cardRadius)
                 .stroke(borderColor, lineWidth: Spacing.pixel)
         )
+        .id("onboarding.gatewayCard")
         .anatomyPart("onboarding.gatewayCard", text: "Add a company LLM gateway", font: .emphasis)
     }
 
@@ -1040,7 +1048,7 @@ struct OnboardingAiStepView: View {
         if !gw.validationError.isEmpty {
             inlineErrorBanner(gw.validationError)
         }
-        if isFailed && !gw.verifyError.isEmpty {
+        if !gw.verifyError.isEmpty {
             inlineErrorBanner(gw.verifyError)
         }
 

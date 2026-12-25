@@ -461,13 +461,13 @@ frontends = ["macos"]
 platform_only_reason = "The Go TUI was removed in #5639; Linux GTK draws the macOS design (linux.md)."
 status = "designed"
 boards = { macos = "Chrome_Onboarding_Full.dc.html" }
-reached_by = "company gateway /models verification failing the HTTPS guardrail"
+reached_by = "company gateway /models verification returning an HTTP error"
 transient = true
 exits = [
   { key = "⌫", click = "Back", to = "start.onboarding.appearance" },
   { key = "esc", click = "Skip with defaults", to = "start.empty", back = true },
 ]
-notes = "Deterministic desktop-only capture of Step 3 with the company LLM gateway expanded showing the HTTPS guardrail failure banner (#6173, #6175)."
+notes = "Deterministic desktop-only capture of Step 3 with an HTTPS company LLM gateway expanded showing the verification failure banner and Retry verify (#6173, #6175)."
 
 [[scenario]]
 id = "start.onboarding.integrations"

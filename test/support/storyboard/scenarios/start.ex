@@ -456,13 +456,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         end,
         click_reach: {:pending, 6173},
         checks: [
-          Check.new("Step 3 gateway failed shows inline HTTPS error", fn model ->
-            gw = model.ui.onboarding.ai.gateway
-            assert gw.expanded?
-            assert gw.verify_status == :failed
-            assert gw.verify_error =~ "https://"
-            model
-          end)
+          Check.new(
+            "Step 3 gateway failed shows inline error and Retry verify for HTTPS endpoint",
+            fn model ->
+              gw = model.ui.onboarding.ai.gateway
+              assert gw.expanded?
+              assert String.starts_with?(gw.base_url, "https://")
+              assert gw.verify_status == :failed
+              assert gw.can_verify?
+              assert gw.verify_error =~ "HTTP 401"
+              model
+            end
+          )
         ]
       ),
       Entry.pending(
