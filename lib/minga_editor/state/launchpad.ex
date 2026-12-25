@@ -608,6 +608,7 @@ defmodule MingaEditor.State.Launchpad do
     {git, root_git_root} =
       case header_git_update(home, event, scope_root, scope_canonical, git_canonical) do
         {:ok, updated_git} -> {updated_git, event.git_root}
+        :clear -> {nil, event.git_root}
         :ignore -> {home.git, home.root_git_root}
       end
 
@@ -674,13 +675,16 @@ defmodule MingaEditor.State.Launchpad do
       {:ok, facts} ->
         {Map.put(git_acc, proj_root, facts), Map.put(roots_acc, proj_root, event.git_root)}
 
+      :clear ->
+        {Map.delete(git_acc, proj_root), Map.put(roots_acc, proj_root, event.git_root)}
+
       :ignore ->
         {git_acc, roots_acc}
     end
   end
 
   @spec header_git_update(t(), map(), String.t(), String.t(), String.t()) ::
-          {:ok, git()} | :ignore
+          {:ok, git()} | :clear | :ignore
   defp header_git_update(
          %__MODULE__{
            place: :project,
@@ -911,6 +915,9 @@ defmodule MingaEditor.State.Launchpad do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
         {:ok, git} ->
           {git, snapshot.git_root}
+
+        :clear ->
+          {nil, snapshot.git_root}
 
         :ignore ->
           request_git_status(root, registry)
@@ -1457,7 +1464,7 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @spec owned_project_git_facts(String.t(), String.t() | nil, map(), String.t(), String.t()) ::
-          {:ok, git()} | :ignore
+          {:ok, git()} | :clear | :ignore
   defp owned_project_git_facts(proj_root, proj_canonical, snapshot, scope_root, git_root) do
     if owns_git_target?(proj_root, proj_canonical, nil, git_root, canonical(git_root)) do
       project_git_facts(proj_root, proj_canonical, snapshot, scope_root, canonical(scope_root))
@@ -1568,7 +1575,7 @@ defmodule MingaEditor.State.Launchpad do
           map(),
           String.t(),
           String.t()
-        ) :: {:ok, git()} | :ignore
+        ) :: {:ok, git()} | :clear | :ignore
   defp project_git_facts(
          proj_root,
          proj_canonical,
@@ -1577,20 +1584,24 @@ defmodule MingaEditor.State.Launchpad do
          scope_canonical
        )
        when is_binary(branch) and is_binary(scope_root) do
-    if Map.get(snapshot, :entries_complete?, true) and
-         path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
-      changed =
-        scoped_changed_count(
-          snapshot.entries,
-          proj_root,
-          proj_canonical,
-          scope_root,
-          scope_canonical
-        )
+    cond do
+      not path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) ->
+        :ignore
 
-      {:ok, build_git_facts(branch, changed, Map.get(snapshot, :last_commit_at))}
-    else
-      :ignore
+      not Map.get(snapshot, :entries_complete?, true) ->
+        :clear
+
+      true ->
+        changed =
+          scoped_changed_count(
+            snapshot.entries,
+            proj_root,
+            proj_canonical,
+            scope_root,
+            scope_canonical
+          )
+
+        {:ok, build_git_facts(branch, changed, Map.get(snapshot, :last_commit_at))}
     end
   end
 

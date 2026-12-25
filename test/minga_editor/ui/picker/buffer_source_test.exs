@@ -497,4 +497,64 @@ defmodule MingaEditor.UI.Picker.BufferSourceTest do
       assert confirmed.workspace.keymap_scope == :agent
     end
   end
+
+  describe "switcher kill cleanup" do
+    @tag :tmp_dir
+    test "kill cleans up conflict modals, deferred conflicts, and monitors via shared dead-buffer retirement",
+         %{tmp_dir: dir} do
+      file_a = Path.join(dir, "alpha.ex")
+      file_b = Path.join(dir, "beta.ex")
+      File.write!(file_a, "alpha\n")
+      File.write!(file_b, "beta\n")
+
+      state = TestHelpers.base_state(file_path: file_a)
+      [alpha] = state.workspace.buffers.list
+      beta = start_buffer(file_path: file_b)
+      Buffer.replace_content(beta, "dirty local\n", :user)
+      File.write!(file_b, "external change\n")
+
+      buffers = Buffers.add_background(state.workspace.buffers, beta)
+
+      state = %{
+        state
+        | workspace: MingaEditor.Session.State.set_buffers(state.workspace, buffers)
+      }
+
+      watch_ref = Process.monitor(alpha)
+      lifecycle_ref = Process.monitor(alpha)
+      beta_ref = Process.monitor(beta)
+
+      conflict = MingaEditor.State.ModalOverlay.Conflict.new(alpha, file_a)
+
+      state =
+        state
+        |> put_in([Access.key!(:buffer_lifecycle), Access.key!(:buffer_monitors)], %{
+          alpha => lifecycle_ref,
+          beta => beta_ref
+        })
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.open({:conflict, conflict})
+        |> MingaEditor.State.defer_conflict(beta, file_b, :external)
+
+      item = %Item{id: {:buffer, alpha}, label: "alpha.ex"}
+      killed = BufferSource.on_action(:kill, item, state)
+
+      assert_receive {:DOWN, ^watch_ref, :process, ^alpha, :normal}
+      refute_receive {:DOWN, ^lifecycle_ref, :process, ^alpha, _reason}
+      refute Map.has_key?(killed.buffer_lifecycle.buffer_monitors, alpha)
+      assert {:conflict, %{buffer: ^beta}} = killed.shell_runtime.state.modal
+      assert killed.buffer_lifecycle.deferred_conflicts == []
+    end
+
+    test "capture_closed_cursor returns nil safely when an unrecorded buffer dies mid-capture" do
+      state = state_with_buffers(["alpha"])
+      dead = start_buffer(content: "ephemeral")
+      GenServer.stop(dead, :normal)
+
+      assert MingaEditor.Handlers.BufferRegistry.capture_closed_cursor(
+               state,
+               dead,
+               "ephemeral/a.ex"
+             ) == nil
+    end
+  end
 end

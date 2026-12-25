@@ -505,6 +505,117 @@ defmodule Minga.Git.BackendOperationsTest do
           else: Application.delete_env(:minga, :git_module)
       end
     end
+
+    @tag :tmp_dir
+    test "clean refresh followed by failed untracked directory expansion clears stale count on Home until recovery succeeds",
+         %{tmp_dir: dir} do
+      defmodule CleanThenFailExpandStub do
+        defdelegate root_for(path), to: Minga.Git.Stub
+        defdelegate status(git_root, opts), to: Minga.Git.Stub
+        defdelegate current_branch(git_root), to: Minga.Git.Stub
+        defdelegate ahead_behind(git_root), to: Minga.Git.Stub
+        defdelegate head_commit_with_time(git_root), to: Minga.Git.Stub
+        defdelegate stash_list(git_root), to: Minga.Git.Stub
+
+        def untracked_files(git_root, _dirs, _opts) do
+          case :persistent_term.get({__MODULE__, git_root}, :ok) do
+            :fail ->
+              {:error, "git ls-files failed: permission denied"}
+
+            :ok ->
+              {:ok, ["new_dir/a.ex"]}
+          end
+        end
+      end
+
+      Minga.Git.Stub.set_root(dir, dir)
+      Minga.Git.Stub.set_branch(dir, "main")
+      Minga.Git.Stub.set_status(dir, [])
+      :persistent_term.put({CleanThenFailExpandStub, dir}, :ok)
+
+      previous_backend = Application.get_env(:minga, :git_module)
+      Application.put_env(:minga, :git_module, CleanThenFailExpandStub)
+
+      try do
+        events_registry = :"clean_fail_recover_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: events_registry})
+        Minga.Events.subscribe(:git_status_changed, events_registry)
+
+        {:ok, repo_pid} = Minga.Git.Repo.ensure_started(dir, nil, events_registry)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        on_exit(fn ->
+          if pid = Minga.Git.Repo.lookup(dir) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+
+          :persistent_term.erase({CleanThenFailExpandStub, dir})
+          Minga.Git.Stub.clear(dir)
+        end)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^dir,
+                          entries: [],
+                          entries_complete?: true
+                        }}
+
+        home =
+          MingaEditor.State.Launchpad.new(
+            project_root: dir,
+            place: :project,
+            recents: ["new_dir/a.ex"],
+            projects: [dir],
+            events_registry: events_registry
+          )
+
+        assert %{branch: "main", changed: 0} = home.git
+        assert %{branch: "main", changed: 0} = home.project_git[dir]
+
+        :persistent_term.put({CleanThenFailExpandStub, dir}, :fail)
+
+        Minga.Git.Stub.set_status(dir, [
+          %Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}
+        ])
+
+        Minga.Git.Repo.refresh(repo_pid)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^dir,
+                          branch: "main",
+                          entries_complete?: false
+                        } = failed_event}
+
+        cleared = MingaEditor.State.Launchpad.accept_git(home, failed_event)
+        assert cleared.git == nil
+        assert Map.get(cleared.project_git, dir) == nil
+
+        :persistent_term.put({CleanThenFailExpandStub, dir}, :ok)
+        Minga.Git.Repo.refresh(repo_pid)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^dir,
+                          branch: "main",
+                          entries: [%Minga.Git.StatusEntry{path: "new_dir/a.ex"}],
+                          entries_complete?: true
+                        } = recovered_event}
+
+        recovered = MingaEditor.State.Launchpad.accept_git(cleared, recovered_event)
+        assert %{branch: "main", changed: 1} = recovered.git
+        assert %{branch: "main", changed: 1} = recovered.project_git[dir]
+        assert recovered.git_statuses[Path.join(dir, "new_dir/a.ex")] == "?"
+      after
+        :persistent_term.erase({CleanThenFailExpandStub, dir})
+
+        if previous_backend,
+          do: Application.put_env(:minga, :git_module, previous_backend),
+          else: Application.delete_env(:minga, :git_module)
+      end
+    end
   end
 
   # ── Helpers ──────────────────────────────────────────────────────────────

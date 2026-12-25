@@ -221,6 +221,73 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert [%{filename: "a.ex", line_hint: "Ln 12"}] = recent.items
   end
 
+  test "killing the last buffer via BufferSource with a lagging window.cursor preserves the live buffer line on Home",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "switcher-kill-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule S.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..20, "\n", &"line_#{&1}")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, lines <> "\n")
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_a = Path.join(canonical_root, "lib/a.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_a)
+    :ok = Minga.Project.record_file(project, canonical_a)
+    _ = Minga.Project.recent_visits(project)
+
+    send_keys_sync(ctx, "12G")
+
+    pre_close = editor_state(ctx)
+    active_win = MingaEditor.Session.State.active_window_struct(pre_close.workspace)
+    assert active_win.cursor == {0, 0}
+
+    buf = pre_close.workspace.buffers.active
+    item = %MingaEditor.UI.Picker.Item{id: {:buffer, buf}, label: "a.ex"}
+    Call.replace_state(ctx.editor, &MingaEditor.UI.Picker.BufferSource.on_action(:kill, item, &1))
+
+    state = editor_state(ctx)
+    assert %Launchpad{} = state.workspace.launchpad
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "a.ex", line_hint: "Ln 12"}] = recent.items
+  end
+
   test "opening a file symlink within the project preserves its known cursor line on Home after moving and closing",
        %{tmp_dir: tmp} do
     root = Path.join(tmp, "symlink-file-project")

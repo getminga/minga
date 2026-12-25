@@ -867,7 +867,7 @@ defmodule Minga.Git.Repo do
     do: {entries, state.project_root || state.git_root, true}
 
   defp next_entries_and_base(:error, state),
-    do: {state.entries, state.entries_base_path, state.entries_complete?}
+    do: {state.entries, state.entries_base_path, false}
 
   @spec fetched_or_current(fetch_result(value), value) :: value when value: term()
   defp fetched_or_current({:ok, value}, _current), do: value

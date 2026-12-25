@@ -1700,8 +1700,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec destroy_released_buffer(state(), pid()) :: state()
   defp destroy_released_buffer(state, buf) do
     {buf_name, source} = close_source(buf)
-    cursor_line = close_cursor_line(state, buf, source)
-    cursor_paths = close_cursor_paths(state, buf, source)
+    captured_cursor = BufferRegistry.capture_closed_cursor(state, buf, source)
 
     :ok = complete_active_wait_on_close(state)
 
@@ -1724,7 +1723,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     state =
       state
       |> BufferRegistry.remove_retired_buffer(buf)
-      |> maybe_record_closed_cursor(cursor_paths, cursor_line)
+      |> BufferRegistry.record_captured_cursor(captured_cursor)
 
     case state.workspace.buffers.list do
       [] ->
@@ -2859,60 +2858,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   catch
     :exit, _reason -> {"[unknown]", nil}
   end
-
-  @spec close_cursor_line(state(), pid(), String.t() | nil) :: non_neg_integer() | nil
-  defp close_cursor_line(state, buffer, path) when is_pid(buffer) and is_binary(path) do
-    if local_cursor_buffer?(state, buffer) do
-      {line, _col} = Buffer.cursor(buffer)
-      line
-    end
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp close_cursor_line(_state, _buffer, _path), do: nil
-
-  @spec local_cursor_buffer?(state(), pid()) :: boolean()
-  defp local_cursor_buffer?(state, buffer) do
-    identities = state.buffer_lifecycle.file_identities
-
-    cond do
-      FileIdentities.recorded?(identities, buffer) ->
-        is_binary(FileIdentities.local_path(identities, buffer))
-
-      node(buffer) == node() ->
-        Buffer.storage(buffer) == :local
-
-      true ->
-        false
-    end
-  end
-
-  @spec close_cursor_paths(state(), pid(), String.t() | nil) :: [String.t()]
-  defp close_cursor_paths(state, buf, source) do
-    case FileIdentities.local_paths(state.buffer_lifecycle.file_identities, buf) do
-      [_ | _] = paths -> paths
-      [] -> fallback_cursor_paths(source)
-    end
-  end
-
-  @spec fallback_cursor_paths(String.t() | nil) :: [String.t()]
-  defp fallback_cursor_paths(source) when is_binary(source) do
-    case Minga.Project.Root.canonical_path(source) do
-      {:ok, canonical} when canonical != source -> [source, canonical]
-      _same_or_error -> [source]
-    end
-  end
-
-  defp fallback_cursor_paths(_source), do: []
-
-  @spec maybe_record_closed_cursor(state(), [String.t()], non_neg_integer() | nil) :: state()
-  defp maybe_record_closed_cursor(state, [_ | _] = paths, line)
-       when is_integer(line) and line >= 0 do
-    EditorState.record_recent_cursors(state, Enum.map(paths, &{&1, line}))
-  end
-
-  defp maybe_record_closed_cursor(state, _paths, _line), do: state
 
   @doc "Shows project Home when the last file buffer closes."
   @spec restore_after_last_buffer(state()) :: state()
