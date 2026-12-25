@@ -370,6 +370,7 @@ struct TasksDrawerPresentationTests {
             "Failed · \t\nرؤية رؤية   ", "Failed · \t\nرؤية", "Failed · \t\nfoo",
             "Failed · \t\u{2028}رؤية   ", "Failed · \t\u{000C}رؤية   ", "Failed · \t\u{0085}رؤية   ", "Failed · \t\u{2029}رؤية   ",
             "Failed · \t\n\u{200F}run", "Failed · \t\u{2028}\u{200F}run", "Failed · \t\n123 رؤية", "Failed · \t\n\u{200E}رؤية",
+            "Failed · \t\n\u{202E}retry\u{202C}", "Failed · \u{2028}\tرؤية",
             "foo  \nرؤية", "foo رؤية   ", "שלום  \nfoo", "שלום  \nשלום", "שלום  ",
             "\u{200F}run   ", "\u{200E}رؤية   ", "\u{061C}run   ", "123 \u{200F}run   ",
         ]
@@ -406,6 +407,24 @@ struct TasksDrawerPresentationTests {
         let rlmColumns = TasksDrawerColumns(rows: [rlmRow], width: 280)
         #expect(rlmColumns.inlineActions)
         #expect(!rlmColumns.stacked)
+
+        let overrideRow = Wire.TasksDrawer.Row(
+            id: "rlo-override", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \t\n\u{202E}retry\u{202C}",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let overrideColumns = TasksDrawerColumns(rows: [overrideRow], width: 280)
+        #expect(!overrideColumns.inlineActions)
+        #expect(!overrideColumns.stacked)
+
+        let lineTabRow = Wire.TasksDrawer.Row(
+            id: "ls-tab-rtl", depth: 0, isLastChild: false, isSelected: false,
+            state: .failed, title: "Task", words: "Failed · \u{2028}\tرؤية",
+            age: "1m", detail: [], actions: [.init(key: "o", label: "Output")]
+        )
+        let lineTabColumns = TasksDrawerColumns(rows: [lineTabRow], width: 276)
+        #expect(!lineTabColumns.inlineActions)
+        #expect(!lineTabColumns.stacked)
         #expect(TasksDrawerColumns.measure("└─", attributes: TasksDrawerColumns.monoAttributes) == reference("└─", font: monoFont))
         #expect(TasksDrawerColumns.measure("r", attributes: TasksDrawerColumns.actionKeyAttributes) == reference("r", font: actionKeyFont))
 

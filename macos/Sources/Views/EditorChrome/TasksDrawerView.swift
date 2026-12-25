@@ -822,9 +822,12 @@ struct TasksDrawerColumns {
 
     static func measure(_ text: String, attributes: CFDictionary) -> CGFloat {
         // Measure single-line width directly with CoreText instead of NSStringDrawing/UIFoundation.
-        guard !text.isEmpty else { return 0 }
+        guard !text.isEmpty,
+              let fullAttributed = CFAttributedStringCreate(nil, text as CFString, attributes)
+        else { return 0 }
+        let typesetter = CTTypesetterCreateWithAttributedString(fullAttributed)
         // Preserve break kind: LF/CR/CRLF/PS start a new paragraph; FF/NEL/LS break the line inside the same paragraph; VT stays on the line.
-        var lines: [(text: Substring, paragraph: Int)] = []
+        var lines: [(utf16Range: CFRange, paragraph: Int)] = []
         var paragraphBounds: [(start: String.Index, end: String.Index)] = []
         var lineStart = text.startIndex
         var paraStart = text.startIndex
@@ -834,7 +837,9 @@ struct TasksDrawerColumns {
             if ch.isNewline && ch != "\u{000B}" {
                 let next = text.index(after: index)
                 let isParagraphBreak = (ch == "\n" || ch == "\r" || ch == "\r\n" || ch == "\u{2029}")
-                lines.append((text[lineStart..<index], paragraphBounds.count))
+                let loc = lineStart.utf16Offset(in: text)
+                let len = index.utf16Offset(in: text) - loc
+                lines.append((CFRange(location: loc, length: len), paragraphBounds.count))
                 if isParagraphBreak {
                     paragraphBounds.append((paraStart, index))
                     paraStart = next
@@ -845,17 +850,17 @@ struct TasksDrawerColumns {
                 index = text.index(after: index)
             }
         }
-        lines.append((text[lineStart..<text.endIndex], paragraphBounds.count))
+        let finalLoc = lineStart.utf16Offset(in: text)
+        let finalLen = text.utf16.count - finalLoc
+        lines.append((CFRange(location: finalLoc, length: finalLen), paragraphBounds.count))
         paragraphBounds.append((paraStart, text.endIndex))
 
         let rtlParagraphs = paragraphBounds.map { paragraphIsRTL(text[$0.start..<$0.end], attributes: attributes) }
         let lastIndex = lines.count - 1
         return lines.enumerated().reduce(0) { widest, item in
             let entry = item.element
-            guard !entry.text.isEmpty,
-                  let attributed = CFAttributedStringCreate(nil, String(entry.text) as CFString, attributes)
-            else { return widest }
-            let line = CTLineCreateWithAttributedString(attributed)
+            guard entry.utf16Range.length > 0 else { return widest }
+            let line = CTTypesetterCreateLine(typesetter, entry.utf16Range)
             var width = CTLineGetTypographicBounds(line, nil, nil, nil)
             // NSString.size excludes trailing whitespace on the last line of a multiline string, on a single RTL paragraph, and on a line followed by a new RTL paragraph.
             let trimTrailing: Bool
@@ -873,13 +878,20 @@ struct TasksDrawerColumns {
     }
 
     private static func paragraphIsRTL(_ paragraph: Substring, attributes: CFDictionary) -> Bool {
-        // Under UBA L1, a trailing space takes the paragraph's resolved base embedding level even when the first strong character is an invisible mark like U+200F.
-        guard !paragraph.isEmpty,
-              let attributed = CFAttributedStringCreate(nil, (String(paragraph) + " ") as CFString, attributes)
-        else { return false }
+        // Under UBA L1, a trailing space takes the paragraph's resolved base embedding level even when preceded by invisible marks (U+200F) or directional overrides (U+202E...U+202C).
+        guard !paragraph.isEmpty else { return false }
+        let probe = String(paragraph) + " "
+        let probeSpaceIndex = probe.utf16.count - 1
+        guard let attributed = CFAttributedStringCreate(nil, probe as CFString, attributes) else { return false }
         let line = CTLineCreateWithAttributedString(attributed)
-        guard let first = (CTLineGetGlyphRuns(line) as? [CTRun])?.first else { return false }
-        return CTRunGetStatus(first).contains(.rightToLeft)
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return false }
+        for run in runs {
+            let range = CTRunGetStringRange(run)
+            if probeSpaceIndex >= range.location && probeSpaceIndex < range.location + range.length {
+                return CTRunGetStatus(run).contains(.rightToLeft)
+            }
+        }
+        return false
     }
 }
 
