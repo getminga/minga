@@ -138,6 +138,22 @@ defmodule MingaAgent.Credentials.Secret do
       else: {:error, :invalid_secret}
   end
 
+  @doc "Stores a sealed API key in `credentials.json` without mutating the process environment unless requested by `opts`."
+  @spec persist_api_key(t(), String.t(), keyword()) :: :ok | {:error, :invalid_secret | term()}
+  def persist_api_key(%__MODULE__{material: key}, provider, opts)
+      when is_binary(key) and is_binary(provider) do
+    trimmed = String.trim(key)
+
+    if trimmed != "" and String.valid?(trimmed) and
+         :binary.match(trimmed, [<<0>>, "\r", "\n"]) == :nomatch do
+      Credentials.store(provider, trimmed, opts)
+    else
+      {:error, :invalid_secret}
+    end
+  end
+
+  def persist_api_key(_secret, _provider, _opts), do: {:error, :invalid_secret}
+
   @doc "Opens sealed redirect text only for completion of an owned OAuth flow."
   @spec complete_manual_oauth(t(), String.t(), keyword()) :: OAuth.Flow.connection_result()
   def complete_manual_oauth(%__MODULE__{material: redirect}, flow_ref, opts)

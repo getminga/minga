@@ -133,10 +133,20 @@ defmodule MingaEditor.State.Onboarding do
           gateway_verify_ref: reference() | nil,
           # Shared Finish execution state
           touched_options: MapSet.t(OnboardingWriter.managed_option_key()),
+          saved_attempt: saved_attempt() | nil,
           finish: FinishResult.t(),
           finish_ref: reference() | nil,
           finish_monitor_ref: reference() | nil,
           config_saved?: boolean(),
+          gateway_saved?: boolean()
+        }
+
+  @type saved_attempt :: %{
+          config_path: String.t(),
+          digest: binary() | nil,
+          options: OnboardingWriter.options_map(),
+          clear_options: [OnboardingWriter.managed_option_key()],
+          changed_extensions: [OnboardingExtensions.extension_id()],
           gateway_saved?: boolean()
         }
 
@@ -197,6 +207,7 @@ defmodule MingaEditor.State.Onboarding do
             gateway_manual_models: [],
             gateway_verify_ref: nil,
             touched_options: MapSet.new(),
+            saved_attempt: nil,
             finish: %FinishResult{},
             finish_ref: nil,
             finish_monitor_ref: nil,
@@ -942,7 +953,7 @@ defmodule MingaEditor.State.Onboarding do
   end
 
   @doc "Sets or clears the write-only sealed new-gateway draft bearer token (never echoed on the wire)."
-  @spec set_gateway_token(t(), String.t()) :: t()
+  @spec set_gateway_token(t(), String.t() | Secret.t()) :: t()
   def set_gateway_token(%__MODULE__{} = state, "") do
     if finish_running?(state) do
       state
@@ -957,6 +968,17 @@ defmodule MingaEditor.State.Onboarding do
       state
     else
       %{state | gateway_token: Secret.new(token)}
+      |> invalidate_gateway_verification()
+    end
+  end
+
+  def set_gateway_token(%__MODULE__{} = state, secret) do
+    if finish_running?(state) do
+      state
+    else
+      next_token = if Secret.non_empty?(secret), do: secret, else: nil
+
+      %{state | gateway_token: next_token}
       |> invalidate_gateway_verification()
     end
   end

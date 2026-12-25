@@ -30,6 +30,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.Startup
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Appearance
+  alias MingaEditor.State.Interaction
   alias MingaEditor.State.Onboarding
   alias MingaEditor.UI.Theme
 
@@ -482,29 +483,36 @@ defmodule MingaEditor.Commands.Onboarding do
   # ── Step 3: Direct API keys (credentials.json) ─────────────────────────────
 
   @doc "Immediately stores a Direct API key in `credentials.json` and refreshes masked summaries."
-  @spec api_key_save(state(), String.t(), String.t(), keyword()) :: state()
-  def api_key_save(state, provider_id, api_key, opts \\ [])
-      when is_binary(provider_id) and is_binary(api_key) do
-    with_onboarding(state, &store_api_key(state, &1, provider_id, String.trim(api_key), opts))
+  @spec api_key_save(state(), String.t(), String.t() | Secret.t(), keyword()) :: state()
+  def api_key_save(state, provider_id, api_key, opts \\ []) when is_binary(provider_id) do
+    with_onboarding(state, &store_api_key(state, &1, provider_id, api_key, opts))
   end
 
-  @spec store_api_key(state(), Onboarding.t(), String.t(), String.t(), keyword()) :: state()
+  @spec store_api_key(state(), Onboarding.t(), String.t(), String.t() | Secret.t(), keyword()) ::
+          state()
   defp store_api_key(state, _onboarding, _provider_id, "", _opts), do: state
 
-  defp store_api_key(state, onboarding, provider_id, trimmed, opts) do
+  defp store_api_key(state, onboarding, provider_id, api_key, opts) when is_binary(api_key) do
+    case String.trim(api_key) do
+      "" -> state
+      trimmed -> store_api_key(state, onboarding, provider_id, Secret.new(trimmed), opts)
+    end
+  end
+
+  defp store_api_key(state, onboarding, provider_id, secret, opts) do
     cred_opts = Keyword.get(opts, :credential_opts, [])
 
-    if Onboarding.allowed_api_key_provider?(provider_id) do
-      save_allowed_api_key(state, onboarding, provider_id, trimmed, cred_opts)
+    if Onboarding.allowed_api_key_provider?(provider_id) and Secret.non_empty?(secret) do
+      save_allowed_api_key(state, onboarding, provider_id, secret, cred_opts)
     else
       state
     end
   end
 
-  @spec save_allowed_api_key(state(), Onboarding.t(), String.t(), String.t(), keyword()) ::
+  @spec save_allowed_api_key(state(), Onboarding.t(), String.t(), Secret.t(), keyword()) ::
           state()
-  defp save_allowed_api_key(state, onboarding, provider_id, trimmed, cred_opts) do
-    case Credentials.store(provider_id, trimmed, cred_opts) do
+  defp save_allowed_api_key(state, onboarding, provider_id, secret, cred_opts) do
+    case Secret.persist_api_key(secret, provider_id, cred_opts) do
       :ok ->
         summaries = Credentials.saved_api_key_summaries(cred_opts)
         put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
@@ -570,7 +578,7 @@ defmodule MingaEditor.Commands.Onboarding do
     update_onboarding(state, &Onboarding.set_gateway_base_url(&1, base_url))
   end
 
-  def gateway_update(state, {:set_token, token}) when is_binary(token) do
+  def gateway_update(state, {:set_token, token}) do
     update_onboarding(state, &Onboarding.set_gateway_token(&1, token))
   end
 
@@ -759,43 +767,155 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
-  @doc "Applies an async Finish result message."
-  @spec handle_finish_result(state(), reference(), FinishRunner.outcome(), keyword()) :: state()
-  def handle_finish_result(state, ref, outcome, opts \\ []) do
-    with_onboarding(state, fn onboarding ->
-      if onboarding.finish_ref == ref do
-        demonitor_finish(onboarding.finish_monitor_ref)
-        apply_finish_outcome(state, onboarding, outcome, opts)
-      else
+  @doc """
+  Cleans up an open onboarding wizard when another modal (such as an external file conflict) preempts it.
+
+  Cancels any active OAuth sign-in through its serialized `OAuthOwner`, stops the owned owner, and transfers any in-flight Finish worker ownership to `state.interaction.pending_onboarding_finish` so completion or crash still publishes a notice.
+  """
+  @spec teardown_for_preemption(state(), Onboarding.t()) :: state()
+  def teardown_for_preemption(%EditorState{} = state, %Onboarding{} = onboarding) do
+    teardown_oauth(onboarding)
+
+    if is_reference(onboarding.finish_ref) do
+      pending = %{
+        ref: onboarding.finish_ref,
+        monitor_ref: onboarding.finish_monitor_ref,
+        config_path_display: onboarding.config_path_display,
+        config_saved?: onboarding.config_saved?,
+        gateway_saved?: onboarding.gateway_saved?
+      }
+
+      %{
         state
-      end
-    end)
+        | interaction: Interaction.put_pending_onboarding_finish(state.interaction, pending)
+      }
+    else
+      state
+    end
+  end
+
+  @doc "Applies an async Finish result message (even if the wizard was displaced mid-Finish)."
+  @spec handle_finish_result(state(), reference(), FinishRunner.outcome(), keyword()) :: state()
+  @spec handle_finish_result(
+          state(),
+          reference(),
+          FinishRunner.outcome(),
+          keyword(),
+          binary() | nil
+        ) :: state()
+  def handle_finish_result(state, ref, outcome, opts \\ [], saved_digest \\ nil) do
+    case current_onboarding(state) do
+      %Onboarding{finish_ref: ^ref} = onboarding ->
+        demonitor_finish(onboarding.finish_monitor_ref)
+        apply_finish_outcome(state, onboarding, outcome, opts, saved_digest)
+
+      _other ->
+        handle_displaced_finish_result(state, ref, outcome)
+    end
   end
 
   @doc "Handles a monitored Finish worker `:DOWN` message, returning `{:handled, state}` or `:unrelated`."
   @spec handle_finish_down(state(), reference(), term()) :: {:handled, state()} | :unrelated
-  def handle_finish_down(
-        %EditorState{
-          shell_runtime: %Runtime{
-            state: %ShellState{
-              modal: {:onboarding, %Onboarding{finish_monitor_ref: ref} = onboarding}
-            }
-          }
-        } = state,
-        ref,
-        reason
-      )
-      when is_reference(ref) do
-    if reason == :normal do
-      {:handled, state}
-    else
-      {:handled, put_onboarding(state, Onboarding.set_finish_down(onboarding))}
+  def handle_finish_down(state, ref, reason) when is_reference(ref) do
+    case current_onboarding(state) do
+      %Onboarding{finish_monitor_ref: ^ref} = onboarding ->
+        next =
+          if reason == :normal,
+            do: state,
+            else: put_onboarding(state, Onboarding.set_finish_down(onboarding))
+
+        {:handled, next}
+
+      _other ->
+        handle_displaced_finish_down(state, ref, reason)
     end
   end
 
   def handle_finish_down(_state, _ref, _reason), do: :unrelated
 
   # ── Internal Finish helpers ───────────────────────────────────────────────
+
+  @spec handle_displaced_finish_result(state(), reference(), FinishRunner.outcome()) :: state()
+  defp handle_displaced_finish_result(
+         %EditorState{
+           interaction: %Interaction{pending_onboarding_finish: %{ref: ref} = pending}
+         } = state,
+         ref,
+         outcome
+       ) do
+    demonitor_finish(pending.monitor_ref)
+
+    state = %{
+      state
+      | interaction: Interaction.put_pending_onboarding_finish(state.interaction, nil)
+    }
+
+    publish_displaced_finish_notice(state, pending, outcome)
+  end
+
+  defp handle_displaced_finish_result(state, _ref, _outcome), do: state
+
+  @spec handle_displaced_finish_down(state(), reference(), term()) ::
+          {:handled, state()} | :unrelated
+  defp handle_displaced_finish_down(
+         %EditorState{
+           interaction: %Interaction{pending_onboarding_finish: %{monitor_ref: ref} = pending}
+         } = state,
+         ref,
+         reason
+       ) do
+    state = %{
+      state
+      | interaction: Interaction.put_pending_onboarding_finish(state.interaction, nil)
+    }
+
+    next =
+      if reason == :normal do
+        state
+      else
+        stores = displaced_stores(pending)
+
+        msg =
+          if pending.config_saved?,
+            do:
+              "Setup choices remain saved in #{stores}, but reloading stopped unexpectedly after Setup closed.",
+            else: "Setup saving stopped unexpectedly after Setup closed. Reopen :setup to retry."
+
+        NoticeWorkflow.publish(state, msg)
+      end
+
+    {:handled, next}
+  end
+
+  defp handle_displaced_finish_down(_state, _ref, _reason), do: :unrelated
+
+  @spec publish_displaced_finish_notice(state(), map(), FinishRunner.outcome()) :: state()
+  defp publish_displaced_finish_notice(state, pending, outcome) do
+    stores = displaced_stores(pending)
+
+    msg =
+      case outcome do
+        {:ok, %FinishResult{apply_outcome: :applied}} ->
+          "Setup finished saving and applied #{stores}."
+
+        {:ok, %FinishResult{apply_outcome: :saved_for_next_launch}} ->
+          "Setup choices were saved in #{stores}. Restart Minga to apply pending changes."
+
+        {:error, %FinishResult{apply_outcome: :pending}, message} ->
+          "Setup save failed after Setup closed: #{message}"
+
+        {:error, %FinishResult{}, message} ->
+          "Setup choices were saved in #{stores}, but reload did not finish cleanly: #{message}"
+      end
+
+    NoticeWorkflow.publish(state, msg)
+  end
+
+  @spec displaced_stores(map()) :: String.t()
+  defp displaced_stores(%{config_path_display: display, gateway_saved?: true}),
+    do: "#{display} and credentials.json"
+
+  defp displaced_stores(%{config_path_display: display}), do: display
 
   @spec demonitor_finish(reference() | nil) :: :ok
   defp demonitor_finish(ref) when is_reference(ref) do
@@ -834,42 +954,56 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec execute_finish(state(), Onboarding.t(), keyword()) :: state()
   defp execute_finish(state, onboarding, opts) do
+    changes = Onboarding.draft_changes(onboarding)
+    gateway_commit = Onboarding.gateway_commit(onboarding)
+    changed_extensions = Onboarding.changed_extensions(onboarding)
+
     request = %{
       config_path: onboarding.config_path,
       gui_settings_path: onboarding.gui_settings_path,
-      changes: Onboarding.draft_changes(onboarding),
+      changes: changes,
       overlay_keys: Onboarding.overlay_keys_to_clear(onboarding),
-      gateway_commit: Onboarding.gateway_commit(onboarding),
-      changed_extensions: Onboarding.changed_extensions(onboarding)
+      gateway_commit: gateway_commit,
+      changed_extensions: changed_extensions
     }
 
     if Keyword.get(opts, :async?, true) do
-      spawn_finish_worker(state, onboarding, opts, fn -> FinishRunner.run(request, opts) end)
+      spawn_finish_worker(state, onboarding, opts, fn ->
+        FinishRunner.run_with_digest(request, opts)
+      end)
     else
-      outcome = FinishRunner.run(request, opts)
-      apply_finish_outcome(state, onboarding, outcome, opts)
+      {outcome, saved_digest} = FinishRunner.run_with_digest(request, opts)
+      apply_finish_outcome(state, onboarding, outcome, opts, saved_digest)
     end
   end
 
   @spec run_retry_apply(state(), Onboarding.t(), keyword()) :: state()
   defp run_retry_apply(state, onboarding, opts) do
+    saved = onboarding.saved_attempt
+
     request = %{
-      config_path: onboarding.config_path,
-      changed_extensions: Onboarding.changed_extensions(onboarding)
+      config_path: (saved && saved.config_path) || onboarding.config_path,
+      expected_digest: saved && saved.digest,
+      changed_extensions:
+        (saved && saved.changed_extensions) || Onboarding.changed_extensions(onboarding)
     }
 
     if Keyword.get(opts, :async?, true) do
       spawn_finish_worker(state, onboarding, opts, fn ->
-        FinishRunner.apply_saved(request, opts)
+        {FinishRunner.apply_saved(request, opts), nil}
       end)
     else
       outcome = FinishRunner.apply_saved(request, opts)
-      apply_finish_outcome(state, onboarding, outcome, opts)
+      apply_finish_outcome(state, onboarding, outcome, opts, nil)
     end
   end
 
-  @spec spawn_finish_worker(state(), Onboarding.t(), keyword(), (-> FinishRunner.outcome())) ::
-          state()
+  @spec spawn_finish_worker(
+          state(),
+          Onboarding.t(),
+          keyword(),
+          (-> {FinishRunner.outcome(), binary() | nil})
+        ) :: state()
   defp spawn_finish_worker(state, onboarding, opts, work_fun) do
     ref = make_ref()
     caller = Keyword.get(opts, :notify_pid, self())
@@ -877,28 +1011,34 @@ defmodule MingaEditor.Commands.Onboarding do
     {_pid, monitor_ref} =
       spawn_monitor(fn ->
         Process.flag(:sensitive, true)
-        outcome = work_fun.()
-        send(caller, {:onboarding_finish_result, ref, outcome})
+        {outcome, saved_digest} = work_fun.()
+        send(caller, {:onboarding_finish_result, ref, outcome, saved_digest})
       end)
 
     put_onboarding(state, Onboarding.set_finish_running(onboarding, ref, monitor_ref))
   end
 
-  @spec apply_finish_outcome(state(), Onboarding.t(), FinishRunner.outcome(), keyword()) ::
-          state()
-  defp apply_finish_outcome(state, onboarding, outcome, opts) do
+  @spec apply_finish_outcome(
+          state(),
+          Onboarding.t(),
+          FinishRunner.outcome(),
+          keyword(),
+          binary() | nil
+        ) :: state()
+  defp apply_finish_outcome(state, onboarding, outcome, opts, saved_digest) do
     hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
 
     reloaded? =
       Keyword.get(opts, :reload_fun) != nil or Keyword.get(opts, :loader_server, Loader) != nil
 
-    changes = Onboarding.draft_changes(onboarding)
-    gateway_saved_now? = Onboarding.gateway_commit(onboarding) != nil
+    # Preserve the immutable saved snapshot on Save; on Apply-only Retry reuse saved_attempt.
+    {apply_options, apply_clear_options, gateway_saved_now?, updated_saved_attempt} =
+      resolve_attempt_snapshot(onboarding, outcome, saved_digest)
 
     case outcome do
       {:ok, %FinishResult{apply_outcome: :applied} = result} ->
-        state = apply_committed_draft(state, changes.options, changes.clear_options, reloaded?)
-        updated = mark_finish_saved(onboarding, result, gateway_saved_now?)
+        state = apply_committed_draft(state, apply_options, apply_clear_options, reloaded?)
+        updated = mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
 
         if hold_result? do
           put_onboarding(state, updated)
@@ -911,10 +1051,12 @@ defmodule MingaEditor.Commands.Onboarding do
         end
 
       {:ok, %FinishResult{} = result} ->
-        # Saved for next launch: keep in-memory preview options applied and hold on FinishResult.
+        # Saved for next launch: keep immutable saved options applied and hold on FinishResult.
         state
-        |> apply_committed_draft(changes.options, changes.clear_options, reloaded?)
-        |> put_onboarding(mark_finish_saved(onboarding, result, gateway_saved_now?))
+        |> apply_committed_draft(apply_options, apply_clear_options, reloaded?)
+        |> put_onboarding(
+          mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
+        )
 
       {:error, %FinishResult{apply_outcome: :pending} = result, message} ->
         # Save failed: Apply never ran; keep wizard open with inline save_error and Home disabled.
@@ -927,14 +1069,72 @@ defmodule MingaEditor.Commands.Onboarding do
 
       {:error, %FinishResult{} = result, _message} ->
         # Saved on disk, but reload rejected or partially applied: stay open with FinishResult.
-        put_onboarding(state, mark_finish_saved(onboarding, result, gateway_saved_now?))
+        put_onboarding(
+          state,
+          mark_finish_saved(onboarding, result, gateway_saved_now?, updated_saved_attempt)
+        )
     end
   end
 
-  @spec mark_finish_saved(Onboarding.t(), FinishResult.t(), boolean()) :: Onboarding.t()
-  defp mark_finish_saved(onboarding, result, gateway_saved_now?) do
+  @spec resolve_attempt_snapshot(Onboarding.t(), FinishRunner.outcome(), binary() | nil) ::
+          {OnboardingWriter.options_map(), [OnboardingWriter.managed_option_key()], boolean(),
+           Onboarding.saved_attempt() | nil}
+  defp resolve_attempt_snapshot(
+         %Onboarding{saved_attempt: saved},
+         _outcome,
+         nil
+       )
+       when is_map(saved) do
+    {saved.options, saved.clear_options, saved.gateway_saved?, saved}
+  end
+
+  defp resolve_attempt_snapshot(onboarding, outcome, saved_digest) do
+    changes = Onboarding.draft_changes(onboarding)
+    gateway_saved_now? = Onboarding.gateway_commit(onboarding) != nil
+
+    saved_attempt =
+      case outcome do
+        {_tag, %FinishResult{apply_outcome: out}} when out != :pending ->
+          %{
+            config_path: onboarding.config_path,
+            digest: saved_digest,
+            options: changes.options,
+            clear_options: changes.clear_options,
+            changed_extensions: Onboarding.changed_extensions(onboarding),
+            gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?
+          }
+
+        {_tag, %FinishResult{apply_outcome: out}, _msg} when out != :pending ->
+          %{
+            config_path: onboarding.config_path,
+            digest: saved_digest,
+            options: changes.options,
+            clear_options: changes.clear_options,
+            changed_extensions: Onboarding.changed_extensions(onboarding),
+            gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?
+          }
+
+        _other ->
+          onboarding.saved_attempt
+      end
+
+    {changes.options, changes.clear_options, gateway_saved_now?, saved_attempt}
+  end
+
+  @spec mark_finish_saved(
+          Onboarding.t(),
+          FinishResult.t(),
+          boolean(),
+          Onboarding.saved_attempt() | nil
+        ) :: Onboarding.t()
+  defp mark_finish_saved(onboarding, result, gateway_saved_now?, saved_attempt) do
     updated = Onboarding.set_finish_result(onboarding, result)
-    %{updated | gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?}
+
+    %{
+      updated
+      | gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?,
+        saved_attempt: saved_attempt
+    }
   end
 
   @spec maybe_publish_saved_on_exit(state(), Onboarding.t()) :: state()

@@ -505,6 +505,7 @@ defmodule MingaEditor do
         |> Map.replace(:reason, :redacted)
 
       sensitive_onboarding_modal?(Map.get(status, :state)) or
+        sensitive_ordered_input?(Map.get(status, :state)) or
           sensitive_onboarding_message?(Map.get(status, :message)) ->
         status
         |> Map.replace(:state, :redacted)
@@ -540,6 +541,12 @@ defmodule MingaEditor do
 
   defp sensitive_onboarding_modal?(_state), do: false
 
+  @spec sensitive_ordered_input?(term()) :: boolean()
+  defp sensitive_ordered_input?(%EditorState{interaction: %{ordered_input: ordered}}),
+    do: Input.Ordered.contains_sensitive?(ordered)
+
+  defp sensitive_ordered_input?(_state), do: false
+
   @spec sensitive_onboarding_message?(term()) :: boolean()
   defp sensitive_onboarding_message?(
          {:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}
@@ -559,6 +566,7 @@ defmodule MingaEditor do
        do: true
 
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
   defp sensitive_onboarding_message?(_message), do: false
@@ -1745,6 +1753,11 @@ defmodule MingaEditor do
     new_state =
       Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
 
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome, saved_digest}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest)
     {:noreply, Renderer.render_or_async(new_state)}
   end
 

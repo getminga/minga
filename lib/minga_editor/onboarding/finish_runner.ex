@@ -40,6 +40,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @doc "Runs the shared save/rollback/reload/restart sequence and returns the resulting `FinishResult`."
   @spec run(request(), keyword()) :: outcome()
   def run(request, opts \\ []) when is_map(request) do
+    {outcome, _saved_digest} = run_with_digest(request, opts)
+    outcome
+  end
+
+  @doc "Runs `run/2` and also returns the SHA-256 digest of the saved `config.exs` bytes when Save succeeded."
+  @spec run_with_digest(request(), keyword()) :: {outcome(), binary() | nil}
+  def run_with_digest(request, opts \\ []) when is_map(request) do
     writer_server = Keyword.get(opts, :writer_server, Writer)
     loader_server = Keyword.get(opts, :loader_server, Loader)
     route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
@@ -73,6 +80,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              writer_server,
              config_path,
              config_snap,
+             proposed_source,
              gui_settings_path
            ),
          {:ok, claimed_conn_id} <-
@@ -83,7 +91,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              writer_server,
              overlay_comp,
              config_path,
-             config_snap
+             config_snap,
+             proposed_source
            ),
          :ok <-
            run_post_save_hook_or_rollback(
@@ -93,31 +102,36 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              cred_opts,
              writer_server,
              overlay_comp,
-             config_path,
-             config_snap
+             %{path: config_path, snapshot: config_snap, written: proposed_source}
            ) do
-      apply_after_save(
-        proposed_source,
-        changed_extensions,
-        loader_server,
-        reload_fun,
-        restart_reason_fun
-      )
+      saved_digest = :crypto.hash(:sha256, proposed_source)
+
+      outcome =
+        apply_after_save(
+          proposed_source,
+          changed_extensions,
+          loader_server,
+          reload_fun,
+          restart_reason_fun
+        )
+
+      {outcome, saved_digest}
     else
       {:error, message} ->
         result = save_failed_result(message)
-        {:error, result, message}
+        {{:error, result, message}, nil}
     end
   end
 
   @doc """
   Re-runs ONLY the Apply phase against the already-saved `config.exs`, skipping Save and duplicate-name rechecks.
 
-  Used by `retry_failed` when `config_saved?` is true after a `:rejected` or `:partially_applied` reload.
+  When `expected_digest` is provided, rejects Apply-only Retry if `config.exs` cannot be read or no longer matches the saved attempt.
   """
   @spec apply_saved(
           %{
             required(:config_path) => String.t(),
+            optional(:expected_digest) => binary() | nil,
             optional(:changed_extensions) => [OnboardingExtensions.extension_id()]
           },
           keyword()
@@ -127,14 +141,53 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     reload_fun = Keyword.get(opts, :reload_fun)
     restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
     changed_extensions = Map.get(request, :changed_extensions, [])
+    expected_digest = Map.get(request, :expected_digest)
 
-    source =
-      case File.read(request.config_path) do
-        {:ok, bytes} -> bytes
-        {:error, _reason} -> ""
-      end
+    case verify_saved_config(request.config_path, expected_digest) do
+      {:ok, source} ->
+        apply_after_save(
+          source,
+          changed_extensions,
+          loader_server,
+          reload_fun,
+          restart_reason_fun
+        )
 
-    apply_after_save(source, changed_extensions, loader_server, reload_fun, restart_reason_fun)
+      {:error, message} ->
+        {:error, retry_conflict_result(message), message}
+    end
+  end
+
+  @spec verify_saved_config(String.t(), binary() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  defp verify_saved_config(config_path, expected_digest) do
+    case File.read(config_path) do
+      {:ok, bytes} ->
+        if is_binary(expected_digest) and :crypto.hash(:sha256, bytes) != expected_digest do
+          {:error,
+           "#{OnboardingWriter.display_path(config_path)} changed on disk after Setup saved it. Save again instead of retrying Apply."}
+        else
+          {:ok, bytes}
+        end
+
+      {:error, reason} ->
+        {:error,
+         "Could not read saved #{OnboardingWriter.display_path(config_path)} to retry Apply: #{inspect(reason)}"}
+    end
+  end
+
+  @spec retry_conflict_result(String.t()) :: FinishResult.t()
+  defp retry_conflict_result(message) do
+    %FinishResult{
+      phase: :failed,
+      apply_outcome: :rejected,
+      status_text: "Saved file changed before retry",
+      recovery_text: message,
+      restart_summary: "",
+      can_retry?: false,
+      can_open_home?: false,
+      can_continue_to_home?: true
+    }
   end
 
   # ── Save phase helpers ────────────────────────────────────────────────────
@@ -187,16 +240,25 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           GenServer.server(),
           String.t(),
           OnboardingWriter.snapshot(),
+          String.t(),
           String.t()
         ) :: {:ok, Writer.overlay_compensation() | nil} | {:error, String.t()}
-  defp clear_overlay_or_rollback([], _writer_server, _config_path, _config_snap, _gui_path),
-    do: {:ok, nil}
+  defp clear_overlay_or_rollback(
+         [],
+         _writer_server,
+         _config_path,
+         _config_snap,
+         _written_source,
+         _gui_path
+       ),
+       do: {:ok, nil}
 
   defp clear_overlay_or_rollback(
          overlay_keys,
          writer_server,
          config_path,
          config_snap,
+         written_source,
          gui_settings_path
        ) do
     case Writer.clear_options_with_compensation(writer_server, overlay_keys) do
@@ -204,7 +266,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         {:ok, comp}
 
       {:error, reason} ->
-        rb_errors = collect_rollback_errors([rollback_config(config_path, config_snap)])
+        rb_errors =
+          collect_rollback_errors([rollback_config(config_path, config_snap, written_source)])
+
         msg = OnboardingWriter.format_error(gui_settings_path, reason)
         {:error, append_rollback_errors(msg, rb_errors)}
     end
@@ -218,7 +282,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           GenServer.server(),
           Writer.overlay_compensation() | nil,
           String.t(),
-          OnboardingWriter.snapshot()
+          OnboardingWriter.snapshot(),
+          String.t()
         ) :: {:ok, String.t() | nil} | {:error, String.t()}
   defp claim_gateway_or_rollback(
          nil,
@@ -227,7 +292,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          _writer_server,
          _overlay_comp,
          _config_path,
-         _config_snap
+         _config_snap,
+         _written_source
        ),
        do: {:ok, nil}
 
@@ -238,7 +304,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          writer_server,
          overlay_comp,
          config_path,
-         config_snap
+         config_snap,
+         written_source
        ) do
     case claim_gateway_fun.(token, gateway, ids, cred_opts) do
       {:ok, connection_id} ->
@@ -248,7 +315,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         rb_errors =
           collect_rollback_errors([
             rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap)
+            rollback_config(config_path, config_snap, written_source)
           ])
 
         msg =
@@ -260,7 +327,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         rb_errors =
           collect_rollback_errors([
             rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap)
+            rollback_config(config_path, config_snap, written_source)
           ])
 
         msg = "Could not save gateway credential: #{inspect(reason)}"
@@ -275,8 +342,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           keyword(),
           GenServer.server(),
           Writer.overlay_compensation() | nil,
-          String.t(),
-          OnboardingWriter.snapshot()
+          %{path: String.t(), snapshot: OnboardingWriter.snapshot(), written: String.t()}
         ) :: :ok | {:error, String.t()}
   defp run_post_save_hook_or_rollback(
          nil,
@@ -285,8 +351,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          _cred_opts,
          _writer_server,
          _overlay_comp,
-         _config_path,
-         _config_snap
+         _config_tx
        ),
        do: :ok
 
@@ -297,8 +362,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          cred_opts,
          writer_server,
          overlay_comp,
-         config_path,
-         config_snap
+         %{path: config_path, snapshot: config_snap, written: written_source}
        )
        when is_function(hook, 0) do
     case hook.() do
@@ -310,7 +374,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           collect_rollback_errors([
             rollback_gateway(gateway_commit, connection_id, cred_opts),
             rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap)
+            rollback_config(config_path, config_snap, written_source)
           ])
 
         msg = "Could not finish saving setup: #{inspect(reason)}"
@@ -318,16 +382,41 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
-  @spec rollback_config(String.t(), OnboardingWriter.snapshot()) :: :ok | {:error, String.t()}
-  defp rollback_config(config_path, config_snap) do
+  @spec rollback_config(String.t(), OnboardingWriter.snapshot(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp rollback_config(config_path, config_snap, written_source) do
+    display = OnboardingWriter.display_path(config_path)
+
+    case File.read(config_path) do
+      {:ok, ^written_source} ->
+        restore_config_snapshot(config_path, config_snap, display)
+
+      {:ok, _concurrent_bytes} ->
+        detail =
+          "#{display} changed concurrently during Finish; preserved the current file instead of overwriting it"
+
+        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
+
+      {:error, :enoent} when config_snap == :missing ->
+        :ok
+
+      {:error, reason} ->
+        detail = "failed to verify #{display} before rollback: #{inspect(reason)}"
+        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
+    end
+  end
+
+  @spec restore_config_snapshot(String.t(), OnboardingWriter.snapshot(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp restore_config_snapshot(config_path, config_snap, display) do
     case OnboardingWriter.restore(config_path, config_snap) do
       :ok ->
         :ok
 
       {:error, reason} ->
-        detail =
-          "failed to roll back #{OnboardingWriter.display_path(config_path)}: #{inspect(reason)}"
-
+        detail = "failed to roll back #{display}: #{inspect(reason)}"
         Minga.Log.warning(:config, "Rollback error: #{detail}")
         {:error, detail}
     end

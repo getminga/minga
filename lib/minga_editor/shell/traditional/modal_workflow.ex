@@ -112,6 +112,9 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   defp prepare_modal_preemption(state, {:picker, _}, :conflict),
     do: MingaEditor.PickerUI.teardown_for_preemption(state)
 
+  defp prepare_modal_preemption(state, {:onboarding, onboarding}, :conflict),
+    do: MingaEditor.Commands.Onboarding.teardown_for_preemption(state, onboarding)
+
   defp prepare_modal_preemption(state, _previous, _variant), do: state
 
   @spec open_admitted?(

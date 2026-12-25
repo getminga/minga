@@ -38,7 +38,8 @@ defmodule MingaEditor.State.Interaction do
               {String.t(), MingaEditor.FileWatcherHelpers.change_source()}
             ]
           },
-          quickfix: Quickfix.t()
+          quickfix: Quickfix.t(),
+          pending_onboarding_finish: map() | nil
         }
 
   defstruct editing_model: :vim,
@@ -62,7 +63,8 @@ defmodule MingaEditor.State.Interaction do
             confirmed_saves: %{},
             held_review_operations: [],
             review_disk_changes: %{},
-            quickfix: %Quickfix{}
+            quickfix: %Quickfix{},
+            pending_onboarding_finish: nil
 
   @doc "Creates interaction state from startup configuration."
   @spec new(keyword()) :: t()
@@ -89,6 +91,11 @@ defmodule MingaEditor.State.Interaction do
         )
     }
   end
+
+  @doc "Installs or clears pending onboarding Finish ownership when Setup is displaced mid-Finish."
+  @spec put_pending_onboarding_finish(t(), map() | nil) :: t()
+  def put_pending_onboarding_finish(%__MODULE__{} = interaction, pending),
+    do: %{interaction | pending_onboarding_finish: pending}
 
   @doc "Installs or clears the outstanding native paste continuation."
   @spec put_clipboard_paste(t(), MingaEditor.Input.ClipboardPaste.t() | nil) :: t()

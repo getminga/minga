@@ -943,13 +943,13 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert {:handled, st_key} = OnboardingInput.handle_key(st, 13, 0)
       assert Onboarding.finish_running?(current_onboarding(st_key))
-      assert_receive {:onboarding_finish_result, ref, _outcome}
+      assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
       assert ref == current_onboarding(st_key).finish_ref
 
       st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
 
       assert Onboarding.finish_running?(current_onboarding(st_action))
-      assert_receive {:onboarding_finish_result, ref2, _outcome2}
+      assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}
       assert ref2 == current_onboarding(st_action).finish_ref
 
       failed_onb =
@@ -967,7 +967,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         )
 
       assert Onboarding.finish_running?(current_onboarding(st_retry))
-      assert_receive {:onboarding_finish_result, ref3, _outcome3}
+      assert_receive {:onboarding_finish_result, ref3, _outcome3, _digest3}
       assert ref3 == current_onboarding(st_retry).finish_ref
     end
 
@@ -1292,6 +1292,241 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert [%{provider_id: "anthropic"}] = current_onboarding(st).saved_api_keys
       st = OnboardingCommands.api_key_delete(st, "anthropic", credential_opts: cred_opts)
       assert current_onboarding(st).saved_api_keys == []
+    end
+
+    test "concurrent config.exs edit during claim failure is preserved and rollback conflict is surfaced" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      cred_opts = [config_dir: dir]
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      {:ok, gw} = ModelGateway.new("acme", base_url: "https://acme.example/v1")
+
+      assert {:error, result, msg} =
+               FinishRunner.run(
+                 %{
+                   config_path: config_path,
+                   gui_settings_path: gui_path,
+                   changes: %{options: %{theme: :catppuccin_latte}, new_gateway: gw},
+                   overlay_keys: [:theme],
+                   gateway_commit: %{
+                     gateway: gw,
+                     token: Secret.new("acme-token"),
+                     discovered_ids: ["g1"]
+                   }
+                 },
+                 writer_server: writer,
+                 loader_server: nil,
+                 route_registry: nil,
+                 credential_opts: cred_opts,
+                 claim_gateway_fun: fn _tok, _gw, _ids, _opts ->
+                   # Simulate an unrelated user edit written to config.exs while Finish ran.
+                   existing = File.read!(config_path)
+                   File.write!(config_path, existing <> "\nset :tab_width, 6\n")
+                   {:error, :already_exists}
+                 end
+               )
+
+      assert result.phase == :failed
+      assert msg =~ "changed concurrently during Finish"
+      assert File.read!(config_path) =~ "set :tab_width, 6"
+      assert File.read!(gui_path) =~ "set :theme, :astrodark"
+    end
+
+    test "Apply-only Retry uses immutable saved options and rejects when config.exs changed on disk" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(16)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "temporary lock"} end,
+          async?: false
+        )
+
+      assert current_onboarding(st).finish.apply_outcome == :rejected
+      assert current_onboarding(st).saved_attempt.options == %{font_size: 16}
+
+      # Mutate live draft AFTER Save succeeded; Retry must still apply 16, not 29.
+      st_edited = OnboardingCommands.set_font_size(st, 29)
+      assert current_onboarding(st_edited).font_size == 29
+
+      st_applied =
+        OnboardingCommands.retry_failed(st_edited,
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          async?: false
+        )
+
+      assert current_onboarding(st_applied).finish.apply_outcome == :applied
+      assert Options.get(opts, :font_size) == 16
+
+      # If config.exs changes on disk after Save, Apply-only Retry rejects.
+      File.write!(config_path, File.read!(config_path) <> "\nset :tab_width, 8\n")
+
+      st_conflict =
+        OnboardingCommands.retry_failed(st_edited,
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          async?: false
+        )
+
+      assert current_onboarding(st_conflict).finish.phase == :failed
+      assert current_onboarding(st_conflict).finish.recovery_text =~ "changed on disk"
+    end
+
+    test "conflict modal displacement cancels active OAuth and retains pending Finish notice" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      # Part A: Displacing during active OAuth cancels via serialized owner so late commit cannot write oauth.json.
+      st =
+        open_step3(state(ctx),
+          oauth_path: oauth_path,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.oauth_start(
+          oauth_path: oauth_path,
+          oauth_flow_fun: fn flow_opts ->
+            send(test_pid, {:oauth_started, flow_opts[:operation_ref], flow_opts[:write_fun]})
+
+            receive do
+              {:connection_cancelled, _ref} -> {:error, :cancelled}
+            after
+              2_000 -> {:error, :timeout}
+            end
+          end
+        )
+
+      assert_receive {:oauth_started, oauth_ref, write_fun}
+      owner = current_onboarding(st).oauth_owner
+      assert is_reference(oauth_ref)
+      assert is_pid(owner)
+      mon = Process.monitor(owner)
+
+      conflict_payload =
+        MingaEditor.State.ModalOverlay.Conflict.new(
+          st.workspace.buffers.active,
+          "File changed on disk"
+        )
+
+      displaced =
+        MingaEditor.Shell.Traditional.ModalWorkflow.open(st, {:conflict, conflict_payload})
+
+      assert current_onboarding(displaced) == nil
+      assert_receive {:DOWN, ^mon, :process, ^owner, :normal}
+      assert catch_exit(write_fun.(%{access: "late", refresh: "r", expires: 1, account_id: "a"}))
+      refute File.exists?(oauth_path)
+
+      # Part B: Displacing during active Finish transfers ownership and still publishes notice on completion.
+      st_fin =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            receive do
+              :finish_now -> {:evaluated, :ok, nil, nil}
+            after
+              2_000 -> {:rejected, "timeout"}
+            end
+          end
+        )
+
+      fin_ref = current_onboarding(st_fin).finish_ref
+      assert is_reference(fin_ref)
+
+      displaced_fin =
+        MingaEditor.Shell.Traditional.ModalWorkflow.open(st_fin, {:conflict, conflict_payload})
+
+      assert displaced_fin.interaction.pending_onboarding_finish.ref == fin_ref
+
+      completed =
+        OnboardingCommands.handle_finish_result(
+          displaced_fin,
+          fin_ref,
+          {:ok,
+           %Minga.RenderModel.UI.Onboarding.FinishResult{
+             phase: :completed,
+             apply_outcome: :applied
+           }}
+        )
+
+      assert completed.interaction.pending_onboarding_finish == nil
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(completed) =~
+               "Setup finished saving and applied"
+    end
+
+    test "Ordered input seals onboarding credentials and format_status redacts them under unrelated messages" do
+      ctx = start_editor("")
+      st = open_step3(state(ctx))
+      wait_key = {:parser, make_ref()}
+
+      st_queued =
+        st
+        |> then(fn s ->
+          order = s.interaction.ordered_input
+
+          %{
+            s
+            | interaction: %{
+                s.interaction
+                | ordered_input: %{
+                    order
+                    | dispatching?: true
+                  }
+              }
+          }
+        end)
+        |> MingaEditor.Input.Ordered.await(wait_key, 5_000, fn s, _r -> s end)
+        |> MingaEditor.Input.Ordered.admit(
+          {:gui_action, {:onboarding_api_key_save, "anthropic", "sk-ant-queued-secret"}},
+          fn _e, s -> s end
+        )
+        |> MingaEditor.Input.Ordered.admit(
+          {:gui_action, {:onboarding_gateway_update, {:set_token, "gw-queued-secret"}}},
+          fn _e, s -> s end
+        )
+
+      assert MingaEditor.Input.Ordered.contains_sensitive?(st_queued.interaction.ordered_input)
+      refute inspect(st_queued.interaction.ordered_input) =~ "sk-ant-queued-secret"
+      refute inspect(st_queued.interaction.ordered_input) =~ "gw-queued-secret"
+
+      status =
+        MingaEditor.format_status(%{
+          state: st_queued,
+          message: :unrelated_ping,
+          reason: :normal
+        })
+
+      assert status.state == :redacted
+      refute inspect(status) =~ "sk-ant-queued-secret"
+      refute inspect(status) =~ "gw-queued-secret"
     end
   end
 
