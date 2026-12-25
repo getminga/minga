@@ -44,10 +44,16 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:rollback_failed, term(), [term()]}
           | {:copied_files_remaining, term(), [String.t()]}
           | {:source_cleanup_failed, String.t(), String.t(), term()}
+          | {:source_modified_after_copy, String.t(), String.t()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
           | {:file_move_failed, String.t(), term()}
           | term()
+
+  @typedoc "Warning emitted when a session move committed but one or more source entries were kept."
+  @type cleanup_warning ::
+          {:source_cleanup_failed, String.t(), String.t(), term()}
+          | {:source_modified_after_copy, String.t(), String.t()}
 
   @typedoc "A validated target waiting for scratch-file confirmation."
   @type pending_target :: %{
@@ -68,6 +74,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @typedoc "Outcome returned by a background move execution task."
   @type execute_result ::
           {:ok, String.t(), boolean(), boolean()}
+          | {:ok_with_warning, String.t(), boolean(), boolean(), [cleanup_warning()]}
           | {:error, move_error()}
 
   @typedoc "Outcome returned by a background project creation task."
@@ -251,6 +258,12 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
         |> MingaEditor.schedule_render(16)
 
+      {:ok_with_warning, canonical, created?, _move_files?, warnings} ->
+        state
+        |> register_and_activate_project(canonical)
+        |> NoticeWorkflow.publish(cleanup_warning_message(canonical, created?, warnings))
+        |> MingaEditor.schedule_render(16)
+
       {:error, :session_busy} ->
         handle_busy_move(state, session_id, target_path, origin)
 
@@ -351,12 +364,35 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- preflight_scratch_collision(source, target, move_files?),
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
-         :ok <- ensure_movable_destination(new_folder),
-         :ok <-
-           move_scratch_with_session(source, canonical, move_files?, session, new_folder, opts) do
-      {:ok, canonical, created?, move_files?}
+         :ok <- ensure_movable_destination(new_folder) do
+      wrap_execute_move_result(
+        move_scratch_with_session(source, canonical, move_files?, session, new_folder, opts),
+        canonical,
+        created?,
+        move_files?
+      )
     end
   end
+
+  @spec wrap_execute_move_result(
+          :ok | {:ok_with_warning, [cleanup_warning()]} | {:error, move_error()},
+          String.t(),
+          boolean(),
+          boolean()
+        ) :: execute_result()
+  defp wrap_execute_move_result(:ok, canonical, created?, move_files?),
+    do: {:ok, canonical, created?, move_files?}
+
+  defp wrap_execute_move_result(
+         {:ok_with_warning, warnings},
+         canonical,
+         created?,
+         move_files?
+       ),
+       do: {:ok_with_warning, canonical, created?, move_files?, warnings}
+
+  defp wrap_execute_move_result({:error, reason}, _canonical, _created?, _move_files?),
+    do: {:error, reason}
 
   @doc """
   Creates the target directory with `git init` when `target` is `{:create, path}`, or returns `{:ok, path, false}` when it already exists.
@@ -401,8 +437,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
+  @typep copy_verification ::
+           %{src_identity: term(), dst_digest: term()} | :unverified
+
   @typep transferred_entry ::
-           {:moved, String.t()} | {:copied, String.t(), String.t(), String.t()}
+           {:moved, String.t()}
+           | {:copied, String.t(), String.t(), String.t(), copy_verification()}
 
   @doc """
   Moves all top-level entries from `scratch_dir` into `target_dir`, refusing without overwriting on any filename collision (including dangling symlinks).
@@ -411,10 +451,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   """
   @spec move_scratch_files(String.t(), String.t(), keyword()) :: :ok | {:error, move_error()}
   def move_scratch_files(scratch_dir, target_dir, opts \\ []) do
-    with {:ok, transferred} <- move_scratch_entries(scratch_dir, target_dir, opts),
-         :ok <- retire_copied_sources(transferred, opts) do
-      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
-      :ok
+    with {:ok, transferred} <- move_scratch_entries(scratch_dir, target_dir, opts) do
+      case retire_copied_sources(transferred, opts) do
+        :ok ->
+          _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
+          :ok
+
+        {:warning, [first_warning | _rest]} ->
+          {:error, first_warning}
+      end
     end
   end
 
@@ -467,6 +512,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:source_cleanup_failed, src, dst, reason}),
     do:
       "Copied files to #{Project.collapse_home(dst)}, but could not remove #{Project.collapse_home(src)} (#{inspect(reason)}). The complete copy is in the destination."
+
+  def format_error({:source_modified_after_copy, src, dst}),
+    do:
+      "Retained #{Project.collapse_home(src)} because it changed after copying to #{Project.collapse_home(dst)}."
 
   def format_error({:mkdir_failed, path, reason}),
     do: "Could not create #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -602,7 +651,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           WorkingFolder.t(),
           keyword()
-        ) :: :ok | {:error, move_error()}
+        ) :: :ok | {:ok_with_warning, [cleanup_warning()]} | {:error, move_error()}
   defp move_scratch_with_session(
          {:scratch, dir} = source,
          canonical,
@@ -654,11 +703,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec finalize_copied_scratch_move(WorkingFolder.t(), [transferred_entry()], keyword()) ::
-          :ok | {:error, move_error()}
+          :ok | {:ok_with_warning, [cleanup_warning()]}
   defp finalize_copied_scratch_move(source, transferred, opts) do
-    with :ok <- retire_copied_sources(transferred, opts) do
-      _ = WorkingFolder.cleanup_if_empty(source)
-      :ok
+    case retire_copied_sources(transferred, opts) do
+      :ok ->
+        _ = WorkingFolder.cleanup_if_empty(source)
+        :ok
+
+      {:warning, warnings} ->
+        _ = WorkingFolder.cleanup_if_empty(source)
+        {:ok_with_warning, warnings}
     end
   end
 
@@ -671,7 +725,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       transferred
       |> Enum.reverse()
       |> Enum.flat_map(fn
-        {:copied, _name, _src, dst} -> [dst]
+        {:copied, _name, _src, dst, _verification} -> [dst]
         {:moved, _name} -> []
       end)
 
@@ -836,6 +890,26 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec cleanup_warning_message(String.t(), boolean(), [cleanup_warning()]) :: String.t()
+  defp cleanup_warning_message(canonical, created?, warnings) do
+    display = Project.collapse_home(canonical)
+
+    prefix =
+      if created?,
+        do: "Created project #{display} and moved chat",
+        else: "Moved chat to #{display}"
+
+    details = Enum.map_join(warnings, "; ", &format_cleanup_warning/1)
+    "#{prefix}, with leftover scratch files: #{details}."
+  end
+
+  @spec format_cleanup_warning(cleanup_warning()) :: String.t()
+  defp format_cleanup_warning({:source_cleanup_failed, src, _dst, reason}),
+    do: "could not remove #{Project.collapse_home(src)} (#{inspect(reason)})"
+
+  defp format_cleanup_warning({:source_modified_after_copy, src, _dst}),
+    do: "retained #{Project.collapse_home(src)} because it changed after copying"
+
   @spec handle_busy_move(EditorState.t(), String.t(), String.t(), origin()) :: EditorState.t()
   defp handle_busy_move(state, session_id, target_path, :tool),
     do: put_pending_tool_move(state, session_id, target_path)
@@ -967,8 +1041,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:ok, :moved} ->
           {:cont, {:ok, [{:moved, name} | transferred]}}
 
-        {:ok, :copied} ->
-          {:cont, {:ok, [{:copied, name, src, dst} | transferred]}}
+        {:ok, :copied, verification} ->
+          {:cont, {:ok, [{:copied, name, src, dst, verification} | transferred]}}
 
         {:error, reason} ->
           rollback_after_refusal(
@@ -983,29 +1057,63 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
-  @spec retire_copied_sources([transferred_entry()], keyword()) :: :ok | {:error, move_error()}
+  @spec retire_copied_sources([transferred_entry()], keyword()) ::
+          :ok | {:warning, [cleanup_warning()]}
   defp retire_copied_sources(transferred, opts) do
     rm_fn = Keyword.get(opts, :rm_fn, &File.rm_rf/1)
 
-    transferred
-    |> Enum.reverse()
-    |> Enum.reduce_while(:ok, fn
-      {:copied, _name, src, dst}, :ok ->
-        case rm_fn.(src) do
-          {:ok, _removed} -> {:cont, :ok}
-          {:error, reason, _path} -> {:halt, {:error, {:source_cleanup_failed, src, dst, reason}}}
-        end
+    warnings =
+      transferred
+      |> Enum.reverse()
+      |> Enum.reduce([], fn
+        {:copied, _name, src, dst, verification}, acc ->
+          case retire_one_copied_source(src, dst, verification, rm_fn) do
+            :ok -> acc
+            {:warning, warning} -> [warning | acc]
+          end
 
-      {:moved, _name}, :ok ->
-        {:cont, :ok}
-    end)
+        {:moved, _name}, acc ->
+          acc
+      end)
+
+    case warnings do
+      [] -> :ok
+      _ -> {:warning, Enum.reverse(warnings)}
+    end
+  end
+
+  @spec retire_one_copied_source(String.t(), String.t(), copy_verification(), function()) ::
+          :ok | {:warning, cleanup_warning()}
+  defp retire_one_copied_source(src, dst, verification, rm_fn) do
+    with :ok <- verify_copied_entry(src, dst, verification) do
+      case rm_fn.(src) do
+        {:ok, _removed} -> :ok
+        {:error, reason, _path} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
+      end
+    end
+  end
+
+  @spec verify_copied_entry(String.t(), String.t(), copy_verification()) ::
+          :ok | {:warning, cleanup_warning()}
+  defp verify_copied_entry(src, dst, :unverified),
+    do: {:warning, {:source_modified_after_copy, src, dst}}
+
+  defp verify_copied_entry(src, dst, %{src_identity: expected_id, dst_digest: expected_digest}) do
+    with {:ok, %{identity: ^expected_id, digest: ^expected_digest}} <- snapshot_entry(src),
+         {:ok, %{digest: ^expected_digest}} <- snapshot_entry(dst) do
+      :ok
+    else
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:warning, {:source_cleanup_failed, src, dst, reason}}
+      {:ok, _changed} -> {:warning, {:source_modified_after_copy, src, dst}}
+    end
   end
 
   @spec halt_with_error({:error, move_error()}) :: {:halt, {:error, move_error()}}
   defp halt_with_error({:error, _reason} = error), do: {:halt, error}
 
   @spec move_one(String.t(), String.t(), keyword()) ::
-          {:ok, :moved | :copied} | {:error, term()}
+          {:ok, :moved} | {:ok, :copied, copy_verification()} | {:error, term()}
   defp move_one(src, dst, opts) do
     rename_fn = Keyword.get(opts, :rename_fn, &File.rename/2)
 
@@ -1021,13 +1129,119 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec copy_only(String.t(), String.t(), keyword()) :: {:ok, :copied} | {:error, term()}
+  @spec copy_only(String.t(), String.t(), keyword()) ::
+          {:ok, :copied, copy_verification()} | {:error, term()}
   defp copy_only(src, dst, opts) do
     cp_fn = Keyword.get(opts, :cp_fn, &File.cp_r/2)
+    src_before = snapshot_entry(src)
 
     case cp_fn.(src, dst) do
-      {:ok, _copied} -> {:ok, :copied}
-      {:error, reason, path} -> {:error, {:copy_failed, path, reason}}
+      {:ok, _copied} ->
+        {:ok, :copied, build_copy_verification(src_before, snapshot_entry(dst))}
+
+      {:error, reason, path} ->
+        {:error, {:copy_failed, path, reason}}
+    end
+  end
+
+  @spec build_copy_verification(
+          {:ok, %{identity: term(), digest: term()}} | {:error, term()},
+          {:ok, %{identity: term(), digest: term()}} | {:error, term()}
+        ) :: copy_verification()
+  defp build_copy_verification({:ok, %{identity: src_id}}, {:ok, %{digest: dst_digest}}),
+    do: %{src_identity: src_id, dst_digest: dst_digest}
+
+  defp build_copy_verification(_src_error, _dst_error), do: :unverified
+
+  @spec snapshot_entry(String.t()) ::
+          {:ok, %{identity: term(), digest: term()}} | {:error, term()}
+  defp snapshot_entry(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime, inode: inode}} ->
+        with {:ok, hash} <- sha256_file(path) do
+          {:ok, %{identity: {:regular, size, mtime, inode}, digest: {:regular, size, hash}}}
+        end
+
+      {:ok, %File.Stat{type: :symlink, mtime: mtime, inode: inode}} ->
+        with {:ok, target} <- File.read_link(path) do
+          {:ok, %{identity: {:symlink, target, mtime, inode}, digest: {:symlink, target}}}
+        end
+
+      {:ok, %File.Stat{type: :directory, inode: inode}} ->
+        snapshot_directory(path, inode)
+
+      {:ok, %File.Stat{type: other}} ->
+        {:error, {:unsupported_file_type, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec snapshot_directory(String.t(), term()) ::
+          {:ok, %{identity: term(), digest: term()}} | {:error, term()}
+  defp snapshot_directory(path, inode) do
+    with {:ok, children} <- File.ls(path) do
+      children
+      |> Enum.sort()
+      |> Enum.reduce_while({:ok, [], []}, &collect_child_snapshot(path, &1, &2))
+      |> finalize_directory_snapshot(inode)
+    end
+  end
+
+  @spec collect_child_snapshot(
+          String.t(),
+          String.t(),
+          {:ok, [{String.t(), term()}], [{String.t(), term()}]}
+        ) ::
+          {:cont, {:ok, [{String.t(), term()}], [{String.t(), term()}]}}
+          | {:halt, {:error, term()}}
+  defp collect_child_snapshot(dir, name, {:ok, ids, digests}) do
+    case snapshot_entry(Path.join(dir, name)) do
+      {:ok, %{identity: id, digest: digest}} ->
+        {:cont, {:ok, [{name, id} | ids], [{name, digest} | digests]}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
+    end
+  end
+
+  @spec finalize_directory_snapshot(
+          {:ok, [{String.t(), term()}], [{String.t(), term()}]} | {:error, term()},
+          term()
+        ) :: {:ok, %{identity: term(), digest: term()}} | {:error, term()}
+  defp finalize_directory_snapshot({:ok, ids, digests}, inode) do
+    {:ok,
+     %{
+       identity: {:directory, inode, Enum.reverse(ids)},
+       digest: {:directory, Enum.reverse(digests)}
+     }}
+  end
+
+  defp finalize_directory_snapshot({:error, reason}, _inode), do: {:error, reason}
+
+  @spec sha256_file(String.t()) :: {:ok, binary()} | {:error, term()}
+  defp sha256_file(path) do
+    case :file.open(path, [:read, :binary, :raw]) do
+      {:ok, fd} ->
+        try do
+          hash_chunks(fd, :crypto.hash_init(:sha256))
+        after
+          :file.close(fd)
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec hash_chunks(:file.io_device(), :crypto.hash_state()) ::
+          {:ok, binary()} | {:error, term()}
+  defp hash_chunks(fd, ctx) do
+    case :file.read(fd, 65_536) do
+      :eof -> {:ok, :crypto.hash_final(ctx)}
+      {:ok, chunk} -> hash_chunks(fd, :crypto.hash_update(ctx, chunk))
+      {:error, reason} -> {:error, reason}
     end
   end
 
