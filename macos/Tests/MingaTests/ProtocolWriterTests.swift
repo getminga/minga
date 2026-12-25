@@ -413,6 +413,36 @@ struct PortLoggerTests {
         #expect(LOG_LEVEL_INFO == 2)
         #expect(LOG_LEVEL_DEBUG == 3)
     }
+
+    @Test("Singleton surfaces reject offers other than 1 while non-singletons allow them")
+    func singletonOfferValidation() throws {
+        let pipe = Pipe()
+        defer { try? pipe.fileHandleForReading.close() }
+        defer { try? pipe.fileHandleForWriting.close() }
+        let writer = try ProtocolWriter(output: pipe.fileHandleForWriting)
+
+        let singletons: [(Wire.SingletonSurface, String, String, String)] = [
+            (.emptyState, "composer_submit", "composer_change", "hi"),
+            (.newProjectModal, "submit", "change", "~/code/app"),
+            (.onboarding, "next", "select_step", "keys"),
+        ]
+        for (surface, unitAction, payloadAction, payload) in singletons {
+            #expect(writer.send(.surfaceAction(surface: .singleton(surface), offer: 1, actionID: unitAction, rowID: 0)) == .accepted)
+            #expect(writer.send(.surfaceActionPayload(surface: .singleton(surface), offer: 1, actionID: payloadAction, rowID: 0, auxID: 0, payload: payload)) == .accepted)
+            guard case .rejected(.invalidPayload) = writer.send(.surfaceAction(surface: .singleton(surface), offer: 2, actionID: unitAction, rowID: 0)) else {
+                Issue.record("expected .invalidPayload for \(surface) surfaceAction offer 2")
+                continue
+            }
+            guard case .rejected(.invalidPayload) = writer.send(.surfaceActionPayload(surface: .singleton(surface), offer: 2, actionID: payloadAction, rowID: 0, auxID: 0, payload: payload)) else {
+                Issue.record("expected .invalidPayload for \(surface) surfaceActionPayload offer 2")
+                continue
+            }
+        }
+
+        #expect(writer.send(.surfaceAction(surface: .structuredList(.diagnostics), offer: 2, actionID: "close", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceAction(surface: .popoverCard(.hover), offer: 2, actionID: "close", rowID: 0)) == .accepted)
+        #expect(writer.send(.surfaceActionPayload(surface: .structuredList(.output), offer: 2, actionID: "set_query", rowID: 0, auxID: 0, payload: "warn")) == .accepted)
+    }
 }
 
 @Suite("Desktop Notification Protocol")

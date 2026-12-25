@@ -555,6 +555,31 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert_receive {:minga_input, {:ready, 120, 40, 0, :new_connection}}
     end
 
+    test "previous protocol version frontend is rejected with protocol_error and never becomes ready" do
+      name = unique_name()
+      parent = self()
+
+      commander = fn _port, batch, [:nosuspend] ->
+        send(parent, {:port_command, batch})
+        true
+      end
+
+      {pid, fake_port} = start_connected(name, port_commander: commander)
+      :ok = Manager.subscribe(name)
+
+      current = Minga.Protocol.Opcodes.protocol_version()
+      previous = current - 1
+      assert current == 130
+      send_port_data(pid, fake_port, ready_packet(120, 40, previous))
+
+      assert_receive {:port_command, <<0x18, msg_len::16, message::binary-size(msg_len)>>}
+      assert message =~ "this frontend speaks protocol v#{previous}"
+      assert message =~ "v#{current}"
+      refute Manager.ready?(name)
+      assert Manager.terminal_size(name) == nil
+      refute_receive {:minga_input, {:ready, 120, 40, 0, _origin}}, 50
+    end
+
     test "an admitted mismatch control revokes frames and invalidates their retry" do
       name = unique_name()
       parent = self()

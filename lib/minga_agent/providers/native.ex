@@ -3778,20 +3778,24 @@ defmodule MingaAgent.Providers.Native do
     |> Keyword.get(:inference_routes, MingaAgent.InferenceRouteRegistry)
   end
 
-  @spec refresh_tool_registry_contributions(state()) :: {:ok, state()} | {:error, term()}
-  defp refresh_tool_registry_contributions(%{custom_tools?: true} = state), do: {:ok, state}
+  @spec refresh_tool_registry_contributions(state(), boolean()) ::
+          {:ok, state()} | {:error, term()}
+  defp refresh_tool_registry_contributions(state, force? \\ false)
 
-  defp refresh_tool_registry_contributions(state) do
+  defp refresh_tool_registry_contributions(%{custom_tools?: true} = state, _force?),
+    do: {:ok, state}
+
+  defp refresh_tool_registry_contributions(state, force?) do
     table = state.tool_metadata.tool_registry
 
     case ToolRegistry.revision(table) do
       :unavailable ->
         {:error, :registry_unavailable}
 
-      revision when revision == state.registry_revision ->
+      revision when not force? and revision == state.registry_revision ->
         {:ok, state}
 
-      _changed ->
+      _changed_or_forced ->
         with {:ok, revision, specs} <- ToolRegistry.snapshot(table) do
           base_tools =
             specs
@@ -3851,6 +3855,7 @@ defmodule MingaAgent.Providers.Native do
   @spec preview_skills(
           state(),
           :current
+          | :refresh_working_folder
           | {:activate, String.t()}
           | {:deactivate, String.t()}
           | {:model, ModelSelection.t(), MingaAgent.Session.ModelSwitch.transition()}
@@ -3861,13 +3866,13 @@ defmodule MingaAgent.Providers.Native do
     active = load_active_skills(state.project_root, names)
 
     case operation do
-      :current -> {:ok, active, :ok}
+      op when op in [:current, :refresh_working_folder] -> {:ok, active, :ok}
       {:model, %ModelSelection{}, _changed?} -> {:ok, active, :ok}
       update -> preview_skills(%{state | active_skills: active}, update)
     end
   end
 
-  defp preview_skills(state, :current),
+  defp preview_skills(state, op) when op in [:current, :refresh_working_folder],
     do:
       {:ok, load_active_skills(state.project_root, Enum.map(state.active_skills, & &1.name)), :ok}
 
@@ -3905,14 +3910,25 @@ defmodule MingaAgent.Providers.Native do
   defp unwrap_prefix_operation({:with_questions, operation}), do: operation
   defp unwrap_prefix_operation(operation), do: operation
 
+  @spec refresh_working_folder_operation?(term()) :: boolean()
+  defp refresh_working_folder_operation?({:with_questions, inner}),
+    do: refresh_working_folder_operation?(inner)
+
+  defp refresh_working_folder_operation?({:selected, inner, _names}),
+    do: refresh_working_folder_operation?(inner)
+
+  defp refresh_working_folder_operation?(:refresh_working_folder), do: true
+  defp refresh_working_folder_operation?(_other), do: false
+
   # Everything a prefix is built from except its fitted system prompt.
   @spec prefix_inputs(state(), term()) :: {:ok, prefix_inputs()} | {:error, term()}
   defp prefix_inputs(state, operation) do
     questions? = match?({:with_questions, _}, operation)
+    force_tool_refresh? = refresh_working_folder_operation?(operation)
     operation = unwrap_prefix_operation(operation)
     selection = prefix_selection(state.selection, operation)
 
-    with {:ok, current} <- refresh_tool_registry_contributions(state),
+    with {:ok, current} <- refresh_tool_registry_contributions(state, force_tool_refresh?),
          {:ok, active_skills, result} <- preview_skills(current, operation),
          {:ok, authentication} <-
            Credentials.bind_request(
@@ -3965,14 +3981,26 @@ defmodule MingaAgent.Providers.Native do
         selection: inputs.selection,
         active_skills: inputs.active_skills,
         authentication: inputs.authentication,
-        prefix: candidate
+        prefix: candidate,
+        base_tools: current.base_tools,
+        tools: current.tools,
+        registry_revision: current.registry_revision,
+        schema_cache: current.schema_cache
       }
 
-      {{:ok, candidate, token, inputs.result}, %{current | prefix_preview: preview}}
+      {{:ok, candidate, token, inputs.result},
+       %{
+         state
+         | prefix_counts: current.prefix_counts,
+           prefix_fit: current.prefix_fit,
+           prefix_preview: preview
+       }}
     else
       {:counting, key, counting} ->
         waiter = %{token: token, owner: owner, operation: operation, key: key}
-        {{:pending, token}, %{counting | prefix_waiter: waiter}}
+
+        {{:pending, token},
+         %{state | prefix_counts: counting.prefix_counts, prefix_waiter: waiter}}
 
       {:error, _reason} = error ->
         {error, state}
@@ -4001,6 +4029,10 @@ defmodule MingaAgent.Providers.Native do
          active_skills: preview.active_skills,
          authentication: preview.authentication,
          prefix_candidate: preview.prefix,
+         base_tools: preview.base_tools,
+         tools: preview.tools,
+         registry_revision: preview.registry_revision,
+         schema_cache: preview.schema_cache,
          prefix_preview: nil
      }}
   end

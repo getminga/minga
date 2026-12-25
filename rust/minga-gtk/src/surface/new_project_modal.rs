@@ -1,6 +1,6 @@
 //! Window-level `New project` modal dialog (`gui_new_project_modal`, `0xBD`; `Chrome_Home_Dialog.dc.html`; `docs/design/anatomy.md`).
 //!
-//! Mounted directly on the shell's root `gtk::Overlay` so it renders cleanly over `*home*` or any open editor buffer whenever `SPC p n` (`⌃⇧N` on Linux CUA) opens `:project_new`. Emits `GuiAction::NewProjectModalChange` (`0x91`), `NewProjectModalSubmit` (`0x92`), and `NewProjectModalCancel` (`0x93`) with zero local state mutation.
+//! Mounted directly on the shell's root `gtk::Overlay` so it renders cleanly over `*home*` or any open editor buffer whenever `SPC p n` (`⌃⇧N` on Linux CUA) opens `:project_new`. Emits `GuiAction::SurfaceActionPayload` (`"change"`) and `GuiAction::SurfaceAction` (`"submit"`, `"cancel"`) with `SURFACE_NEW_PROJECT_MODAL = 193` and `SINGLETON_OFFER = 1`, with zero local state mutation.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -10,7 +10,7 @@ use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::GuiNewProjectModal;
-use minga_wire::outbound::GuiAction;
+use minga_wire::outbound::{GuiAction, SINGLETON_OFFER, SURFACE_NEW_PROJECT_MODAL};
 
 use super::home::build_orbit_mark;
 use super::which_key::is_light_rgb;
@@ -50,19 +50,34 @@ pub fn modal_visual_state(modal: Option<&GuiNewProjectModal>) -> ModalVisualStat
 
 /// Outbound `GuiAction` for editing the dialog path field.
 pub fn change_action(path_text: impl Into<Vec<u8>>) -> GuiAction {
-    GuiAction::NewProjectModalChange {
-        path_text: path_text.into(),
+    GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"change".to_vec(),
+        row_id: 0,
+        aux_id: 0,
+        payload: path_text.into(),
     }
 }
 
 /// Outbound `GuiAction` for submitting the dialog.
 pub fn submit_action() -> GuiAction {
-    GuiAction::NewProjectModalSubmit
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"submit".to_vec(),
+        row_id: 0,
+    }
 }
 
 /// Outbound `GuiAction` for cancelling/dismissing the dialog.
 pub fn cancel_action() -> GuiAction {
-    GuiAction::NewProjectModalCancel
+    GuiAction::SurfaceAction {
+        surface_id: SURFACE_NEW_PROJECT_MODAL,
+        offer: SINGLETON_OFFER,
+        action_id: b"cancel".to_vec(),
+        row_id: 0,
+    }
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -330,7 +345,7 @@ impl ModalInner {
         });
         backdrop.add_controller(click);
 
-        // Path edits -> NewProjectModalChange
+        // Path edits -> surface_action_payload "change"
         let weak = Rc::downgrade(self);
         self.entry.connect_changed(move |entry| {
             let Some(inner) = weak.upgrade() else {
@@ -729,11 +744,32 @@ mod tests {
     fn outbound_modal_actions_match_wire_variants() {
         assert_eq!(
             change_action(b"~/code/app".to_vec()),
-            GuiAction::NewProjectModalChange {
-                path_text: b"~/code/app".to_vec(),
+            GuiAction::SurfaceActionPayload {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"change".to_vec(),
+                row_id: 0,
+                aux_id: 0,
+                payload: b"~/code/app".to_vec(),
             }
         );
-        assert_eq!(submit_action(), GuiAction::NewProjectModalSubmit);
-        assert_eq!(cancel_action(), GuiAction::NewProjectModalCancel);
+        assert_eq!(
+            submit_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"submit".to_vec(),
+                row_id: 0,
+            }
+        );
+        assert_eq!(
+            cancel_action(),
+            GuiAction::SurfaceAction {
+                surface_id: SURFACE_NEW_PROJECT_MODAL,
+                offer: SINGLETON_OFFER,
+                action_id: b"cancel".to_vec(),
+                row_id: 0,
+            }
+        );
     }
 }
