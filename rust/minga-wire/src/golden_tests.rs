@@ -78,8 +78,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     "gui_action.onboarding_oauth_cancel.empty",
     "gui_action.onboarding_oauth_sign_out.empty",
     "gui_action.onboarding_oauth_start.empty",
-    "gui_action.onboarding_open_home.empty",
-    "gui_action.onboarding_retry_failed.empty",
     "gui_action.onboarding_select_step.appearance",
     "gui_action.onboarding_select_step.keys",
     "gui_action.onboarding_set_apple_intelligence.off",

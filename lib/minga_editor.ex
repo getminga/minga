@@ -495,18 +495,84 @@ defmodule MingaEditor do
   @spec format_status(map()) :: map()
   def format_status(status) do
     # The OTP debug log may retain an earlier attachment fetch even after its picker closes.
-    status = Map.replace(status, :log, :redacted)
+    status = status |> Map.replace(:log, :redacted) |> redact_status_queue()
 
-    if private_attachment_modal?(Map.get(status, :state)) or
-         private_attachment_message?(Map.get(status, :message)) do
-      status
-      |> Map.replace(:state, :redacted)
-      |> Map.replace(:message, :attachment_picker)
-      |> Map.replace(:reason, :redacted)
-    else
-      status
+    cond do
+      private_attachment_modal?(Map.get(status, :state)) or
+          private_attachment_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :attachment_picker)
+        |> Map.replace(:reason, :redacted)
+
+      sensitive_onboarding_modal?(Map.get(status, :state)) or
+        sensitive_ordered_input?(Map.get(status, :state)) or
+          sensitive_onboarding_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :onboarding_redacted)
+        |> Map.replace(:reason, :redacted)
+
+      true ->
+        status
     end
   end
+
+  @spec redact_status_queue(map()) :: map()
+  defp redact_status_queue(%{queue: queue} = status) when is_list(queue) do
+    redacted =
+      Enum.map(queue, fn msg ->
+        if sensitive_onboarding_message?(msg) or private_attachment_message?(msg),
+          do: :redacted,
+          else: msg
+      end)
+
+    Map.put(status, :queue, redacted)
+  end
+
+  defp redact_status_queue(status), do: status
+
+  @spec sensitive_onboarding_modal?(term()) :: boolean()
+  defp sensitive_onboarding_modal?(%EditorState{
+         shell_runtime: %{
+           state: %{modal: {:onboarding, %MingaEditor.State.Onboarding{gateway_token: token}}}
+         }
+       }),
+       do: MingaAgent.Credentials.Secret.non_empty?(token)
+
+  defp sensitive_onboarding_modal?(_state), do: false
+
+  @spec sensitive_ordered_input?(term()) :: boolean()
+  defp sensitive_ordered_input?(%EditorState{interaction: %{ordered_input: ordered}}),
+    do: Input.Ordered.contains_sensitive?(ordered)
+
+  defp sensitive_ordered_input?(_state), do: false
+
+  @spec sensitive_onboarding_message?(term()) :: boolean()
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_api_key_save, _, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:gui_action, {:onboarding_gateway_update, {:set_token, _}}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?({:minga_input, {:onboarding_api_key_save, _, _}}), do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:onboarding_gateway_update, {:set_token, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?({:onboarding_finish_saved, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_outcome, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
+  defp sensitive_onboarding_message?(_message), do: false
 
   @spec private_attachment_modal?(term()) :: boolean()
   defp private_attachment_modal?(%EditorState{
@@ -1669,6 +1735,50 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  # ── Onboarding Step 3 async results (#6172) ─────────────────────────────
+
+  def handle_info({:onboarding_cli_probe, ref, statuses}, state) do
+    new_state = Commands.Onboarding.handle_cli_probe(state, ref, statuses)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_apple_probe, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_apple_probe(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_oauth_result, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_oauth_outcome, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_gateway_verify_result, ref, fingerprint, result}, state) do
+    new_state =
+      Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_saved, ref, saved_digest, saved_snapshot}, state) do
+    new_state = Commands.Onboarding.handle_finish_saved(state, ref, saved_digest, saved_snapshot)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome, saved_digest}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome, [], saved_digest)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
+  def handle_info({:onboarding_finish_result, ref, outcome}, state) do
+    new_state = Commands.Onboarding.handle_finish_result(state, ref, outcome)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
@@ -2228,14 +2338,17 @@ defmodule MingaEditor do
   # Process died. Check buffer monitors and git remote tasks.
   # Agent session deaths are handled via :agent_session_stopped events from SessionManager.
   def handle_info({:DOWN, ref, :process, pid, reason} = message, state) do
-    case local_request_response(state, message) do
+    case Commands.Onboarding.handle_finish_down(state, ref, reason) do
       {:handled, updated} ->
-        {:noreply, updated}
+        {:noreply, Renderer.render_or_async(updated)}
 
       :unrelated ->
-        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
-          {:ok, remote} -> {:noreply, %{state | remote: remote}}
-          :unrelated -> handle_dependency_down(state, ref, pid, reason)
+        case Commands.Onboarding.handle_oauth_owner_down(state, ref, reason) do
+          {:handled, updated} ->
+            {:noreply, Renderer.render_or_async(updated)}
+
+          :unrelated ->
+            handle_non_onboarding_down(message, ref, pid, reason, state)
         end
     end
   end
@@ -2608,6 +2721,21 @@ defmodule MingaEditor do
   end
 
   # ── :DOWN classifier ────────────────────────────────────────────────────────
+
+  @spec handle_non_onboarding_down(term(), reference(), pid(), term(), state()) ::
+          {:noreply, state()}
+  defp handle_non_onboarding_down(message, ref, pid, reason, state) do
+    case local_request_response(state, message) do
+      {:handled, updated} ->
+        {:noreply, updated}
+
+      :unrelated ->
+        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
+          {:ok, remote} -> {:noreply, %{state | remote: remote}}
+          :unrelated -> handle_dependency_down(state, ref, pid, reason)
+        end
+    end
+  end
 
   @spec handle_dependency_down(EditorState.t(), reference(), pid(), term()) ::
           {:noreply, EditorState.t()}

@@ -543,6 +543,8 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "empty_state_activate" => GuiAction::EmptyStateActivate {
             item_id: bytes(v, "ItemID"),
         },
+        "onboarding_retry_failed" => GuiAction::OnboardingRetryFailed,
+        "onboarding_open_home" => GuiAction::OnboardingOpenHome,
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,
         "chat_returned_to_bottom" => GuiAction::ChatReturnedToBottom,
         "chat_visible_anchor" => GuiAction::ChatVisibleAnchor {

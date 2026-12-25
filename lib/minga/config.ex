@@ -337,6 +337,7 @@ defmodule Minga.Config do
     case Options.set(server, name, value) do
       {:ok, _} ->
         maybe_mark_gui_explicit(server, name)
+        if name == :agent_model, do: Minga.Config.Loader.record_agent_model_source()
         :ok
 
       {:error, msg} ->

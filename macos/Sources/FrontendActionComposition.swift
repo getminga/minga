@@ -179,6 +179,10 @@ nonisolated public enum FrontendActionComposition {
             .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0)
         case .setAvailableFonts(let families):
             .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: families)
+        case .retryFailed:
+            .onboardingRetryFailed
+        case .openHome:
+            .onboardingOpenHome
         }
     }
 

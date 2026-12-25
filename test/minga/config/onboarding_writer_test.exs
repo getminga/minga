@@ -1575,6 +1575,291 @@ defmodule Minga.Config.OnboardingWriterTest do
     dir
   end
 
+  describe "managed-block preservation and Step 3 declarations (#6172)" do
+    alias Minga.Config.OnboardingExtensions
+
+    test "reopening and changing only font preserves untouched model_gateway, extensions, and unknown lines verbatim" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:editing_model, :vim)
+      Elixir.Minga.Config.set(:theme, :catppuccin_frappe)
+      Elixir.Minga.Config.set(:font_size, 13)
+      Elixir.Minga.Config.extension(:claude_bridge, git: "https://github.com/getminga/minga-claude-bridge")
+      Elixir.Minga.Config.model_gateway(:work, base_url: "https://gw.example.com/v1")
+      Elixir.Minga.Config.set(:mcp_server, :read_only)
+      # END minga onboarding
+      """
+
+      {:ok, updated} =
+        OnboardingWriter.plan_source(existing, %{options: %{font_size: 16}})
+
+      assert updated =~ "Elixir.Minga.Config.set(:font_size, 16)"
+      assert updated =~ "Elixir.Minga.Config.set(:editing_model, :vim)"
+      assert updated =~ "Elixir.Minga.Config.set(:theme, :catppuccin_frappe)"
+
+      assert updated =~
+               ~s|Elixir.Minga.Config.extension(:claude_bridge, git: "https://github.com/getminga/minga-claude-bridge")|
+
+      assert updated =~
+               ~s|Elixir.Minga.Config.model_gateway(:work, base_url: "https://gw.example.com/v1")|
+
+      assert updated =~ "Elixir.Minga.Config.set(:mcp_server, :read_only)"
+    end
+
+    test "clearing wizard-owned :agent_model removes only that directive" do
+      existing = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:theme, :catppuccin_frappe)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      Elixir.Minga.Config.model_gateway(:corp, base_url: "https://corp.example/v1")
+      # END minga onboarding
+      """
+
+      {:ok, updated} =
+        OnboardingWriter.plan_source(existing, %{
+          options: %{theme: :catppuccin_frappe},
+          clear_options: [:agent_model]
+        })
+
+      refute updated =~ ":agent_model"
+      assert updated =~ "Elixir.Minga.Config.set(:theme, :catppuccin_frappe)"
+
+      assert updated =~
+               ~s|Elixir.Minga.Config.model_gateway(:corp, base_url: "https://corp.example/v1")|
+    end
+
+    test "exact curated extension catalog identity and ADR-0003 restart summary" do
+      assert {:ok, claude} = OnboardingExtensions.fetch(:claude_bridge)
+      assert claude.app == :minga_claude_bridge
+      assert claude.hex == "minga_claude_bridge"
+      assert claude.version == "~> 0.1"
+      assert claude.git == "https://github.com/getminga/minga-claude-bridge"
+      assert claude.cli_name == "claude"
+
+      assert {:ok, [hex: "minga_claude_bridge", app: :minga_claude_bridge, version: "~> 0.1"]} =
+               OnboardingExtensions.hex_opts(:claude_bridge)
+
+      assert {:ok, agy} = OnboardingExtensions.fetch(:minga_antigravity)
+      assert agy.hex == "minga_antigravity"
+      assert agy.git == "https://github.com/getminga/minga-antigravity"
+      assert agy.cli_name == "agy"
+
+      assert OnboardingExtensions.restart_summary([:claude_bridge]) ==
+               "Restart Minga to activate Claude Code before starting a chat from Home."
+
+      assert OnboardingExtensions.restart_summary([:minga_antigravity]) ==
+               "Restart Minga to activate Antigravity before starting a chat from Home."
+    end
+
+    test "build_gateway validates through ModelGateway.new/2 and rejects duplicate names and invalid manual limits" do
+      dir = Path.dirname(tmp_path("config.exs"))
+      File.mkdir_p!(dir)
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      File.write!(
+        config_path,
+        ~s|use Minga.Config\nmodel_gateway :existing, base_url: "https://existing.example/v1"\n|
+      )
+
+      opts = [
+        config_path: config_path,
+        gui_settings_path: gui_path,
+        route_registry: nil,
+        credential_opts: [config_dir: dir]
+      ]
+
+      assert {:error, msg} =
+               OnboardingWriter.build_gateway(
+                 %{name: "existing", base_url: "https://new.example/v1"},
+                 opts
+               )
+
+      assert msg =~ "already configured"
+
+      assert {:error, limit_err} =
+               OnboardingWriter.build_gateway(
+                 %{
+                   name: "acme",
+                   base_url: "https://acme.example/v1",
+                   manual_models: [
+                     %{id: "m1", context_window: 4096, max_output: 4096, tools?: true}
+                   ]
+                 },
+                 opts
+               )
+
+      assert limit_err =~ "max_output"
+
+      assert {:error, _http_err} =
+               OnboardingWriter.build_gateway(
+                 %{name: "acme", base_url: "http://insecure.example/v1"},
+                 opts
+               )
+
+      assert {:ok, gw} =
+               OnboardingWriter.build_gateway(
+                 %{
+                   name: "acme",
+                   base_url: "https://acme.example/v1",
+                   manual_models: [
+                     %{id: "m1", context_window: 8192, max_output: 2048, tools?: true}
+                   ]
+                 },
+                 opts
+               )
+
+      decl = OnboardingWriter.format_gateway_declaration(gw)
+      assert decl =~ "Elixir.Minga.Config.model_gateway(:acme"
+      assert decl =~ "max_output: 2048"
+      assert decl =~ "context_window: 8192"
+    end
+
+    test "preview_lines/3 computes twist markers for active :ai step lines" do
+      lines =
+        OnboardingWriter.preview_lines(
+          %{editing_model: :vim, theme: :catppuccin_frappe, agent_model: "apple:system"},
+          :ai,
+          changes: %{
+            options: %{
+              editing_model: :vim,
+              theme: :catppuccin_frappe,
+              agent_model: "apple:system"
+            },
+            add_extensions: [:claude_bridge]
+          }
+        )
+
+      ai_lines = Enum.filter(lines, & &1.is_active_step?)
+      assert Enum.map(ai_lines, & &1.twist_kind) == [:head, :last]
+    end
+
+    test "hydrates, preserves without duplicating, and removes formatted multiline extension declarations" do
+      source = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.extension(
+        :claude_bridge,
+        git: "https://example.com/fork/claude_bridge.git",
+        ref: "main"
+      )
+      # END minga onboarding
+      """
+
+      hydrated = OnboardingWriter.hydrate_source(source)
+      assert Map.has_key?(hydrated.extensions, :claude_bridge)
+      assert hydrated.extensions.claude_bridge =~ "https://example.com/fork/claude_bridge.git"
+
+      {:ok, reselected} =
+        OnboardingWriter.plan_source(source, %{add_extensions: [:claude_bridge]})
+
+      assert length(Regex.scan(~r/:claude_bridge/, reselected)) == 1
+      assert reselected =~ "https://example.com/fork/claude_bridge.git"
+
+      {:ok, removed} =
+        OnboardingWriter.plan_source(source, %{remove_extensions: [:claude_bridge]})
+
+      refute removed =~ ":claude_bridge"
+      refute removed =~ "example.com/fork"
+    end
+
+    test "external_agent_model_source/2 honors source order and explicit nil" do
+      dir = tmp_path("precedence")
+      File.mkdir_p!(dir)
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      after_path = Path.join(dir, "after.exs")
+
+      # Earlier external directive before a managed :agent_model does NOT shadow it.
+      File.write!(config_path, """
+      use Minga.Config
+      set :agent_model, "anthropic:claude-sonnet-4"
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+      """)
+
+      assert OnboardingWriter.external_agent_model_source(config_path, gui_path) == :none
+
+      # Explicit nil in after.exs DOES override the managed block.
+      File.write!(after_path, "use Minga.Config\nset :agent_model, nil\n")
+
+      assert OnboardingWriter.external_agent_model_source(config_path, gui_path) ==
+               {:ok, nil, "after.exs"}
+
+      # Remove after.exs; explicit assignment AFTER managed block in config.exs overrides it.
+      File.rm!(after_path)
+
+      File.write!(config_path, """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+
+      set :agent_model, "openai:gpt-4.1"
+      """)
+
+      assert {:ok, "openai:gpt-4.1", _label} =
+               OnboardingWriter.external_agent_model_source(config_path, gui_path)
+    end
+
+    test "non-literal model_gateway expression blocks new gateway planning and validation" do
+      dir = tmp_path("dynamic_gateway")
+      File.mkdir_p!(dir)
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      after_path = Path.join(dir, "after.exs")
+
+      dynamic_source = """
+      use Minga.Config
+      gw = :corp
+      model_gateway(gw, base_url: "https://corp.example/v1")
+      """
+
+      {:ok, new_gw} = MingaAgent.ModelGateway.new("acme", base_url: "https://acme.example/v1")
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(dynamic_source, %{new_gateway: new_gw})
+
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(after_path, dynamic_source)
+
+      assert {:error, message} =
+               OnboardingWriter.validate_new_gateway_name("acme",
+                 config_path: config_path,
+                 gui_settings_path: gui_path,
+                 route_registry: nil,
+                 credential_opts: [config_dir: dir]
+               )
+
+      assert message =~ "dynamic model_gateway"
+
+      capture_source = """
+      use Minga.Config
+      f = &model_gateway/2
+      f.(:corp, base_url: "https://corp.example/v1")
+      """
+
+      apply_source = """
+      use Minga.Config
+      apply(Minga.Config, :model_gateway, [:corp, [base_url: "https://corp.example/v1"]])
+      """
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(capture_source, %{new_gateway: new_gw})
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(apply_source, %{new_gateway: new_gw})
+    end
+  end
+
   defp tmp_path(rel) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     root = Path.join(System.tmp_dir!(), "minga-onboarding-writer-#{suffix}")

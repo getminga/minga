@@ -109,6 +109,10 @@ extension OutboundAction {
             return MingaOutboundMessage(opcode: OP_LOG_MESSAGE, u8s: [level], bytes: [Data(message.utf8)])
         case .emptyStateActivate(let id):
             return .guiAction(GUI_ACTION_EMPTY_STATE_ACTIVATE, bytes: [Data(id.utf8)])
+        case .onboardingRetryFailed:
+            return .guiAction(GUI_ACTION_ONBOARDING_RETRY_FAILED)
+        case .onboardingOpenHome:
+            return .guiAction(GUI_ACTION_ONBOARDING_OPEN_HOME)
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             return .guiAction(GUI_ACTION_TASKS_DRAWER_ACTION, kind: 0, flags: [targetVisible], u64s: [offer], bytes: [Data(rowID.utf8), Data(action.utf8)])
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):

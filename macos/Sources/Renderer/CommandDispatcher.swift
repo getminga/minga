@@ -2679,6 +2679,89 @@ extension OnboardingSnapshot {
                 footerMoveLabel: raw.nav.footerMoveLabel,
                 footerNextKey: raw.nav.footerNextKey,
                 footerNextLabel: raw.nav.footerNextLabel
+            ),
+            ai: OnboardingAiSection(
+                plugins: raw.ai.plugins.map { p in
+                    OnboardingAiPlugin(
+                        id: p.id,
+                        name: p.name,
+                        description: p.description,
+                        cliName: p.cliName,
+                        cliStatus: p.cliStatus,
+                        cliStatusText: p.cliStatusText,
+                        installGuidance: p.installGuidance,
+                        selected: p.selected,
+                        restartHint: p.restartHint
+                    )
+                },
+                appleIntelligence: OnboardingAppleIntelligence(
+                    visible: raw.ai.appleIntelligence.visible,
+                    status: raw.ai.appleIntelligence.status,
+                    reason: raw.ai.appleIntelligence.reason,
+                    selected: raw.ai.appleIntelligence.selected,
+                    canToggle: raw.ai.appleIntelligence.canToggle,
+                    sourceLabel: raw.ai.appleIntelligence.sourceLabel,
+                    label: raw.ai.appleIntelligence.label
+                ),
+                oauth: OnboardingOAuthState(
+                    status: raw.ai.oauth.status,
+                    error: raw.ai.oauth.error,
+                    statusLabel: raw.ai.oauth.statusLabel,
+                    actionLabel: raw.ai.oauth.actionLabel
+                ),
+                apiKeyProviders: raw.ai.apiKeyProviders.map { p in
+                    OnboardingApiKeyProvider(id: p.id, label: p.label, placeholder: p.placeholder)
+                },
+                savedApiKeys: raw.ai.savedApiKeys.map { k in
+                    OnboardingSavedApiKey(
+                        providerID: k.providerID,
+                        providerLabel: k.providerLabel,
+                        maskedValue: k.maskedValue
+                    )
+                },
+                gateway: OnboardingGateway(
+                    expanded: raw.ai.gateway.expanded,
+                    hasExisting: raw.ai.gateway.hasExisting,
+                    existingGuidance: raw.ai.gateway.existingGuidance,
+                    name: raw.ai.gateway.name,
+                    baseURL: raw.ai.gateway.baseURL,
+                    hasToken: raw.ai.gateway.hasToken,
+                    verifyStatus: raw.ai.gateway.verifyStatus,
+                    verifyError: raw.ai.gateway.verifyError,
+                    validationError: raw.ai.gateway.validationError,
+                    discoveredModels: raw.ai.gateway.discoveredModels.map { m in
+                        OnboardingGatewayModel(
+                            id: m.id,
+                            selected: m.selected,
+                            tools: m.tools,
+                            contextWindow: m.contextWindow,
+                            maxOutput: m.maxOutput
+                        )
+                    },
+                    manualModels: raw.ai.gateway.manualModels.map { m in
+                        OnboardingGatewayModel(
+                            id: m.id,
+                            selected: m.selected,
+                            tools: m.tools,
+                            contextWindow: m.contextWindow,
+                            maxOutput: m.maxOutput
+                        )
+                    },
+                    canVerify: raw.ai.gateway.canVerify,
+                    hasDraft: raw.ai.gateway.hasDraft
+                ),
+                credentialsNote: raw.ai.credentialsNote,
+                configPreviewFootnote: raw.ai.configPreviewFootnote
+            ),
+            finish: OnboardingFinishResult(
+                phase: raw.finish.phase,
+                applyOutcome: raw.finish.applyOutcome,
+                statusText: raw.finish.statusText,
+                recoveryText: raw.finish.recoveryText,
+                restartSummary: raw.finish.restartSummary,
+                canRetry: raw.finish.canRetry,
+                canOpenHome: raw.finish.canOpenHome,
+                canContinueToHome: raw.finish.canContinueToHome
             )
         )
     }

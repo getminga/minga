@@ -88,6 +88,18 @@ defmodule MingaEditor.Input.Interrupt do
   def interrupt(%{shell_runtime: %{state: %{modal: {:picker, _}}}} = state),
     do: PickerUI.cancel(state)
 
+  def interrupt(%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state) do
+    {state, []}
+    |> maybe_clear_status()
+    |> maybe_dismiss_modal()
+    |> maybe_clear_whichkey()
+    |> maybe_reset_focus_owners()
+    |> maybe_reset_mode()
+    |> maybe_derive_scope()
+    |> maybe_clear_agent_prefix()
+    |> log_resets()
+  end
+
   def interrupt(state), do: run_interrupt(state)
 
   @spec live_conflict_buffer?(term()) :: boolean()
@@ -236,6 +248,12 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp mode_state_dirty?(_current, _fresh), do: true
 
+  defp maybe_dismiss_modal(
+         {%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state, resets}
+       ) do
+    {MingaEditor.Commands.Onboarding.cancel(state), ["onboarding cancelled" | resets]}
+  end
+
   defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: {:prompt, _}}}} = state, resets}) do
     {PromptUI.cancel(state), ["modal dismissed" | resets]}
   end
@@ -252,7 +270,6 @@ defmodule MingaEditor.Input.Interrupt do
 
   @spec protected_modal?(ModalOverlay.t()) :: boolean()
   defp protected_modal?({:conflict, %{buffer: buf}}), do: live_conflict_buffer?(buf)
-  defp protected_modal?({:onboarding, %MingaEditor.State.Onboarding{saving?: true}}), do: true
   defp protected_modal?(_modal), do: false
 
   defp maybe_clear_whichkey(

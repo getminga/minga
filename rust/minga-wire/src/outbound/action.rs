@@ -848,6 +848,8 @@ pub enum GuiAction {
     EmptyStateActivate {
         item_id: Vec<u8>,
     },
+    OnboardingRetryFailed,
+    OnboardingOpenHome,
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
     ChatVisibleAnchor {
@@ -1072,6 +1074,8 @@ impl GuiAction {
             GuiAction::ExtensionAction { .. } => op::GUI_ACTION_EXTENSION_ACTION,
             GuiAction::SystemWillUnmount { .. } => op::GUI_ACTION_SYSTEM_WILL_UNMOUNT,
             GuiAction::EmptyStateActivate { .. } => op::GUI_ACTION_EMPTY_STATE_ACTIVATE,
+            GuiAction::OnboardingRetryFailed => op::GUI_ACTION_ONBOARDING_RETRY_FAILED,
+            GuiAction::OnboardingOpenHome => op::GUI_ACTION_ONBOARDING_OPEN_HOME,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
             GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
@@ -1262,6 +1266,7 @@ impl GuiAction {
             }
             GuiAction::SystemWillUnmount { path } => check!(write_string16(out, path)),
             GuiAction::EmptyStateActivate { item_id } => check!(write_string8(out, item_id)),
+            GuiAction::OnboardingRetryFailed | GuiAction::OnboardingOpenHome => {}
             GuiAction::PickerQueryChanged {
                 generation,
                 edit_seq,

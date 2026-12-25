@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.Ordered do
 
   import MingaEditor.Input.Interrupt, only: [is_interrupt_key: 2]
 
+  alias MingaAgent.Credentials.Secret
   alias MingaEditor.Input.Router
   alias MingaEditor.Input.Target
   alias MingaEditor.State
@@ -58,9 +59,10 @@ defmodule MingaEditor.Input.Ordered do
   @spec new() :: t()
   def new, do: %__MODULE__{queue: :queue.new()}
 
-  @doc "Admits durable frontend input, or dispatches it immediately when the stream is free."
+  @doc "Admits durable frontend input, sealing onboarding credentials before queuing or dispatch."
   @spec admit(State.t(), tuple(), dispatch()) :: State.t()
   def admit(state, event, dispatch) do
+    event = seal_event(event)
     state = state |> observe_focus() |> drain(dispatch)
     order = state.interaction.ordered_input
 
@@ -69,6 +71,35 @@ defmodule MingaEditor.Input.Ordered do
       _wait -> admit_behind_wait(state, event, order, dispatch)
     end
   end
+
+  @doc "Returns true when the durable input queue contains a credential-bearing onboarding action."
+  @spec contains_sensitive?(t()) :: boolean()
+  def contains_sensitive?(%__MODULE__{queue: queue}) do
+    queue
+    |> :queue.to_list()
+    |> Enum.any?(fn
+      {event, _stamp, _epoch} -> sensitive_event?(event)
+      _other -> false
+    end)
+  end
+
+  @spec seal_event(tuple()) :: tuple()
+  defp seal_event({:gui_action, {:onboarding_api_key_save, provider_id, api_key}})
+       when is_binary(api_key) do
+    {:gui_action, {:onboarding_api_key_save, provider_id, Secret.new(api_key)}}
+  end
+
+  defp seal_event({:gui_action, {:onboarding_gateway_update, {:set_token, token}}})
+       when is_binary(token) and token != "" do
+    {:gui_action, {:onboarding_gateway_update, {:set_token, Secret.new(token)}}}
+  end
+
+  defp seal_event(event), do: event
+
+  @spec sensitive_event?(term()) :: boolean()
+  defp sensitive_event?({:gui_action, {:onboarding_api_key_save, _, _}}), do: true
+  defp sensitive_event?({:gui_action, {:onboarding_gateway_update, {:set_token, _}}}), do: true
+  defp sensitive_event?(_event), do: false
 
   @spec admit_behind_wait(State.t(), tuple(), t(), dispatch()) :: State.t()
   defp admit_behind_wait(state, event, order, dispatch) do

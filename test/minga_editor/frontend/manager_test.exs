@@ -1981,11 +1981,9 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert :unwritable = Manager.send_commands(name, [title])
       assert_receive {:probe_fence_write, false, ^title}
 
-      :erlang.trace(pid, true, [:receive])
       Manager.report_frame_timeout(name, 1, 11)
-      assert_receive {:trace, ^pid, :receive, {:write_due_reset_probe, ^initial_epoch, 1, 11}}
-      :erlang.trace(pid, false, [:receive])
-
+      # Two sequential state calls drain both the timeout cast and its self-sent probe callback.
+      _ = Call.state(pid)
       next_state = Call.state(pid)
       refute next_state.ready
       assert next_state.pending_probe == :sent
@@ -2100,11 +2098,6 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       # Admit (1, 10) without acknowledging it and without calling report_frame_timeout/3
       token = Call.state(pid).output_pressure.in_flight_timeout_token
-      :erlang.trace(pid, true, [:receive])
-
-      on_exit(fn ->
-        if Process.alive?(pid), do: :erlang.trace(pid, false, [:receive])
-      end)
 
       assert :accepted = Manager.send_render_commands(name, frame_commands(10, 0, 1))
       assert_receive {:manager_timeout_write, _}
@@ -2112,10 +2105,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       assert is_reference(timer_token)
       assert token == nil
 
-      # Wait deterministically for Manager's own frame_ack_timeout_ms timer to fire
-      assert_receive {:trace, ^pid, :receive, {:in_flight_frame_timeout, ^timer_token, 1, 10}}
-      :erlang.trace(pid, false, [:receive])
-
+      # Wait deterministically for Manager's own frame_ack_timeout_ms timer to emit the reset probe
       assert_receive {:manager_timeout_write, <<0x63, probe_epoch::32>>}
       assert probe_epoch > initial_epoch
 

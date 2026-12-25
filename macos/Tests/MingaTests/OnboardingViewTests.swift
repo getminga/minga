@@ -103,6 +103,57 @@ struct OnboardingViewTests {
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: 0))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: "Menlo\nMonaco"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.retryFailed) == .onboardingRetryFailed)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.openHome) == .onboardingOpenHome)
+    }
+
+    @Test("OnboardingKeyboardController includes Retry and Open Home in focus loop and locks while running")
+    func keyboardLoopIncludesFinishRecoveryAndLocksWhileRunning() {
+        let controller = OnboardingKeyboardController()
+        let baseState = OnboardingState()
+        let failedFinish = OnboardingFinishResult(
+            phase: 3,
+            applyOutcome: 2,
+            statusText: "Setup saved; reload rejected",
+            recoveryText: "Retry or continue",
+            restartSummary: "",
+            canRetry: true,
+            canOpenHome: false,
+            canContinueToHome: true
+        )
+        let snapshot = OnboardingSnapshot(
+            stepIndex: 1,
+            steps: [
+                OnboardingStep(id: "keys", label: "Keys", subtitle: "Vim", completed: true),
+                OnboardingStep(id: "appearance", label: "Appearance", subtitle: "Frappé", completed: false)
+            ],
+            header: OnboardingHeader(headerSubtitle: "", configPathDisplay: "config.exs", saveError: "", statusLabel: "2 of 2"),
+            keys: OnboardingKeysSection(editingModel: 0, options: [], previewTitle: "", previewBadge: "", previewRows: [], paletteTitle: "", paletteCrumb: "", paletteItems: []),
+            appearance: OnboardingAppearanceSection(theme: "catppuccin_frappe", themeOptions: [], fontFamily: "Menlo", fontOptions: [], customFontSelected: false, customFontText: "", customFontFocused: false, customFontStatus: 0, customFontStatusText: "", fontSize: 13, fontLigatures: true, fontZoomHint: "", ligatureSample: "", sampleLines: []),
+            configPreviewLines: [],
+            nav: OnboardingNav(canBack: false, canNext: true, nextLabel: "Retry failed", nextKey: "↩", backLabel: "", backKey: "", skipLabel: "Cancel", skipKey: "esc", footerMoveKey: "j/k", footerMoveLabel: "move", footerNextKey: "↩", footerNextLabel: "retry"),
+            finish: failedFinish
+        )
+        baseState.update(snapshot: snapshot)
+        controller.sync(state: baseState, sendAction: nil)
+
+        let controls = controller.orderedControls()
+        #expect(controls.contains(.retryFailed))
+        #expect(controls.contains(.openHome))
+
+        let runningSnapshot = OnboardingSnapshot(
+            stepIndex: 1,
+            steps: snapshot.steps,
+            header: snapshot.header,
+            keys: snapshot.keys,
+            appearance: snapshot.appearance,
+            configPreviewLines: [],
+            nav: snapshot.nav,
+            finish: OnboardingFinishResult(phase: 1, applyOutcome: 0, statusText: "Saving…")
+        )
+        baseState.update(snapshot: runningSnapshot)
+        controller.sync(state: baseState, sendAction: nil)
+        #expect(controller.orderedControls().isEmpty)
     }
 
     @Test("OnboardingTextField routes auto-focus through EditorFocusPolicy, handles Escape/Return, and preserves draft while editing")
