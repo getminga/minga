@@ -2002,34 +2002,42 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     build_ref = make_ref()
 
-    :sys.replace_state(discovery_pid, fn state ->
-      context = Map.fetch!(state.contexts, :shared)
-      version = {context.generation, 1, context.version}
-      versions = {context.version, context.oauth_version, context.api_version}
+    seed_route_version =
+      :sys.replace_state(discovery_pid, fn state ->
+        context = Map.fetch!(state.contexts, :shared)
+        version = {context.generation, 1, context.version}
+        versions = {context.version, context.oauth_version, context.api_version}
 
-      updated_context = %{
-        context
-        | opts: [resolver_opts: [apple_availability_fn: apple_fn, models: [], providers: []]],
-          snapshot: empty_snapshot,
-          apple: {:ok, 4096},
-          ready?: false
-      }
+        updated_context = %{
+          context
+          | opts: [resolver_opts: [apple_availability_fn: apple_fn, models: [], providers: []]],
+            snapshot: empty_snapshot,
+            apple: {:ok, 4096},
+            ready?: false,
+            refreshed: System.monotonic_time(:millisecond)
+        }
 
-      :ets.insert(
-        MingaAgent.ModelDiscovery,
-        {:shared_credentials, context.generation, versions, empty_snapshot}
-      )
+        :ets.insert(
+          MingaAgent.ModelDiscovery,
+          {:shared_credentials, context.generation, versions, empty_snapshot}
+        )
 
-      %{
-        state
-        | contexts: Map.put(state.contexts, :shared, updated_context),
-          jobs: Map.put(state.jobs, build_ref, {:shared, :build, version})
-      }
-    end)
+        %{
+          state
+          | contexts: Map.put(state.contexts, :shared, updated_context),
+            jobs: Map.put(state.jobs, build_ref, {:shared, :build, version})
+        }
+      end)
+      |> then(fn state ->
+        MingaAgent.InferenceRouteRegistry.revision_value(
+          Map.fetch!(state.contexts, :shared).route_revision
+        )
+      end)
 
     send(
       discovery_pid,
-      {build_ref, {apple_candidates, nil, 0, %{}, {"apple:system", {:ok, apple_sel}}}}
+      {build_ref,
+       {apple_candidates, nil, seed_route_version, %{}, {"apple:system", {:ok, apple_sel}}}}
     )
 
     assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
@@ -2046,6 +2054,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
     MingaAgent.ModelDiscovery.apple_unavailable(self())
     assert_receive {:apple_probe_worker, probe_pid}
+    _ = Call.state(discovery_pid)
 
     assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured("apple:system")
     assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
@@ -2218,6 +2227,364 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute settled.workspace.launchpad.pending_submit?
     assert settled.shell_runtime.state.notice.message =~ "Codex"
     assert settled.conversations == %{}
+  end
+
+  test "stale pre-invalidation :build finishing before replacement :apple probe cannot republish old Apple selection",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    test_pid = self()
+    {:ok, _} = Options.set(:agent_model, "apple:system")
+    empty_snapshot = MingaAgent.Credentials.Snapshot.new(%{}, nil)
+
+    apple_candidates =
+      MingaAgent.ModelResolver.candidates(
+        apple_discovery: {:ok, 4096},
+        credential_snapshot: empty_snapshot,
+        models: [],
+        providers: []
+      )
+
+    {:ok, apple_sel} =
+      MingaAgent.ModelResolver.resolve(
+        "apple:system",
+        apple_discovery: {:ok, 4096},
+        credential_snapshot: empty_snapshot,
+        models: [],
+        providers: []
+      )
+
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    apple_fn = fn ->
+      send(test_pid, {:apple_probe_worker, self()})
+
+      receive do
+        {:release_apple, result} -> result
+      end
+    end
+
+    seed_build_ref = make_ref()
+    old_build_ref = make_ref()
+
+    seed_route_version =
+      :sys.replace_state(discovery_pid, fn state ->
+        context = Map.fetch!(state.contexts, :shared)
+        version = {context.generation, 1, context.version}
+        versions = {context.version, context.oauth_version, context.api_version}
+
+        updated_context = %{
+          context
+          | opts: [resolver_opts: [apple_availability_fn: apple_fn, models: [], providers: []]],
+            snapshot: empty_snapshot,
+            apple: {:ok, 4096},
+            ready?: false,
+            refreshed: System.monotonic_time(:millisecond)
+        }
+
+        :ets.insert(
+          MingaAgent.ModelDiscovery,
+          {:shared_credentials, context.generation, versions, empty_snapshot}
+        )
+
+        %{
+          state
+          | contexts: Map.put(state.contexts, :shared, updated_context),
+            jobs: Map.put(state.jobs, seed_build_ref, {:shared, :build, version})
+        }
+      end)
+      |> then(fn state ->
+        MingaAgent.InferenceRouteRegistry.revision_value(
+          Map.fetch!(state.contexts, :shared).route_revision
+        )
+      end)
+
+    send(
+      discovery_pid,
+      {seed_build_ref,
+       {apple_candidates, nil, seed_route_version, %{}, {"apple:system", {:ok, apple_sel}}}}
+    )
+
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    # Start a pre-invalidation :build job before calling apple_unavailable.
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+
+      updated_context = %{
+        context
+        | build_apple_version: context.apple_version,
+          build_route_version: seed_route_version
+      }
+
+      %{
+        state
+        | contexts: Map.put(state.contexts, :shared, updated_context),
+          jobs: Map.put(state.jobs, old_build_ref, {:shared, :build, version})
+      }
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    MingaAgent.ModelDiscovery.apple_unavailable(self())
+    assert_receive {:apple_probe_worker, probe_pid}
+    _ = Call.state(discovery_pid)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Stale build Apple draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    # Now finish the stale pre-invalidation :build while the replacement :apple probe is still running.
+    send(
+      discovery_pid,
+      {old_build_ref,
+       {apple_candidates, nil, seed_route_version, %{}, {"apple:system", {:ok, apple_sel}}}}
+    )
+
+    Minga.Test.HandledObserver.await_any([discovery_pid], fn ->
+      state = Call.state(discovery_pid)
+
+      not Enum.any?(state.jobs, fn {_ref, {k, op, _}} ->
+        k == :shared and op == :build
+      end)
+    end)
+
+    assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured("apple:system")
+    assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    assert MingaAgent.ModelDiscovery.shared_loading?()
+
+    still_waiting = editor_state(editor)
+    assert still_waiting.workspace.launchpad.pending_submit?
+    assert Launchpad.discovery_loading?(still_waiting)
+    assert still_waiting.conversations == %{}
+
+    # Finish replacement probe as disabled: Home settles with notice and preserved draft.
+    send(probe_pid, {:release_apple, {:error, :disabled}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    refute Launchpad.discovery_loading?(settled)
+    refute settled.workspace.launchpad.pending_submit?
+    assert settled.workspace.launchpad.composer_text == "Stale build Apple draft"
+    assert settled.shell_runtime.state.notice.message =~ "Apple Intelligence is disabled"
+    assert settled.conversations == %{}
+  end
+
+  for mode <- [:qualified_name, :saved_id] do
+    test "configured Codex model (#{mode}) stays pending while :codex inventory loads and rejects unoffered models",
+         ctx do
+      {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+      on_exit(terminate_shared)
+
+      assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+
+      oauth_dir = Minga.Test.TempDir.create!()
+      oauth_path = Path.join(oauth_dir, "oauth.json")
+
+      assert :ok =
+               MingaAgent.OAuth.write_oauth_file(
+                 %{
+                   access: "fixture-access",
+                   refresh: "fixture-refresh",
+                   account_id: "codex-cfg-acct",
+                   expires: System.system_time(:millisecond) + 60_000
+                 },
+                 oauth_path
+               )
+
+      oauth = MingaAgent.ModelSelection.Credential.OAuth.new("codex-cfg-acct", oauth_path)
+      oauth_snapshot = MingaAgent.Credentials.Snapshot.new(%{}, oauth)
+
+      codex_model = %{
+        native_test_model("gpt-5.4", "GPT 5.4", [])
+        | execution: %{
+            text: %{
+              supported: true,
+              family: "openai_codex_responses",
+              wire_protocol: "openai_codex_responses",
+              transport: "http",
+              provider_model_id: "gpt-5.4",
+              base_url: "https://chatgpt.com/backend-api/codex",
+              path: "/responses"
+            }
+          }
+      }
+
+      other_codex_model = %{
+        native_test_model("gpt-5.3-codex", "GPT 5.3 Codex", [])
+        | execution: %{
+            text: %{
+              supported: true,
+              family: "openai_codex_responses",
+              wire_protocol: "openai_codex_responses",
+              transport: "http",
+              provider_model_id: "gpt-5.3-codex",
+              base_url: "https://chatgpt.com/backend-api/codex",
+              path: "/responses"
+            }
+          }
+      }
+
+      resolver_opts = [
+        codex_fetch_fn: fn _, _ -> {:error, :not_loaded} end,
+        models: [codex_model, other_codex_model],
+        providers: [%{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}]
+      ]
+
+      {:ok, target_selection} =
+        MingaAgent.ModelResolver.resolve(
+          "openai_codex:gpt-5.4",
+          Keyword.merge(resolver_opts,
+            credential_snapshot: oauth_snapshot,
+            candidate_resolution: true
+          )
+        )
+
+      saved_id = MingaAgent.ModelSelection.id(target_selection)
+      assert String.starts_with?(saved_id, "ms2_")
+
+      configured_spec =
+        case unquote(mode) do
+          :qualified_name -> "openai_codex:gpt-5.4"
+          :saved_id -> saved_id
+        end
+
+      :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+      assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+      discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+      codex_ref = make_ref()
+
+      expected_oauth_rev =
+        :sys.replace_state(discovery_pid, fn state ->
+          context = Map.fetch!(state.contexts, :shared)
+          codex_version = {context.generation, 2, context.oauth_version}
+          versions = {context.version, context.oauth_version, context.api_version}
+
+          updated_context = %{
+            context
+            | opts: [resolver_opts: resolver_opts],
+              snapshot: oauth_snapshot,
+              oauth_ref: oauth,
+              codex: {:error, :not_loaded},
+              apple: {:error, :unsupported},
+              candidates: [],
+              configured: nil,
+              notice: nil,
+              ready?: true,
+              refreshed: System.monotonic_time(:millisecond)
+          }
+
+          :ets.insert(
+            MingaAgent.ModelDiscovery,
+            {:shared_credentials, context.generation, versions, oauth_snapshot}
+          )
+
+          :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+          :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+          %{
+            state
+            | contexts: Map.put(state.contexts, :shared, updated_context),
+              jobs: Map.put(state.jobs, codex_ref, {:shared, :codex, codex_version})
+          }
+        end)
+        |> then(fn state ->
+          {_, oauth_rev} = Map.fetch!(state.contexts, :shared).file_revisions
+          oauth_rev
+        end)
+
+      # Trigger a real :build while :codex is still loading: configured must stay pending (:unavailable).
+      {:ok, _} = Options.set(:agent_model, configured_spec)
+
+      Minga.Test.HandledObserver.await_any([discovery_pid], fn ->
+        state = Call.state(discovery_pid)
+        ctx_shared = Map.fetch!(state.contexts, :shared)
+
+        ctx_shared.ready? and
+          not Enum.any?(state.jobs, fn {_ref, {k, op, _}} -> k == :shared and op == :build end)
+      end)
+
+      assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured(configured_spec)
+      assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+      assert MingaAgent.ModelDiscovery.shared_loading?()
+
+      editor =
+        open_home(ctx,
+          events_registry: Minga.Events.default_registry(),
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [],
+          agent_session_manager: self()
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Codex configured draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      waiting = editor_state(editor)
+      assert waiting.workspace.launchpad.pending_submit?
+      assert Launchpad.discovery_loading?(waiting)
+      assert waiting.conversations == %{}
+      refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+
+      # Settle :codex with an inventory that does NOT offer gpt-5.4.
+      inventory =
+        MingaAgent.CodexModels.from_response(oauth, %{
+          "models" => [%{"slug" => "gpt-5.3-codex", "visibility" => "list"}]
+        })
+
+      send(discovery_pid, {codex_ref, {:inventory, inventory, expected_oauth_rev}})
+
+      wait_until(editor, fn st ->
+        match?(
+          {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}},
+          st.shell_runtime.state.modal
+        )
+      end)
+
+      await_picker_fetch(editor)
+
+      settled = editor_state(editor)
+      refute Launchpad.discovery_loading?(settled)
+      refute Launchpad.send_ready?(settled)
+      refute settled.workspace.launchpad.pending_submit?
+      assert settled.workspace.launchpad.composer_text == "Codex configured draft"
+      assert settled.conversations == %{}
+      refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+
+      assert {:ok, {:error, _reason}} =
+               MingaAgent.ModelDiscovery.cached_shared_configured(configured_spec)
+
+      expected_notice =
+        case unquote(mode) do
+          :qualified_name -> "does not offer"
+          :saved_id -> "no longer available"
+        end
+
+      assert settled.shell_runtime.state.notice.message =~ expected_notice
+    end
   end
 
   defp await_shared_build_ready(discovery_pid) do

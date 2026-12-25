@@ -18,6 +18,7 @@ defmodule MingaAgent.ModelDiscovery do
   }
 
   alias MingaAgent.InferenceRouteRegistry.UsageLimits
+  alias MingaAgent.ModelSelection.Credential.OAuth
 
   @table __MODULE__
   @fresh_ms 60_000
@@ -499,6 +500,7 @@ defmodule MingaAgent.ModelDiscovery do
          context
          | apple_version: apple_version,
            apple: nil,
+           dirty?: running?(state, key, :build),
            candidates:
              Enum.reject(context.candidates, &(&1.selection.route.request_provider == :apple)),
            configured: clear_apple_configured(context.configured)
@@ -804,6 +806,7 @@ defmodule MingaAgent.ModelDiscovery do
         oauth_version: 0,
         api_version: 0,
         apple_version: 0,
+        build_apple_version: 0,
         snapshot: nil,
         oauth_ref: nil,
         codex: {:error, :not_loaded},
@@ -1060,7 +1063,8 @@ defmodule MingaAgent.ModelDiscovery do
       Map.get(context, :credentials_failed?, false) or is_nil(context.snapshot) ->
         state
 
-      context.dirty? or not revision_current?(context.route_revision, route_version) ->
+      context.dirty? or not revision_current?(context.route_revision, route_version) or
+          Map.get(context, :build_apple_version, context.apple_version) != context.apple_version ->
         rebuild(state, key)
 
       true ->
@@ -1085,10 +1089,11 @@ defmodule MingaAgent.ModelDiscovery do
         state
 
       context.dirty? or
-          not revision_current?(
-            context.route_revision,
-            Map.get(context, :build_route_version, context.route_version)
-          ) ->
+        not revision_current?(
+          context.route_revision,
+          Map.get(context, :build_route_version, context.route_version)
+        ) or
+          Map.get(context, :build_apple_version, context.apple_version) != context.apple_version ->
         rebuild(state, key)
 
       true ->
@@ -1331,7 +1336,8 @@ defmodule MingaAgent.ModelDiscovery do
         updated_context = %{
           context
           | dirty?: false,
-            build_route_version: revision_value(context.route_revision)
+            build_route_version: revision_value(context.route_revision),
+            build_apple_version: context.apple_version
         }
 
         state = put_context(state, key, updated_context)
@@ -1436,31 +1442,73 @@ defmodule MingaAgent.ModelDiscovery do
       resolve_opts =
         Keyword.merge(opts,
           credential_snapshot: context.snapshot,
+          codex_models: context.codex,
           require_apple_ready: true,
           apple_selection_readiness: context.apple
         )
 
-      result =
-        case ModelResolver.resolve(config.model, resolve_opts) do
-          {:ok, selection} ->
-            {:ok, apply_shared_configured_thinking(selection, config)}
-
-          {:error, _reason} = error ->
-            error
-        end
-
-      if match?({:error, _}, result) and
-           not is_nil(context.snapshot) and
-           not is_nil(context.snapshot.oauth_ref) and
-           context.codex == {:error, :not_loaded} and
-           probe_codex?(context) do
-        nil
-      else
-        {config.model, result}
+      case resolve_configured_result(config, resolve_opts, context) do
+        :pending -> nil
+        result -> {config.model, result}
       end
     else
       nil
     end
+  end
+
+  @spec resolve_configured_result(Config.t(), keyword(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()} | :pending
+  defp resolve_configured_result(config, resolve_opts, context) do
+    case ModelResolver.resolve(config.model, resolve_opts) do
+      {:ok, selection} ->
+        validate_codex_selection(selection, config, context)
+
+      {:error, _reason} = error ->
+        if codex_inventory_pending?(context), do: :pending, else: error
+    end
+  end
+
+  @spec validate_codex_selection(ModelSelection.t(), Config.t(), context()) ::
+          {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()} | :pending
+  defp validate_codex_selection(
+         %ModelSelection{credential: %OAuth{} = credential} = selection,
+         config,
+         context
+       ) do
+    case context.codex do
+      {:ok, inventory} ->
+        if CodexModels.permits?(
+             inventory,
+             credential,
+             selection.route.execution.provider_model_id
+           ) do
+          {:ok, apply_shared_configured_thinking(selection, config)}
+        else
+          {:error,
+           {:route_unavailable,
+            "This Codex account does not offer #{selection.route.display_name || selection.route.model_id}. Choose another model in /model."}}
+        end
+
+      {:error, :not_loaded} ->
+        if probe_codex?(context),
+          do: :pending,
+          else: {:error, {:route_unavailable, CodexModels.message(:not_loaded)}}
+
+      {:error, reason} ->
+        {:error, {:route_unavailable, CodexModels.message(reason)}}
+    end
+  end
+
+  defp validate_codex_selection(%ModelSelection{} = selection, config, _context) do
+    {:ok, apply_shared_configured_thinking(selection, config)}
+  end
+
+  @spec codex_inventory_pending?(context()) :: boolean()
+  defp codex_inventory_pending?(context) do
+    not is_nil(context.snapshot) and
+      not is_nil(context.snapshot.oauth_ref) and
+      context.codex == {:error, :not_loaded} and
+      probe_codex?(context)
   end
 
   @spec apply_shared_configured_thinking(ModelSelection.t(), Config.t()) :: ModelSelection.t()

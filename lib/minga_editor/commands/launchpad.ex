@@ -182,7 +182,7 @@ defmodule MingaEditor.Commands.Launchpad do
 
         state
         |> NoticeWorkflow.publish(reason)
-        |> open_unavailable_picker(home)
+        |> open_unavailable_picker(home, reason)
 
       true ->
         draft = home.composer_text
@@ -343,14 +343,23 @@ defmodule MingaEditor.Commands.Launchpad do
 
   # ── Private helpers ──────────────────────────────────────────────────
 
-  @spec open_unavailable_picker(state(), Launchpad.t()) :: state()
-  defp open_unavailable_picker(state, home) do
+  @spec open_unavailable_picker(state(), Launchpad.t(), String.t()) :: state()
+  defp open_unavailable_picker(state, home, reason) do
     if Launchpad.any_provider_ready?(state) do
-      MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+      picker_opts =
+        if preserve_unavailable_reason?(reason),
+          do: [status: reason],
+          else: []
+
+      MingaEditor.UI.Picker.AgentModelSource.open_home(state, picker_opts)
     else
       open_provider_setup(state, home.composer_text)
     end
   end
+
+  @spec preserve_unavailable_reason?(String.t()) :: boolean()
+  defp preserve_unavailable_reason?("Choose a model in /model before sending."), do: false
+  defp preserve_unavailable_reason?(_reason), do: true
 
   @spec open_provider_setup(state(), String.t()) :: state()
   defp open_provider_setup(state, draft) do

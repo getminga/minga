@@ -84,21 +84,24 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   @doc "Opens the shared model chooser for `*home*` before a conversation has been started."
-  @spec open_home(EditorState.t()) :: EditorState.t()
-  def open_home(%{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state) do
+  @spec open_home(EditorState.t(), keyword()) :: EditorState.t()
+  def open_home(state, opts \\ [])
+
+  def open_home(%{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state, opts) do
     origin = %{
       mode: :home,
       current_choice: home.model_choice,
       draft: home.composer_text,
       provider_opts: state.agent_connection.agent_provider_opts,
       options_server: state.interaction.options_server,
+      status_notice: Keyword.get(opts, :status),
       rows: :current
     }
 
     PickerUI.open(state, __MODULE__, origin)
   end
 
-  def open_home(state), do: open(state)
+  def open_home(state, _opts), do: open(state)
 
   @doc "Refreshes an open Home model chooser when shared discovery settles."
   @spec shared_discovery_changed(EditorState.t()) :: EditorState.t()
@@ -413,7 +416,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       end)
 
     {:ok, items ++ providers ++ connection_items(origin, models),
-     Map.put(validity_meta, :status, notice || home_status_label(models))}
+     Map.put(
+       validity_meta,
+       :status,
+       Map.get(origin, :status_notice) || notice || home_status_label(models)
+     )}
   end
 
   def async_fetch(%Context{
