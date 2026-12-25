@@ -323,7 +323,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
             onb = model.ui.onboarding
             assert onb.visible?
             assert onb.step_index == 0
-            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
+            assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
             assert onb.nav.next_label == "Next: Appearance"
             model
           end)
@@ -335,12 +335,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
         recognize: &onboarding_step?(&1, "appearance"),
         click_reach: {:pending, 6096},
         checks: [
-          Check.new("Servus. onboarding step 2 shows Appearance and Finish CTA", fn model ->
+          Check.new("Servus. onboarding step 2 shows Appearance and expected CTA", fn model ->
             onb = model.ui.onboarding
             assert onb.visible?
             assert onb.step_index == 1
-            assert Enum.map(onb.steps, & &1.id) == ["keys", "appearance"]
-            assert onb.nav.next_label == "Finish"
+            assert Enum.map(onb.steps, & &1.id) == expected_onboarding_steps(onb)
+            assert onb.nav.next_label == expected_appearance_next_label(onb)
             assert onb.nav.can_back?
             model
           end)
@@ -454,6 +454,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   end
 
   defp onboarding_step?(%Model{}, _step_id), do: false
+
+  @spec expected_onboarding_steps(map()) :: [String.t()]
+  defp expected_onboarding_steps(%{appearance: %{font_zoom_hint: ""}}),
+    do: ["keys", "appearance", "ai"]
+
+  defp expected_onboarding_steps(_onb), do: ["keys", "appearance"]
+
+  @spec expected_appearance_next_label(map()) :: String.t()
+  defp expected_appearance_next_label(%{appearance: %{font_zoom_hint: ""}}),
+    do: "Next: AI and models"
+
+  defp expected_appearance_next_label(_onb), do: "Finish"
 
   @doc "True when the frame shows the project home for `place`: a project, a folder without markers, or no project."
   @spec home_view?(Model.t(), :project | :folder | :outside) :: boolean()
