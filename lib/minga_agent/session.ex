@@ -18574,22 +18574,40 @@ defmodule MingaAgent.Session do
 
     with :ok <- validate_move_binding_for_change(new_folder, opts),
          {:ok, persisted} <- persist_session_transition(candidate) do
-      final =
-        persisted
-        |> notify_messages_changed()
-        |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+      case run_before_commit(opts) do
+        :ok ->
+          final =
+            persisted
+            |> notify_messages_changed()
+            |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
-      {:reply, :ok, final}
+          {:reply, :ok, final}
+
+        {:error, reason} ->
+          restored = rollback_working_folder_change(restarted, previous, previous_running?)
+          _ = persist_session_transition(restored)
+          reply_folder_change_failure(restored, reason)
+      end
     else
-      {:error, :move_target_changed} ->
-        restored = rollback_working_folder_change(restarted, previous, previous_running?)
-        {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
-
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
-        {:reply, {:error, reason}, restored}
+        reply_folder_change_failure(restored, reason)
     end
   end
+
+  @spec run_before_commit(keyword()) :: :ok | {:error, term()}
+  defp run_before_commit(opts) do
+    case Keyword.get(opts, :before_commit) do
+      fun when is_function(fun, 0) -> fun.()
+      nil -> :ok
+    end
+  end
+
+  @spec reply_folder_change_failure(state(), term()) :: {:reply, {:error, term()}, state()}
+  defp reply_folder_change_failure(restored, :move_target_changed),
+    do: {:reply, {:error, :move_target_changed}, append_stale_move_notice(restored)}
+
+  defp reply_folder_change_failure(restored, reason), do: {:reply, {:error, reason}, restored}
 
   @spec rollback_working_folder_change(state(), state(), boolean()) :: state()
   defp rollback_working_folder_change(failed, previous, restart_previous?) do

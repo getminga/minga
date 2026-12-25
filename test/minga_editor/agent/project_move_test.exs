@@ -29,6 +29,27 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
   @moduletag :tmp_dir
 
+  defmodule TransferFailHookProvider do
+    @moduledoc false
+    use GenServer
+
+    @spec start_link(keyword()) :: GenServer.on_start()
+    def start_link(opts) do
+      if hook = Keyword.get(opts, :on_start), do: hook.(opts)
+      GenServer.start_link(__MODULE__, opts)
+    end
+
+    @spec working_folder(pid()) :: WorkingFolder.t() | nil
+    def working_folder(pid), do: GenServer.call(pid, :working_folder)
+
+    @impl GenServer
+    def init(opts), do: {:ok, opts}
+
+    @impl GenServer
+    def handle_call(:working_folder, _from, opts),
+      do: {:reply, Keyword.get(opts, :working_folder), opts}
+  end
+
   defp make_state(tmp_dir) do
     base = TestHelpers.base_state(rendering: :disabled)
     config_file = Path.join(tmp_dir, "known-projects")
@@ -1855,6 +1876,135 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(busy_session) == {:project, binding_busy.canonical_path}
       assert ProjectMove.pending_tool_moves(drained) == %{}
+    end
+
+    test "failed scratch transfer rolls back session folder, provider, and store without broadcasting folder change",
+         %{tmp_dir: dir} do
+      # Case 1: created target where scratch identity changes right before transfer (:move_target_changed).
+      session_id = "session-transfer-stale-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      scratch_old = Path.join(dir, "scratch-old-#{System.unique_integer([:positive])}")
+      store_dir = Path.join(dir, "store-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      on_exit(fn -> File.rm_rf(scratch_old) end)
+      File.write!(Path.join(scratch_dir, "notes.txt"), "keep me")
+
+      target = Path.join(dir, "transfer-stale-dest")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      on_start = fn opts ->
+        if Keyword.get(opts, :project_root) == canon_target and not File.exists?(scratch_old) do
+          File.rename!(scratch_dir, scratch_old)
+          File.mkdir_p!(scratch_dir)
+        end
+      end
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir, on_start: on_start]
+        )
+
+      Session.subscribe(session)
+      provider_before = Session.get_provider(session)
+      assert is_pid(provider_before) and Process.alive?(provider_before)
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      refute File.exists?(canon_target)
+      assert Session.working_folder(session) == scratch
+      provider_after = Session.get_provider(session)
+      assert is_pid(provider_after) and Process.alive?(provider_after)
+      assert :sys.get_state(provider_after)[:working_folder] == scratch
+      assert :sys.get_state(provider_after)[:project_root] == scratch_dir
+      assert :sys.get_state(session).provider.opts[:working_folder] == scratch
+      assert :sys.get_state(session).provider.opts[:project_root] == scratch_dir
+      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+
+      refute Enum.any?(Session.messages(session), fn
+               {:system, text, _} -> text =~ "Working folder changed to"
+               _ -> false
+             end)
+
+      assert File.read!(Path.join(scratch_old, "notes.txt")) == "keep me"
+
+      # Case 2: existing target where a colliding entry appears during rebind before transfer.
+      session_id_col = "session-transfer-collision-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_col} = scratch_col_folder = WorkingFolder.scratch(session_id_col)
+      on_exit(fn -> File.rm_rf(scratch_col) end)
+      File.write!(Path.join(scratch_col, "README.md"), "scratch readme")
+
+      existing_dest = Path.join(dir, "transfer-collision-dest")
+      File.mkdir_p!(Path.join(existing_dest, ".git"))
+      {:ok, existing_binding} = MoveBinding.pin(existing_dest)
+      canon_existing = existing_binding.canonical_path
+      colliding_file = Path.join(canon_existing, "README.md")
+
+      on_start_col = fn opts ->
+        if Keyword.get(opts, :project_root) == canon_existing do
+          File.write!(colliding_file, "dest readme")
+        end
+      end
+
+      session_col =
+        start_session(
+          session_id: session_id_col,
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [
+            working_folder: scratch_col_folder,
+            project_root: scratch_col,
+            on_start: on_start_col
+          ]
+        )
+
+      Session.subscribe(session_col)
+
+      assert {:error, {:collision, ^colliding_file}} =
+               ProjectMove.execute_move_io(
+                 session_col,
+                 scratch_col_folder,
+                 existing_binding.target,
+                 true,
+                 move_binding: existing_binding,
+                 session_id: session_id_col
+               )
+
+      assert Session.working_folder(session_col) == scratch_col_folder
+      col_provider_after = Session.get_provider(session_col)
+      assert is_pid(col_provider_after) and Process.alive?(col_provider_after)
+      assert :sys.get_state(col_provider_after)[:project_root] == scratch_col
+      assert {:ok, stored_col} = SessionStore.load(session_id_col, store_dir)
+      assert stored_col.stored_working_folder == WorkingFolder.stored(scratch_col_folder)
+      refute_receive {:agent_event, ^session_col, {:working_folder_changed, _, _}}
+      assert File.read!(Path.join(scratch_col, "README.md")) == "scratch readme"
+      assert File.read!(colliding_file) == "dest readme"
     end
   end
 end

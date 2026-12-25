@@ -456,8 +456,12 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:ok, canonical, created?} <- ensure_project_dir(target),
          new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
-         :ok <- call_change_working_folder(session, new_folder),
-         :ok <- finalize_scratch_after_move(source, canonical, move_files?) do
+         :ok <-
+           call_change_working_folder(
+             session,
+             new_folder,
+             before_commit: fn -> finalize_scratch_after_move(source, canonical, move_files?) end
+           ) do
       {:ok, canonical, created?, move_files?}
     end
   end
@@ -539,16 +543,18 @@ defmodule MingaEditor.Agent.ProjectMove do
              session,
              new_folder,
              move_binding: binding,
-             created_identity: created_identity
+             created_identity: created_identity,
+             before_commit: fn ->
+               finalize_bound_scratch_after_move(
+                 source,
+                 source_identity,
+                 canonical,
+                 target_identity,
+                 move_files?
+               )
+             end
            ) do
-      finalize_bound_move_result(
-        source,
-        source_identity,
-        canonical,
-        target_identity,
-        created?,
-        move_files?
-      )
+      {:ok, canonical, created?, move_files?}
     else
       {:error, :move_target_changed} = err ->
         if created?,
@@ -562,34 +568,6 @@ defmodule MingaEditor.Agent.ProjectMove do
           do: rollback_created_project(canonical, created_identity, created_parents)
 
         {:error, reason}
-    end
-  end
-
-  @spec finalize_bound_move_result(
-          WorkingFolder.t(),
-          FileIdentity.t() | nil,
-          String.t(),
-          FileIdentity.t() | nil,
-          boolean(),
-          boolean()
-        ) :: execute_result()
-  defp finalize_bound_move_result(
-         source,
-         source_identity,
-         canonical,
-         target_identity,
-         created?,
-         move_files?
-       ) do
-    with :ok <-
-           finalize_bound_scratch_after_move(
-             source,
-             source_identity,
-             canonical,
-             target_identity,
-             move_files?
-           ) do
-      {:ok, canonical, created?, move_files?}
     end
   end
 
@@ -1023,7 +1001,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec call_change_working_folder(pid(), WorkingFolder.t(), keyword()) :: :ok | {:error, term()}
-  defp call_change_working_folder(session, new_folder, opts \\ []) do
+  defp call_change_working_folder(session, new_folder, opts) do
     Session.change_working_folder(session, new_folder, opts)
   catch
     :exit, reason -> {:error, reason}
