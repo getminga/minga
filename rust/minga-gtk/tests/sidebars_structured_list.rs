@@ -1059,6 +1059,10 @@ fn exercise_surfaces() {
         ..Default::default()
     };
     let panel_had_focus = sidebar.focus_inside();
+    assert!(
+        panel_had_focus,
+        "inspect button should be focused before obs_disabled"
+    );
     session.apply(obs_disabled, &sidebar, &timeline);
     flush();
     assert!(
@@ -1076,7 +1080,11 @@ fn exercise_surfaces() {
         editor.grab_focus();
     }
     flush();
-    assert!(editor.has_focus());
+    assert!(
+        editor.has_focus(),
+        "editor should regain focus after obs_disabled; focus={:?}",
+        window.root().and_then(|r| r.focus())
+    );
     assert_eq!(
         panels::route_panel_key_press(
             Some(&sidebar),
@@ -1873,6 +1881,7 @@ fn exercise_surfaces() {
         flags: 0,
         status: StructuredListStatus::Ready,
         title: b"BEAM Observatory".to_vec(),
+        subtitle: b"24.5 MB".to_vec(),
         replace_rows: 1,
         rows: vec![StructuredListRow {
             id: 1,
@@ -1890,6 +1899,27 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
+    let widget_has_visible_label = |root: &gtk::Widget, needle: &str| {
+        let mut stack = vec![root.clone()];
+        while let Some(node) = stack.pop() {
+            if let Ok(label) = node.clone().downcast::<gtk::Label>()
+                && label.text() == needle
+                && label.is_visible()
+            {
+                return true;
+            }
+            let mut child = node.first_child();
+            while let Some(c) = child {
+                stack.push(c.clone());
+                child = c.next_sibling();
+            }
+        }
+        false
+    };
+    assert!(
+        widget_has_visible_label(&sidebar.widget(), "24.5 MB"),
+        "Observatory header subtitle must be visible"
+    );
     assert!(
         divider.is_visible(),
         "sidebar resize divider must be visible"
@@ -1988,6 +2018,7 @@ fn exercise_surfaces() {
             selected_id: 1,
             current_id: 2,
             title: b"Outline".to_vec(),
+            subtitle: b"Workspace symbols".to_vec(),
             replace_rows: 1,
             rows: vec![
                 StructuredListRow {
@@ -2010,23 +2041,12 @@ fn exercise_surfaces() {
         &timeline,
     );
     settle(&window);
-    let has_label = |root: &gtk::Button, needle: &str| {
-        let mut stack = vec![root.clone().upcast::<gtk::Widget>()];
-        while let Some(node) = stack.pop() {
-            if let Ok(label) = node.clone().downcast::<gtk::Label>()
-                && label.text() == needle
-                && label.is_visible()
-            {
-                return true;
-            }
-            let mut child = node.first_child();
-            while let Some(c) = child {
-                stack.push(c.clone());
-                child = c.next_sibling();
-            }
-        }
-        false
-    };
+    assert!(
+        widget_has_visible_label(&sidebar.widget(), "Workspace symbols"),
+        "Extension sidebar header subtitle must be visible"
+    );
+    let has_label =
+        |root: &gtk::Button, needle: &str| widget_has_visible_label(root.upcast_ref(), needle);
     let sb_rows = buttons_under(&sidebar.widget());
     let alpha_btn = sb_rows
         .iter()

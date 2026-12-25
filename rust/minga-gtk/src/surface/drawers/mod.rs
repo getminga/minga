@@ -979,6 +979,7 @@ pub struct StructuredListDrawer {
     title: gtk::Label,
     status_mark: gtk::Label,
     status_label: gtk::Label,
+    subtitle: gtk::Label,
     filters_box: gtk::Box,
     toolbar_box: gtk::Box,
     hints_box: gtk::Box,
@@ -1061,6 +1062,12 @@ impl StructuredListDrawer {
             .visible(false)
             .css_classes(["minga-structured-list-status-label"])
             .build();
+        let subtitle = gtk::Label::builder()
+            .visible(false)
+            .ellipsize(pango::EllipsizeMode::End)
+            .xalign(0.0)
+            .css_classes(["minga-structured-list-subtitle"])
+            .build();
         let filters_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::HEADER_GAP_PX as i32)
@@ -1086,6 +1093,7 @@ impl StructuredListDrawer {
         header.append(&title);
         header.append(&status_mark);
         header.append(&status_label);
+        header.append(&subtitle);
         header.append(&filters_box);
         header.append(&spacer);
         header.append(&toolbar_box);
@@ -1420,6 +1428,7 @@ impl StructuredListDrawer {
             title,
             status_mark,
             status_label,
+            subtitle,
             filters_box,
             toolbar_box,
             hints_box,
@@ -1582,6 +1591,8 @@ impl StructuredListDrawer {
             self.store.remove_all();
             self.clear_hints();
             self.clear_controls();
+            self.subtitle.set_visible(false);
+            self.subtitle.set_label("");
             self.frame.set_can_target(false);
             self.frame.set_visible(false);
             return;
@@ -1690,6 +1701,21 @@ impl StructuredListDrawer {
             next_state.focused,
         );
         self.frame.set_can_target(next_state.allows_hits);
+
+        if pending_row_focus.is_none()
+            && matches!(
+                saved_focus,
+                Some(
+                    DrawerFocus::RowChevron(_)
+                        | DrawerFocus::RowPrimary(_)
+                        | DrawerFocus::RowAction(_, _)
+                )
+            )
+            && widget_has_focus(self.frame.upcast_ref())
+            && let Some(root) = self.frame.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+        }
 
         if !drawer.empty.title.is_empty() {
             self.present_empty(drawer, next_state.allows_hits);
@@ -1893,13 +1919,23 @@ impl StructuredListDrawer {
         let title_text = safe_text(&drawer.title);
         self.title.set_label(title_text.as_ref());
         self.title.set_hexpand(false);
+        let subtitle_text = safe_text(&drawer.subtitle);
         let region_label = if self.surface == StructuredListSurface::InstallOutput {
             format!("{title_text} install output")
-        } else {
+        } else if subtitle_text.is_empty() {
             title_text.into_owned()
+        } else {
+            format!("{title_text}, {subtitle_text}")
         };
         self.frame
             .update_property(&[gtk::accessible::Property::Label(&region_label)]);
+        if subtitle_text.is_empty() {
+            self.subtitle.set_visible(false);
+            self.subtitle.set_label("");
+        } else {
+            self.subtitle.set_label(subtitle_text.as_ref());
+            self.subtitle.set_visible(true);
+        }
 
         if drawer.status_label.is_empty() {
             self.status_mark.set_visible(false);
