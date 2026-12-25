@@ -1506,6 +1506,113 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     end
   end
 
+  test "moving .minga/AGENTS.md into an existing plain folder updates the prefix, continues, and stays writable after reopen",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+
+    dest = Path.join(context.dir, "plain-empty-dest")
+    File.mkdir_p!(dest)
+    {:ok, canon_dest} = Project.Root.canonical_path(dest)
+    assert {:folder, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    session_id = "moved-dot-minga-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+    File.mkdir_p!(Path.join(scratch_dir, ".minga"))
+    File.write!(Path.join([scratch_dir, ".minga", "AGENTS.md"]), "Moved .minga instructions.\n")
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "draft with .minga in scratch")
+    assert_receive {:transport_request, 1, req1_messages, _options}
+    await_idle(session)
+
+    req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+    refute req1_system =~ "Moved .minga instructions."
+
+    config_file = Path.join(context.dir, "known-projects-dot-minga")
+
+    project_server =
+      start_supervised!(
+        {Project, name: nil, known_projects_file: config_file},
+        id: {:project_server_dot_minga, context.suffix}
+      )
+
+    base = TestHelpers.base_state(rendering: :disabled)
+    base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+    editor_state =
+      base
+      |> Conversations.open(
+        Conversation.new(session_id, base.workspace.agent_ui)
+        |> Conversation.attach(session)
+      )
+      |> Conversations.open_in_split(session_id)
+
+    submitted = ProjectMove.submit_target(editor_state, dest)
+    assert_receive {:project_move_event, prepared_event}
+    prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+    assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+             prompted.shell_runtime.state.modal
+
+    executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+    assert_receive {:project_move_event, moved_event}
+    _done = ProjectMove.receive_event(executing, moved_event)
+
+    assert Session.working_folder(session) == {:folder, canon_dest}
+    assert File.exists?(Path.join([canon_dest, ".minga", "AGENTS.md"]))
+    refute File.exists?(scratch_dir)
+    # Moving .minga/ now classifies canon_dest as a project on disk.
+    assert {:project, ^canon_dest} = MingaAgent.WorkingFolder.at(canon_dest)
+
+    # Follow-up in the live session succeeds without :portable_context_transition_required.
+    assert :ok = Session.send_prompt(session, "follow up after plain-folder move")
+    assert_receive {:transport_request, 2, req2_messages, _options}
+    await_idle(session)
+
+    req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+    assert req2_system =~ "Moved .minga instructions."
+    assert req2_system =~ "- Project root: #{canon_dest}"
+
+    # Reopening in the destination (now classified as :project by .minga) stays writable and continues.
+    send(session, :save_session)
+    Call.state(session)
+    assert :ok = stop_supervised!({:session, context.suffix})
+
+    reopened =
+      start_session(context,
+        tool_call?: false,
+        provider_opts: [
+          working_folder: MingaAgent.WorkingFolder.at(canon_dest),
+          project_root: canon_dest
+        ]
+      )
+
+    assert :ok = Session.load_session(reopened, session_id)
+    refute read_only_line?(reopened)
+
+    assert :ok = Session.send_prompt(reopened, "follow up after reopen")
+    assert_receive {:transport_request, 1, req3_messages, _options}
+    await_idle(reopened)
+
+    req3_system = Enum.map_join(hd(req3_messages).content, "", &(&1.text || ""))
+    assert req3_system =~ "Moved .minga instructions."
+    assert req3_system =~ "- Project root: #{canon_dest}"
+  end
+
   test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
        context do
     alias MingaEditor.Agent.ProjectMove

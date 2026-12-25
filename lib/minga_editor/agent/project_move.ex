@@ -2506,7 +2506,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session,
          source,
          canonical,
-         {created?, move_files?, dest_check},
+         {created?, move_files?, dest_check, new_folder},
          {superseded?, observed_folder},
          opts
        ),
@@ -7665,7 +7665,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             session,
             pending.source,
             pending.canonical,
-            {pending.created?, pending.move_files?, pending.dest_check},
+            {pending.created?, pending.move_files?, pending.dest_check, pending.new_folder},
             {superseded?, observed},
             []
           )
@@ -8823,7 +8823,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           WorkingFolder.t(),
           String.t(),
-          {boolean(), boolean(), destination_check()},
+          {boolean(), boolean(), destination_check(), WorkingFolder.t()},
           {boolean(), WorkingFolder.t() | nil},
           keyword()
         ) :: execute_result()
@@ -8831,7 +8831,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session,
          source,
          canonical,
-         {created?, move_files?, dest_check},
+         {created?, move_files?, dest_check, committed_folder},
          {false, _observed},
          opts
        ),
@@ -8840,9 +8840,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            session,
            source,
            canonical,
-           created?,
-           move_files?,
-           dest_check,
+           {created?, move_files?, dest_check, committed_folder},
            opts
          )
 
@@ -8850,7 +8848,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session,
          source,
          canonical,
-         {created?, move_files?, _dest_check},
+         {created?, move_files?, _dest_check, _committed_folder},
          {true, observed},
          _opts
        ),
@@ -8891,13 +8889,23 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           WorkingFolder.t(),
           String.t(),
-          boolean(),
-          boolean(),
-          destination_check(),
+          {boolean(), boolean(), destination_check(), WorkingFolder.t()},
           keyword()
         ) :: execute_result()
-  defp finalize_after_commit(session, source, canonical, created?, move_files?, dest_check, opts) do
-    case finalize_scratch_after_move(session, source, canonical, move_files?, dest_check, opts) do
+  defp finalize_after_commit(
+         session,
+         source,
+         canonical,
+         {created?, move_files?, dest_check, committed_folder},
+         opts
+       ) do
+    case finalize_scratch_after_move(
+           session,
+           source,
+           canonical,
+           {move_files?, dest_check, committed_folder},
+           opts
+         ) do
       :ok ->
         {:ok, canonical, created?, move_files?}
 
@@ -9309,16 +9317,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           WorkingFolder.t(),
           String.t(),
-          boolean(),
-          destination_check(),
+          {boolean(), destination_check(), WorkingFolder.t()},
           keyword()
         ) :: :ok | {:ok_with_warning, [cleanup_warning()]} | {:error, move_error()}
   defp finalize_scratch_after_move(
          session,
          {:scratch, dir} = scratch,
          canonical,
-         move_files?,
-         dest_check,
+         {move_files?, dest_check, committed_folder},
          opts
        ) do
     cond do
@@ -9327,7 +9333,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       move_files? ->
         with :ok <- ensure_destination_intact(dest_check) do
-          transfer_and_refresh_prefix(session, dir, canonical, opts)
+          transfer_and_refresh_prefix(session, dir, canonical, committed_folder, opts)
         end
 
       true ->
@@ -9340,27 +9346,31 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session,
          _other,
          _canonical,
-         _move_files?,
-         _dest_check,
+         _transfer_spec,
          _opts
        ),
        do: :ok
 
-  @spec transfer_and_refresh_prefix(pid(), String.t(), String.t(), keyword()) ::
-          :ok | {:ok_with_warning, [cleanup_warning()]} | {:error, move_error()}
-  defp transfer_and_refresh_prefix(session, dir, canonical, opts) do
+  @spec transfer_and_refresh_prefix(
+          pid(),
+          String.t(),
+          String.t(),
+          WorkingFolder.t(),
+          keyword()
+        ) :: :ok | {:ok_with_warning, [cleanup_warning()]} | {:error, move_error()}
+  defp transfer_and_refresh_prefix(session, dir, canonical, committed_folder, opts) do
     case move_scratch_files_tracked(dir, canonical, opts) do
       {:ok, moved_names} ->
-        maybe_refresh_session_prefix(session, canonical, moved_names, opts)
+        maybe_refresh_session_prefix(session, committed_folder, moved_names, opts)
 
       {:ok_with_warning, warnings, moved_names} ->
-        with :ok <- maybe_refresh_session_prefix(session, canonical, moved_names, opts) do
+        with :ok <- maybe_refresh_session_prefix(session, committed_folder, moved_names, opts) do
           {:ok_with_warning, warnings}
         end
 
       {:error, {:copied_files_remaining, _base_error, copied_dsts}} = error ->
         copied_names = Enum.map(copied_dsts, &Path.basename/1)
-        _ = maybe_refresh_session_prefix(session, canonical, copied_names, opts)
+        _ = maybe_refresh_session_prefix(session, committed_folder, copied_names, opts)
         error
 
       {:error, _reason} = error ->
@@ -9368,11 +9378,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec maybe_refresh_session_prefix(pid(), String.t(), [String.t()], keyword()) ::
+  @spec maybe_refresh_session_prefix(pid(), WorkingFolder.t(), [String.t()], keyword()) ::
           :ok | {:error, move_error()}
-  defp maybe_refresh_session_prefix(_session, _canonical, [], _opts), do: :ok
+  defp maybe_refresh_session_prefix(_session, _committed_folder, [], _opts), do: :ok
 
-  defp maybe_refresh_session_prefix(session, canonical, _moved_names, opts) do
+  defp maybe_refresh_session_prefix(session, committed_folder, _moved_names, opts) do
     refresh_opts =
       case Keyword.get(opts, :prefix_refresh_timeout) do
         nil -> []
@@ -9380,7 +9390,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       end
 
     try do
-      Session.refresh_working_folder_prefix(session, WorkingFolder.at(canonical), refresh_opts)
+      Session.refresh_working_folder_prefix(session, committed_folder, refresh_opts)
     catch
       :exit, :noproc -> {:error, :no_session}
       :exit, {:noproc, _reason} -> {:error, :no_session}
