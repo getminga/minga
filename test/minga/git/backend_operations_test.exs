@@ -616,6 +616,123 @@ defmodule Minga.Git.BackendOperationsTest do
           else: Application.delete_env(:minga, :git_module)
       end
     end
+
+    @tag :tmp_dir
+    test "real git checkout and file edit update Home even when Home read resident snapshot before Tracker processed buffer close",
+         %{tmp_dir: dir} do
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+      init_git_repo(canonical_dir)
+      File.mkdir_p!(Path.join(canonical_dir, "lib"))
+      File.write!(Path.join(canonical_dir, "mix.exs"), "defmodule R.MixProject, do: nil\n")
+      file_a = Path.join(canonical_dir, "lib/a.ex")
+      File.write!(file_a, "defmodule A, do: :ok\n")
+      {_, 0} = git_cmd(canonical_dir, ["add", "."])
+      {_, 0} = git_cmd(canonical_dir, ["commit", "-m", "init"])
+
+      previous_backend = Application.get_env(:minga, :git_module)
+      Application.put_env(:minga, :git_module, Minga.Git.System)
+
+      try do
+        events_registry = :"real_git_home_race_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: events_registry})
+        Minga.Events.subscribe(:git_status_changed, events_registry)
+        tracker_table = :"real_git_home_race_table_#{System.unique_integer([:positive])}"
+
+        project =
+          start_supervised!(
+            {Minga.Project,
+             name: nil,
+             subscribe: false,
+             command_frecency: %{},
+             startup_directory: canonical_dir,
+             file_find_module: Minga.Project.SlowFileFind},
+            id: make_ref()
+          )
+
+        tracker =
+          start_supervised!(
+            {Minga.Git.Tracker,
+             name: nil,
+             events_registry: events_registry,
+             registry_table: tracker_table,
+             project_server: project}
+          )
+
+        buf =
+          start_supervised!(
+            {Minga.Buffer.Process, file_path: file_a, events_registry: events_registry}
+          )
+
+        on_exit(fn ->
+          if pid = Minga.Git.Repo.lookup(canonical_dir) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+        end)
+
+        Minga.Events.broadcast(
+          :buffer_opened,
+          %Minga.Events.BufferEvent{buffer: buf, path: file_a},
+          events_registry
+        )
+
+        _ = :sys.get_state(tracker)
+        repo_pid = Minga.Git.Repo.lookup(canonical_dir)
+        assert is_pid(repo_pid)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^canonical_dir,
+                          branch: "main",
+                          entries: []
+                        }}
+
+        :sys.suspend(tracker)
+        GenServer.stop(buf, :normal)
+
+        home =
+          MingaEditor.State.Launchpad.new(
+            project_root: canonical_dir,
+            place: :project,
+            recents: ["lib/a.ex"],
+            projects: [],
+            events_registry: events_registry
+          )
+
+        assert %{branch: "main", changed: 0} = home.git
+
+        :sys.resume(tracker)
+        _ = :sys.get_state(tracker)
+
+        live_repo = Minga.Git.Repo.lookup(canonical_dir)
+        assert is_pid(live_repo)
+        :ok = Minga.Git.Repo.await_refresh(live_repo)
+
+        {_, 0} = git_cmd(canonical_dir, ["checkout", "-b", "topic"])
+        File.write!(file_a, "defmodule A, do: :changed\n")
+        Minga.Git.Repo.refresh(live_repo)
+        :ok = Minga.Git.Repo.await_refresh(live_repo)
+
+        assert_receive {:minga_event, :git_status_changed,
+                        %Minga.Events.GitStatusEvent{
+                          git_root: ^canonical_dir,
+                          branch: "topic",
+                          entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified}]
+                        } = event}
+
+        updated = MingaEditor.State.Launchpad.accept_git(home, event)
+        assert %{branch: "topic", changed: 1} = updated.git
+        assert updated.git_statuses[file_a] == "M"
+
+        :ok = MingaEditor.State.Launchpad.maybe_release_git_watches(updated, nil, events_registry)
+        _ = :sys.get_state(tracker)
+        assert Minga.Git.Repo.lookup(canonical_dir) == nil
+      after
+        if previous_backend,
+          do: Application.put_env(:minga, :git_module, previous_backend),
+          else: Application.delete_env(:minga, :git_module)
+      end
+    end
   end
 
   # ── Helpers ──────────────────────────────────────────────────────────────

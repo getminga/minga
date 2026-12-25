@@ -1235,6 +1235,12 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       |> SessionState.replace_window(source.id, window)
       |> SessionState.set_launchpad(nil)
 
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     workspace =
       if state.workspace.windows.active == source.id,
         do: SessionState.activate_buffer(workspace, Buffers.switch_to_pid(buffers, buffer)),

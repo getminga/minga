@@ -671,6 +671,123 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert editor_state(ctx).buffer_lifecycle.recent_cursors == %{}
   end
 
+  test "closing the last buffer into Home while Git.Tracker has not yet processed buffer exit keeps live Home Git updates until Home closes",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "tracker-home-race")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule R.MixProject, do: nil\n")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, "defmodule A, do: :ok\n")
+    outside_file = Path.join(tmp, "scratch.txt")
+    File.write!(outside_file, "outside\n")
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_a = Path.join(canonical_root, "lib/a.ex")
+
+    events_registry = :"home_tracker_race_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"home_tracker_race_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_root, canonical_root)
+    Minga.Git.Stub.set_branch(canonical_root, "main")
+    Minga.Git.Stub.set_status(canonical_root, [])
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_root) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_root)
+    end)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        events_registry: events_registry,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_a)
+    :ok = Minga.Project.record_file(project, canonical_a)
+    _ = Minga.Project.recent_visits(project)
+    _ = :sys.get_state(tracker)
+
+    repo_pid = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(repo_pid)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    # Hold Tracker so Editor reads the resident snapshot and closes the buffer before Tracker handles :DOWN.
+    :sys.suspend(tracker)
+    Call.replace_state(ctx.editor, &BufferManagement.execute(&1, :kill_buffer))
+    assert %Launchpad{git: %{branch: "main", changed: 0}} = editor_state(ctx).workspace.launchpad
+
+    :sys.resume(tracker)
+    _ = :sys.get_state(tracker)
+
+    live_repo = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(live_repo)
+    :ok = Minga.Git.Repo.await_refresh(live_repo)
+
+    Minga.Git.Stub.set_branch(canonical_root, "feature")
+
+    Minga.Git.Stub.set_status(canonical_root, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    Minga.Git.Repo.refresh(live_repo)
+    :ok = Minga.Git.Repo.await_refresh(live_repo)
+
+    state = editor_state(ctx)
+    assert %Launchpad{git: %{branch: "feature", changed: 1}} = state.workspace.launchpad
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    assert model.git_branch == "feature"
+    assert model.git_changed_count == 1
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "a.ex", git_status: "M"}] = recent.items
+
+    # Leaving Home stops the untracked repo watcher cleanly.
+    :ok = MingaEditor.open_file(ctx.editor, outside_file)
+    _ = :sys.get_state(tracker)
+    assert Minga.Git.Repo.lookup(canonical_root) == nil
+  end
+
   defp initial_state(buffer, tmp) do
     {:ok, options} = Options.start_link(name: nil)
 

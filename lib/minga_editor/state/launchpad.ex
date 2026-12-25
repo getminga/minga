@@ -163,15 +163,17 @@ defmodule MingaEditor.State.Launchpad do
     canonical_projects = Map.new(projects, &{&1, canonical(&1)})
     bounded_recents = Enum.take(recents, @max_rows)
     canonical_recents = resolve_canonical_recents(bounded_recents, root, canonical_root)
+    snapshot_ref = Keyword.get_lazy(opts, :snapshot_ref, &make_ref/0)
+    events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+    watch = {self(), snapshot_ref}
 
-    {git, git_statuses, git_status_roots, root_git_root} =
+    {git, git_statuses, git_status_roots, root_git_root, resident_watched, request_dirs} =
       resolve_initial_git(
         opts,
         place,
         root,
         canonical_root,
-        bounded_recents,
-        Keyword.get(opts, :events_registry, Minga.Events.default_registry())
+        bounded_recents
       )
 
     {project_git, project_git_roots} =
@@ -196,9 +198,14 @@ defmodule MingaEditor.State.Launchpad do
       project_git_roots: project_git_roots,
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
-      snapshot_ref: Keyword.get_lazy(opts, :snapshot_ref, &make_ref/0),
+      snapshot_ref: snapshot_ref,
       overrides: overrides
     }
+
+    unless Keyword.has_key?(opts, :git) do
+      announce_home_git_watches(watch, resident_watched, project_git_roots, events_registry)
+      Enum.each(request_dirs, &request_git_status(&1, events_registry, watch))
+    end
 
     initial_chats = ordered_chat_ids(home, [])
     default_focus = if composer_focused?, do: nil, else: List.first(item_ids(home, initial_chats))
@@ -799,17 +806,33 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
+  @doc "Releases repository watches held for a departing Home snapshot."
+  @spec maybe_release_git_watches(t() | nil, t() | nil, Minga.Events.registry()) :: :ok
+  def maybe_release_git_watches(%__MODULE__{snapshot_ref: ref}, nil, registry)
+      when is_reference(ref) do
+    Minga.Events.broadcast(
+      :home_git_watched,
+      %Minga.Events.HomeGitWatchedEvent{owner: self(), ref: ref, mode: :release, repos: []},
+      registry
+    )
+
+    :ok
+  end
+
+  def maybe_release_git_watches(_old_home, _new_home, _registry), do: :ok
+
+  @typep watch_context :: {pid(), reference()}
+
   @spec resolve_initial_git(
           keyword(),
           place(),
           String.t() | nil,
           String.t() | nil,
-          [String.t()],
-          Minga.Events.registry()
+          [String.t()]
         ) ::
           {git() | nil, %{String.t() => String.t()}, %{String.t() => String.t()},
-           String.t() | nil}
-  defp resolve_initial_git(opts, place, root, canonical_root, recents, registry) do
+           String.t() | nil, MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp resolve_initial_git(opts, place, root, canonical_root, recents) do
     if Keyword.has_key?(opts, :git) do
       git = Keyword.get(opts, :git)
 
@@ -821,9 +844,9 @@ defmodule MingaEditor.State.Launchpad do
       status_roots =
         if is_binary(known_root), do: Map.new(Map.keys(statuses), &{&1, known_root}), else: %{}
 
-      {git, statuses, status_roots, known_root}
+      {git, statuses, status_roots, known_root, MapSet.new(), []}
     else
-      git_of(place, root, canonical_root, recents, registry)
+      git_of(place, root, canonical_root, recents)
     end
   end
 
@@ -853,79 +876,77 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_of(place(), String.t() | nil, String.t() | nil, [String.t()], Minga.Events.registry()) ::
+  @spec git_of(place(), String.t() | nil, String.t() | nil, [String.t()]) ::
           {git() | nil, %{String.t() => String.t()}, %{String.t() => String.t()},
-           String.t() | nil}
-  defp git_of(:project, root, canonical_root, recents, registry) when is_binary(root) do
-    {git, root_git_root, requested} =
+           String.t() | nil, MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp git_of(:project, root, canonical_root, recents) when is_binary(root) do
+    {git, root_git_root, requested, header_watched, header_requests} =
       case resident_git_status(root) do
         {:ok, %{branch: branch} = snapshot} when is_binary(branch) ->
-          {header_git, git_root} = seed_header_git(root, canonical_root, snapshot, registry)
-          {header_git, git_root, MapSet.new()}
+          {header_git, git_root, header_requests} =
+            seed_header_git(root, canonical_root, snapshot)
+
+          watched =
+            if is_binary(git_root),
+              do: MapSet.new([{git_root, root}]),
+              else: MapSet.new()
+
+          {header_git, git_root, MapSet.new(), watched, header_requests}
 
         {:ok, snapshot} ->
-          maybe_widen_snapshot_for_root(root, canonical_root, snapshot, registry)
-          {nil, nil, MapSet.new()}
+          header_requests = maybe_widen_snapshot_for_root(root, canonical_root, snapshot)
+
+          watched =
+            if is_binary(snapshot.git_root),
+              do: MapSet.new([{snapshot.git_root, root}]),
+              else: MapSet.new()
+
+          {nil, nil, MapSet.new(), watched, header_requests}
 
         status when status in [:not_tracked, :pending] ->
-          request_git_status(root, registry)
-          {nil, nil, MapSet.new([root])}
+          {nil, nil, MapSet.new([root]), MapSet.new(), [root]}
       end
 
-    {statuses, status_roots} =
-      seed_recent_git_statuses(recents, root, canonical_root, registry, requested)
+    {statuses, status_roots, recent_watched, recent_requests} =
+      seed_recent_git_statuses(recents, root, canonical_root, requested)
 
-    {git, statuses, status_roots, root_git_root}
+    {git, statuses, status_roots, root_git_root, MapSet.union(header_watched, recent_watched),
+     header_requests ++ recent_requests}
   end
 
-  defp git_of(:folder, root, canonical_root, recents, registry) when is_binary(root) do
-    {statuses, status_roots} =
-      seed_recent_git_statuses(recents, root, canonical_root, registry, MapSet.new())
+  defp git_of(:folder, root, canonical_root, recents) when is_binary(root) do
+    {statuses, status_roots, recent_watched, recent_requests} =
+      seed_recent_git_statuses(recents, root, canonical_root, MapSet.new())
 
-    {nil, statuses, status_roots, nil}
+    {nil, statuses, status_roots, nil, recent_watched, recent_requests}
   end
 
-  defp git_of(_place, _root, _canonical_root, _recents, _registry), do: {nil, %{}, %{}, nil}
+  defp git_of(_place, _root, _canonical_root, _recents),
+    do: {nil, %{}, %{}, nil, MapSet.new(), []}
 
-  @spec maybe_widen_snapshot_for_root(
-          String.t(),
-          String.t() | nil,
-          map(),
-          Minga.Events.registry()
-        ) :: :ok
-  defp maybe_widen_snapshot_for_root(root, canonical_root, snapshot, registry) do
+  @spec maybe_widen_snapshot_for_root(String.t(), String.t() | nil, map()) :: [String.t()]
+  defp maybe_widen_snapshot_for_root(root, canonical_root, snapshot) do
     scope_root = Map.get(snapshot, :entry_base_path) || snapshot.git_root || root
     scope_canonical = canonical(scope_root)
 
-    if path_in_git_root?(root, canonical_root, scope_root, scope_canonical) do
-      :ok
-    else
-      request_git_status(root, registry)
-    end
+    if path_in_git_root?(root, canonical_root, scope_root, scope_canonical), do: [], else: [root]
   end
 
-  @spec seed_header_git(String.t(), String.t() | nil, map(), Minga.Events.registry()) ::
-          {git() | nil, String.t() | nil}
-  defp seed_header_git(root, canonical_root, snapshot, registry) do
+  @spec seed_header_git(String.t(), String.t() | nil, map()) ::
+          {git() | nil, String.t() | nil, [String.t()]}
+  defp seed_header_git(root, canonical_root, snapshot) do
     scope_root = Map.get(snapshot, :entry_base_path) || snapshot.git_root || root
     scope_canonical = canonical(scope_root)
     git_canonical = canonical(snapshot.git_root)
 
     if owns_git_target?(root, canonical_root, nil, snapshot.git_root, git_canonical) do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
-        {:ok, git} ->
-          {git, snapshot.git_root}
-
-        :clear ->
-          {nil, snapshot.git_root}
-
-        :ignore ->
-          request_git_status(root, registry)
-          {nil, nil}
+        {:ok, git} -> {git, snapshot.git_root, []}
+        :clear -> {nil, snapshot.git_root, []}
+        :ignore -> {nil, nil, [root]}
       end
     else
-      request_git_status(root, registry)
-      {nil, nil}
+      {nil, nil, [root]}
     end
   end
 
@@ -933,12 +954,14 @@ defmodule MingaEditor.State.Launchpad do
           [String.t()],
           String.t(),
           String.t() | nil,
-          Minga.Events.registry(),
           MapSet.t(String.t())
-        ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp seed_recent_git_statuses([], _root, _canonical_root, _registry, _requested), do: {%{}, %{}}
+        ) ::
+          {%{String.t() => String.t()}, %{String.t() => String.t()},
+           MapSet.t({String.t(), String.t() | nil}), [String.t()]}
+  defp seed_recent_git_statuses([], _root, _canonical_root, _requested),
+    do: {%{}, %{}, MapSet.new(), []}
 
-  defp seed_recent_git_statuses(recents, root, canonical_root, registry, requested) do
+  defp seed_recent_git_statuses(recents, root, canonical_root, requested) do
     candidate_lists = Enum.map(recents, &recent_candidates(&1, root, canonical_root))
 
     all_targets =
@@ -951,15 +974,17 @@ defmodule MingaEditor.State.Launchpad do
       status_roots: %{},
       all_targets: all_targets,
       repo_cache: %{},
-      requested: requested
+      requested: requested,
+      request_dirs: [],
+      watched: MapSet.new()
     }
 
     final =
       Enum.reduce(candidate_lists, state, fn candidates, acc ->
-        seed_one_recent_git(candidates, root, canonical_root, registry, acc)
+        seed_one_recent_git(candidates, root, canonical_root, nil, acc)
       end)
 
-    {final.statuses, final.status_roots}
+    {final.statuses, final.status_roots, final.watched, Enum.reverse(final.request_dirs)}
   end
 
   @spec seed_one_recent_git(
@@ -1136,8 +1161,25 @@ defmodule MingaEditor.State.Launchpad do
         request_git_status_once(target, file_git_root, registry, acc)
 
       in_scope ->
+        acc =
+          Map.update!(
+            acc,
+            :watched,
+            &MapSet.put(
+              &1,
+              {file_git_root, recent_watch_scope(file_git_root, root, canonical_root)}
+            )
+          )
+
         merge_complete_in_scope(in_scope, snapshot, file_git_root, scope_root, acc)
     end
+  end
+
+  @spec recent_watch_scope(String.t(), String.t(), String.t() | nil) :: String.t() | nil
+  defp recent_watch_scope(file_git_root, root, canonical_root) do
+    if path_in_git_root?(root, canonical_root, file_git_root, canonical(file_git_root)),
+      do: root,
+      else: nil
   end
 
   @spec merge_complete_in_scope([String.t()], map(), String.t(), String.t(), map()) :: map()
@@ -1161,13 +1203,16 @@ defmodule MingaEditor.State.Launchpad do
     )
   end
 
-  @spec request_git_status_once(String.t(), String.t(), Minga.Events.registry(), map()) :: map()
-  defp request_git_status_once(dir, key, registry, acc) do
+  @spec request_git_status_once(String.t(), String.t(), term(), map()) :: map()
+  defp request_git_status_once(dir, key, _registry, acc) do
     if MapSet.member?(acc.requested, key) do
       acc
     else
-      request_git_status(dir, registry)
-      %{acc | requested: MapSet.put(acc.requested, key)}
+      %{
+        acc
+        | requested: MapSet.put(acc.requested, key),
+          request_dirs: [dir | acc.request_dirs]
+      }
     end
   end
 
@@ -1797,25 +1842,64 @@ defmodule MingaEditor.State.Launchpad do
   defp git_status_code(:conflict), do: "!"
   defp git_status_code(_status), do: ""
 
-  @spec request_git_status(String.t(), Minga.Events.registry()) :: :ok
-  defp request_git_status(root, registry) do
+  @spec announce_home_git_watches(
+          watch_context(),
+          MapSet.t({String.t(), String.t() | nil}),
+          %{String.t() => String.t()},
+          Minga.Events.registry()
+        ) :: :ok
+  defp announce_home_git_watches({owner, ref}, watched, project_git_roots, registry) do
+    project_watched =
+      Enum.map(project_git_roots, fn {proj_root, git_root} -> {git_root, proj_root} end)
+
+    repos = Enum.uniq(MapSet.to_list(watched) ++ project_watched)
+
+    Minga.Events.broadcast(
+      :home_git_watched,
+      %Minga.Events.HomeGitWatchedEvent{owner: owner, ref: ref, mode: :replace, repos: repos},
+      registry
+    )
+
+    :ok
+  end
+
+  @spec request_git_status(String.t(), Minga.Events.registry(), watch_context()) :: :ok
+  defp request_git_status(root, registry, watch) do
     # A cold Home may have recent files but no open buffer or file tree yet.
     # Let the existing repository service publish its status without waiting for Git on the editor.
     if Process.whereis(Minga.Eval.TaskSupervisor) do
       Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
-        ensure_git_repo(root, registry)
+        ensure_git_repo(root, registry, watch)
       end)
     end
 
     :ok
   end
 
-  @spec ensure_git_repo(String.t(), Minga.Events.registry()) ::
+  @spec ensure_git_repo(String.t(), Minga.Events.registry(), watch_context()) ::
           :ok | {:ok, pid()} | {:error, term()}
-  defp ensure_git_repo(root, registry) do
+  defp ensure_git_repo(root, registry, {owner, ref}) do
     case Minga.Git.root_for(root) do
-      {:ok, git_root} -> Minga.Git.Repo.ensure_started(git_root, root, registry)
-      :not_git -> :ok
+      {:ok, git_root} ->
+        result = Minga.Git.Repo.ensure_started(git_root, root, registry)
+
+        if match?({:ok, _pid}, result) or match?({:error, {:already_started, _pid}}, result) do
+          Minga.Events.broadcast(
+            :home_git_watched,
+            %Minga.Events.HomeGitWatchedEvent{
+              owner: owner,
+              ref: ref,
+              mode: :add,
+              repos: [{git_root, root}]
+            },
+            registry
+          )
+        end
+
+        result
+
+      :not_git ->
+        :ok
     end
   end
 

@@ -683,6 +683,12 @@ defmodule MingaEditor.State do
       |> SessionState.set_buffers(buffers)
       |> SessionState.activate_buffer(buffers)
 
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     {_consumed_context, lifecycle} =
       BufferLifecycle.consume_buffer_context(state.buffer_lifecycle)
 
@@ -709,7 +715,28 @@ defmodule MingaEditor.State do
         %ShellRuntime{} = runtime,
         %SessionState{} = workspace
       ) do
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     %{state | workspace: workspace, shell_runtime: runtime}
+  end
+
+  @doc "Activates a buffer selection on workspace state and releases any departing Home watches."
+  @spec activate_workspace_buffer(t(), SessionState.buffer_activation(), keyword()) :: t()
+  def activate_workspace_buffer(%__MODULE__{} = state, activation, opts \\ [])
+      when is_list(opts) do
+    workspace = SessionState.activate_buffer(state.workspace, activation, opts)
+
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
+    %{state | workspace: workspace}
   end
 
   @doc "Keeps a buffer in the Editor inventory even when no tab owns it."
@@ -959,6 +986,13 @@ defmodule MingaEditor.State do
     workspace = SessionState.restore_tab_context(state.workspace, context)
     workspace = activate_file_tab_buffer(workspace, runtime)
     workspace = restore_git_status_scope(workspace, runtime)
+
+    MingaEditor.State.Launchpad.maybe_release_git_watches(
+      state.workspace.launchpad,
+      workspace.launchpad,
+      state.extension_surfaces.events_registry
+    )
+
     %{state | workspace: workspace, shell_runtime: runtime}
   end
 

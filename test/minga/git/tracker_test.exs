@@ -560,6 +560,64 @@ defmodule Minga.Git.TrackerTest do
 
       flush_tracker(tracker)
     end
+
+    test "cold Launchpad.new broadcasts :replace before async :add and Tracker retains the started Git.Repo",
+         %{events_registry: events_registry, tracker: tracker, root: dir} do
+      Events.subscribe(:home_git_watched, events_registry)
+      Events.subscribe(:git_status_changed, events_registry)
+      GitStub.set_branch(dir, "main")
+
+      GitStub.set_status(dir, [
+        %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+      ])
+
+      assert Repo.lookup(dir) == nil
+
+      home =
+        MingaEditor.State.Launchpad.new(
+          project_root: dir,
+          place: :project,
+          recents: ["lib/a.ex"],
+          projects: [],
+          events_registry: events_registry
+        )
+
+      ref = home.snapshot_ref
+      me = self()
+
+      first_event =
+        receive do
+          {:minga_event, :home_git_watched, ev} -> ev
+        after
+          wait_timeout() -> flunk("expected :replace HomeGitWatchedEvent")
+        end
+
+      second_event =
+        receive do
+          {:minga_event, :home_git_watched, ev} -> ev
+        after
+          wait_timeout() -> flunk("expected :add HomeGitWatchedEvent")
+        end
+
+      assert %Events.HomeGitWatchedEvent{owner: ^me, ref: ^ref, mode: :replace} = first_event
+
+      assert %Events.HomeGitWatchedEvent{
+               owner: ^me,
+               ref: ^ref,
+               mode: :add,
+               repos: [{^dir, ^dir}]
+             } = second_event
+
+      flush_tracker(tracker)
+      assert is_pid(Repo.lookup(dir))
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Events.GitStatusEvent{git_root: ^dir, branch: "main"}}
+
+      :ok = MingaEditor.State.Launchpad.maybe_release_git_watches(home, nil, events_registry)
+      flush_tracker(tracker)
+      assert Repo.lookup(dir) == nil
+    end
   end
 
   defp open_file(path, events_registry, tracker) do

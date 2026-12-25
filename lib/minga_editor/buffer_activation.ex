@@ -34,13 +34,10 @@ defmodule MingaEditor.BufferActivation do
     old_window = if record_jump?, do: Windows.active_struct(state.workspace.windows)
 
     state =
-      %{
-        state
-        | workspace:
-            SessionState.activate_buffer(state.workspace, activation,
-              replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
-            )
-      }
+      state
+      |> EditorState.activate_workspace_buffer(activation,
+        replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
+      )
       |> MingaEditor.WindowSync.sync_active_window()
 
     state = ModalWorkflow.reconcile_completion_buffer(state)
