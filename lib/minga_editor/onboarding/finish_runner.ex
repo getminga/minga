@@ -82,24 +82,21 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       with_setup_save_lock(config_path, fn ->
         with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
              {:ok, config_snap} <- snapshot_config(config_path),
-             {:ok, saved_digest, clear_receipt} <-
-               run_onboarding_save(
-                 config_path,
-                 gui_settings_path,
-                 changes,
-                 overlay_keys,
-                 writer_server
-               ),
+             :ok <- preflight_config_source(config_snap, changes, config_path),
              {:ok, claimed_conn_id} <-
-               claim_gateway_or_rollback(
+               claim_gateway_before_save(gateway_commit, cred_opts, claim_gateway_fun),
+             {:ok, saved_digest, clear_receipt} <-
+               run_onboarding_save_or_rollback_gateway(
+                 %{
+                   config_path: config_path,
+                   gui_settings_path: gui_settings_path,
+                   changes: changes,
+                   overlay_keys: overlay_keys,
+                   writer_server: writer_server
+                 },
                  gateway_commit,
-                 cred_opts,
-                 claim_gateway_fun,
-                 config_path,
-                 config_snap,
-                 saved_digest,
-                 writer_server,
-                 clear_receipt
+                 claimed_conn_id,
+                 cred_opts
                ),
              :ok <-
                run_post_save_hook_or_rollback(
@@ -261,14 +258,75 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
-  @spec run_onboarding_save(
-          String.t(),
-          String.t(),
+  @spec preflight_config_source(
+          OnboardingWriter.snapshot(),
           OnboardingWriter.managed_changes(),
-          [OnboardingWriter.managed_option_key()],
-          GenServer.server()
+          String.t()
+        ) :: :ok | {:error, String.t()}
+  defp preflight_config_source(config_snap, changes, config_path) do
+    existing =
+      case config_snap do
+        {:existing, %{bytes: bytes}} -> bytes
+        {:existing, bytes} when is_binary(bytes) -> bytes
+        _missing -> :missing
+      end
+
+    case OnboardingWriter.plan_source(existing, changes) do
+      {:ok, _planned} -> :ok
+      {:error, reason} -> {:error, OnboardingWriter.format_error(config_path, reason)}
+    end
+  end
+
+  @spec claim_gateway_before_save(
+          gateway_commit() | nil,
+          keyword(),
+          (Secret.t(), ModelGateway.t(), [String.t()], keyword() ->
+             {:ok, String.t()} | {:error, term()})
+        ) :: {:ok, String.t() | nil} | {:error, String.t()}
+  defp claim_gateway_before_save(nil, _cred_opts, _claim_gateway_fun), do: {:ok, nil}
+
+  defp claim_gateway_before_save(
+         %{gateway: gateway, token: token, discovered_ids: ids},
+         cred_opts,
+         claim_gateway_fun
+       ) do
+    case claim_gateway_fun.(token, gateway, ids, cred_opts) do
+      {:ok, connection_id} ->
+        {:ok, connection_id}
+
+      {:error, :already_exists} ->
+        {:error,
+         "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."}
+
+      {:error, reason} ->
+        {:error, "Could not save gateway credential: #{inspect(reason)}"}
+    end
+  end
+
+  @spec run_onboarding_save_or_rollback_gateway(
+          %{
+            config_path: String.t(),
+            gui_settings_path: String.t(),
+            changes: OnboardingWriter.managed_changes(),
+            overlay_keys: [OnboardingWriter.managed_option_key()],
+            writer_server: GenServer.server()
+          },
+          gateway_commit() | nil,
+          String.t() | nil,
+          keyword()
         ) :: {:ok, binary(), Writer.clear_receipt() | nil} | {:error, String.t(), [String.t()]}
-  defp run_onboarding_save(config_path, gui_settings_path, changes, overlay_keys, writer_server) do
+  defp run_onboarding_save_or_rollback_gateway(
+         %{
+           config_path: config_path,
+           gui_settings_path: gui_settings_path,
+           changes: changes,
+           overlay_keys: overlay_keys,
+           writer_server: writer_server
+         },
+         gateway_commit,
+         claimed_conn_id,
+         cred_opts
+       ) do
     effect = %OnboardingSave{
       config_path: config_path,
       gui_settings_path: gui_settings_path,
@@ -284,69 +342,15 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         {:ok, digest, clear_receipt}
 
       {:error, {:save_error, message}} ->
-        rb = if Onboarding.rollback_conflict_error?(message), do: [message], else: []
-        {:error, message, rb}
-    end
-  end
+        gw_errors =
+          collect_rollback_errors([rollback_gateway(gateway_commit, claimed_conn_id, cred_opts)])
 
-  @spec claim_gateway_or_rollback(
-          gateway_commit() | nil,
-          keyword(),
-          (Secret.t(), ModelGateway.t(), [String.t()], keyword() ->
-             {:ok, String.t()} | {:error, term()}),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          binary(),
-          GenServer.server(),
-          Writer.clear_receipt() | nil
-        ) :: {:ok, String.t() | nil} | {:error, String.t(), [String.t()]}
-  defp claim_gateway_or_rollback(
-         nil,
-         _cred_opts,
-         _claim_gateway_fun,
-         _config_path,
-         _config_snap,
-         _saved_digest,
-         _writer_server,
-         _clear_receipt
-       ),
-       do: {:ok, nil}
+        rb =
+          if Onboarding.rollback_conflict_error?(message),
+            do: [message | gw_errors],
+            else: gw_errors
 
-  defp claim_gateway_or_rollback(
-         %{gateway: gateway, token: token, discovered_ids: ids},
-         cred_opts,
-         claim_gateway_fun,
-         config_path,
-         config_snap,
-         saved_digest,
-         writer_server,
-         clear_receipt
-       ) do
-    case claim_gateway_fun.(token, gateway, ids, cred_opts) do
-      {:ok, connection_id} ->
-        {:ok, connection_id}
-
-      {:error, :already_exists} ->
-        rb_errors =
-          collect_rollback_errors([
-            rollback_gui_overlay(writer_server, clear_receipt),
-            rollback_config(config_path, config_snap, saved_digest)
-          ])
-
-        msg =
-          "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."
-
-        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
-
-      {:error, reason} ->
-        rb_errors =
-          collect_rollback_errors([
-            rollback_gui_overlay(writer_server, clear_receipt),
-            rollback_config(config_path, config_snap, saved_digest)
-          ])
-
-        msg = "Could not save gateway credential: #{inspect(reason)}"
-        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
+        {:error, append_rollback_errors(message, gw_errors), rb}
     end
   end
 

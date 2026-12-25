@@ -1346,6 +1346,7 @@ defmodule MingaEditor.Commands.Onboarding do
     writer_server = Keyword.get(opts, :writer_server, Writer)
     config_write_opts = Keyword.get(opts, :config_write_opts, [])
     draft = Onboarding.draft_options(onboarding)
+    overlay_keys = OnboardingWriter.overlay_keys_to_clear(draft)
 
     request =
       OnboardingSave.request(
@@ -1356,7 +1357,8 @@ defmodule MingaEditor.Commands.Onboarding do
         config_write_opts
       )
 
-    dispatch_finish(state, onboarding, request)
+    scoped_request = %{request | effect: %{request.effect | overlay_keys: overlay_keys}}
+    dispatch_finish(state, onboarding, scoped_request)
   end
 
   @spec quit_in_progress?(state()) :: boolean()

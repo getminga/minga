@@ -1218,6 +1218,32 @@ defmodule MingaEditor.OnboardingTest do
     ctx
   end
 
+  describe "two-step edit-scoped overlay clear (#6193)" do
+    test "reopening two-step Setup and editing only font_size preserves saved theme in gui_settings.exs" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      st =
+        OnboardingCommands.open(%{Minga.Test.Call.state(ctx.editor) | effect_scheduler: nil},
+          origin: :setup,
+          steps: [:keys, :appearance],
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_font_size(19)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert current_onboarding(st) == nil
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 19)"
+      assert File.read!(gui_path) =~ "set :theme, :astrodark"
+    end
+  end
+
   defp open_setup(st, opts \\ []) do
     dir = tmp_dir()
 

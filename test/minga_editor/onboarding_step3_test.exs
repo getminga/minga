@@ -503,13 +503,12 @@ defmodule MingaEditor.OnboardingStep3Test do
                  loader_server: nil,
                  route_registry: nil,
                  credential_opts: cred_opts,
-                 claim_gateway_fun: fn tok, gw, ids, opts ->
-                   # Confirm config.exs and overlay were already written/cleared before claim fails.
+                 after_credential_hook: fn ->
+                   # Confirm config.exs and overlay were already written/cleared before failure triggers rollback.
                    assert File.read!(config_path) =~ "acme"
                    refute File.read!(gui_path) =~ "set :theme"
                    :ok = Writer.persist(writer, :font_size, 23)
-                   :ok = Credentials.store_gateway(gw, "raced-token", ids, opts)
-                   Secret.claim_new_gateway(tok, gw, ids, opts)
+                   {:error, :simulated_failure}
                  end
                )
 
@@ -520,8 +519,43 @@ defmodule MingaEditor.OnboardingStep3Test do
       gui_after_race = File.read!(gui_path)
       assert gui_after_race =~ "set :theme, :astrodark"
       assert gui_after_race =~ "set :font_size, 23"
-      {:ok, raced_cred} = Credentials.route_credential("gateway-acme", cred_opts)
-      assert {:ok, "raced-token"} = ModelGateway.bound_token(new_gw, raced_cred)
+      assert MapSet.size(Credentials.gateway_credential_names(cred_opts)) == 1
+    end
+
+    test "failed credential claim on missing config.exs leaves no config.exs or reserved gateway name on disk" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      cred_opts = [config_dir: dir]
+      refute File.exists?(config_path)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      {:ok, gw} = ModelGateway.new("acme", base_url: "https://acme.example/v1")
+
+      assert {:error, result, _msg} =
+               FinishRunner.run(
+                 %{
+                   config_path: config_path,
+                   gui_settings_path: gui_path,
+                   changes: %{options: %{theme: :catppuccin_latte}, new_gateway: gw},
+                   overlay_keys: [:theme],
+                   gateway_commit: %{
+                     gateway: gw,
+                     token: Secret.new("acme-token"),
+                     discovered_ids: ["g1"]
+                   }
+                 },
+                 writer_server: writer,
+                 loader_server: nil,
+                 route_registry: nil,
+                 credential_opts: cred_opts,
+                 claim_gateway_fun: fn _tok, _gw, _ids, _opts -> {:error, :eacces} end
+               )
+
+      assert result.phase == :failed
+      assert result.apply_outcome == :pending
+      refute File.exists?(config_path)
+      assert MapSet.size(Credentials.gateway_credential_names(cred_opts)) == 0
     end
 
     test "gateway-only Finish activates gateway; gateway + pending extension reports saved_for_next_launch; rejected and partial reloads report honestly" do
@@ -1314,11 +1348,11 @@ defmodule MingaEditor.OnboardingStep3Test do
                  loader_server: nil,
                  route_registry: nil,
                  credential_opts: cred_opts,
-                 claim_gateway_fun: fn _tok, _gw, _ids, _opts ->
+                 after_credential_hook: fn ->
                    # Simulate an unrelated user edit written to config.exs while Finish ran.
                    existing = File.read!(config_path)
                    File.write!(config_path, existing <> "\nset :tab_width, 6\n")
-                   {:error, :already_exists}
+                   {:error, :simulated_failure}
                  end
                )
 
