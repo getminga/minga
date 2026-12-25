@@ -763,7 +763,8 @@ defmodule MingaAgent.ModelDiscovery do
         build_failed?: false,
         credentials_failed?: false,
         route_revision: route_revision(opts),
-        route_version: 0
+        route_version: 0,
+        build_route_version: 0
       }
 
       state = put_context(state, key, context)
@@ -1022,29 +1023,39 @@ defmodule MingaAgent.ModelDiscovery do
   end
 
   defp install(state, key, context, :build, _error) do
-    if Map.get(context, :credentials_failed?, false) or is_nil(context.snapshot) do
-      state
-    else
-      message = "Could not prepare available models."
+    cond do
+      Map.get(context, :credentials_failed?, false) or is_nil(context.snapshot) ->
+        state
 
-      configured =
-        if key == :shared do
-          resolve_terminal_configured(context, message)
-        else
-          nil
-        end
+      context.dirty? or
+          not revision_current?(
+            context.route_revision,
+            Map.get(context, :build_route_version, context.route_version)
+          ) ->
+        rebuild(state, key)
 
-      context = %{
-        context
-        | candidates: [],
-          configured: configured,
-          notice: message,
-          route_version: revision_value(context.route_revision),
-          ready?: true,
-          build_failed?: true
-      }
+      true ->
+        message = "Could not prepare available models."
 
-      state |> put_context(key, context) |> publish_context(key)
+        configured =
+          if key == :shared do
+            resolve_terminal_configured(context, message)
+          else
+            nil
+          end
+
+        context = %{
+          context
+          | candidates: [],
+            configured: configured,
+            notice: message,
+            route_version: revision_value(context.route_revision),
+            dirty?: false,
+            ready?: true,
+            build_failed?: true
+        }
+
+        state |> put_context(key, context) |> publish_context(key)
     end
   end
 
@@ -1260,8 +1271,14 @@ defmodule MingaAgent.ModelDiscovery do
         state
 
       true ->
-        state = put_context(state, key, %{context | dirty?: false})
-        start_job(state, key, :build, fn -> build(context) end)
+        updated_context = %{
+          context
+          | dirty?: false,
+            build_route_version: revision_value(context.route_revision)
+        }
+
+        state = put_context(state, key, updated_context)
+        start_job(state, key, :build, fn -> build(updated_context) end)
     end
   end
 

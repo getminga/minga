@@ -1324,6 +1324,86 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert [{:shared_status, :ready}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
   end
 
+  test "dirty :build failure triggers replacement build for newer inputs and settles instead of sticking on :loading",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    prev_favorites = Options.get(:agent_model_favorites)
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_model_favorites, prev_favorites)
+      terminate_shared.()
+    end)
+
+    {:ok, _} = Options.set(:agent_model, nil)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    build_ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          dirty?: false,
+          build_failed?: false,
+          apple: {:error, :unsupported}
+      }
+
+      %{
+        state
+        | contexts: Map.put(state.contexts, :shared, updated_context),
+          jobs: Map.put(state.jobs, build_ref, {:shared, :build, version})
+      }
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Dirty build failure draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    # While the initial :build is in flight, a newer option update marks the context dirty.
+    {:ok, _} = Options.set(:agent_model_favorites, ["anthropic:claude-sonnet-4-20250514"])
+    _ = Call.state(discovery_pid)
+    assert Map.fetch!(Call.state(discovery_pid).contexts, :shared).dirty?
+
+    # Now the initial :build fails via {:DOWN, build_ref, ...}: replacement build runs and settles cleanly.
+    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    refute Launchpad.discovery_loading?(settled)
+    refute settled.workspace.launchpad.pending_submit?
+    assert settled.workspace.launchpad.composer_text == "Dirty build failure draft"
+    refute Map.fetch!(Call.state(discovery_pid).contexts, :shared).dirty?
+    refute MingaAgent.ModelDiscovery.shared_loading?()
+  end
+
   defp hold_shared_cold_discovery(opts) do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
