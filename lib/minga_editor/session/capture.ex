@@ -14,6 +14,7 @@ defmodule MingaEditor.Session.Capture do
   alias Minga.Session.Snapshot
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Tab
@@ -25,7 +26,7 @@ defmodule MingaEditor.Session.Capture do
   @spec snapshot(EditorState.t()) :: Snapshot.t()
   def snapshot(%EditorState{workspace: workspace} = state) do
     inventory = BufferRegistry.buffer_inventory(state)
-    paths = buffer_paths(inventory)
+    paths = local_buffer_paths(state, inventory)
     {windows, active_buffer} = presented(state)
     indices = saved_pane_indices(windows, paths, state)
     layout = layout(windows, paths, state, indices)
@@ -60,9 +61,31 @@ defmodule MingaEditor.Session.Capture do
 
   defp home_from(_state), do: nil
 
-  @spec buffer_paths([pid()]) :: %{pid() => String.t()}
-  defp buffer_paths(pids) do
-    for pid <- pids, path = Buffer.file_path(pid), is_binary(path), into: %{}, do: {pid, path}
+  @spec local_buffer_paths(EditorState.t(), [pid()]) :: %{pid() => String.t()}
+  defp local_buffer_paths(state, pids) do
+    for pid <- pids,
+        path = local_buffer_path(state, pid),
+        is_binary(path),
+        into: %{},
+        do: {pid, path}
+  end
+
+  @spec local_buffer_path(EditorState.t(), pid()) :: String.t() | nil
+  defp local_buffer_path(state, pid) do
+    identities = state.buffer_lifecycle.file_identities
+
+    cond do
+      FileIdentities.recorded?(identities, pid) ->
+        FileIdentities.local_path(identities, pid)
+
+      node(pid) == node() and Buffer.storage(pid) == :local ->
+        Buffer.file_path(pid)
+
+      true ->
+        nil
+    end
+  catch
+    :exit, _ -> nil
   end
 
   @spec entry(pid(), %{pid() => String.t()}) :: BufferEntry.t() | nil

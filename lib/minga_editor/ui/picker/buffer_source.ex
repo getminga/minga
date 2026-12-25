@@ -239,21 +239,44 @@ defmodule MingaEditor.UI.Picker.BufferSource do
   defp kill_prepared([], _bs, state), do: state
 
   defp kill_prepared(pids, bs, state) do
+    captured = capture_cursors(pids, state)
+
     pids
     |> Enum.reduce(bs, fn pid, acc -> Buffers.remove(acc, pid) end)
-    |> apply_kill_result(pids, bs, state)
+    |> apply_kill_result(pids, captured, bs, state)
   end
 
-  @spec apply_kill_result(Buffers.t(), [pid()], Buffers.t(), term()) :: term()
-  defp apply_kill_result(%Buffers{list: []}, pids, _bs, state) do
+  @spec capture_cursors([pid()], EditorState.t()) :: [BufferRegistry.captured_cursor()]
+  defp capture_cursors(pids, %EditorState{} = state),
+    do: Enum.map(pids, &BufferRegistry.capture_closed_cursor(state, &1))
+
+  @spec apply_kill_result(
+          Buffers.t(),
+          [pid()],
+          [BufferRegistry.captured_cursor()],
+          Buffers.t(),
+          term()
+        ) :: term()
+  defp apply_kill_result(%Buffers{list: []}, pids, captured, _bs, state) do
     Enum.each(pids, &stop_buffer/1)
-    EditorState.enter_empty_state(state)
+
+    state
+    |> BufferRegistry.retire_stopped_buffers(pids)
+    |> BufferRegistry.record_captured_cursors(captured)
+    |> EditorState.enter_empty_state()
   end
 
-  defp apply_kill_result(%Buffers{} = new_bs, pids, _bs, state) do
+  defp apply_kill_result(%Buffers{} = new_bs, pids, captured, _bs, state) do
+    old_buffer = state.workspace.buffers.active
     Enum.each(pids, &stop_buffer/1)
 
-    MingaEditor.BufferActivation.activate(state, new_bs, notify_shell?: false)
+    state
+    |> BufferRegistry.retire_stopped_buffers(pids)
+    |> BufferRegistry.record_captured_cursors(captured)
+    |> MingaEditor.BufferActivation.activate(new_bs,
+      notify_shell?: false,
+      old_buffer: old_buffer
+    )
   end
 
   @spec item_pid(Item.t(), [pid()]) :: pid() | nil

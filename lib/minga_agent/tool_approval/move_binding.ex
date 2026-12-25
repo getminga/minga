@@ -163,6 +163,7 @@ defmodule MingaAgent.ToolApproval.MoveBinding do
     end
   end
 
+  # shortcut: BEAM lacks dirfd/RENAME_NOREPLACE, check-then-rename and FileIdentity have a small local race window
   @spec validate_filesystem_state(
           String.t(),
           boolean(),

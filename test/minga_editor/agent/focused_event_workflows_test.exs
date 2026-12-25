@@ -400,7 +400,11 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
     assert {:queued, :steering} = Session.send_prompt(session, "steer first")
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "follow second")
 
-    state = event_state(session)
+    snapshot = Session.editor_snapshot(session)
+
+    state =
+      event_state(session)
+      |> SessionEventWorkflow.connection_changed(session, snapshot.connection)
 
     prompt_ui =
       state.workspace.agent_ui
@@ -410,6 +414,18 @@ defmodule MingaEditor.Agent.FocusedEventWorkflowsTest do
     state = TraditionalWorkflow.install_agent_ui(state, prompt_ui)
 
     state = SessionEventWorkflow.error(state, "provider failed")
+
+    assert_receive {:volatile_queue_recalled, ^session, conversation, owner,
+                    ["steer first", "follow second"]}
+
+    state =
+      MingaEditor.Agent.DraftWorkflow.apply_volatile_recall(
+        state,
+        session,
+        conversation,
+        owner,
+        ["steer first", "follow second"]
+      )
 
     assert PromptBuffer.prompt_text(state.workspace.agent_ui) ==
              "steer first\n\nfollow second\n\ncurrent draft"

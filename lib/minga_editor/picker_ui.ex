@@ -297,8 +297,11 @@ defmodule MingaEditor.PickerUI do
   defp fetch_admission_failure(state, source, revision, reason) do
     message = "Picker fetch not scheduled: #{inspect(reason)}"
     identity = picker_state(state).fetch_identity
-    {:ok, state} = apply_fetch_result(state, source, revision, identity, {:error, message})
-    state
+
+    case apply_fetch_result(state, source, revision, identity, {:error, message}) do
+      {:ok, next} -> next
+      :stale -> DirectorySource.dismiss_if_stale(state)
+    end
   end
 
   @spec picker_state(state()) :: PickerState.t()
@@ -476,6 +479,14 @@ defmodule MingaEditor.PickerUI do
          _meta
        ),
        do: AgentRetainedOutputSource.current_fetch?(state, context)
+
+  defp current_source_fetch?(
+         state,
+         %{source: DirectorySource, context: context},
+         _identity,
+         _meta
+       ),
+       do: DirectorySource.origin_current?(context, state)
 
   defp current_source_fetch?(_state, _picker, _fetch_identity, _meta), do: true
 
@@ -672,7 +683,11 @@ defmodule MingaEditor.PickerUI do
          query,
          edit_seq
        ) do
-    update_filesystem_query(state, picker_state, context, query, edit_seq)
+    if DirectorySource.origin_current?(context, state) do
+      update_filesystem_query(state, picker_state, context, query, edit_seq)
+    else
+      DirectorySource.dismiss_if_stale(state)
+    end
   end
 
   defp replace_current_query(
@@ -1034,13 +1049,22 @@ defmodule MingaEditor.PickerUI do
         codepoint,
         mods
       ) do
-    case PickerState.resolve_key(
-           picker_state,
-           {codepoint, mods},
-           state.interaction.keymap_server
-         ) do
-      {:command, command} -> run_command(state, picker_state, command)
-      _unbound -> unbound_key(state, picker_state, codepoint, mods)
+    result =
+      case PickerState.resolve_key(
+             picker_state,
+             {codepoint, mods},
+             state.interaction.keymap_server
+           ) do
+        {:command, command} -> run_command(state, picker_state, command)
+        _unbound -> unbound_key(state, picker_state, codepoint, mods)
+      end
+
+    case result do
+      %EditorState{} = updated ->
+        MingaEditor.Agent.ProjectMove.resume_pending_confirm(updated, notify_if_blocked?: false)
+
+      other ->
+        other
     end
   end
 
@@ -1216,9 +1240,48 @@ defmodule MingaEditor.PickerUI do
   # A selection the source keeps open or rejects behaves as it does on Enter.
   @spec open_in_split(state(), Picker.item(), module(), PickerState.callback_source()) ::
           state() | {state(), action()}
+  defp open_in_split(state, item, DirectorySource, callback_source) do
+    context = picker_state(state).context
+
+    if DirectorySource.origin_current?(context, state) do
+      do_open_in_split(state, item, DirectorySource, callback_source, context)
+    else
+      reject_stale_origin(state)
+    end
+  end
+
   defp open_in_split(state, item, source, callback_source) do
     context = selection_context(state, source)
+    do_open_in_split(state, item, source, callback_source, context)
+  end
 
+  @spec do_open_in_split(
+          state(),
+          Picker.item(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: state() | {state(), action()}
+  defp do_open_in_split(state, item, DirectorySource, callback_source, context) do
+    case DirectorySource.selection_disposition(item, context) do
+      :accept ->
+        split_state =
+          state
+          |> restore_picker_origin()
+          |> close()
+          |> MingaEditor.Commands.Movement.execute(:split_vertical)
+
+        case DirectorySource.open_split(item, split_state, context) do
+          {:ok, opened} -> opened
+          {:error, preserved, _message} -> preserved
+        end
+
+      _stay_open_or_reject ->
+        select_single_item(state, item, DirectorySource, callback_source)
+    end
+  end
+
+  defp do_open_in_split(state, item, source, callback_source, context) do
     case Source.selection_disposition(source, item, context, callback_source) do
       :accept ->
         state
@@ -1602,7 +1665,11 @@ defmodule MingaEditor.PickerUI do
          :directory_files
        ) do
     %PickerState{context: %FilesystemContext{} = context} = picker_state(state)
-    if DirectorySource.current_candidate?(candidate, context), do: :ok, else: :stale
+
+    if DirectorySource.origin_current?(context, state) and
+         DirectorySource.current_candidate?(candidate, context),
+       do: :ok,
+       else: :stale
   end
 
   defp current_match_context(_state, _item, _kind), do: :ok
@@ -1839,9 +1906,23 @@ defmodule MingaEditor.PickerUI do
       source: source,
       callback_source: callback_source,
       context: context
-    } =
-      picker_state(state)
+    } = picker_state(state)
 
+    if source == DirectorySource and not DirectorySource.origin_current?(context, state) do
+      reject_stale_origin(state)
+    else
+      do_complete_selected_item(state, picker, source, callback_source, context)
+    end
+  end
+
+  @spec do_complete_selected_item(
+          EditorState.t(),
+          Picker.t(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: EditorState.t()
+  defp do_complete_selected_item(state, picker, source, callback_source, context) do
     case Picker.selected_item(picker) do
       nil ->
         state
@@ -1880,9 +1961,29 @@ defmodule MingaEditor.PickerUI do
           module(),
           PickerState.callback_source()
         ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp select_single_item(state, item, DirectorySource, callback_source) do
+    context = picker_state(state).context
+
+    if DirectorySource.origin_current?(context, state) do
+      do_select_single_item(state, item, DirectorySource, callback_source, context)
+    else
+      reject_stale_origin(state)
+    end
+  end
+
   defp select_single_item(state, item, source, callback_source) do
     context = selection_context(state, source)
+    do_select_single_item(state, item, source, callback_source, context)
+  end
 
+  @spec do_select_single_item(
+          EditorState.t(),
+          Picker.item(),
+          module(),
+          PickerState.callback_source(),
+          term()
+        ) :: EditorState.t() | {EditorState.t(), {:execute_command, atom()}}
+  defp do_select_single_item(state, item, source, callback_source, context) do
     case Source.selection_disposition(source, item, context, callback_source) do
       :accept ->
         if Picker.Source.keep_open_on_select?(source, callback_source) do
@@ -1900,6 +2001,14 @@ defmodule MingaEditor.PickerUI do
         |> MingaEditor.Input.Ordered.picker_failed()
         |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
     end
+  end
+
+  @spec reject_stale_origin(state()) :: state()
+  defp reject_stale_origin(state) do
+    state
+    |> close()
+    |> MingaEditor.Input.Ordered.picker_failed()
+    |> NoticeWorkflow.publish("Conversation is no longer available")
   end
 
   @spec selection_context(state(), module()) :: term()
@@ -2102,7 +2211,11 @@ defmodule MingaEditor.PickerUI do
         return_to_parent(state)
 
       %PickerState{source: source, callback_source: owner} ->
-        state |> restore_picker_origin() |> then(&Source.on_cancel(source, &1, owner)) |> close()
+        state
+        |> restore_picker_origin()
+        |> then(&Source.on_cancel(source, &1, owner))
+        |> close()
+        |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
     end
   end
 

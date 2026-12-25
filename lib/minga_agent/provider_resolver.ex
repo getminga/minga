@@ -29,6 +29,42 @@ defmodule MingaAgent.ProviderResolver do
   @typedoc "Provider preference accepted by config and callers."
   @type preference :: :auto | :native | String.t()
 
+  @typedoc "Structured resolution failure when a configured or requested provider is unavailable."
+  @type fetch_error ::
+          {:provider_unavailable, String.t(),
+           :disabled | :not_found | {:registry_unavailable, term()}}
+
+  @doc """
+  Resolves the provider module based on the current config, returning a typed error instead of raising when the provider is missing or disabled.
+  """
+  @spec fetch() :: {:ok, resolved()} | {:error, fetch_error()}
+  def fetch do
+    case Application.get_env(:minga, :test_provider_module) do
+      nil -> fetch(read_config_provider())
+      module when is_atom(module) -> {:ok, test_resolution(module)}
+    end
+  end
+
+  @doc "Resolves a specific provider preference without raising on missing or disabled registry entries."
+  @spec fetch(preference()) :: {:ok, resolved()} | {:error, fetch_error()}
+  @spec fetch(preference(), keyword()) :: {:ok, resolved()} | {:error, fetch_error()}
+  def fetch(preference, opts \\ [])
+
+  def fetch(:auto, opts) do
+    registry = Keyword.get(opts, :registry, ProviderRegistry)
+    registry_fetch(registry, "native", "native (auto)")
+  end
+
+  def fetch(:native, opts) do
+    registry = Keyword.get(opts, :registry, ProviderRegistry)
+    registry_fetch(registry, "native", "native")
+  end
+
+  def fetch(provider_id, opts) when is_binary(provider_id) do
+    registry = Keyword.get(opts, :registry, ProviderRegistry)
+    registry_fetch(registry, provider_id, provider_id)
+  end
+
   @doc """
   Resolves the provider module based on the current config.
 
@@ -36,30 +72,14 @@ defmodule MingaAgent.ProviderResolver do
   """
   @spec resolve() :: resolved()
   def resolve do
-    case Application.get_env(:minga, :test_provider_module) do
-      nil -> resolve(read_config_provider())
-      module when is_atom(module) -> test_resolution(module)
-    end
+    unwrap_fetch!(fetch())
   end
 
   @doc "Resolves a specific provider preference."
   @spec resolve(preference()) :: resolved()
   @spec resolve(preference(), keyword()) :: resolved()
-  def resolve(preference, opts \\ [])
-
-  def resolve(:auto, opts) do
-    registry = Keyword.get(opts, :registry, ProviderRegistry)
-    registry_resolution(registry, "native", "native (auto)")
-  end
-
-  def resolve(:native, opts) do
-    registry = Keyword.get(opts, :registry, ProviderRegistry)
-    registry_resolution(registry, "native", "native")
-  end
-
-  def resolve(provider_id, opts) when is_binary(provider_id) do
-    registry = Keyword.get(opts, :registry, ProviderRegistry)
-    registry_resolution(registry, provider_id, provider_id)
+  def resolve(preference, opts \\ []) do
+    preference |> fetch(opts) |> unwrap_fetch!()
   end
 
   @doc "Returns the configured model string, or nil to use the provider's default."
@@ -68,25 +88,39 @@ defmodule MingaAgent.ProviderResolver do
     read_config_model()
   end
 
-  @spec registry_resolution(GenServer.server(), String.t(), String.t()) :: resolved()
-  defp registry_resolution(registry, id, name) do
+  @spec registry_fetch(GenServer.server(), String.t(), String.t()) ::
+          {:ok, resolved()} | {:error, fetch_error()}
+  defp registry_fetch(registry, id, name) do
     case ProviderRegistry.lookup(registry, id) do
       {:ok, %{spec: spec}} ->
-        %Resolved{
-          id: spec.id,
-          source: spec.source,
-          module: spec.module,
-          name: name,
-          display_name: spec.display_name,
-          spec: spec
-        }
+        {:ok,
+         %Resolved{
+           id: spec.id,
+           source: spec.source,
+           module: spec.module,
+           name: name,
+           display_name: spec.display_name,
+           spec: spec
+         }}
 
       {:error, reason} ->
-        raise ArgumentError, "agent provider #{inspect(id)} is not available: #{inspect(reason)}"
+        {:error, {:provider_unavailable, id, reason}}
     end
   catch
     :exit, reason ->
-      raise ArgumentError, "agent provider registry unavailable: #{inspect(reason)}"
+      {:error, {:provider_unavailable, id, {:registry_unavailable, reason}}}
+  end
+
+  @spec unwrap_fetch!({:ok, resolved()} | {:error, fetch_error()}) :: resolved()
+  defp unwrap_fetch!({:ok, resolved}), do: resolved
+
+  defp unwrap_fetch!({:error, {:provider_unavailable, id, {:registry_unavailable, reason}}}) do
+    raise ArgumentError,
+          "agent provider registry unavailable: #{inspect(reason)} (#{inspect(id)})"
+  end
+
+  defp unwrap_fetch!({:error, {:provider_unavailable, id, reason}}) do
+    raise ArgumentError, "agent provider #{inspect(id)} is not available: #{inspect(reason)}"
   end
 
   @spec test_resolution(module()) :: resolved()

@@ -74,6 +74,42 @@ defmodule MingaEditor.State.BufferLifecycle.FileIdentities do
     end
   end
 
+  @doc "Returns the local filesystem path for a locally backed buffer, or nil for named/remote or unknown buffers."
+  @spec local_path(t(), pid()) :: String.t() | nil
+  def local_path(%__MODULE__{by_pid: by_pid}, pid) do
+    case Map.get(by_pid, pid) do
+      {:local, %{path: path}} -> path
+      _other -> nil
+    end
+  end
+
+  @doc "Returns distinct local paths (visited path and canonical key) for a locally backed buffer."
+  @spec local_paths(t(), pid()) :: [String.t()]
+  def local_paths(%__MODULE__{by_pid: by_pid}, pid) do
+    case Map.get(by_pid, pid) do
+      {:local, %{path: path, key: key}} ->
+        [path, key] |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+      _other ->
+        []
+    end
+  end
+
+  @doc "Returns a map from canonical key to distinct visited local paths for open symlinked buffers."
+  @spec alias_map(t()) :: %{optional(String.t()) => [String.t()]}
+  def alias_map(%__MODULE__{by_pid: by_pid}) when map_size(by_pid) == 0, do: %{}
+
+  def alias_map(%__MODULE__{by_pid: by_pid}) do
+    Enum.reduce(by_pid, %{}, fn
+      {_pid, {:local, %{path: path, key: key}}}, acc
+      when is_binary(path) and is_binary(key) and path != key ->
+        Map.update(acc, key, [path], &[path | List.delete(&1, path)])
+
+      _other, acc ->
+        acc
+    end)
+  end
+
   @doc "Returns whether a tracked path belongs to a named remote buffer, not a local file."
   @spec remote_path?(t(), pid()) :: boolean()
   def remote_path?(%__MODULE__{by_pid: by_pid}, pid),

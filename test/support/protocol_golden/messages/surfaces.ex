@@ -2337,6 +2337,55 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       }
     ]
 
+    inactive_ai = %{
+      plugins: [],
+      apple_intelligence: %{
+        visible: 0,
+        status: 0,
+        reason: "",
+        selected: 0,
+        can_toggle: 0,
+        source_label: "",
+        label: ""
+      },
+      oauth: %{
+        status: 0,
+        error: "",
+        status_label: "",
+        action_label: ""
+      },
+      api_key_providers: [],
+      saved_api_keys: [],
+      gateway: %{
+        expanded: 0,
+        has_existing: 0,
+        existing_guidance: "",
+        name: "",
+        base_url: "",
+        has_token: 0,
+        verify_status: 0,
+        verify_error: "",
+        validation_error: "",
+        discovered_models: [],
+        manual_models: [],
+        can_verify: 0,
+        has_draft: 0
+      },
+      credentials_note: "",
+      config_preview_footnote: ""
+    }
+
+    inactive_finish = %{
+      phase: 0,
+      apply_outcome: 0,
+      status_text: "",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry: 0,
+      can_open_home: 0,
+      can_continue_to_home: 0
+    }
+
     hidden = %{
       visible: 0,
       step_index: 0,
@@ -2387,7 +2436,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_move_label: "",
         footer_next_key: "",
         footer_next_label: ""
-      }
+      },
+      ai: inactive_ai,
+      finish: inactive_finish
     }
 
     keys_vim_macos = %{
@@ -2450,7 +2501,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_move_label: "move",
         footer_next_key: "↩",
         footer_next_label: "next"
-      }
+      },
+      ai: inactive_ai,
+      finish: inactive_finish
     }
 
     keys_cua_linux = %{
@@ -2590,13 +2643,185 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         config_preview_lines: custom_theme_config_lines
     }
 
+    steps_three_ai = [
+      %{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: 1},
+      %{id: "appearance", label: "Appearance", subtitle: "Frappé · JetBrains 14", completed: 1},
+      %{id: "ai", label: "AI and models", subtitle: "Claude · Apple", completed: 0}
+    ]
+
+    api_key_providers = [
+      %{id: "anthropic", label: "Anthropic", placeholder: "Anthropic API key"},
+      %{id: "openai", label: "OpenAI", placeholder: "OpenAI API key"},
+      %{id: "google", label: "Google", placeholder: "Google API key"}
+    ]
+
+    ai_restart_pending = %{
+      appearance_macos
+      | step_index: 2,
+        steps: steps_three_ai,
+        header: %{appearance_macos.header | status_label: "3 of 3"},
+        ai: %{
+          plugins: [
+            %{
+              id: "claude_bridge",
+              name: "Claude Code",
+              description: "Use your Claude subscription through the official bridge.",
+              cli_name: "claude",
+              cli_status: 1,
+              cli_status_text: "claude detected",
+              install_guidance: "",
+              selected: 1,
+              restart_hint: "Saved for next launch"
+            },
+            %{
+              id: "minga_antigravity",
+              name: "Antigravity",
+              description: "Use Antigravity through the official extension.",
+              cli_name: "agy",
+              cli_status: 2,
+              cli_status_text: "agy not found",
+              install_guidance: "Install agy CLI to connect.",
+              selected: 0,
+              restart_hint: ""
+            }
+          ],
+          apple_intelligence: %{
+            visible: 1,
+            status: 1,
+            reason: "",
+            selected: 1,
+            can_toggle: 1,
+            source_label: "",
+            label: "Use Apple Intelligence as default"
+          },
+          oauth: %{
+            status: 2,
+            error: "",
+            status_label: "Signed in",
+            action_label: "Sign out"
+          },
+          api_key_providers: api_key_providers,
+          saved_api_keys: [
+            %{
+              provider_id: "anthropic",
+              provider_label: "Anthropic",
+              masked_value: "demo••••4f2a"
+            }
+          ],
+          gateway: %{
+            expanded: 1,
+            has_existing: 1,
+            existing_guidance:
+              "Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model.",
+            name: "acme",
+            base_url: "https://llm.acme.internal/v1",
+            has_token: 1,
+            verify_status: 2,
+            verify_error: "",
+            validation_error: "",
+            discovered_models: [
+              %{
+                id: "llama-3.3-70b",
+                selected: 1,
+                tools: 1,
+                context_window: 0,
+                max_output: 0
+              }
+            ],
+            manual_models: [
+              %{
+                id: "acme-coder-32b",
+                selected: 1,
+                tools: 1,
+                context_window: 131_072,
+                max_output: 16_384
+              }
+            ],
+            can_verify: 1,
+            has_draft: 1
+          },
+          credentials_note: "Saved API keys and completed OAuth sign-ins survive Cancel.",
+          config_preview_footnote:
+            "API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel."
+        },
+        finish: %{
+          phase: 2,
+          apply_outcome: 4,
+          status_text: "Saved for next launch",
+          recovery_text:
+            "Your config.exs changes were saved. Restart Minga to activate new extensions.",
+          restart_summary:
+            "Restart Minga to activate Claude Code before starting a chat from Home.",
+          can_retry: 0,
+          can_open_home: 1,
+          can_continue_to_home: 0
+        }
+    }
+
+    ai_save_failed_home_disabled = %{
+      ai_restart_pending
+      | keys: %{ai_restart_pending.keys | options: vim_linux_options},
+        header: %{
+          ai_restart_pending.header
+          | save_error: "Could not write ~/.config/minga/config.exs: permission denied"
+        },
+        appearance: %{ai_restart_pending.appearance | font_zoom_hint: ""},
+        ai: %{
+          ai_restart_pending.ai
+          | apple_intelligence: %{
+              visible: 0,
+              status: 2,
+              reason: "Unavailable on Linux",
+              selected: 0,
+              can_toggle: 0,
+              source_label: "",
+              label: ""
+            },
+            oauth: %{
+              status: 3,
+              error: "Could not open browser for sign-in.",
+              status_label: "Sign-in failed",
+              action_label: "Retry sign-in"
+            },
+            gateway: %{
+              expanded: 0,
+              has_existing: 0,
+              existing_guidance: "",
+              name: "acme",
+              base_url: "http://insecure.example/v1",
+              has_token: 0,
+              verify_status: 3,
+              verify_error: "Unauthorized (401)",
+              validation_error: "Gateway URL must use https://",
+              discovered_models: [],
+              manual_models: [],
+              can_verify: 0,
+              has_draft: 1
+            }
+        },
+        nav: %{ai_restart_pending.nav | can_next: 0},
+        finish: %{
+          phase: 3,
+          apply_outcome: 0,
+          status_text: "Could not save configuration",
+          recovery_text:
+            "Your previous config.exs and gui_settings.exs were preserved. Fix permissions and retry, or cancel.",
+          restart_summary: "",
+          can_retry: 1,
+          can_open_home: 0,
+          can_continue_to_home: 0
+        }
+    }
+
     for {label, value} <- [
           {"hidden", hidden},
           {"keys_vim_macos", keys_vim_macos},
           {"keys_cua_linux", keys_cua_linux},
           {"appearance_macos", appearance_macos},
           {"appearance_linux_custom_font", appearance_linux_custom_font},
-          {"save_error_custom_theme", save_error_custom_theme}
+          {"save_error_custom_theme", save_error_custom_theme},
+          {"ai_restart_pending", ai_restart_pending},
+          {"ai_save_failed_home_disabled", ai_save_failed_home_disabled}
         ] do
       Messages.documented_inbound(
         "gui_onboarding",

@@ -349,6 +349,73 @@ defmodule Minga.Git.System do
   end
 
   @impl true
+  @spec untracked_files(String.t(), [String.t()], keyword()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  def untracked_files(_git_root, [], _opts), do: {:ok, []}
+
+  def untracked_files(git_root, dirs, opts) when is_binary(git_root) and is_list(dirs) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @status_timeout_ms)
+
+    # Enumerate all untracked, non-ignored paths with a fixed-size command so
+    # thousands of collapsed directories never exceed OS argv limits.
+    case git_cmd(
+           [
+             "--no-optional-locks",
+             "ls-files",
+             "--others",
+             "--exclude-standard",
+             "-z"
+           ],
+           cd: git_root,
+           stderr_to_stdout: true,
+           timeout_ms: timeout_ms
+         ) do
+      {output, 0} ->
+        files = :binary.split(output, <<0>>, [:global, :trim_all])
+        {:ok, filter_files_in_dirs(files, dirs)}
+
+      {output, _status} ->
+        {:error, "git ls-files failed: #{String.trim(output)}"}
+    end
+  rescue
+    e in [ErlangError, ArgumentError] -> {:error, "git ls-files error: #{Exception.message(e)}"}
+  end
+
+  @spec filter_files_in_dirs([String.t()], [String.t()]) :: [String.t()]
+  defp filter_files_in_dirs(files, dirs) do
+    dir_set = MapSet.new(dirs, &String.trim_trailing(&1, "/"))
+
+    if MapSet.member?(dir_set, ".") or MapSet.member?(dir_set, "") do
+      files
+    else
+      Enum.filter(files, &path_under_dir_set?(&1, dir_set))
+    end
+  end
+
+  @spec path_under_dir_set?(String.t(), MapSet.t(String.t())) :: boolean()
+  defp path_under_dir_set?(path, dir_set) do
+    candidate =
+      if String.ends_with?(path, "/"),
+        do: String.trim_trailing(path, "/"),
+        else: Path.dirname(path)
+
+    ancestor_in_set?(candidate, dir_set)
+  end
+
+  @spec ancestor_in_set?(String.t(), MapSet.t(String.t())) :: boolean()
+  defp ancestor_in_set?(".", _dir_set), do: false
+  defp ancestor_in_set?("/", _dir_set), do: false
+
+  defp ancestor_in_set?(dir, dir_set) do
+    if MapSet.member?(dir_set, dir) do
+      true
+    else
+      parent = Path.dirname(dir)
+      if parent == dir, do: false, else: ancestor_in_set?(parent, dir_set)
+    end
+  end
+
+  @impl true
   @spec diff(String.t(), Minga.Git.diff_opts()) :: {:ok, String.t()} | {:error, String.t()}
   def diff(git_root, opts \\ []) when is_binary(git_root) do
     with :ok <- Minga.Git.DiffOptions.validate(opts) do

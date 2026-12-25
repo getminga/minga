@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 128;
+pub const PROTOCOL_VERSION: u16 = 129;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -522,6 +522,34 @@ pub const GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES: u8 = 0xA0;
 pub const GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW: u8 = 0xA1;
 /// The `onboarding_set_available_fonts` GUI action.
 pub const GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS: u8 = 0xA2;
+/// The `onboarding_toggle_ai_plugin` GUI action.
+pub const GUI_ACTION_ONBOARDING_TOGGLE_AI_PLUGIN: u8 = 0xA3;
+/// The `onboarding_set_apple_intelligence` GUI action.
+pub const GUI_ACTION_ONBOARDING_SET_APPLE_INTELLIGENCE: u8 = 0xA4;
+/// The `onboarding_oauth_start` GUI action.
+pub const GUI_ACTION_ONBOARDING_OAUTH_START: u8 = 0xA5;
+/// The `onboarding_oauth_cancel` GUI action.
+pub const GUI_ACTION_ONBOARDING_OAUTH_CANCEL: u8 = 0xA6;
+/// The `onboarding_oauth_sign_out` GUI action.
+pub const GUI_ACTION_ONBOARDING_OAUTH_SIGN_OUT: u8 = 0xA7;
+/// The `onboarding_api_key_save` GUI action.
+pub const GUI_ACTION_ONBOARDING_API_KEY_SAVE: u8 = 0xA8;
+/// The `onboarding_api_key_delete` GUI action.
+pub const GUI_ACTION_ONBOARDING_API_KEY_DELETE: u8 = 0xA9;
+/// The `onboarding_gateway_toggle` GUI action.
+pub const GUI_ACTION_ONBOARDING_GATEWAY_TOGGLE: u8 = 0xAA;
+/// The `onboarding_gateway_update` GUI action.
+pub const GUI_ACTION_ONBOARDING_GATEWAY_UPDATE: u8 = 0xAB;
+/// The `onboarding_gateway_verify` GUI action.
+pub const GUI_ACTION_ONBOARDING_GATEWAY_VERIFY: u8 = 0xAC;
+/// The `onboarding_gateway_discard_draft` GUI action.
+pub const GUI_ACTION_ONBOARDING_GATEWAY_DISCARD_DRAFT: u8 = 0xAD;
+/// The `onboarding_ai_input_focus` GUI action.
+pub const GUI_ACTION_ONBOARDING_AI_INPUT_FOCUS: u8 = 0xAE;
+/// The `onboarding_retry_failed` GUI action.
+pub const GUI_ACTION_ONBOARDING_RETRY_FAILED: u8 = 0xAF;
+/// The `onboarding_open_home` GUI action.
+pub const GUI_ACTION_ONBOARDING_OPEN_HOME: u8 = 0xB0;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
 pub const BEAM_TO_FRONTEND: [u8; 79] = [

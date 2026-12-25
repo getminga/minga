@@ -7,6 +7,7 @@ defmodule MingaEditor.UI.Picker.AgentModelLevelSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias MingaAgent.ModelSelection
   alias MingaEditor.Agent.ConnectionAction
   alias MingaEditor.Agent.ModelChoices
   alias MingaEditor.UI.Picker.Context
@@ -23,27 +24,47 @@ defmodule MingaEditor.UI.Picker.AgentModelLevelSource do
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
   def candidates(%Context{
+        picker_ui: %{context: %{mode: :home, choice: %ModelChoices{} = choice}}
+      }) do
+    level_items(choice, %{mode: :home})
+  end
+
+  def candidates(%Context{
         picker_ui: %{context: %{target: target, choice: %ModelChoices{} = choice}}
       }) do
+    level_items(choice, %{target: target})
+  end
+
+  def candidates(_context), do: []
+
+  @spec level_items(ModelChoices.choice(), map()) :: [Item.t()]
+  defp level_items(%ModelChoices{} = choice, scope_meta) do
     heading = ModelChoices.levels_title(choice)
 
-    choice.levels
-    |> Enum.map(fn level ->
+    Enum.map(choice.levels, fn level ->
       %Item{
         id: level.level,
         label: level.label,
         group: heading,
         search_text: "#{level.level} #{choice.name}",
         active: level.chosen?,
-        meta: %{target: target, selection: choice.selection, level: level.level}
+        meta: Map.merge(scope_meta, %{selection: choice.selection, level: level.level})
       }
     end)
   end
 
-  def candidates(_context), do: []
-
   @impl true
   @spec on_select(Item.t(), term()) :: term()
+  def on_select(%Item{meta: %{mode: :home, selection: selection, level: level}}, state) do
+    chosen =
+      case ModelSelection.with_reasoning(selection, level) do
+        {:ok, updated} -> updated
+        {:error, _reason} -> selection
+      end
+
+    MingaEditor.Commands.Launchpad.select_model(state, chosen)
+  end
+
   def on_select(%Item{meta: %{target: target, selection: selection, level: level}}, state),
     do: ConnectionAction.schedule(state, target, {:model_level, selection, level})
 

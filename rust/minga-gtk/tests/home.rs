@@ -16,7 +16,7 @@ use gtk4 as gtk;
 use minga_gtk::shell::chrome::Chrome;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{Stylesheet, bundled_themes};
-use minga_gtk::surface::home::{HomeSurface, MAX_COMPOSER_BYTES};
+use minga_gtk::surface::home::{HomeSurface, MAX_COMPOSER_BYTES, PROVIDER_INSTALLING};
 use minga_gtk::surface::{Presented, Surface};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
@@ -624,5 +624,31 @@ fn child() {
                     bounds.y() >= -0.5 && f64::from(bounds.y() + bounds.height()) <= 240.5
                 })
         },
+    );
+
+    // 6. Clicking the Home provider control during :installing (checking models or background install)
+    // emits EmptyStatePickModel so GTK users can open the model picker just like on macOS.
+    sent_actions.borrow_mut().clear();
+    let mut installing_home = home_payload(b"Checking draft");
+    installing_home.provider_status = PROVIDER_INSTALLING;
+    installing_home.installing_label = b"Checking models\xE2\x80\xA6".to_vec();
+    let chrome = stage_home(&mut model, &chrome, 6, installing_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+
+    let installing_btn = find_descendant_matching::<gtk::Button>(&root, &|b| {
+        b.has_css_class("minga-home-installing")
+    })
+    .expect("HomeSurface renders :installing provider control as a clickable Button");
+    assert!(installing_btn.has_css_class("minga-home-provider-btn"));
+    installing_btn.emit_clicked();
+    pump_until("pick_model action from :installing button", || {
+        !sent_actions.borrow().is_empty()
+    });
+    assert_eq!(
+        sent_actions.borrow().as_slice(),
+        &[GuiAction::EmptyStatePickModel]
     );
 }

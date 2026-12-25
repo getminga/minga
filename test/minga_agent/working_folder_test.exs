@@ -882,34 +882,6 @@ defmodule MingaAgent.WorkingFolderTest do
       assert {:unavailable, :none} = WorkingFolder.at(ctrl_link)
       assert {:unavailable, :none} = WorkingFolder.folder(ctrl_link)
     end
-
-    test "stored and restored round-trip {:unavailable, {:uncertain_move, path}} as read-only", %{
-      tmp_dir: dir
-    } do
-      target = Path.join(dir, "uncertain-target")
-      folder = {:unavailable, {:uncertain_move, target}}
-
-      assert WorkingFolder.read_only?(folder)
-      encoded = WorkingFolder.stored(folder)
-      assert encoded == %{"kind" => "uncertain_move", "root" => target}
-      assert WorkingFolder.restored(encoded) == folder
-      assert WorkingFolder.refusal(folder) =~ Minga.Project.collapse_home(target)
-    end
-
-    test "stored and restored round-trip {:unavailable, {:interrupted_move, source, target}} as read-only",
-         %{tmp_dir: dir} do
-      source = Path.join(dir, "interrupted-source")
-      target = Path.join(dir, "interrupted-target")
-      folder = {:unavailable, {:interrupted_move, source, target}}
-
-      assert WorkingFolder.read_only?(folder)
-      encoded = WorkingFolder.stored(folder)
-      assert encoded == %{"kind" => "interrupted_move", "root" => source, "target" => target}
-      assert WorkingFolder.restored(encoded) == folder
-      refusal = WorkingFolder.refusal(folder)
-      assert refusal =~ Minga.Project.collapse_home(source)
-      assert refusal =~ Minga.Project.collapse_home(target)
-    end
   end
 
   # A system prompt with the Environment section the way Minga ends every prompt.

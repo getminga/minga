@@ -16,11 +16,11 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert content =~ "use Minga.Config"
       assert content =~ "# BEGIN minga onboarding (managed by :setup)"
-      assert content =~ "set :editing_model, :vim"
-      assert content =~ "set :theme, :catppuccin_frappe"
-      assert content =~ ~s(set :font_family, "JetBrains Mono")
-      assert content =~ "set :font_size, 14"
-      assert content =~ "set :font_ligatures, true"
+      assert content =~ "Elixir.Minga.Config.set(:editing_model, :vim)"
+      assert content =~ "Elixir.Minga.Config.set(:theme, :catppuccin_frappe)"
+      assert content =~ ~s|Elixir.Minga.Config.set(:font_family, "JetBrains Mono")|
+      assert content =~ "Elixir.Minga.Config.set(:font_size, 14)"
+      assert content =~ "Elixir.Minga.Config.set(:font_ligatures, true)"
       assert content =~ "# END minga onboarding"
       assert {:ok, _ast} = Code.string_to_quoted(content)
     end
@@ -70,10 +70,11 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert merged =~ ~s(bind :normal, "SPC x", :custom_cmd)
       assert merged =~ "after_save :reload_hook"
-      assert merged =~ "set :editing_model, :cua"
-      assert merged =~ "set :theme, :astrodark"
-      assert merged =~ "set :font_size, 15"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert merged =~ "Elixir.Minga.Config.set(:font_size, 15)"
       refute merged =~ "set :theme, :catppuccin_frappe"
+      refute merged =~ "Minga.Config.set(:theme, :catppuccin_frappe)"
       assert [_single] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
     end
 
@@ -91,7 +92,7 @@ defmodule Minga.Config.OnboardingWriterTest do
           font_family: "Foo\\1Bar\\Baz"
         })
 
-      assert merged =~ ~s(set :font_family, "Foo\\\\1Bar\\\\Baz")
+      assert merged =~ ~s|Elixir.Minga.Config.set(:font_family, "Foo\\\\1Bar\\\\Baz")|
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
 
@@ -105,8 +106,341 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert merged =~ ~s(bind :normal, "SPC y", :yank_all)
       assert merged =~ "# BEGIN minga onboarding"
-      assert merged =~ "set :editing_model, :cua"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
       assert merged =~ "# END minga onboarding"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "keeps empty, comments-only, and non-DSL configs self-contained without use Minga.Config" do
+      options = %{editing_model: :cua, theme: :astrodark}
+
+      for existing <- [
+            "",
+            "# Just a comment\n# Another comment\n",
+            "tab = 4\nMinga.Config.set(:tab_width, tab)\n",
+            "alias Minga.Config, as: Minga\nMinga.set(:tab_width, 4)\n"
+          ] do
+        merged = OnboardingWriter.merge_existing(existing, options)
+        refute merged =~ "use Minga.Config"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
+
+    test "ignores marker text inside multiline strings and replaces only real comment markers" do
+      existing = """
+      example = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old_example
+      # END minga onboarding
+      \"\"\"
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "set :theme, :old_example"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "replaces markers that have trailing spaces or tabs" do
+      existing =
+        "# BEGIN minga onboarding (managed by :setup)  \t\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\t  \n"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "preserves annotated legacy closers (parenthesized or colon-suffixed) and rejects pairs that span another opener" do
+      for closer_suffix <- [" (do not edit)", ": do not edit"] do
+        annotated = """
+        # BEGIN minga onboarding (managed by :setup)
+        set :theme, :catppuccin_frappe
+        # END minga onboarding#{closer_suffix}
+
+        Minga.Config.set(:tab_width, 4)
+        """
+
+        first =
+          OnboardingWriter.merge_existing(annotated, %{editing_model: :cua, theme: :astrodark})
+
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, first)
+
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, first)
+
+        assert first =~ "Minga.Config.set(:tab_width, 4)"
+
+        second =
+          OnboardingWriter.merge_existing(first, %{
+            editing_model: :vim,
+            theme: :catppuccin_latte
+          })
+
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, second)
+
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, second)
+
+        assert second =~ "Minga.Config.set(:tab_width, 4)"
+        assert second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+        refute second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      end
+
+      unclosed_then_closed = """
+      # BEGIN minga onboarding (managed by :setup)
+      # incomplete block without closer
+      Minga.Config.set(:tab_width, 6)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      replaced =
+        OnboardingWriter.merge_existing(unclosed_then_closed, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert replaced =~ "Minga.Config.set(:tab_width, 6)"
+      assert replaced =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      refute replaced =~ "set :theme, :old"
+      assert {:ok, _ast} = Code.string_to_quoted(replaced)
+    end
+
+    test "ignores # END minga onboarding_custom and never overwrites heredocs when source has a syntax error" do
+      for prefix <- ["", "broken = (\n"] do
+        only_custom_closer =
+          prefix <>
+            "# BEGIN minga onboarding (managed by :setup)\nset :theme, :old\n# END minga onboarding_custom\n"
+
+        appended =
+          OnboardingWriter.merge_existing(only_custom_closer, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert appended =~ "# END minga onboarding_custom"
+        assert appended =~ "set :theme, :old"
+        assert [_, _] = Regex.scan(~r/# BEGIN minga onboarding/, appended)
+      end
+
+      unparseable_with_heredoc = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(unparseable_with_heredoc, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "keep this heredoc line intact"
+      assert merged =~ "broken = ("
+    end
+
+    test "ignores marker comments inside multiline string interpolation and nested blocks" do
+      existing = """
+      preview = \"\"\"
+      example: \#{
+      # BEGIN minga onboarding (managed by :setup)
+      :keep_interpolation
+      # END minga onboarding
+      }
+      \"\"\"
+
+      if false do
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :nested_ignored
+      # END minga onboarding
+      end
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ ":keep_interpolation"
+      assert merged =~ "set :theme, :nested_ignored"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "ignores marker comments inside parenthesized literals and bare-literal operator expressions" do
+      for nested_literal <- [
+            "(\n# BEGIN minga onboarding\n1\n# END minga onboarding\n)\n",
+            "1\n# BEGIN minga onboarding\n# END minga onboarding\n|> Kernel.+(2)\n",
+            "\"a\"\n# BEGIN minga onboarding\n# END minga onboarding\n<> \"b\"\n",
+            "true\n# BEGIN minga onboarding\n# END minga onboarding\nand false\n"
+          ] do
+        existing =
+          nested_literal <>
+            "\n# BEGIN minga onboarding (managed by :setup)\nset :theme, :old_theme\n# END minga onboarding\n"
+
+        merged =
+          OnboardingWriter.merge_existing(existing, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert String.starts_with?(merged, nested_literal)
+        refute merged =~ "set :theme, :old_theme"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
+
+    test "ignores marker comments inside parenthesized dotted-call receivers" do
+      for receiver_expr <- [
+            "(\n# BEGIN minga onboarding\n%{width: 6}\n# END minga onboarding\n).width\n",
+            "(\n# BEGIN minga onboarding\nfn -> 6 end\n# END minga onboarding\n).()\n"
+          ] do
+        existing =
+          "tab_width = " <>
+            receiver_expr <>
+            "Elixir.Minga.Config.set(:tab_width, tab_width)\n\n" <>
+            "# BEGIN minga onboarding (managed by :setup)\nset :theme, :old_theme\n# END minga onboarding\n"
+
+        merged =
+          OnboardingWriter.merge_existing(existing, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert merged =~ receiver_expr
+        assert merged =~ "Elixir.Minga.Config.set(:tab_width, tab_width)"
+        refute merged =~ "set :theme, :old_theme"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
+
+    test "ignores marker comments inside a single parenthesized unary not expression" do
+      for expr <- [
+            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)",
+            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)\n"
+          ] do
+        merged =
+          OnboardingWriter.merge_existing(expr, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert merged =~ "Minga.Config.set(:tab_width, 6)"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
+
+    test "ignores markers separated by indented standalone and UTF-8 comments inside parenthesized unary expressions" do
+      existing = """
+      (
+      # BEGIN minga onboarding
+        # café indented comment before inner expression
+      not
+      (Minga.Config.set(:tab_width, 6) != :ok) # café inline comment
+        # indented comment before closer
+      # END minga onboarding
+      )
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old_theme
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "Minga.Config.set(:tab_width, 6)"
+      assert merged =~ "café indented comment before inner expression"
+      refute merged =~ "set :theme, :old_theme"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "ignores markers separated by continuation-backslash lines inside parenthesized unary expressions" do
+      existing =
+        "(\n# BEGIN minga onboarding\n\\\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n\\\n)"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "Minga.Config.set(:tab_width, 6)"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
+
+    test "replaces a real managed block immediately after a line ending with a continuation backslash" do
+      existing =
+        "Minga.Config.set(:tab_width, 6) \\\n" <>
+          "# BEGIN minga onboarding (managed by :setup)\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\n"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
+      assert merged =~ "Minga.Config.set(:tab_width, 6) \\"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
   end
@@ -147,6 +481,43 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert :ok = OnboardingWriter.restore(path, :missing)
       refute File.exists?(path)
+    end
+
+    test "returns an error and leaves existing bytes untouched when config.exs is invalid UTF-8" do
+      path = tmp_path("invalid-utf8/config.exs")
+      File.mkdir_p!(Path.dirname(path))
+      original = <<0x23, 0x20, 0xFF, 0xFE, 0x0A>>
+      File.write!(path, original)
+
+      assert {:error, :invalid_utf8} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+
+      assert File.read!(path) == original
+    end
+
+    test "returns an error and leaves existing bytes untouched when config.exs has a syntax error" do
+      path = tmp_path("invalid-syntax/config.exs")
+      File.mkdir_p!(Path.dirname(path))
+
+      original = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      File.write!(path, original)
+
+      assert {:error, :invalid_syntax} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+
+      assert File.read!(path) == original
     end
   end
 

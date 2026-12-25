@@ -403,8 +403,8 @@ defmodule Minga.Project.FileTree do
   because the user may have changed them while the scan ran. For each directory
   the newer read wins. Git status comes from the scan.
   """
-  @spec merge_scan(t(), t()) :: t()
-  def merge_scan(%__MODULE__{root: root} = live, %__MODULE__{root: root} = scanned) do
+  @spec merge_scan(t(), t(), keyword()) :: t()
+  def merge_scan(%__MODULE__{root: root} = live, %__MODULE__{root: root} = scanned, opts \\ []) do
     {listings, stale} =
       Enum.reduce(scanned.listings, {live.listings, live.stale}, fn
         {dir, listing}, {listings, stale} = acc ->
@@ -416,11 +416,16 @@ defmodule Minga.Project.FileTree do
 
     selected = selected_path(live)
 
+    git_status =
+      if Keyword.get(opts, :preserve_git_status?, false),
+        do: live.git_status,
+        else: scanned.git_status
+
     %{
       live
       | listings: listings,
         stale: stale,
-        git_status: scanned.git_status
+        git_status: git_status
     }
     |> relayout()
     |> select_path_or_keep(selected)
@@ -431,13 +436,17 @@ defmodule Minga.Project.FileTree do
 
   Mergeable listings preserve the live topology and apply a pending selection if it is now visible. A filtered or row-only result replaces the tree and keeps the live selection if it still exists, otherwise retaining the scan's cursor.
   """
-  @spec reconcile_scan(t(), t(), String.t() | nil) :: t()
-  def reconcile_scan(%__MODULE__{} = live, %__MODULE__{} = scanned, selection_path) do
+  @spec reconcile_scan(t(), t(), String.t() | nil, keyword()) :: t()
+  def reconcile_scan(%__MODULE__{} = live, %__MODULE__{} = scanned, selection_path, opts \\ []) do
     if active_filter?(live) or not resident?(scanned) do
-      select_path_or_keep(scanned, selected_path(live))
+      tree = select_path_or_keep(scanned, selected_path(live))
+
+      if Keyword.get(opts, :preserve_git_status?, false),
+        do: replace_git_status(tree, live.git_status),
+        else: tree
     else
       live
-      |> merge_scan(scanned)
+      |> merge_scan(scanned, opts)
       |> select_path_or_keep(selection_path)
     end
   end

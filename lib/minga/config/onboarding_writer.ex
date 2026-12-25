@@ -13,7 +13,9 @@ defmodule Minga.Config.OnboardingWriter do
 
   @managed_keys [:editing_model, :theme, :font_family, :font_size, :font_ligatures]
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
+  @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
   @end_marker "# END minga onboarding"
+  @end_marker_regex ~r/^# END minga onboarding(?:(?![A-Za-z0-9_]).*)?$/
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
@@ -57,11 +59,9 @@ defmodule Minga.Config.OnboardingWriter do
   """
   @spec merge_existing(String.t(), options_map()) :: String.t()
   def merge_existing(existing, options) when is_binary(existing) and is_map(options) do
-    block = managed_block(options)
-
-    case replace_bounded_block(existing, block) do
+    case merge_existing_source(existing, options) do
       {:ok, updated} -> updated
-      :not_found -> append_block(existing, block)
+      {:error, _reason} -> append_block(existing, managed_block(options))
     end
   end
 
@@ -106,7 +106,7 @@ defmodule Minga.Config.OnboardingWriter do
         {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
         {:minimal, {:ok, existing}} -> {:ok, existing}
         {:managed, {:error, :enoent}} -> {:ok, generate_fresh(options)}
-        {:managed, {:ok, existing}} -> {:ok, merge_existing(existing, options)}
+        {:managed, {:ok, existing}} -> merge_existing_source(existing, options)
         {_mode, {:error, reason}} -> {:error, reason}
       end
 
@@ -161,6 +161,8 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:erofs), do: "read-only filesystem"
   defp error_detail(:eisdir), do: "path is a directory"
   defp error_detail(:enotdir), do: "parent path is not a directory"
+  defp error_detail(:invalid_utf8), do: "file is not valid UTF-8"
+  defp error_detail(:invalid_syntax), do: "existing file has a syntax error"
 
   defp error_detail(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> List.to_string()
@@ -173,20 +175,215 @@ defmodule Minga.Config.OnboardingWriter do
       @managed_keys
       |> Enum.filter(&Map.has_key?(options, &1))
       |> Enum.map(fn key ->
-        "set :#{key}, #{Writer.format_value(Map.fetch!(options, key))}"
+        "Elixir.Minga.Config.set(:#{key}, #{Writer.format_value(Map.fetch!(options, key))})"
       end)
 
     Enum.join([@begin_marker | lines] ++ [@end_marker], "\n")
   end
 
-  @spec replace_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
-  defp replace_bounded_block(existing, block) do
-    regex = ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?\r?\n.*?^# END minga onboarding/ms
+  @spec merge_existing_source(binary(), options_map()) ::
+          {:ok, String.t()} | {:error, :invalid_utf8 | :invalid_syntax}
+  defp merge_existing_source(existing, options) do
+    if String.valid?(existing) do
+      parser_opts = [
+        columns: true,
+        token_metadata: true,
+        literal_encoder: fn _literal, meta -> {:ok, {:__literal__, meta, []}} end
+      ]
 
-    if Regex.match?(regex, existing) do
-      {:ok, Regex.replace(regex, existing, fn _ -> block end, global: false)}
+      with {:ok, ast, comments} <- Code.string_to_quoted_with_comments(existing, parser_opts),
+           {:ok, token_spans} <- paired_token_spans(existing) do
+        top_comments = top_level_comments(comments, ast, token_spans)
+        {:ok, merge_parsed_existing(existing, top_comments, managed_block(options))}
+      else
+        {:error, _reason} -> {:error, :invalid_syntax}
+      end
     else
-      :not_found
+      {:error, :invalid_utf8}
+    end
+  end
+
+  @spec top_level_comments([map()], Macro.t(), [{pos_integer(), pos_integer()}]) :: [map()]
+  defp top_level_comments(comments, ast, token_spans) do
+    ast_spans =
+      ast
+      |> top_level_expressions()
+      |> Enum.map(&expression_line_span/1)
+      |> Enum.reject(&is_nil/1)
+
+    spans = ast_spans ++ token_spans
+
+    Enum.reject(comments, fn %{line: line} ->
+      Enum.any?(spans, fn {min_line, max_line} -> line >= min_line and line <= max_line end)
+    end)
+  end
+
+  @spec paired_token_spans(String.t()) ::
+          {:ok, [{pos_integer(), pos_integer()}]} | {:error, :unbalanced_tokens}
+  defp paired_token_spans(existing) do
+    case :elixir_tokenizer.tokenize(String.to_charlist(existing), 1, 1,
+           existing_atoms_only: false
+         ) do
+      {:ok, _line, _col, _warnings, rev_tokens, _terminators} ->
+        collect_paired_token_spans(Enum.reverse(rev_tokens))
+
+      {:error, _reason, _line, _col, _tokens} ->
+        {:error, :unbalanced_tokens}
+    end
+  end
+
+  @spec collect_paired_token_spans([tuple()]) ::
+          {:ok, [{pos_integer(), pos_integer()}]} | {:error, :unbalanced_tokens}
+  defp collect_paired_token_spans(tokens) do
+    tokens
+    |> Enum.reduce_while({[], []}, fn
+      {opener, {line, _col, _}}, {spans, stack}
+      when opener in [:"(", :"[", :"{", :"<<", :do, :fn] ->
+        {:cont, {spans, [line | stack]}}
+
+      {closer, {line, _col, _}}, {spans, [open_line | rest]}
+      when closer in [:")", :"]", :"}", :">>", :end] ->
+        next_spans = if rest == [], do: [{open_line, line} | spans], else: spans
+        {:cont, {next_spans, rest}}
+
+      {closer, _meta}, _acc when closer in [:")", :"]", :"}", :">>", :end] ->
+        {:halt, :error}
+
+      _other, acc ->
+        {:cont, acc}
+    end)
+    |> case do
+      {spans, []} -> {:ok, spans}
+      _unbalanced -> {:error, :unbalanced_tokens}
+    end
+  end
+
+  @spec top_level_expressions(Macro.t()) :: [Macro.t()]
+  defp top_level_expressions({:__block__, _meta, []}), do: []
+  defp top_level_expressions({:__block__, [], [_, _ | _] = exprs}), do: exprs
+  defp top_level_expressions(expr), do: [expr]
+
+  @spec expression_line_span(Macro.t()) :: {pos_integer(), pos_integer()} | nil
+  defp expression_line_span(expr) do
+    case collect_ast_lines(expr, []) do
+      [] -> nil
+      lines -> {Enum.min(lines), Enum.max(lines)}
+    end
+  end
+
+  @spec collect_ast_lines(term(), [pos_integer()]) :: [pos_integer()]
+  defp collect_ast_lines({form, meta, args}, acc) when is_list(meta) do
+    acc = collect_meta_lines(meta, acc)
+    acc = collect_ast_lines(form, acc)
+    collect_ast_lines(args, acc)
+  end
+
+  defp collect_ast_lines({left, right}, acc) do
+    acc = collect_ast_lines(left, acc)
+    collect_ast_lines(right, acc)
+  end
+
+  defp collect_ast_lines(list, acc) when is_list(list) do
+    Enum.reduce(list, acc, &collect_ast_lines/2)
+  end
+
+  defp collect_ast_lines(_other, acc), do: acc
+
+  @spec collect_meta_lines(list(), [pos_integer()]) :: [pos_integer()]
+  defp collect_meta_lines(meta, acc) do
+    Enum.reduce(meta, acc, fn
+      {:end_of_expression, _val}, lines -> lines
+      {:line, line}, lines when is_integer(line) and line > 0 -> [line | lines]
+      {_key, nested}, lines when is_list(nested) -> collect_meta_lines(nested, lines)
+      _other, lines -> lines
+    end)
+  end
+
+  @spec merge_parsed_existing(String.t(), [map()], String.t()) :: String.t()
+  defp merge_parsed_existing(existing, comments, block) do
+    case replace_delimited_lines(existing, comments, block) do
+      {:ok, updated} -> updated
+      :not_found -> append_block(existing, block)
+    end
+  end
+
+  @spec replace_delimited_lines(String.t(), [map()], String.t()) ::
+          {:ok, String.t()} | :not_found
+  defp replace_delimited_lines(existing, comments, block) do
+    case find_comment_block(comments) do
+      {:ok, begin_line, end_line, end_text} ->
+        annotation = String.replace_prefix(end_text, @end_marker, "")
+        newlines = :binary.matches(existing, "\n")
+        start_offset = line_start_offset(newlines, begin_line)
+        end_offset = line_end_offset(existing, newlines, end_line)
+        prefix = binary_part(existing, 0, start_offset)
+        suffix = binary_part(existing, end_offset, byte_size(existing) - end_offset)
+        {:ok, prefix <> block <> annotation <> suffix}
+
+      :not_found ->
+        :not_found
+    end
+  end
+
+  @spec find_comment_block([map()]) ::
+          {:ok, pos_integer(), pos_integer(), String.t()} | :not_found
+  defp find_comment_block(comments) do
+    comments
+    |> Enum.flat_map(&classify_delimiter_comment/1)
+    |> Enum.reduce_while(nil, fn
+      {:begin, line}, _current_begin ->
+        {:cont, line}
+
+      {:end, _end_line, _end_text}, nil ->
+        {:cont, nil}
+
+      {:end, end_line, end_text}, begin_line ->
+        {:halt, {:ok, begin_line, end_line, end_text}}
+    end)
+    |> case do
+      {:ok, _begin_line, _end_line, _end_text} = found -> found
+      _unclosed -> :not_found
+    end
+  end
+
+  @spec classify_delimiter_comment(map()) ::
+          [{:begin, pos_integer()} | {:end, pos_integer(), String.t()}]
+  defp classify_delimiter_comment(%{line: line, column: 1, text: text}) do
+    trimmed = trim_trailing_horizontal(text)
+
+    cond do
+      Regex.match?(@begin_marker_regex, trimmed) -> [{:begin, line}]
+      Regex.match?(@end_marker_regex, trimmed) -> [{:end, line, trimmed}]
+      true -> []
+    end
+  end
+
+  defp classify_delimiter_comment(_comment), do: []
+
+  @spec trim_trailing_horizontal(String.t()) :: String.t()
+  defp trim_trailing_horizontal(text), do: String.replace(text, ~r/[ \t]+$/, "")
+
+  @spec line_start_offset([{non_neg_integer(), pos_integer()}], pos_integer()) ::
+          non_neg_integer()
+  defp line_start_offset(_newlines, 1), do: 0
+
+  defp line_start_offset(newlines, line) do
+    {pos, 1} = Enum.at(newlines, line - 2)
+    pos + 1
+  end
+
+  @spec line_end_offset(String.t(), [{non_neg_integer(), pos_integer()}], pos_integer()) ::
+          non_neg_integer()
+  defp line_end_offset(existing, newlines, line) do
+    case Enum.at(newlines, line - 1) do
+      {pos, 1} when pos > 0 ->
+        if :binary.at(existing, pos - 1) == ?\r, do: pos - 1, else: pos
+
+      {pos, 1} ->
+        pos
+
+      nil ->
+        byte_size(existing)
     end
   end
 

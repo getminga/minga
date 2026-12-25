@@ -472,4 +472,12 @@ struct OnboardingViewTests {
         #expect(OnboardingFontCard.dropdownLabel(for: appearance) == "Custom font…")
         #expect(OnboardingFontCard.selectableFontOptions(for: appearance).map(\.name) == ["Menlo"])
     }
+
+    @Test("OnboardingView.formattedPaletteTitle uppercases heading without altering shortcut case")
+    func paletteTitlePreservesShortcutCase() {
+        #expect(OnboardingView.formattedPaletteTitle("Command palette") == "COMMAND PALETTE")
+        #expect(OnboardingView.formattedPaletteTitle("Command palette (x)") == "COMMAND PALETTE (x)")
+        #expect(OnboardingView.formattedPaletteTitle("Command palette (⇧⌘P)") == "COMMAND PALETTE (⇧⌘P)")
+        #expect(OnboardingView.formattedPaletteTitle("Docked which-key (C-S-k)") == "DOCKED WHICH-KEY (C-S-k)")
+    }
 }

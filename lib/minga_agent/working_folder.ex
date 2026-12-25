@@ -26,8 +26,6 @@ defmodule MingaAgent.WorkingFolder do
           | {:elsewhere, t()}
           | {:gone, :project | :folder | :scratch, String.t()}
           | {:refused, String.t()}
-          | {:uncertain_move, String.t()}
-          | {:interrupted_move, String.t(), String.t()}
           | :not_recorded
 
   @typedoc "A folder as a saved conversation records it. `nil` is a record without a folder entry."
@@ -325,12 +323,6 @@ defmodule MingaAgent.WorkingFolder do
   def stored({:unavailable, {:gone, kind, root}}),
     do: %{"kind" => Atom.to_string(kind), "root" => root}
 
-  def stored({:unavailable, {:uncertain_move, path}}),
-    do: %{"kind" => "uncertain_move", "root" => path}
-
-  def stored({:unavailable, {:interrupted_move, source_dir, target_dir}}),
-    do: %{"kind" => "interrupted_move", "root" => source_dir, "target" => target_dir}
-
   # A conversation shown somewhere else keeps the folder its record names, never this session's.
   def stored({:unavailable, {:elsewhere, recorded}}), do: stored(recorded)
   def stored({:unavailable, :not_recorded}), do: nil
@@ -361,16 +353,6 @@ defmodule MingaAgent.WorkingFolder do
   def restored(entry, evidence \\ &project_evidence/1)
   def restored(%{"kind" => "none"}, _evidence), do: {:unavailable, :none}
 
-  def restored(
-        %{"kind" => "interrupted_move", "root" => source_dir, "target" => target_dir},
-        _evidence
-      )
-      when is_binary(source_dir) and is_binary(target_dir) do
-    if printable_path?(source_dir) and printable_path?(target_dir),
-      do: {:unavailable, {:interrupted_move, source_dir, target_dir}},
-      else: {:unavailable, :not_recorded}
-  end
-
   def restored(%{"kind" => kind, "root" => root}, evidence) when is_binary(root) do
     if printable_path?(root),
       do: restored_entry(kind, root, evidence),
@@ -382,9 +364,6 @@ defmodule MingaAgent.WorkingFolder do
   @spec restored_entry(term(), String.t(), evidence()) :: t()
   defp restored_entry("too_broad", path, _evidence), do: {:unavailable, {:too_broad, path}}
   defp restored_entry("refused", path, _evidence), do: {:unavailable, {:refused, path}}
-
-  defp restored_entry("uncertain_move", path, _evidence),
-    do: {:unavailable, {:uncertain_move, path}}
 
   defp restored_entry("project", root, evidence), do: recorded_root(:project, root, evidence)
   defp restored_entry("folder", root, evidence), do: recorded_root(:folder, root, evidence)
@@ -486,8 +465,6 @@ defmodule MingaAgent.WorkingFolder do
   def read_only?({:unavailable, {:elsewhere, _recorded}}), do: true
   def read_only?({:unavailable, {:gone, _kind, _path}}), do: true
   def read_only?({:unavailable, {:refused, _path}}), do: true
-  def read_only?({:unavailable, {:uncertain_move, _path}}), do: true
-  def read_only?({:unavailable, {:interrupted_move, _source_dir, _target_dir}}), do: true
   def read_only?({:unavailable, :not_recorded}), do: true
   def read_only?(_folder_or_new_without), do: false
 
@@ -506,6 +483,23 @@ defmodule MingaAgent.WorkingFolder do
   @spec available?(t()) :: boolean()
   def available?({kind, _root}) when kind in [:project, :folder, :scratch], do: true
   def available?({:unavailable, _reason}), do: false
+
+  @doc "Tells whether two available folders have the same kind and canonical directory."
+  @spec same_place?(t() | nil, t() | nil) :: boolean()
+  def same_place?({kind, root_a}, {kind, root_b})
+      when kind in [:project, :folder, :scratch] do
+    canonical_place(root_a) == canonical_place(root_b)
+  end
+
+  def same_place?(_a, _b), do: false
+
+  @spec canonical_place(String.t()) :: String.t()
+  defp canonical_place(root) do
+    case canonical_directory(root) do
+      {:ok, canonical} -> canonical
+      :error -> Path.expand(root)
+    end
+  end
 
   @doc "Captures the physical directory selected for a pending launch."
   @spec pin_launch(t()) :: launch_selection()
@@ -553,8 +547,9 @@ defmodule MingaAgent.WorkingFolder do
 
   def launch_directory?(_selection, _root), do: false
 
+  @doc "Resolves a directory path's canonical path and physical `{device, inode}` identity."
   @spec directory_identity(String.t()) :: {:ok, String.t(), FileIdentity.t()} | :error
-  defp directory_identity(root) do
+  def directory_identity(root) when is_binary(root) do
     with {:ok, path} <- Root.canonical_path(root),
          {:ok, %File.Stat{type: :directory} = stat} <- File.stat(path) do
       {:ok, path, FileIdentity.from_stat(stat)}
@@ -616,14 +611,6 @@ defmodule MingaAgent.WorkingFolder do
   def refusal({:unavailable, {:refused, path}}) do
     "This conversation can only be read: its folder is too broad for Minga to work in. " <>
       "Start a new conversation. The folder was #{Project.collapse_home(path)}."
-  end
-
-  def refusal({:unavailable, {:uncertain_move, path}}) do
-    "This conversation can only be read: the last folder move could not be confirmed on disk, and transferred files may remain at #{Project.collapse_home(path)}. Reopen the conversation before continuing."
-  end
-
-  def refusal({:unavailable, {:interrupted_move, source_dir, target_dir}}) do
-    "This conversation can only be read: a folder move from #{Project.collapse_home(source_dir)} to #{Project.collapse_home(target_dir)} left files unresolved. Reconcile those folders before starting a new conversation."
   end
 
   def refusal({:unavailable, :not_recorded}) do

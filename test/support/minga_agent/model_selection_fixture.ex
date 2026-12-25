@@ -169,6 +169,16 @@ defmodule MingaAgent.Test.ModelSelectionFixture do
     }
   end
 
+  defp execution_defaults(:apple) do
+    %{
+      family: "apple_foundation_models",
+      wire_protocol: "apple_foundation_models",
+      transport: "in_process",
+      base_url: nil,
+      path: nil
+    }
+  end
+
   defp execution_defaults(:openai_codex) do
     %{
       family: "openai_responses_compatible",
