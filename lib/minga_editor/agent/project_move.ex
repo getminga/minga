@@ -10343,7 +10343,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     if same_directory?(scratch_dir, canonical) do
       :ok
     else
-      with :ok <- ensure_target_outside_source(source, canonical) do
+      with :ok <- ensure_target_outside_source(source, canonical),
+           :ok <- check_scratch_collisions(scratch_dir, canonical) do
         verify_source_dirs_removable(scratch_dir, [])
       end
     end

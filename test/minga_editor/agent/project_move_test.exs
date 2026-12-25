@@ -14952,7 +14952,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                "Moved chat to #{Project.collapse_home(canon_c)}."
     end
 
-    test "activates the committed folder in sync with Session when post-commit scratch transfer fails",
+    test "keeps chat and files in Scratch when a collision appears during provider startup and retries after clearing it",
          %{tmp_dir: dir} do
       session_id = "session-scratch-sync-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
@@ -15000,16 +15000,29 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.confirm_scratch_move(pending, true)
         |> await_event()
 
-      assert Session.working_folder(session) == {:project, canon_target}
-      assert after_state.workspace.file_tree.project_root == canon_target
-
-      assert [%{level: :error, title: title, body: body}] =
-               after_state.feedback.notifications.items
-
-      assert title =~ "Moved chat to"
-      assert title =~ "scratch transfer failed"
-      assert body =~ "already exists"
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "notes.ex")) == "defmodule ScratchNotes do end\n"
+      assert File.read!(Path.join(canon_target, "notes.ex")) == "existing collision\n"
+      assert after_state.shell_runtime.state.notice.message =~ "already exists"
       refute ProjectMove.moving_session?(after_state, session)
+
+      File.rm!(Path.join(canon_target, "notes.ex"))
+
+      retried_prompt = after_state |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: retry_pending}}}} =
+               retried_prompt.shell_runtime.state.modal
+
+      retried_state =
+        retried_prompt
+        |> ProjectMove.confirm_scratch_move(retry_pending, true)
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert retried_state.workspace.file_tree.project_root == canon_target
+      assert File.read!(Path.join(canon_target, "notes.ex")) == "defmodule ScratchNotes do end\n"
+      refute File.exists?(scratch_dir)
     end
 
     test "applies authoritative commit and runs accepted scratch transfer when Session settles after a move timeout",
@@ -16225,7 +16238,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(orphan_target)
     end
 
-    test "does not delete target directory or moved files if finalize_scratch_after_move fails after change_working_folder succeeds",
+    test "keeps chat and files in Scratch on a pre-commit collision, preserves destination files, and succeeds after clearing collision",
          %{tmp_dir: dir} do
       session_id = "session-post-commit-scratch-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
@@ -16249,7 +16262,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         acquire_opts: [swap_dir: nil]
       }
 
-      # After target_dir is created and before finalize_scratch_after_move runs,
+      # After target_dir is created and before Session commits,
       # create a colliding file and a non-colliding file inside target_dir.
       refresh_fn = fn ->
         if File.dir?(target_dir) do
@@ -16273,10 +16286,31 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
       assert colliding == Path.join(canon_target, "notes.ex")
-      assert Session.working_folder(session) == {:project, canon_target}
+      assert Session.working_folder(session) == scratch
       assert File.dir?(canon_target)
+      refute File.exists?(Path.join(canon_target, ".git"))
       assert File.read!(Path.join(canon_target, "already_there.ex")) == "keep me\n"
+      assert File.read!(Path.join(canon_target, "notes.ex")) == "existing target file\n"
       assert File.read!(scratch_file) == "defmodule Notes do end\n"
+
+      File.rm!(Path.join(canon_target, "notes.ex"))
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      # Rollback removed the `.git` directory created by the refused attempt, so
+      # retrying as an existing directory promotes into a folder workspace.
+      assert Session.working_folder(session) == {:folder, canon_target}
+      assert File.read!(Path.join(canon_target, "already_there.ex")) == "keep me\n"
+      assert File.read!(Path.join(canon_target, "notes.ex")) == "defmodule Notes do end\n"
+      refute File.exists?(scratch_file)
     end
 
     test "never deletes a pre-existing directory or concurrently added file on late refusal", %{
