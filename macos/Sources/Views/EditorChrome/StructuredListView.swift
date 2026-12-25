@@ -94,7 +94,9 @@ public struct StructuredListView: View {
     // MARK: - Sidebar placement (`observatory`, `extension_sidebar`)
 
     private func sidebarBody(_ list: Wire.StructuredList) -> some View {
+        let filters = list.controls.filter { $0.kind == .filter }
         let toolbar = list.controls.filter { $0.kind == .toolbar }
+        let footerControls = list.controls.filter { $0.kind == .footer }
 
         return VStack(spacing: 0) {
             if !list.subtitle.isEmpty || !list.statusLabel.isEmpty || !toolbar.isEmpty {
@@ -140,6 +142,43 @@ public struct StructuredListView: View {
                 .background(theme.treeFg.opacity(0.045))
             }
 
+            if !filters.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Spacing.xs) {
+                        ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                            let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                            let isActive = control.flags.contains(.active)
+                            let display = control.value.isEmpty ? control.label : control.value
+                            Button {
+                                emit(actionID: control.actionID, rowID: 0, from: list)
+                            } label: {
+                                Text(display)
+                                    .font(Typography.font(.small, weight: isActive ? .semibold : .medium))
+                                    .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (isActive ? theme.accent : theme.treeFg))
+                                    .padding(.horizontal, Spacing.sm)
+                                    .padding(.vertical, Spacing.pixel)
+                                    .background(
+                                        isActive ? theme.accent.opacity(0.14) : theme.treeFg.opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: Radius.sm)
+                                    )
+                                    .overlay {
+                                        if isFocused(rowID: 0, actionID: control.actionID) {
+                                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isDisabled)
+                            .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                            .accessibilityValue(control.value)
+                        }
+                    }
+                    .padding(.horizontal, Spacing.lg)
+                    .padding(.vertical, Spacing.xs)
+                }
+                .background(theme.treeFg.opacity(0.03))
+            }
+
             if list.status == .loading && state.rows.isEmpty {
                 Text(list.statusLabel.isEmpty ? "Loading..." : list.statusLabel)
                     .font(Typography.font(.body))
@@ -172,13 +211,39 @@ public struct StructuredListView: View {
                 }
             }
 
-            if !list.footerCaption.isEmpty {
-                Text(list.footerCaption)
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.treeMutedFg)
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if !list.footerCaption.isEmpty || !footerControls.isEmpty {
+                HStack(spacing: Spacing.sm) {
+                    if !list.footerCaption.isEmpty {
+                        Text(list.footerCaption)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.treeMutedFg)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Spacing.sm)
+                    ForEach(Array(footerControls.enumerated()), id: \.offset) { _, control in
+                        let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                        Button {
+                            emit(actionID: control.actionID, rowID: 0, from: list)
+                        } label: {
+                            Text(control.label)
+                                .font(Typography.font(.small, weight: .semibold))
+                                .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.accent)
+                                .padding(.horizontal, Spacing.xs)
+                                .padding(.vertical, Spacing.pixel)
+                                .overlay {
+                                    if isFocused(rowID: 0, actionID: control.actionID) {
+                                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isDisabled)
+                        .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                    }
+                }
+                .padding(.horizontal, Spacing.lg)
+                .padding(.vertical, Spacing.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1398,6 +1463,16 @@ extension StructuredListView {
                 ))
             }
         }
+        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+            for control in list.controls where control.kind == .filter && !control.flags.contains(.disabled) {
+                targets.append(StructuredListKeyboardTarget(
+                    stableID: "filter:\(control.actionID)",
+                    actionID: control.actionID,
+                    rowID: 0,
+                    accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                ))
+            }
+        }
         let toolbar = list.controls.filter { $0.kind == .toolbar && !$0.flags.contains(.disabled) }
         for control in toolbar {
             targets.append(StructuredListKeyboardTarget(
@@ -1446,6 +1521,16 @@ extension StructuredListView {
                     stableID: rowStableID(surface: list.surface, actionID: control.actionID, row: row),
                     actionID: control.actionID,
                     rowID: row.id,
+                    accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+                ))
+            }
+        }
+        if list.placement == Wire.StructuredListPlacement.sidebar.rawValue {
+            for control in list.controls where control.kind == .footer && !control.flags.contains(.disabled) {
+                targets.append(StructuredListKeyboardTarget(
+                    stableID: "footer:\(control.actionID)",
+                    actionID: control.actionID,
+                    rowID: 0,
                     accessibilityLabel: control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
                 ))
             }

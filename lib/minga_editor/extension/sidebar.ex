@@ -250,18 +250,32 @@ defmodule MingaEditor.Extension.Sidebar do
           MingaEditor.State.t()
   def dispatch_action(table, state, sidebar_id, action, context) do
     case get(table, sidebar_id) do
-      %Entry{id: @git_status_id, source: source} ->
-        SidebarWorkflow.handle_git_status_action(state, action, source)
+      %Entry{} = entry -> dispatch_action_for_entry(state, entry, action, context)
+      nil -> state
+    end
+  end
 
-      %Entry{} = entry ->
-        case dispatch_entry_action(entry, state, action, context) do
-          {:ok, new_state} -> new_state
-          :unavailable -> state
-          :no_action_handler -> report_missing_handler(state, sidebar_id, action)
-        end
+  @doc "Dispatches a semantic action directly through a previously validated sidebar entry."
+  @spec dispatch_action_for_entry(
+          MingaEditor.State.t(),
+          entry(),
+          String.t(),
+          map()
+        ) :: MingaEditor.State.t()
+  def dispatch_action_for_entry(
+        state,
+        %Entry{id: @git_status_id, source: source},
+        action,
+        _context
+      ) do
+    SidebarWorkflow.handle_git_status_action(state, action, source)
+  end
 
-      nil ->
-        state
+  def dispatch_action_for_entry(state, %Entry{} = entry, action, context) do
+    case dispatch_entry_action(entry, state, action, context) do
+      {:ok, new_state} -> new_state
+      :unavailable -> state
+      :no_action_handler -> report_missing_handler(state, entry.id, action)
     end
   end
 

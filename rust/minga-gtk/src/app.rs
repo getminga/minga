@@ -200,7 +200,7 @@ fn focus_owner_blocks_panel_focus(
         || which_key_open
         || minibuffer_open
         || focus.is_some_and(|f| {
-            f.responder != 0 || matches!(f.surface, 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 16)
+            f.responder != 0 || matches!(f.surface, 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 16)
         })
 }
 
@@ -1932,8 +1932,8 @@ mod tests {
             false,
             true
         ));
-        // Confirmation prompt (7), conflict (4), inline edit/ask (5/6), picker (8), completion (9), command completion (10), search (11), act menu (16).
-        for surface in [4, 5, 6, 7, 8, 9, 10, 11, 16] {
+        // Confirmation prompt (7), conflict (4), inline edit/ask (5/6), picker (8), completion (9), command completion (10), search (11), hover (12), act menu (16).
+        for surface in [4, 5, 6, 7, 8, 9, 10, 11, 12, 16] {
             let f = owner(0, surface);
             assert!(
                 focus_owner_blocks_panel_focus(Some(&f), false, false, false),

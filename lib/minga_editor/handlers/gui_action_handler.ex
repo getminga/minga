@@ -2388,7 +2388,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           |> Map.put(:row_id, row_id)
           |> put_extension_sidebar_row_key(entry, row_id)
 
-        Sidebar.dispatch_action(table, state, entry.id, action_id, context)
+        Sidebar.dispatch_action_for_entry(state, entry, action_id, context)
     end
   end
 

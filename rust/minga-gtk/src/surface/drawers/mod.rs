@@ -1611,28 +1611,38 @@ impl StructuredListDrawer {
             self.surface == StructuredListSurface::Observatory || same_offer;
         let has_rows =
             drawer.empty.title.is_empty() && !(next_state.is_output && next.rows.is_empty());
-        let pending_row_focus = if has_rows && next_state.allows_hits && allows_cross_offer_row {
-            saved_focus.as_ref().and_then(|focus| {
-                let key = match focus {
-                    DrawerFocus::RowChevron(k)
-                    | DrawerFocus::RowPrimary(k)
-                    | DrawerFocus::RowAction(k, _) => k,
-                    DrawerFocus::Hint(_) | DrawerFocus::Control(_) => return None,
-                };
-                let mut matched: Option<&StructuredListRow> = None;
-                let mut count = 0usize;
-                for row in &next.rows {
-                    if row_stable_key(self.surface, row) == *key {
-                        count += 1;
-                        matched = Some(row);
-                    }
-                }
-                (count == 1 && matched.is_some_and(|row| row_has_enabled_focus_target(row, focus)))
-                    .then(|| focus.clone())
-            })
-        } else {
-            None
-        };
+        let (pending_row_focus, pending_focus_index) =
+            if has_rows && next_state.allows_hits && allows_cross_offer_row {
+                saved_focus
+                    .as_ref()
+                    .and_then(|focus| {
+                        let key = match focus {
+                            DrawerFocus::RowChevron(k)
+                            | DrawerFocus::RowPrimary(k)
+                            | DrawerFocus::RowAction(k, _) => k,
+                            DrawerFocus::Hint(_) | DrawerFocus::Control(_) => return None,
+                        };
+                        let mut matched: Option<(usize, &StructuredListRow)> = None;
+                        let mut count = 0usize;
+                        for (idx, row) in next.rows.iter().enumerate() {
+                            if row_stable_key(self.surface, row) == *key {
+                                count += 1;
+                                matched = Some((idx, row));
+                            }
+                        }
+                        if count == 1
+                            && let Some((idx, row)) = matched
+                            && row_has_enabled_focus_target(row, focus)
+                        {
+                            Some((Some(focus.clone()), Some(idx)))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
         if let Some(focus) = pending_row_focus.as_ref() {
             *self.pending_focus.borrow_mut() = Some((drawer.offer, focus.clone()));
         }
@@ -1737,17 +1747,28 @@ impl StructuredListDrawer {
                 if can_grab_pending_focus(self.frame.upcast_ref()) {
                     let _ = btn.grab_focus();
                 }
-            } else if let Some(row_focus) = pending_row_focus
+            } else if let Some(row_focus) = pending_row_focus.as_ref()
                 && self.pending_focus.borrow().is_some()
             {
                 if !can_grab_pending_focus(self.frame.upcast_ref()) {
                     *self.pending_focus.borrow_mut() = None;
-                } else if let Some(btn) = self.find_realized_focus_button(&row_focus, drawer.offer)
-                    && btn.grab_focus()
+                } else if let Some(btn) = self.find_realized_focus_button(row_focus, drawer.offer) {
+                    if btn.grab_focus() {
+                        *self.pending_focus.borrow_mut() = None;
+                    }
+                } else if let Some(focus_index) = pending_focus_index
+                    && focus_index < self.store.n_items() as usize
                 {
+                    self.list_view.scroll_to(
+                        focus_index as u32,
+                        gtk::ListScrollFlags::empty(),
+                        None,
+                    );
+                } else {
                     *self.pending_focus.borrow_mut() = None;
                 }
-            } else if self.pending_focus.borrow().is_none()
+            } else if pending_row_focus.is_none()
+                && self.pending_focus.borrow().is_none()
                 && widget_has_focus(self.frame.upcast_ref())
                 && let Some(root) = self.frame.root()
             {

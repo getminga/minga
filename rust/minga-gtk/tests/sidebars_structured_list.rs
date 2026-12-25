@@ -1471,6 +1471,83 @@ fn exercise_surfaces() {
         vadj.value()
     );
 
+    // Item 3: Refresh moving a focused unselected Observatory row offscreen scrolls it into view and restores focus.
+    let make_inspectable_rows = |offer: u64, moved_pid_id: u64| {
+        let rows: Vec<StructuredListRow> = (1u64..=40)
+            .map(|i| {
+                let pid = if i == moved_pid_id {
+                    2
+                } else if i == 2 && moved_pid_id != 2 {
+                    99
+                } else {
+                    i
+                };
+                StructuredListRow {
+                    id: i,
+                    flags: ROW_ACTIONABLE,
+                    title: format!("Worker {pid}").into_bytes(),
+                    subtitle: format!("Worker #PID<0.{pid}.0>").into_bytes(),
+                    actions: inspect_action(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        GuiStructuredList {
+            surface_id: StructuredListSurface::Observatory,
+            instance_id: 0,
+            placement: StructuredListPlacement::Sidebar,
+            offer,
+            focused: 1,
+            flags: 0,
+            selected_id: 1,
+            status: StructuredListStatus::Ready,
+            title: b"BEAM Observatory".to_vec(),
+            replace_rows: 1,
+            rows,
+            ..Default::default()
+        }
+    };
+    session.apply(make_inspectable_rows(350, 2), &sidebar, &timeline);
+    vadj.set_value(0.0);
+    settle(&window);
+    let row2_inspect = buttons_under(&sidebar.widget())
+        .into_iter()
+        .filter(|b| b.tooltip_text().as_deref() == Some("Inspect process"))
+        .nth(1)
+        .expect("row 2 inspect button");
+    assert!(row2_inspect.grab_focus());
+    flush();
+    assert!(sidebar.focus_inside());
+    sent.borrow_mut().clear();
+    session.apply(make_inspectable_rows(351, 38), &sidebar, &timeline);
+    settle(&window);
+    assert!(
+        sidebar.focus_inside(),
+        "offscreen surviving Observatory row should scroll into view and keep focus; focus={:?}, pending={}",
+        window.root().and_then(|r| r.focus()),
+        sidebar.has_pending_focus()
+    );
+    assert!(
+        !sidebar.has_pending_focus(),
+        "pending focus should clear once offscreen row is revealed and focused"
+    );
+    let moved_btn = window
+        .root()
+        .and_then(|r| r.focus())
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("refocused offscreen row 38 inspect button");
+    moved_btn.emit_clicked();
+    assert!(
+        sent.borrow().contains(&(
+            StructuredListSurface::Observatory as u8,
+            351,
+            b"inspect".to_vec(),
+            38
+        )),
+        "expected inspect on offer 351 row 38, sent={:?}",
+        sent.borrow()
+    );
+
     // Item 4: FileTree and Sidebar share one leading slot; Observatory hides FileTree until closed.
     let hide_obs_final = GuiStructuredList {
         surface_id: StructuredListSurface::Observatory,

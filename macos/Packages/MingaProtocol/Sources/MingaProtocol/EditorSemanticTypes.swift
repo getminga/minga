@@ -303,6 +303,9 @@ public extension Wire.FocusOwner {
     /// Command completion popups own keys even when responderKind stays on the editor view.
     static let commandCompletionSurface: UInt8 = 10
 
+    /// Focused hover popups own keys while active.
+    static let hoverPopupSurface: UInt8 = 12
+
     /// The shared menu uses the editor responder, not a native query field.
     static let actMenuSurface: UInt8 = 16
     var ownsActMenu: Bool { surface == Self.actMenuSurface }
@@ -312,7 +315,8 @@ public extension Wire.FocusOwner {
         if responderKind != .editorView { return true }
         switch surface {
         case 4, 5, 6, Self.promptSurface, Self.pickerSurface,
-             Self.completionSurface, Self.commandCompletionSurface, 11, Self.actMenuSurface:
+             Self.completionSurface, Self.commandCompletionSurface, 11,
+             Self.hoverPopupSurface, Self.actMenuSurface:
             return true
         default:
             return false

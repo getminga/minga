@@ -120,6 +120,7 @@ defmodule Minga.Extension.SdkContractTest do
       {:find_by_offer, 2} => :host_dispatch,
       {:close_by_offer, 1} => :host_dispatch,
       {:close_by_offer, 2} => :host_dispatch,
+      {:dispatch_action_for_entry, 4} => :host_dispatch,
       {:focus_left, 1} => :host_dispatch,
       {:focus_left, 2} => :host_dispatch
     },

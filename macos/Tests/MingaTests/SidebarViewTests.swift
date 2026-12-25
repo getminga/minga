@@ -823,9 +823,13 @@ struct SidebarContainerViewTests {
         #expect(obsState.focusedKeyboardTarget == nil)
     }
 
-    @Test("Command completion and list-only picker owners block F6 and clear focused native panel")
+    @Test("Command completion, list-only picker, and hover owners block F6 and clear focused native panel")
     @MainActor func overlayOwnersBlockAndClearNativePanelFocus() throws {
-        for surface in [Wire.FocusOwner.commandCompletionSurface, Wire.FocusOwner.pickerSurface] {
+        for surface in [
+            Wire.FocusOwner.commandCompletionSurface,
+            Wire.FocusOwner.pickerSurface,
+            Wire.FocusOwner.hoverPopupSurface,
+        ] {
             let guiState = GUIState()
             let editor = NSView(frame: NSRect(x: 240, y: 0, width: 560, height: 400))
             let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
@@ -1994,6 +1998,101 @@ struct ObservatoryViewTests {
         #expect(buttonLabels.contains("render/1, public, line 42"))
         let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(texts.contains("Functions"))
+    }
+
+    @Test("Extension sidebar renders filter, toolbar, and footer controls and traverses them by keyboard")
+    @MainActor func extensionSidebarFilterToolbarFooterControlsAndKeyboard() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        let filter = Wire.StructuredListControl(
+            kind: .filter, label: "Scope", value: "Public", actionID: "set_scope",
+            accessibilityLabel: "Filter scope", flags: [.active]
+        )
+        let disabledFilter = Wire.StructuredListControl(
+            kind: .filter, label: "Locked", value: "None", actionID: "locked_filter",
+            accessibilityLabel: "Locked filter", flags: [.disabled]
+        )
+        let toolbar = Wire.StructuredListControl(
+            kind: .toolbar, label: "Refresh", actionID: "refresh",
+            accessibilityLabel: "Refresh list"
+        )
+        let footer = Wire.StructuredListControl(
+            kind: .footer, label: "Clear", actionID: "clear",
+            accessibilityLabel: "Clear items"
+        )
+        let disabledFooter = Wire.StructuredListControl(
+            kind: .footer, label: "Export", actionID: "export",
+            accessibilityLabel: "Export items", flags: [.disabled]
+        )
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 55,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 77,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            footerCaption: "1 item",
+            hints: [],
+            controls: [filter, disabledFilter, toolbar, footer, disabledFooter],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "render/1")
+            ]
+        ))
+
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let sut = StructuredListView(state: state, sendAction: sendAction, availableHeight: 400)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+
+        let filterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Filter scope" })
+        let lockedFilterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Locked filter" })
+        let toolbarBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Refresh list" })
+        let footerBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Clear items" })
+        let disabledFooterBtn = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Export items" })
+
+        #expect(try lockedFilterBtn.isDisabled())
+        #expect(try disabledFooterBtn.isDisabled())
+        try filterBtn.tap()
+        try toolbarBtn.tap()
+        try footerBtn.tap()
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "set_scope", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "refresh", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "clear", rowID: 0),
+        ])
+
+        received.removeAll()
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+        responder.enterPanelFocus(fromEnd: false)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "set_scope", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "refresh", rowID: 0),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "visit", rowID: 1),
+            .trigger(surface: .extensionSidebar, offer: 77, actionID: "clear", rowID: 0),
+        ])
     }
 }
 

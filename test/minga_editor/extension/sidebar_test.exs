@@ -548,6 +548,63 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert Sidebar.find_by_offer(table, promoted_b_offer).id == "close_b"
   end
 
+  test "dispatch_action_for_entry runs the validated entry handler even after replacement",
+       %{table: table} do
+    test_pid = self()
+
+    handler_a = fn editor_state, action, context ->
+      send(test_pid, {:handler_a, action, context})
+      editor_state
+    end
+
+    handler_b = fn editor_state, action, context ->
+      send(test_pid, {:handler_b, action, context})
+      editor_state
+    end
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "shared_id",
+               display_name: "Sidebar A",
+               visible?: true,
+               focused?: true,
+               action_handler: handler_a,
+               snapshot: Snapshot.new(rows: [%{id: "row_from_a", text: "From A"}])
+             })
+
+    offer_a = Sidebar.get(table, "shared_id").offer
+    entry_a = Sidebar.find_by_offer(table, offer_a)
+    assert entry_a != nil
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "shared_id",
+               display_name: "Sidebar B",
+               visible?: true,
+               focused?: true,
+               action_handler: handler_b,
+               snapshot: Snapshot.new(rows: [%{id: "row_from_b", text: "From B"}])
+             })
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert Sidebar.dispatch_action_for_entry(state, entry_a, "visit", %{item_id: "row_from_a"}) ==
+             state
+
+    assert_receive {:handler_a, "visit", %{item_id: "row_from_a"}}
+    refute_receive {:handler_b, _, _}
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, offer_a, "visit", 1}
+           ) == state
+
+    refute_receive {:handler_b, _, _}
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])
