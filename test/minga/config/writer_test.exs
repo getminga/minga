@@ -1300,6 +1300,84 @@ defmodule Minga.Config.WriterTest do
       assert flushed6_b =~ "set :tab_width, 4"
       assert flushed6_b =~ "set :wrap, true"
       refute flushed6_b =~ "set :theme"
+
+      # Subcase F: When a newer Settings edit (wrap: false) is persisted and already flushed to
+      # the retargeted target before restore_cleared_overlay, rollback must NOT replay the older
+      # pre-clear wrap: true over it (while preserving other unreplaced pre-clear edits).
+      gui7_a = Path.join(root, "gui7_a.exs")
+      gui7_b = Path.join(root, "gui7_b.exs")
+      gui7_link = Path.join(root, "gui7.exs")
+      original7_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      original7_b = "use Minga.Config\n\nset :tab_width, 4\n"
+
+      File.write!(gui7_a, original7_a)
+      File.write!(gui7_b, original7_b)
+      File.chmod!(gui7_a, 0o600)
+      File.chmod!(gui7_b, 0o600)
+      File.ln_s!(gui7_a, gui7_link)
+
+      writer7 =
+        start_supervised!({Writer, name: nil, path: gui7_link, debounce_ms: 10_000}, id: :w_p7)
+
+      assert :ok = Writer.persist(writer7, :wrap, true)
+      assert :ok = Writer.persist(writer7, :font_size, 15)
+      token7 = make_ref()
+      assert :ok = Writer.clear_options(writer7, [:theme], commit_observer: {self(), token7})
+      assert_receive {:clear_receipt, ^token7, receipt7}
+
+      File.rm!(gui7_link)
+      File.ln_s!(gui7_b, gui7_link)
+
+      assert :ok = Writer.persist(writer7, :wrap, false)
+      assert :ok = Writer.flush(writer7)
+      assert File.read!(gui7_b) =~ "set :wrap, false"
+
+      assert :ok = Writer.restore_cleared_overlay(writer7, receipt7)
+      assert File.read!(gui7_a) == original7_a
+      assert File.read_link!(gui7_link) == gui7_b
+      assert Writer.pending?(writer7)
+      assert :ok = Writer.flush(writer7)
+
+      flushed7_b = File.read!(gui7_b)
+      assert flushed7_b =~ "set :tab_width, 4"
+      assert flushed7_b =~ "set :wrap, false"
+      assert flushed7_b =~ "set :font_size, 15"
+      refute flushed7_b =~ "set :wrap, true"
+
+      # When the only pre-clear edit was replaced and flushed to gui_b, rollback leaves no pending flush
+      # and a subsequent unrelated flush keeps wrap: false.
+      gui8_a = Path.join(root, "gui8_a.exs")
+      gui8_b = Path.join(root, "gui8_b.exs")
+      gui8_link = Path.join(root, "gui8.exs")
+
+      File.write!(gui8_a, original7_a)
+      File.write!(gui8_b, original7_b)
+      File.chmod!(gui8_a, 0o600)
+      File.chmod!(gui8_b, 0o600)
+      File.ln_s!(gui8_a, gui8_link)
+
+      writer8 =
+        start_supervised!({Writer, name: nil, path: gui8_link, debounce_ms: 10_000}, id: :w_p8)
+
+      assert :ok = Writer.persist(writer8, :wrap, true)
+      token8 = make_ref()
+      assert :ok = Writer.clear_options(writer8, [:theme], commit_observer: {self(), token8})
+      assert_receive {:clear_receipt, ^token8, receipt8}
+
+      File.rm!(gui8_link)
+      File.ln_s!(gui8_b, gui8_link)
+
+      assert :ok = Writer.persist(writer8, :wrap, false)
+      assert :ok = Writer.flush(writer8)
+      assert :ok = Writer.restore_cleared_overlay(writer8, receipt8)
+      refute Writer.pending?(writer8)
+
+      assert :ok = Writer.persist(writer8, :font_size, 16)
+      assert :ok = Writer.flush(writer8)
+      flushed8_b = File.read!(gui8_b)
+      assert flushed8_b =~ "set :wrap, false"
+      assert flushed8_b =~ "set :font_size, 16"
+      refute flushed8_b =~ "set :wrap, true"
     end
   end
 

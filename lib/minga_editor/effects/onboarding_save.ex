@@ -734,7 +734,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         verify_committed_pair(ctx, receipt, clear_receipt, staged_identity)
 
       :not_committed ->
-        rollback_config(ctx, receipt, reason)
+        rollback_config(ctx, receipt, :clear_not_committed)
 
       :ambiguous ->
         reconcile_ambiguous_clear_target(outcome_kind, reason, ctx, receipt, staged_identity)
@@ -1289,6 +1289,26 @@ defmodule MingaEditor.Effects.OnboardingSave do
           String.t(),
           OnboardingWriter.snapshot()
         ) :: {:error, {:save_error, String.t()}}
+  defp report_rollback_outcome(
+         :restored,
+         _outcome_kind,
+         _rollback_reason,
+         :clear_not_committed,
+         retargeted?,
+         ctx,
+         target_path,
+         _target_snapshot
+       ) do
+    {:error,
+     {:save_error,
+      OnboardingWriter.format_clear_not_committed_error(
+        ctx.config_path,
+        target_path,
+        ctx.gui_settings_path,
+        retargeted?
+      )}}
+  end
+
   defp report_rollback_outcome(
          :restored,
          _outcome_kind,

@@ -1227,6 +1227,29 @@ defmodule Minga.Config.OnboardingWriter do
     generate_fresh(options)
   end
 
+  @doc "Returns an actionable message when a GUI clear is proven not committed and the original config was restored."
+  @spec format_clear_not_committed_error(String.t(), String.t(), String.t(), boolean()) ::
+          String.t()
+  def format_clear_not_committed_error(
+        config_path,
+        original_config_target,
+        gui_settings_path,
+        config_retargeted?
+      )
+      when is_binary(config_path) and is_binary(original_config_target) and
+             is_binary(gui_settings_path) do
+    gui_display = bounded_display_path(gui_settings_path)
+
+    config_note =
+      if config_retargeted? do
+        "original target #{bounded_display_path(original_config_target)} while keeping #{bounded_display_path(config_path)} and #{gui_display} untouched"
+      else
+        "#{bounded_display_path(original_config_target)} while keeping #{gui_display} untouched"
+      end
+
+    cap_wire_error("#{gui_display} clear did not commit; restored #{config_note}.")
+  end
+
   @doc "Returns an actionable message when a retargeted GUI clear is proven not committed and the original config was restored."
   @spec format_retargeted_clear_not_committed_error(
           String.t(),
@@ -1912,6 +1935,7 @@ defmodule Minga.Config.OnboardingWriter do
     do: "target directory permissions do not allow safe atomic staging"
 
   defp error_detail(:write_outcome_unconfirmed), do: "write outcome could not be confirmed"
+  defp error_detail(:clear_not_committed), do: "clear did not commit"
 
   defp error_detail({:retargeted_not_committed, original_gui_target})
        when is_binary(original_gui_target) do

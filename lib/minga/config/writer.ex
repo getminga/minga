@@ -49,7 +49,8 @@ defmodule Minga.Config.Writer do
           pre_exists?: boolean(),
           pre_original_bytes: binary() | nil,
           pre_dirty_values: %{option_name() => term()},
-          pre_pending_options: %{Options.server() => %{option_name() => term()}}
+          pre_pending_options: %{Options.server() => %{option_name() => term()}},
+          clear_seq: non_neg_integer() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type loaded_revision ::
@@ -61,6 +62,8 @@ defmodule Minga.Config.Writer do
           load_error: term() | nil,
           loaded_revision: loaded_revision(),
           pending_options: %{Options.server() => %{option_name() => term()}},
+          edit_seq: non_neg_integer(),
+          key_versions: %{option_name() => non_neg_integer()},
           timer: reference() | nil,
           debounce_ms: pos_integer(),
           reloading?: boolean(),
@@ -219,6 +222,8 @@ defmodule Minga.Config.Writer do
        load_error: load_error,
        loaded_revision: loaded_revision,
        pending_options: %{},
+       edit_seq: 0,
+       key_versions: %{},
        timer: nil,
        debounce_ms: debounce_ms,
        reloading?: false,
@@ -228,14 +233,31 @@ defmodule Minga.Config.Writer do
 
   @impl true
   def handle_call({:persist, name, value}, _from, state) do
+    next_seq = state.edit_seq + 1
     values = Map.put(state.values, name, value)
     dirty_values = Map.put(state.dirty_values, name, value)
-    state = %{state | values: values, dirty_values: dirty_values, dirty?: true}
+    key_versions = Map.put(state.key_versions, name, next_seq)
+
+    state = %{
+      state
+      | values: values,
+        dirty_values: dirty_values,
+        edit_seq: next_seq,
+        key_versions: key_versions,
+        dirty?: true
+    }
+
     {:reply, :ok, schedule_flush(state)}
   end
 
   def handle_call({:persist_options, options_server, values}, _from, state) do
     apply_options(options_server, values)
+    next_seq = state.edit_seq + 1
+
+    key_versions =
+      Enum.reduce(values, state.key_versions, fn {name, _value}, acc ->
+        Map.put(acc, name, next_seq)
+      end)
 
     pending =
       if state.reloading? do
@@ -249,6 +271,8 @@ defmodule Minga.Config.Writer do
       | values: Map.merge(state.values, values),
         dirty_values: Map.merge(state.dirty_values, values),
         pending_options: pending,
+        edit_seq: next_seq,
+        key_versions: key_versions,
         dirty?: true
     }
 
@@ -297,7 +321,8 @@ defmodule Minga.Config.Writer do
       remaining: Map.drop(state.values, names),
       dirty_values: state.dirty_values,
       pending_options: drop_pending_options(state.pending_options, names),
-      pre_pending_options: state.pending_options
+      pre_pending_options: state.pending_options,
+      clear_seq: state.edit_seq
     }
 
     expected_target = Keyword.get(opts, :expected_target)
@@ -959,7 +984,8 @@ defmodule Minga.Config.Writer do
          pre_exists?: false,
          pre_original_bytes: nil,
          pre_dirty_values: %{},
-         pre_pending_options: %{}
+         pre_pending_options: %{},
+         clear_seq: nil
        }}
     else
       :ambiguous
@@ -1152,7 +1178,8 @@ defmodule Minga.Config.Writer do
       pre_exists?: pre_target.exists?,
       pre_original_bytes: original_bytes,
       pre_dirty_values: %{},
-      pre_pending_options: %{}
+      pre_pending_options: %{},
+      clear_seq: nil
     }
   end
 
@@ -1279,7 +1306,8 @@ defmodule Minga.Config.Writer do
             remaining: %{option_name() => term()},
             dirty_values: %{option_name() => term()},
             pending_options: %{Options.server() => %{option_name() => term()}},
-            pre_pending_options: %{Options.server() => %{option_name() => term()}}
+            pre_pending_options: %{Options.server() => %{option_name() => term()}},
+            clear_seq: non_neg_integer()
           },
           keyword(),
           state()
@@ -1289,7 +1317,7 @@ defmodule Minga.Config.Writer do
          _current_stamp,
          _current_hash,
          _original_bytes,
-         %{remaining: remaining, pending_options: pending_options},
+         %{remaining: remaining, pending_options: pending_options, clear_seq: clear_seq},
          native_opts,
          state
        )
@@ -1311,7 +1339,8 @@ defmodule Minga.Config.Writer do
             pre_exists?: false,
             pre_original_bytes: nil,
             pre_dirty_values: %{},
-            pre_pending_options: %{}
+            pre_pending_options: %{},
+            clear_seq: clear_seq
           })
 
           {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
@@ -1329,7 +1358,7 @@ defmodule Minga.Config.Writer do
          current_stamp,
          current_hash,
          original_bytes,
-         %{remaining: remaining, pending_options: pending_options},
+         %{remaining: remaining, pending_options: pending_options, clear_seq: clear_seq},
          native_opts,
          state
        )
@@ -1350,7 +1379,8 @@ defmodule Minga.Config.Writer do
           pre_exists?: true,
           pre_original_bytes: original_bytes,
           pre_dirty_values: %{},
-          pre_pending_options: %{}
+          pre_pending_options: %{},
+          clear_seq: clear_seq
         })
 
         {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
@@ -1369,7 +1399,8 @@ defmodule Minga.Config.Writer do
            remaining: remaining,
            dirty_values: pre_dirty_values,
            pending_options: pending_options,
-           pre_pending_options: pre_pending_options
+           pre_pending_options: pre_pending_options,
+           clear_seq: clear_seq
          },
          native_opts,
          state
@@ -1397,7 +1428,8 @@ defmodule Minga.Config.Writer do
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes,
           pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pre_pending_options
+          pre_pending_options: pre_pending_options,
+          clear_seq: clear_seq
         })
 
         next_state =
@@ -1433,6 +1465,7 @@ defmodule Minga.Config.Writer do
             pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
             pre_pending_options: pre_pending_options,
+            clear_seq: clear_seq,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1449,6 +1482,7 @@ defmodule Minga.Config.Writer do
             pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
             pre_pending_options: pre_pending_options,
+            clear_seq: clear_seq,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1474,6 +1508,7 @@ defmodule Minga.Config.Writer do
             pre_dirty_values: %{option_name() => term()},
             pending_options: %{Options.server() => %{option_name() => term()}},
             pre_pending_options: %{Options.server() => %{option_name() => term()}},
+            clear_seq: non_neg_integer(),
             native_opts: keyword(),
             previous_revision: loaded_revision(),
             staged_identity: FileIdentity.t() | nil
@@ -1488,6 +1523,7 @@ defmodule Minga.Config.Writer do
            pre_dirty_values: pre_dirty_values,
            pending_options: pending_options,
            pre_pending_options: pre_pending_options,
+           clear_seq: clear_seq,
            native_opts: native_opts,
            previous_revision: previous_revision,
            staged_identity: staged_identity
@@ -1524,7 +1560,8 @@ defmodule Minga.Config.Writer do
           pre_exists?: target_info.exists?,
           pre_original_bytes: original_bytes,
           pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pre_pending_options
+          pre_pending_options: pre_pending_options,
+          clear_seq: clear_seq
         })
 
         next_state =
@@ -1916,8 +1953,18 @@ defmodule Minga.Config.Writer do
   @spec merge_restored_pending_edits(state(), clear_receipt()) ::
           {%{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
   defp merge_restored_pending_edits(state, clear_receipt) do
-    pre_dirty = Map.get(clear_receipt, :pre_dirty_values, %{})
-    pre_pending = Map.get(clear_receipt, :pre_pending_options, %{})
+    clear_seq = Map.get(clear_receipt, :clear_seq)
+
+    pre_dirty =
+      clear_receipt
+      |> Map.get(:pre_dirty_values, %{})
+      |> filter_unreplaced_entries(clear_seq, state.key_versions)
+
+    pre_pending =
+      clear_receipt
+      |> Map.get(:pre_pending_options, %{})
+      |> filter_unreplaced_pending_options(clear_seq, state.key_versions)
+
     combined_dirty = Map.merge(pre_dirty, state.dirty_values)
 
     combined_pending =
@@ -1926,6 +1973,34 @@ defmodule Minga.Config.Writer do
       end)
 
     {combined_dirty, combined_pending}
+  end
+
+  @spec filter_unreplaced_entries(
+          %{option_name() => term()},
+          non_neg_integer() | nil,
+          %{option_name() => non_neg_integer()}
+        ) :: %{option_name() => term()}
+  defp filter_unreplaced_entries(entries, nil, _key_versions), do: entries
+
+  defp filter_unreplaced_entries(entries, clear_seq, key_versions) when is_integer(clear_seq) do
+    Map.reject(entries, fn {key, _value} ->
+      Map.get(key_versions, key, 0) > clear_seq
+    end)
+  end
+
+  @spec filter_unreplaced_pending_options(
+          %{Options.server() => %{option_name() => term()}},
+          non_neg_integer() | nil,
+          %{option_name() => non_neg_integer()}
+        ) :: %{Options.server() => %{option_name() => term()}}
+  defp filter_unreplaced_pending_options(pending_options, nil, _key_versions), do: pending_options
+
+  defp filter_unreplaced_pending_options(pending_options, clear_seq, key_versions)
+       when is_integer(clear_seq) do
+    Enum.reduce(pending_options, %{}, fn {server, vals}, acc ->
+      kept = filter_unreplaced_entries(vals, clear_seq, key_versions)
+      if kept == %{}, do: acc, else: Map.put(acc, server, kept)
+    end)
   end
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::
