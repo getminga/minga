@@ -104,6 +104,15 @@ defmodule Minga.Config.Writer do
     :exit, reason -> {:error, reason}
   end
 
+  @doc "Syncs in-memory state after an unconfirmed clear whose overlay write was verified on disk."
+  @spec reconcile_cleared_options(GenServer.server(), [option_name()], preflight_result()) :: :ok
+  def reconcile_cleared_options(server, names, preflight)
+      when is_list(names) and is_map(preflight) do
+    GenServer.call(server, {:reconcile_cleared_options, names, preflight}, :infinity)
+  catch
+    :exit, _reason -> :ok
+  end
+
   @doc "Marks whether config reload is in progress so pending GUI writes cannot race reload."
   @spec set_reloading(boolean()) :: :ok
   @spec set_reloading(GenServer.server(), boolean()) :: :ok
@@ -252,6 +261,17 @@ defmodule Minga.Config.Writer do
     end
   end
 
+  def handle_call({:reconcile_cleared_options, names, preflight}, _from, state) do
+    state = cancel_timer(state)
+
+    if not state.dirty? and matches_preflight_revision?(state.loaded_revision, preflight) do
+      reconciled_state = reconcile_cleared_state(state, names, preflight)
+      {:reply, :ok, reconciled_state}
+    else
+      {:reply, :ok, state}
+    end
+  end
+
   def handle_call({:set_reloading, reloading?}, _from, state) do
     {:reply, :ok, set_reloading_state(state, reloading?)}
   end
@@ -337,10 +357,13 @@ defmodule Minga.Config.Writer do
   @spec flush_state(state()) :: state()
   defp flush_state(%{reloading?: true} = state), do: state
 
-  defp flush_state(%{path: path, values: values, load_error: load_error} = state) do
+  defp flush_state(
+         %{path: path, values: values, load_error: load_error, loaded_revision: loaded_revision} =
+           state
+       ) do
     with :ok <- verify_loaded_overlay(load_error),
-         {:ok, loaded_revision} <- write_values(path, values) do
-      %{state | dirty?: false, loaded_revision: loaded_revision}
+         {:ok, next_revision} <- write_values(path, values, loaded_revision) do
+      %{state | dirty?: false, loaded_revision: next_revision}
     else
       {:error, reason} ->
         Minga.Log.warning(
@@ -352,13 +375,27 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec write_values(String.t(), %{option_name() => term()}) ::
+  @spec write_values(String.t(), %{option_name() => term()}, loaded_revision()) ::
           {:ok, loaded_revision()} | {:error, term()}
-  defp write_values(path, values) do
-    with {:ok, target_info} <- inspect_target(path) do
-      write_target_values(target_info, values, [])
+  defp write_values(path, values, loaded_revision) do
+    with {:ok, target_info} <- inspect_target(path),
+         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
+         :ok <-
+           verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
+      write_target_values(
+        target_info,
+        values,
+        loaded_revision_write_opts(target_info, loaded_revision)
+      )
     end
   end
+
+  @spec loaded_revision_write_opts(target_info(), loaded_revision()) :: keyword()
+  defp loaded_revision_write_opts(%{exists?: true}, {stamp, hash})
+       when is_tuple(stamp) and is_binary(hash),
+       do: [expected_stamp: stamp, expected_content_hash: hash]
+
+  defp loaded_revision_write_opts(_target_info, _loaded_revision), do: []
 
   @spec write_target_values(target_info(), %{option_name() => term()}, keyword()) ::
           {:ok, loaded_revision()} | {:error, term()}
@@ -610,6 +647,14 @@ defmodule Minga.Config.Writer do
              loaded_revision: loaded_revision
          }}
 
+      {:error, :write_outcome_unconfirmed} = error ->
+        reconcile_unconfirmed_clear_in_writer(
+          error,
+          remaining,
+          pending_options,
+          state
+        )
+
       {:error, reason} ->
         Minga.Log.warning(
           :config,
@@ -617,6 +662,90 @@ defmodule Minga.Config.Writer do
         )
 
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec reconcile_unconfirmed_clear_in_writer(
+          {:error, :write_outcome_unconfirmed},
+          %{option_name() => term()},
+          %{Options.server() => %{option_name() => term()}},
+          state()
+        ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
+  defp reconcile_unconfirmed_clear_in_writer(error, remaining, pending_options, state) do
+    expected_bytes = render_values(remaining)
+
+    case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
+      {:ok, new_revision} ->
+        {:reply, :ok,
+         %{
+           state
+           | values: remaining,
+             pending_options: pending_options,
+             dirty?: false,
+             loaded_revision: new_revision
+         }}
+
+      :unverified ->
+        Minga.Log.warning(
+          :config,
+          "Failed to clear options from GUI settings overlay #{state.path}: :write_outcome_unconfirmed"
+        )
+
+        {:reply, error, state}
+    end
+  end
+
+  @spec reconcile_cleared_state(state(), [option_name()], preflight_result()) :: state()
+  defp reconcile_cleared_state(state, names, preflight) do
+    remaining = Map.drop(state.values, names)
+    expected_bytes = preflight.expected_bytes
+
+    case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
+      {:ok, new_revision} ->
+        %{
+          state
+          | values: remaining,
+            pending_options: drop_pending_options(state.pending_options, names),
+            dirty?: false,
+            loaded_revision: new_revision
+        }
+
+      :unverified ->
+        state
+    end
+  end
+
+  @spec matches_preflight_revision?(loaded_revision(), preflight_result()) :: boolean()
+  defp matches_preflight_revision?(:missing, %{target_info: %{exists?: false}}), do: true
+
+  defp matches_preflight_revision?(
+         {stamp, hash},
+         %{target_info: %{exists?: true}, expected_stamp: stamp, expected_content_hash: hash}
+       )
+       when is_tuple(stamp) and is_binary(hash),
+       do: true
+
+  defp matches_preflight_revision?(_loaded_revision, _preflight), do: false
+
+  @spec verified_committed_revision(String.t(), binary(), loaded_revision()) ::
+          {:ok, loaded_revision()} | :unverified
+  defp verified_committed_revision(path, expected_bytes, previous_revision) do
+    with {:ok, %{exists?: true} = current} <- inspect_target(path),
+         {:ok, current_stamp, current_hash} <- capture_target_revision(current),
+         {:ok, content} <- File.read(current.target_path) do
+      stamp_advanced? =
+        case previous_revision do
+          {pre_stamp, _pre_hash} -> current_stamp != pre_stamp
+          _other -> true
+        end
+
+      if stamp_advanced? and content == expected_bytes do
+        {:ok, {current_stamp, current_hash}}
+      else
+        :unverified
+      end
+    else
+      _unconfirmed -> :unverified
     end
   end
 

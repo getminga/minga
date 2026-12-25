@@ -399,7 +399,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
            gui_settings_path: gui_settings_path,
            gui_preflight: gui_preflight,
            keys: keys
-         },
+         } = ctx,
          receipt
        ) do
     commit_token = make_ref()
@@ -420,39 +420,14 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {:ok, :committed}
 
       {:error, {:writer_exited, _exit_reason} = reason} ->
-        resolve_writer_exit(
-          commit_token,
-          reason,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        resolve_writer_exit(commit_token, reason, ctx, receipt)
 
       {:error, :write_outcome_unconfirmed} ->
-        resolve_unconfirmed_clear(
-          commit_token,
-          :write_outcome_unconfirmed,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        resolve_unconfirmed_clear(commit_token, :write_outcome_unconfirmed, ctx, receipt)
 
       {:error, :noproc} ->
         drain_commit_observer(commit_token)
-
-        reconcile_unconfirmed_clear(
-          :noproc,
-          :noproc,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        reconcile_unconfirmed_clear(:noproc, :noproc, ctx, receipt)
 
       {:error, reason} ->
         drain_commit_observer(commit_token)
@@ -463,87 +438,38 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @spec resolve_writer_exit(
           reference(),
           term(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          Writer.preflight_result()
+          save_context(),
+          OnboardingWriter.write_receipt() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp resolve_writer_exit(
-         commit_token,
-         reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         gui_preflight
-       ) do
+  defp resolve_writer_exit(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
         drain_commit_observer(commit_token)
-        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+        rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
         drain_commit_observer(commit_token)
-
-        resolve_participant_status(
-          status,
-          reason,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        resolve_participant_status(status, reason, ctx, receipt)
     end
   end
 
   @spec resolve_unconfirmed_clear(
           reference(),
           term(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          Writer.preflight_result()
+          save_context(),
+          OnboardingWriter.write_receipt() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp resolve_unconfirmed_clear(
-         commit_token,
-         reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         gui_preflight
-       ) do
+  defp resolve_unconfirmed_clear(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
         drain_commit_observer(commit_token)
-
-        reconcile_unconfirmed_clear(
-          :worker_lost,
-          reason,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        reconcile_unconfirmed_clear(:worker_lost, reason, ctx, receipt)
 
       worker ->
         status = await_participant_outcome(commit_token, worker)
         drain_commit_observer(commit_token)
-
-        resolve_participant_status(
-          status,
-          reason,
-          config_path,
-          snapshot,
-          receipt,
-          gui_settings_path,
-          gui_preflight
-        )
+        resolve_participant_status(status, reason, ctx, receipt)
     end
   end
 
@@ -593,98 +519,53 @@ defmodule MingaEditor.Effects.OnboardingSave do
           | {:refused, term()}
           | {:unconfirmed, Writer.unconfirmed_outcome()},
           term(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          Writer.preflight_result()
+          save_context(),
+          OnboardingWriter.write_receipt() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp resolve_participant_status(
-         :committed,
-         _reason,
-         _config_path,
-         _snapshot,
-         _receipt,
-         _gui_settings_path,
-         _gui_preflight
-       ),
-       do: {:ok, :committed}
-
-  defp resolve_participant_status(
-         :aborted,
-         reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         _gui_preflight
-       ) do
-    rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+  defp resolve_participant_status(:committed, _reason, ctx, _receipt) do
+    Writer.reconcile_cleared_options(ctx.writer_server, ctx.keys, ctx.gui_preflight)
+    {:ok, :committed}
   end
 
-  defp resolve_participant_status(
-         {:refused, refusal_reason},
-         _reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         _gui_preflight
-       ) do
-    rollback_config(config_path, snapshot, receipt, gui_settings_path, refusal_reason)
+  defp resolve_participant_status(:aborted, reason, ctx, receipt) do
+    rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
   end
 
-  defp resolve_participant_status(
-         {:unconfirmed, outcome_kind},
-         reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         gui_preflight
-       ) do
-    reconcile_unconfirmed_clear(
-      outcome_kind,
-      reason,
-      config_path,
-      snapshot,
+  defp resolve_participant_status({:refused, refusal_reason}, _reason, ctx, receipt) do
+    rollback_config(
+      ctx.config_path,
+      ctx.snapshot,
       receipt,
-      gui_settings_path,
-      gui_preflight
+      ctx.gui_settings_path,
+      refusal_reason
     )
+  end
+
+  defp resolve_participant_status({:unconfirmed, outcome_kind}, reason, ctx, receipt) do
+    reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt)
   end
 
   @spec reconcile_unconfirmed_clear(
           Writer.unconfirmed_outcome(),
           term(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          Writer.preflight_result()
+          save_context(),
+          OnboardingWriter.write_receipt() | nil
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp reconcile_unconfirmed_clear(
-         outcome_kind,
-         reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         gui_preflight
-       ) do
-    case Writer.verify_cleared_overlay(gui_settings_path, gui_preflight, outcome_kind) do
+  defp reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt) do
+    case Writer.verify_cleared_overlay(ctx.gui_settings_path, ctx.gui_preflight, outcome_kind) do
       :committed ->
+        Writer.reconcile_cleared_options(ctx.writer_server, ctx.keys, ctx.gui_preflight)
         {:ok, :committed}
 
       :not_committed ->
-        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+        rollback_config(ctx.config_path, ctx.snapshot, receipt, ctx.gui_settings_path, reason)
 
       :ambiguous ->
         {:error,
          {:save_error,
           OnboardingWriter.format_ambiguous_settings_error(
-            config_path,
-            gui_settings_path,
+            ctx.config_path,
+            ctx.gui_settings_path,
             reason
           )}}
     end
