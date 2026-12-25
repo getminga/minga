@@ -1558,10 +1558,13 @@ defmodule MingaEditor.State.Launchpad do
           {:ok, candidates, _notice, _token} ->
             Enum.any?(candidates, &candidate_ready?(&1, route_snapshot))
 
-          _isolated_or_unavailable ->
+          :isolated ->
             ready_inference_route?(route_snapshot) or
               apple_ready?(provider_opts) or
               Credentials.any_configured?(read_credential_snapshot(provider_opts))
+
+          :unavailable ->
+            false
         end
     end
   end

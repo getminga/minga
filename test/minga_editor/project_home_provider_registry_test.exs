@@ -1817,6 +1817,97 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.conversations == %{}
   end
 
+  test "unconfigured cold Send surfaces terminal :build failure instead of /model when :shared_credentials is populated and :shared is unavailable",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("anthropic", "sk-ant-build-error")
+    {:ok, _} = Options.set(:agent_model, nil)
+
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    assert {:ok, %MingaAgent.Credentials.Snapshot{}} =
+             MingaAgent.ModelDiscovery.cached_shared_credentials()
+
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+    build_ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          apple: {:error, :unsupported}
+      }
+
+      %{
+        state
+        | contexts: Map.put(state.contexts, :shared, updated_context),
+          jobs: Map.put(state.jobs, build_ref, {:shared, :build, version})
+      }
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Populated creds build fail"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    # First :build fails while :shared_credentials stays populated; clear :shared before settlement check.
+    send(discovery_pid, {:DOWN, build_ref, :process, self(), :killed})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    # Also verify directly that :shared_status == :error + :shared == :unavailable + populated :shared_credentials
+    # does not report any_provider_ready? or mask the build failure notice.
+    :sys.replace_state(discovery_pid, fn state ->
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      state
+    end)
+
+    settled = Launchpad.refresh_readiness(editor_state(editor))
+    assert [{:shared_status, :error}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    assert :unavailable = MingaAgent.ModelDiscovery.cached_shared()
+
+    assert {:ok, %MingaAgent.Credentials.Snapshot{}} =
+             MingaAgent.ModelDiscovery.cached_shared_credentials()
+
+    refute Launchpad.any_provider_ready?(settled)
+    refute Launchpad.discovery_loading?(settled)
+    refute Launchpad.send_ready?(settled)
+
+    assert Launchpad.unavailable_reason(settled) =~
+             "Could not prepare available models."
+
+    assert settled.workspace.launchpad.composer_text == "Populated creds build fail"
+    refute settled.workspace.launchpad.pending_submit?
+  end
+
   defp await_shared_build_ready(discovery_pid) do
     state = Call.state(discovery_pid)
     ctx_shared = Map.fetch!(state.contexts, :shared)
