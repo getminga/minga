@@ -333,6 +333,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     state = flush_resolved_scratch_watches(state, session_id)
     pending_watches = pending_watches_for_session(state, session_id)
 
+    {_early_target, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
     preparing_input = preparing_move_input(state, session_id)
@@ -481,6 +482,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       state
       |> EditorState.note_conversation_folder_event(session_id)
       |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
+      |> maybe_report_early_exit_folder_match(session_id, folder)
       |> MingaEditor.schedule_render(16)
     else
       state
@@ -498,6 +500,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     state = reconcile_open_confirm_session(state, session_id, old_pid, new_pid)
 
     if EditorState.has_restart_pending_project_move?(state, session_id) or
+         EditorState.has_early_exit_scratch_check?(state, session_id) or
          Map.has_key?(pending_tool_moves(state), session_id) do
       start_restart_reconcile(state, session_id, new_pid)
     else
@@ -510,9 +513,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:handled, EditorState.t()} | :unrelated
   def worker_down(state, monitor_ref, _pid, reason) when is_reference(monitor_ref) do
     case EditorState.pop_in_flight_project_move_by_monitor(state, monitor_ref) do
-      {:ok, {session_id, ref, worker_session, source, target_path, _mf?, :executing}, state} ->
+      {:ok, {session_id, ref, worker_session, source, target_path, move_files?, :executing},
+       state} ->
         {:handled,
-         handle_worker_down(state, session_id, ref, worker_session, source, target_path, reason)}
+         handle_worker_down(
+           state,
+           session_id,
+           ref,
+           worker_session,
+           {source, target_path, move_files?},
+           reason
+         )}
 
       {:ok,
        {session_id, ref, worker_session, source, target_path, _mf?,
@@ -1262,15 +1273,28 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           reference(),
           pid(),
-          WorkingFolder.t(),
-          String.t(),
+          {WorkingFolder.t(), String.t(), boolean()},
           term()
         ) :: EditorState.t()
-  defp handle_worker_down(state, session_id, ref, worker_session, source, target_path, reason) do
+  defp handle_worker_down(
+         state,
+         session_id,
+         ref,
+         worker_session,
+         {source, target_path, move_files?},
+         reason
+       ) do
     live_session = resolve_local_session(state, session_id)
 
     if live_session == worker_session do
-      start_crash_reconcile(state, session_id, ref, live_session, source, target_path, reason)
+      start_crash_reconcile(
+        state,
+        session_id,
+        ref,
+        live_session,
+        {source, target_path, move_files?},
+        reason
+      )
     else
       state
     end
@@ -1317,11 +1341,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           reference(),
           pid(),
-          WorkingFolder.t(),
-          String.t(),
+          {WorkingFolder.t(), String.t(), boolean()},
           term()
         ) :: EditorState.t()
-  defp start_crash_reconcile(state, session_id, ref, live_session, source, target_path, reason) do
+  defp start_crash_reconcile(
+         state,
+         session_id,
+         ref,
+         live_session,
+         {source, target_path, move_files?},
+         reason
+       ) do
     editor = self()
 
     work = fn ->
@@ -1343,7 +1373,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           state,
           session_id,
           {ref, live_session, reconcile_mon},
-          {source, target_path, false},
+          {source, target_path, move_files?},
           {:crash_reconciling, reason}
         )
 
@@ -1445,6 +1475,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     folder_fresh? = cur_folder_gen == captured_folder_gen
 
     state = reconcile_restarted_status(state, session_id, live_status, status_fresh?)
+    {early_target, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+    {state, early_reported?} = maybe_reconcile_early_exit_scratch(state, early_target, committed)
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
 
     case restart_entry do
@@ -1453,11 +1485,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           state,
           session_id,
           live_session,
-          retired_ref,
-          target_path,
-          move_files?,
+          {retired_ref, target_path, move_files?},
           committed,
-          folder_fresh?
+          {folder_fresh?, early_reported?}
         )
 
       {:interrupted_prepare, _retired_ref, target_path} ->
@@ -1497,21 +1527,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid(),
-          reference(),
-          String.t(),
-          boolean(),
+          {reference(), String.t(), boolean()},
           WorkingFolder.t() | nil,
-          boolean()
+          {boolean(), boolean()}
         ) :: EditorState.t()
   defp reconcile_restarted_with_retired(
          state,
          session_id,
          live_session,
-         retired_ref,
-         target_path,
-         move_files?,
+         {retired_ref, target_path, move_files?},
          committed,
-         folder_fresh?
+         {folder_fresh?, early_reported?}
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
     committed_target = committed_target_if_moved(committed, target_path)
@@ -1532,7 +1558,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         session_id,
         live_session,
         {target_path, committed_target, move_files?},
-        {pending?, folder_fresh?},
+        {pending?, folder_fresh?, early_reported?},
         watch_status
       )
 
@@ -1560,7 +1586,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           pid(),
           {String.t(), String.t() | nil, boolean()},
-          {boolean(), boolean()},
+          {boolean(), boolean(), boolean()},
           :none | :pending | {:resolved, safe_execute_result(), boolean()}
         ) :: EditorState.t()
   defp apply_retired_restart_outcome(
@@ -1568,7 +1594,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          {target_path, committed_target, _move_files?},
-         {true, folder_fresh?},
+         {true, folder_fresh?, _early_reported?},
          {:resolved, watch_result, published?}
        ) do
     state
@@ -1587,7 +1613,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          {_target_path, committed_target, true},
-         {true, true},
+         {true, true, false},
          :none
        ) do
     state
@@ -1600,7 +1626,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          _targets,
-         {true, _folder_fresh?},
+         {true, _folder_fresh?, _early_reported?},
          _watch_status
        ) do
     run_pending_for_session(state, session_id, live_session)
@@ -1611,7 +1637,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, false},
+         {false, false, _early_reported?},
          {:resolved, _watch_result, true}
        ) do
     state
@@ -1622,7 +1648,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, _committed_target, _move_files?},
-         {false, false},
+         {false, false, _early_reported?},
          {:resolved, watch_result, false}
        ) do
     publish_watched_scratch_outcome(state, target_path, nil, watch_result)
@@ -1633,7 +1659,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, false},
+         {false, false, _early_reported?},
          _watch_status
        ) do
     state
@@ -1644,7 +1670,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, true},
+         {false, true, _early_reported?},
          {:resolved, _watch_result, true}
        ) do
     state
@@ -1655,7 +1681,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, _move_files?},
-         {false, true},
+         {false, true, _early_reported?},
          {:resolved, watch_result, false}
        ) do
     publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
@@ -1666,7 +1692,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, true},
-         {false, true},
+         {false, true, _early_reported?},
          :pending
        ) do
     if is_binary(committed_target) do
@@ -1686,8 +1712,19 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _session_id,
          _live_session,
+         {_target_path, _committed_target, _move_files?},
+         {false, true, true},
+         :none
+       ) do
+    state
+  end
+
+  defp apply_retired_restart_outcome(
+         state,
+         _session_id,
+         _live_session,
          {target_path, committed_target, true},
-         {false, true},
+         {false, true, false},
          :none
        ) do
     if is_binary(committed_target) do
@@ -1705,7 +1742,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, _move_files?},
-         {false, true},
+         {false, true, _early_reported?},
          _watch_status
        ) do
     if is_binary(committed_target) do
@@ -1717,6 +1754,43 @@ defmodule MingaEditor.Agent.ProjectMove do
       )
     end
   end
+
+  @spec maybe_report_early_exit_folder_match(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp maybe_report_early_exit_folder_match(state, session_id, folder) do
+    case Map.get(state.agent_connection.early_exit_scratch_checks, session_id) do
+      early_target when is_binary(early_target) ->
+        case committed_target_if_moved(folder, early_target) do
+          committed_target when is_binary(committed_target) ->
+            {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+            publish_early_exit_unmoved_scratch(state, committed_target)
+
+          nil ->
+            state
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  @spec maybe_reconcile_early_exit_scratch(
+          EditorState.t(),
+          String.t() | nil,
+          WorkingFolder.t() | nil
+        ) :: {EditorState.t(), boolean()}
+  defp maybe_reconcile_early_exit_scratch(state, early_target, committed)
+       when is_binary(early_target) do
+    case committed_target_if_moved(committed, early_target) do
+      committed_target when is_binary(committed_target) ->
+        {publish_early_exit_unmoved_scratch(state, committed_target), true}
+
+      nil ->
+        {state, false}
+    end
+  end
+
+  defp maybe_reconcile_early_exit_scratch(state, nil, _committed), do: {state, false}
 
   @spec maybe_publish_early_exit_unmoved_scratch(EditorState.t(), String.t() | nil) ::
           EditorState.t()

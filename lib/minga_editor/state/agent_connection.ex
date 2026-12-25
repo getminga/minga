@@ -76,7 +76,8 @@ defmodule MingaEditor.State.AgentConnection do
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           },
-          unattached_restart_pids: %{optional(String.t()) => [pid()]}
+          unattached_restart_pids: %{optional(String.t()) => [pid()]},
+          early_exit_scratch_checks: %{optional(String.t()) => String.t()}
         }
 
   defstruct agent_ingest: nil,
@@ -105,7 +106,8 @@ defmodule MingaEditor.State.AgentConnection do
             restart_pending_project_moves: %{},
             scratch_transfer_watches: %{},
             conversation_event_generations: %{},
-            unattached_restart_pids: %{}
+            unattached_restart_pids: %{},
+            early_exit_scratch_checks: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -674,6 +676,11 @@ defmodule MingaEditor.State.AgentConnection do
       )
       when is_binary(session_id) and is_reference(ref) and is_binary(target_path) and
              is_boolean(move_files?) do
+    early_checks =
+      if move_files?,
+        do: Map.put(connection.early_exit_scratch_checks, session_id, target_path),
+        else: connection.early_exit_scratch_checks
+
     %{
       connection
       | project_move_requests:
@@ -683,9 +690,24 @@ defmodule MingaEditor.State.AgentConnection do
             connection.restart_pending_project_moves,
             session_id,
             {:retired_executing, ref, source, target_path, move_files?}
-          )
+          ),
+        early_exit_scratch_checks: early_checks
     }
   end
+
+  @doc "Pops any pending unmoved-scratch verification target recorded for `session_id`."
+  @spec pop_early_exit_scratch_check(t(), String.t()) :: {String.t() | nil, t()}
+  def pop_early_exit_scratch_check(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {target_path, remaining} = Map.pop(connection.early_exit_scratch_checks, session_id)
+    {target_path, %{connection | early_exit_scratch_checks: remaining}}
+  end
+
+  @doc "Returns true when `session_id` has an unverified early-exit scratch transfer target."
+  @spec has_early_exit_scratch_check?(t(), String.t()) :: boolean()
+  def has_early_exit_scratch_check?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(connection.early_exit_scratch_checks, session_id)
 
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
@@ -886,12 +908,12 @@ defmodule MingaEditor.State.AgentConnection do
   @spec reconcile_in_flight_on_restart(t(), String.t(), pid()) :: {reference() | nil, t()}
   defp reconcile_in_flight_on_restart(connection, session_id, old_pid) do
     case Map.get(connection.in_flight_project_moves, session_id) do
-      {ref, ^old_pid, monitor_ref, source, target_path, move_files?, _phase} ->
+      {ref, ^old_pid, monitor_ref, source, target_path, move_files?, phase} ->
         remaining_requests =
           delete_matching_request(connection.project_move_requests, session_id, ref)
 
         {demonitor_ref, watches} =
-          if move_files? and match?({:scratch, _}, source) do
+          if phase == :executing and move_files? and match?({:scratch, _}, source) do
             {nil,
              put_pending_watch(
                connection.scratch_transfer_watches,
@@ -903,6 +925,13 @@ defmodule MingaEditor.State.AgentConnection do
              )}
           else
             {monitor_ref, connection.scratch_transfer_watches}
+          end
+
+        early_checks =
+          if phase != :executing and move_files? do
+            Map.put(connection.early_exit_scratch_checks, session_id, target_path)
+          else
+            connection.early_exit_scratch_checks
           end
 
         restart_pending =
@@ -918,7 +947,8 @@ defmodule MingaEditor.State.AgentConnection do
            | in_flight_project_moves: Map.delete(connection.in_flight_project_moves, session_id),
              project_move_requests: remaining_requests,
              restart_pending_project_moves: restart_pending,
-             scratch_transfer_watches: watches
+             scratch_transfer_watches: watches,
+             early_exit_scratch_checks: early_checks
          }}
 
       _other ->
