@@ -697,7 +697,9 @@ defmodule Minga.Config.WriterTest do
             {"handwritten.exs", "use Minga.Config\nbind :normal, \"SPC x\", :custom_cmd\n"},
             {"unknown_opt.exs", "use Minga.Config\nset :nonexistent_option, 1\n"},
             {"invalid_val.exs", "use Minga.Config\nset :tab_width, -5\n"},
-            {"syntax_err.exs", "use Minga.Config\nset :tab_width, (\n"}
+            {"syntax_err.exs", "use Minga.Config\nset :tab_width, (\n"},
+            {"map_update.exs", "use Minga.Config\nset :tab_width, %{a | b: 1}\n"},
+            {"improper_list.exs", "use Minga.Config\nset :tab_width, [1 | 2]\n"}
           ] do
         gui_path = Path.join(root, name)
         File.write!(gui_path, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
@@ -707,11 +709,64 @@ defmodule Minga.Config.WriterTest do
             id: {:strict, name}
           )
 
+        ref = Process.monitor(writer)
         File.write!(gui_path, external_content)
         assert :ok = Writer.persist(writer, :wrap, true)
         assert :ok = Writer.flush(writer)
+        refute_receive {:DOWN, ^ref, :process, ^writer, _reason}, 0
+        Process.demonitor(ref, [:flush])
+        assert Process.alive?(writer)
         assert File.read!(gui_path) == external_content
+
+        # Pending edit is still preserved in memory: if the overlay returns to a valid state,
+        # a subsequent flush saves the pending edit without losing it.
+        File.write!(gui_path, "use Minga.Config\n\nset :tab_width, 4\n")
+        assert :ok = Writer.flush(writer)
+        recovered = File.read!(gui_path)
+        assert recovered =~ "set :tab_width, 4"
+        assert recovered =~ "set :wrap, true"
       end
+    end
+
+    test "refused clear_options keeps queued unrelated Settings debounce so rebase still saves it" do
+      root = tmp_dir("writer-refused-clear-keeps-debounce")
+      gui_path = Path.join(root, "gui_settings.exs")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 2\n"
+      )
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      assert {:ok, preflight} = Writer.preflight_clear(writer, [:theme], gui_path)
+
+      # Queue an unrelated Settings edit, then change the overlay externally between preflight and clear.
+      assert :ok = Writer.persist(writer, :wrap, true)
+      assert Writer.pending?(writer)
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 4\n"
+      )
+
+      assert {:error, :write_target_changed} =
+               Writer.clear_options(
+                 writer,
+                 [:theme],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert Writer.pending?(writer)
+
+      send(writer, :flush)
+      Call.state(writer)
+
+      content = File.read!(gui_path)
+      assert content =~ "set :tab_width, 4"
+      assert content =~ "set :wrap, true"
+      refute content =~ "set :tab_width, 2"
     end
 
     test "reconcile_cleared_options/3 preserves and reschedules a queued unrelated Settings change" do

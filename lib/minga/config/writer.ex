@@ -236,7 +236,6 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:clear_options, names, opts}, _from, state) do
-    state = cancel_timer(state)
     remaining = Map.drop(state.values, names)
     pending_options = drop_pending_options(state.pending_options, names)
     expected_target = Keyword.get(opts, :expected_target)
@@ -261,7 +260,8 @@ defmodule Minga.Config.Writer do
           "Failed to clear options from GUI settings overlay #{state.path}: #{inspect(reason)}"
         )
 
-        {:reply, {:error, reason}, state}
+        next_state = if state.load_error == nil, do: state, else: cancel_timer(state)
+        {:reply, {:error, reason}, next_state}
     end
   end
 
@@ -751,7 +751,7 @@ defmodule Minga.Config.Writer do
        )
        when remaining == state.values and not state.dirty? do
     if parent_dir_or_missing?(target_path) do
-      {:reply, :ok, %{state | pending_options: pending_options}}
+      {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
     else
       {:reply, {:error, :enotdir}, state}
     end
@@ -760,15 +760,18 @@ defmodule Minga.Config.Writer do
   defp perform_clear_options(target_info, remaining, pending_options, native_opts, state) do
     case write_target_values(target_info, remaining, native_opts) do
       {:ok, loaded_revision} ->
-        {:reply, :ok,
-         %{
-           state
-           | values: remaining,
-             dirty_values: %{},
-             pending_options: pending_options,
-             dirty?: false,
-             loaded_revision: loaded_revision
-         }}
+        next_state =
+          state
+          |> cancel_timer()
+          |> Map.merge(%{
+            values: remaining,
+            dirty_values: %{},
+            pending_options: pending_options,
+            dirty?: false,
+            loaded_revision: loaded_revision
+          })
+
+        {:reply, :ok, next_state}
 
       {:error, :write_outcome_unconfirmed} = error ->
         reconcile_unconfirmed_clear_in_writer(
@@ -799,15 +802,18 @@ defmodule Minga.Config.Writer do
 
     case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
       {:ok, new_revision} ->
-        {:reply, :ok,
-         %{
-           state
-           | values: remaining,
-             dirty_values: %{},
-             pending_options: pending_options,
-             dirty?: false,
-             loaded_revision: new_revision
-         }}
+        next_state =
+          state
+          |> cancel_timer()
+          |> Map.merge(%{
+            values: remaining,
+            dirty_values: %{},
+            pending_options: pending_options,
+            dirty?: false,
+            loaded_revision: new_revision
+          })
+
+        {:reply, :ok, next_state}
 
       :unverified ->
         Minga.Log.warning(
@@ -1450,7 +1456,7 @@ defmodule Minga.Config.Writer do
   defp validate_and_put_strict_option(acc, name_text, value_text) do
     with {:ok, name} <- existing_option_name(name_text),
          {:ok, ast} <- Code.string_to_quoted(value_text),
-         {:ok, value} <- eval_literal_ast(ast),
+         {:ok, value} <- literal_value(ast),
          :ok <- Options.validate_option(name, value) do
       {:ok, Map.put(acc, name, value)}
     else
@@ -1458,31 +1464,54 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec eval_literal_ast(Macro.t()) :: {:ok, term()} | :error
-  defp eval_literal_ast(ast) do
-    if literal_ast?(ast) do
-      {value, _binding} = Code.eval_quoted(ast)
-      {:ok, value}
-    else
-      :error
+  @spec literal_value(Macro.t()) :: {:ok, term()} | :error
+  defp literal_value(val)
+       when is_atom(val) or is_integer(val) or is_float(val) or is_binary(val),
+       do: {:ok, val}
+
+  defp literal_value({:-, _meta, [num]}) when is_number(num), do: {:ok, -num}
+  defp literal_value({:+, _meta, [num]}) when is_number(num), do: {:ok, num}
+
+  defp literal_value({left, right}) do
+    with {:ok, l} <- literal_value(left),
+         {:ok, r} <- literal_value(right) do
+      {:ok, {l, r}}
     end
   end
 
-  @spec literal_ast?(Macro.t()) :: boolean()
-  defp literal_ast?(val)
-       when is_atom(val) or is_integer(val) or is_float(val) or is_binary(val),
-       do: true
-
-  defp literal_ast?({op, _meta, [num]}) when op in [:-, :+] and is_number(num), do: true
-  defp literal_ast?({left, right}), do: literal_ast?(left) and literal_ast?(right)
-  defp literal_ast?({:{}, _meta, elems}), do: Enum.all?(elems, &literal_ast?/1)
-
-  defp literal_ast?({:%{}, _meta, pairs}) when is_list(pairs) do
-    Enum.all?(pairs, fn {k, v} -> literal_ast?(k) and literal_ast?(v) end)
+  defp literal_value({:{}, _meta, elems}) do
+    with {:ok, list} <- literal_list(elems) do
+      {:ok, List.to_tuple(list)}
+    end
   end
 
-  defp literal_ast?(list) when is_list(list), do: Enum.all?(list, &literal_ast?/1)
-  defp literal_ast?(_other), do: false
+  defp literal_value({:%{}, _meta, pairs}), do: literal_map(pairs, %{})
+  defp literal_value(list) when is_list(list), do: literal_list(list)
+  defp literal_value(_other), do: :error
+
+  @spec literal_list(term()) :: {:ok, list()} | :error
+  defp literal_list([]), do: {:ok, []}
+
+  defp literal_list([head | tail]) do
+    with {:ok, h} <- literal_value(head),
+         {:ok, t} <- literal_list(tail) do
+      {:ok, [h | t]}
+    end
+  end
+
+  defp literal_list(_improper), do: :error
+
+  @spec literal_map(term(), map()) :: {:ok, map()} | :error
+  defp literal_map([], acc), do: {:ok, acc}
+
+  defp literal_map([{k, v} | rest], acc) do
+    with {:ok, key} <- literal_value(k),
+         {:ok, val} <- literal_value(v) do
+      literal_map(rest, Map.put(acc, key, val))
+    end
+  end
+
+  defp literal_map(_unsupported, _acc), do: :error
 
   @spec parse_existing_values(String.t()) :: %{option_name() => term()}
   defp parse_existing_values(content) do
