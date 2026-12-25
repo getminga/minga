@@ -713,7 +713,7 @@ defmodule MingaEditor.Commands.Onboarding do
           teardown_oauth(onboarding)
 
           state
-          |> restore_snapshot(onboarding.rollback_snapshot)
+          |> reconcile_on_exit(onboarding)
           |> ModalWorkflow.close()
           |> maybe_publish_saved_on_exit(onboarding)
       end
@@ -738,7 +738,7 @@ defmodule MingaEditor.Commands.Onboarding do
           teardown_oauth(onboarding)
 
           state
-          |> restore_snapshot(onboarding.rollback_snapshot)
+          |> reconcile_on_exit(onboarding)
           |> ModalWorkflow.close()
           |> maybe_publish_saved_on_exit(onboarding)
 
@@ -775,6 +775,9 @@ defmodule MingaEditor.Commands.Onboarding do
     with_onboarding(state, fn onboarding ->
       cond do
         Onboarding.finish_running?(onboarding) ->
+          state
+
+        onboarding.config_saved? ->
           state
 
         onboarding.finish.phase == :failed and not onboarding.finish.can_retry? ->
@@ -848,7 +851,7 @@ defmodule MingaEditor.Commands.Onboarding do
         teardown_oauth(onboarding)
 
         state
-        |> reconcile_on_open_home(onboarding)
+        |> reconcile_on_exit(onboarding)
         |> ModalWorkflow.close()
         |> MingaEditor.TabWorkflow.leave_to_home()
       else
@@ -857,18 +860,38 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
-  @spec reconcile_on_open_home(state(), Onboarding.t()) :: state()
-  defp reconcile_on_open_home(state, %Onboarding{
+  @spec reconcile_on_exit(state(), Onboarding.t()) :: state()
+  defp reconcile_on_exit(state, %Onboarding{
          config_saved?: true,
          finish: %FinishResult{apply_outcome: outcome}
        })
        when outcome in [:applied, :partially_applied] do
+    opts = state.interaction.options_server
+    effective_model = safe_option(opts, :editing_model, state.interaction.editing_model)
+    effective_theme = safe_option(opts, :theme, nil)
+
+    state =
+      if effective_model in [:vim, :cua],
+        do: EditorState.set_editing_model(state, effective_model),
+        else: state
+
     state = put_font_size_override(state, nil)
+
+    state =
+      if is_atom(effective_theme) and effective_theme != nil do
+        case Theme.get(effective_theme) do
+          {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+          :error -> state
+        end
+      else
+        state
+      end
+
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
   end
 
-  defp reconcile_on_open_home(state, %Onboarding{rollback_snapshot: snapshot}) do
+  defp reconcile_on_exit(state, %Onboarding{rollback_snapshot: snapshot}) do
     restore_snapshot(state, snapshot)
   end
 
@@ -1099,6 +1122,8 @@ defmodule MingaEditor.Commands.Onboarding do
   defp execute_finish(state, onboarding, opts) do
     changes = Onboarding.draft_changes(onboarding)
     gateway_commit = Onboarding.gateway_commit(onboarding)
+    added_extensions = Onboarding.added_extensions(onboarding)
+    removed_extensions = Onboarding.removed_extensions(onboarding)
     changed_extensions = Onboarding.changed_extensions(onboarding)
 
     request = %{
@@ -1107,7 +1132,9 @@ defmodule MingaEditor.Commands.Onboarding do
       changes: changes,
       overlay_keys: Onboarding.overlay_keys_to_clear(onboarding),
       gateway_commit: gateway_commit,
-      changed_extensions: changed_extensions
+      changed_extensions: changed_extensions,
+      added_extensions: added_extensions,
+      removed_extensions: removed_extensions
     }
 
     saved_snapshot = %{
@@ -1116,6 +1143,8 @@ defmodule MingaEditor.Commands.Onboarding do
       options: changes.options,
       clear_options: changes.clear_options,
       changed_extensions: changed_extensions,
+      added_extensions: added_extensions,
+      removed_extensions: removed_extensions,
       gateway_saved?: onboarding.gateway_saved? or gateway_commit != nil
     }
 
@@ -1152,7 +1181,11 @@ defmodule MingaEditor.Commands.Onboarding do
       config_path: (saved && saved.config_path) || onboarding.config_path,
       expected_digest: saved && saved.digest,
       changed_extensions:
-        (saved && saved.changed_extensions) || Onboarding.changed_extensions(onboarding)
+        (saved && saved.changed_extensions) || Onboarding.changed_extensions(onboarding),
+      added_extensions:
+        (saved && saved.added_extensions) || Onboarding.added_extensions(onboarding),
+      removed_extensions:
+        (saved && saved.removed_extensions) || Onboarding.removed_extensions(onboarding)
     }
 
     if Keyword.get(opts, :async?, true) do
@@ -1276,6 +1309,8 @@ defmodule MingaEditor.Commands.Onboarding do
             options: changes.options,
             clear_options: changes.clear_options,
             changed_extensions: Onboarding.changed_extensions(onboarding),
+            added_extensions: Onboarding.added_extensions(onboarding),
+            removed_extensions: Onboarding.removed_extensions(onboarding),
             gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?
           }
 
@@ -1286,6 +1321,8 @@ defmodule MingaEditor.Commands.Onboarding do
             options: changes.options,
             clear_options: changes.clear_options,
             changed_extensions: Onboarding.changed_extensions(onboarding),
+            added_extensions: Onboarding.added_extensions(onboarding),
+            removed_extensions: Onboarding.removed_extensions(onboarding),
             gateway_saved?: onboarding.gateway_saved? or gateway_saved_now?
           }
 

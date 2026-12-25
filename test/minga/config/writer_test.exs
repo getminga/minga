@@ -192,6 +192,31 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.clear_options(writer, [:theme, :font_size])
       refute File.exists?(path)
     end
+
+    test "two Writer instances preserve unrelated settings across clear and flush" do
+      path = tmp_path("shared_gui_settings.exs")
+
+      {:ok, writer1} =
+        start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000}, id: :w1)
+
+      {:ok, writer2} =
+        start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000}, id: :w2)
+
+      assert :ok = Writer.persist(writer1, :font_size, 21)
+      assert :ok = Writer.flush(writer1)
+
+      assert :ok = Writer.clear_options(writer2, [:theme])
+      contents = File.read!(path)
+      assert contents =~ "set :font_size, 21"
+      refute contents =~ "set :theme"
+
+      assert :ok = Writer.persist(writer2, :tab_width, 6)
+      assert :ok = Writer.flush(writer2)
+
+      final_contents = File.read!(path)
+      assert final_contents =~ "set :font_size, 21"
+      assert final_contents =~ "set :tab_width, 6"
+    end
   end
 
   defp tmp_path(name) do

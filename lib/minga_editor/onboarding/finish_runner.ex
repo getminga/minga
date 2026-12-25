@@ -30,7 +30,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           required(:changes) => OnboardingWriter.managed_changes(),
           required(:overlay_keys) => [OnboardingWriter.managed_option_key()],
           optional(:gateway_commit) => gateway_commit() | nil,
-          optional(:changed_extensions) => [OnboardingExtensions.extension_id()]
+          optional(:changed_extensions) => [OnboardingExtensions.extension_id()],
+          optional(:added_extensions) => [OnboardingExtensions.extension_id()],
+          optional(:removed_extensions) => [OnboardingExtensions.extension_id()]
         }
 
   @type outcome ::
@@ -63,6 +65,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     overlay_keys = request.overlay_keys
     gateway_commit = Map.get(request, :gateway_commit)
     changed_extensions = Map.get(request, :changed_extensions, [])
+    added_extensions = Map.get(request, :added_extensions, changed_extensions)
+    removed_extensions = Map.get(request, :removed_extensions, [])
 
     gw_opts = [
       config_path: config_path,
@@ -74,7 +78,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
          {:ok, config_snap} <- snapshot_config(config_path),
          {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
-         :ok <- write_config(config_path, proposed_source),
+         :ok <- write_config(config_path, config_snap, proposed_source),
          {:ok, overlay_comp} <-
            clear_overlay_or_rollback(
              overlay_keys,
@@ -111,7 +115,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       outcome =
         apply_after_save(
           proposed_source,
-          changed_extensions,
+          added_extensions,
+          removed_extensions,
           loader_server,
           reload_fun,
           restart_reason_fun
@@ -147,13 +152,16 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     reload_fun = Keyword.get(opts, :reload_fun)
     restart_reason_fun = Keyword.get(opts, :restart_reason_fun)
     changed_extensions = Map.get(request, :changed_extensions, [])
+    added_extensions = Map.get(request, :added_extensions, changed_extensions)
+    removed_extensions = Map.get(request, :removed_extensions, [])
     expected_digest = Map.get(request, :expected_digest)
 
     case verify_saved_config(request.config_path, expected_digest) do
       {:ok, source} ->
         apply_after_save(
           source,
-          changed_extensions,
+          added_extensions,
+          removed_extensions,
           loader_server,
           reload_fun,
           restart_reason_fun
@@ -226,17 +234,18 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
-  @spec write_config(String.t(), String.t()) :: :ok | {:error, String.t()}
-  defp write_config(config_path, source) do
-    tmp_path = "#{config_path}.#{System.unique_integer([:positive])}.tmp"
+  @spec write_config(String.t(), OnboardingWriter.snapshot(), String.t()) ::
+          :ok | {:error, String.t()}
+  defp write_config(config_path, config_snap, source) do
+    case OnboardingWriter.write_if_unchanged(config_path, config_snap, source) do
+      :ok ->
+        :ok
 
-    with :ok <- File.mkdir_p(Path.dirname(config_path)),
-         :ok <- File.write(tmp_path, source),
-         :ok <- File.rename(tmp_path, config_path) do
-      :ok
-    else
+      {:error, :concurrent_modification} ->
+        {:error,
+         "#{OnboardingWriter.display_path(config_path)} changed concurrently before Setup could write it. Reload and try again."}
+
       {:error, reason} ->
-        _ = File.rm(tmp_path)
         {:error, OnboardingWriter.format_error(config_path, reason)}
     end
   end
@@ -393,33 +402,16 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   defp rollback_config(config_path, config_snap, written_source) do
     display = OnboardingWriter.display_path(config_path)
 
-    case File.read(config_path) do
-      {:ok, ^written_source} ->
-        restore_config_snapshot(config_path, config_snap, display)
+    case OnboardingWriter.restore_if_matches(config_path, written_source, config_snap) do
+      :ok ->
+        :ok
 
-      {:ok, _concurrent_bytes} ->
+      {:error, :concurrent_modification} ->
         detail =
           "#{display} changed concurrently during Finish; preserved the current file instead of overwriting it"
 
         Minga.Log.warning(:config, "Rollback error: #{detail}")
         {:error, detail}
-
-      {:error, :enoent} when config_snap == :missing ->
-        :ok
-
-      {:error, reason} ->
-        detail = "failed to verify #{display} before rollback: #{inspect(reason)}"
-        Minga.Log.warning(:config, "Rollback error: #{detail}")
-        {:error, detail}
-    end
-  end
-
-  @spec restore_config_snapshot(String.t(), OnboardingWriter.snapshot(), String.t()) ::
-          :ok | {:error, String.t()}
-  defp restore_config_snapshot(config_path, config_snap, display) do
-    case OnboardingWriter.restore(config_path, config_snap) do
-      :ok ->
-        :ok
 
       {:error, reason} ->
         detail = "failed to roll back #{display}: #{inspect(reason)}"
@@ -481,13 +473,15 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec apply_after_save(
           String.t(),
           [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()],
           GenServer.server() | nil,
           (-> Loader.reload_outcome()) | nil,
           (String.t() -> String.t() | nil) | nil
         ) :: outcome()
   defp apply_after_save(
          proposed_source,
-         changed_extensions,
+         added_extensions,
+         removed_extensions,
          loader_server,
          reload_fun,
          restart_reason_fun
@@ -496,9 +490,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       check_restart_reason(proposed_source, loader_server, restart_reason_fun)
 
     if is_binary(reason) do
-      {:ok, saved_for_next_launch_result(reason, changed_extensions)}
+      {:ok, saved_for_next_launch_result(reason, added_extensions, removed_extensions)}
     else
-      execute_reload(loader_server, reload_fun, changed_extensions)
+      execute_reload(loader_server, reload_fun, added_extensions, removed_extensions)
     end
   end
 
@@ -519,9 +513,10 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   @spec execute_reload(
           GenServer.server() | nil,
           (-> Loader.reload_outcome()) | nil,
+          [OnboardingExtensions.extension_id()],
           [OnboardingExtensions.extension_id()]
         ) :: outcome()
-  defp execute_reload(nil, nil, _changed_extensions) do
+  defp execute_reload(nil, nil, _added_extensions, _removed_extensions) do
     {:ok,
      %FinishResult{
        phase: :completed,
@@ -535,7 +530,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
      }}
   end
 
-  defp execute_reload(loader_server, reload_fun, changed_extensions) do
+  defp execute_reload(loader_server, reload_fun, added_extensions, removed_extensions) do
     outcome =
       cond do
         is_function(reload_fun, 0) -> reload_fun.()
@@ -543,7 +538,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         true -> {:evaluated, :ok, nil, nil}
       end
 
-    classify_reload_outcome(outcome, changed_extensions)
+    classify_reload_outcome(outcome, added_extensions, removed_extensions)
   end
 
   @spec safe_reload_outcome(GenServer.server()) :: Loader.reload_outcome()
@@ -553,9 +548,16 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     :exit, reason -> {:rejected, "Config loader unavailable: #{inspect(reason)}"}
   end
 
-  @spec classify_reload_outcome(Loader.reload_outcome(), [OnboardingExtensions.extension_id()]) ::
-          outcome()
-  defp classify_reload_outcome({:evaluated, :ok, nil, _project_msg}, _changed_extensions) do
+  @spec classify_reload_outcome(
+          Loader.reload_outcome(),
+          [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()]
+        ) :: outcome()
+  defp classify_reload_outcome(
+         {:evaluated, :ok, nil, _project_msg},
+         _added_extensions,
+         _removed_extensions
+       ) do
     {:ok,
      %FinishResult{
        phase: :completed,
@@ -571,7 +573,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
   defp classify_reload_outcome(
          {:evaluated, {:error, err}, eval_failure, _project_msg},
-         _changed_extensions
+         _added_extensions,
+         _removed_extensions
        ) do
     recovery =
       if eval_failure != nil do
@@ -593,9 +596,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
      }, recovery}
   end
 
-  defp classify_reload_outcome({:rejected, message}, changed_extensions) do
+  defp classify_reload_outcome({:rejected, message}, added_extensions, removed_extensions) do
     if recognized_restart_message?(message) do
-      {:ok, saved_for_next_launch_result(message, changed_extensions)}
+      {:ok, saved_for_next_launch_result(message, added_extensions, removed_extensions)}
     else
       recovery =
         "Your config.exs changes were saved on disk, but live reload was rejected: #{message}"
@@ -621,13 +624,16 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       String.contains?(message, "User module restart required before config reload")
   end
 
-  @spec saved_for_next_launch_result(String.t(), [OnboardingExtensions.extension_id()]) ::
-          FinishResult.t()
-  defp saved_for_next_launch_result(reason, changed_extensions) do
+  @spec saved_for_next_launch_result(
+          String.t(),
+          [OnboardingExtensions.extension_id()],
+          [OnboardingExtensions.extension_id()]
+        ) :: FinishResult.t()
+  defp saved_for_next_launch_result(reason, added_extensions, removed_extensions) do
     restart_summary =
-      case changed_extensions do
-        [] -> reason
-        ids -> OnboardingExtensions.restart_summary(ids)
+      case {added_extensions, removed_extensions} do
+        {[], []} -> reason
+        {added, removed} -> OnboardingExtensions.restart_summary(added, removed)
       end
 
     %FinishResult{

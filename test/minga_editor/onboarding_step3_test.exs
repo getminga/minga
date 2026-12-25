@@ -2245,6 +2245,252 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st_open).apple_selected? == true
       assert current_onboarding(st_open).apple_source_label == "Set in .minga.exs"
     end
+
+    test "Cancel, Escape, Ctrl-G, and Continue to Home preserve Loader-applied settings after partial Apply" do
+      for exit_action <- [:cancel, :escape, :ctrl_g, :open_home] do
+        dir = tmp_dir()
+        minga_dir = Path.join(dir, "minga")
+        File.mkdir_p!(minga_dir)
+        config_path = Path.join(minga_dir, "config.exs")
+        gui_path = Path.join(minga_dir, "gui_settings.exs")
+        after_path = Path.join(minga_dir, "after.exs")
+        File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+
+        opts = start_supervised!({Options, name: nil}, id: {:opts, exit_action})
+        keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: {:km, exit_action})
+        writer = start_supervised!({Writer, name: nil, path: gui_path}, id: {:wr, exit_action})
+
+        loader =
+          start_supervised!(
+            {Minga.Config.Loader,
+             name: nil, config_home: dir, options_server: opts, keymap_server: keymap},
+            id: {:ld, exit_action}
+          )
+
+        assert Options.get(opts, :font_size) == 22
+        File.write!(after_path, "raise \"boom in after.exs\"\n")
+
+        ctx = start_editor("")
+        st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+        st_saved =
+          open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+          |> OnboardingCommands.set_font_size(18)
+          |> OnboardingCommands.finish(
+            writer_server: writer,
+            loader_server: loader,
+            async?: false
+          )
+
+        assert current_onboarding(st_saved).finish.apply_outcome == :partially_applied
+        assert Options.get(opts, :font_size) == 18
+
+        st_after =
+          case exit_action do
+            :cancel -> OnboardingCommands.cancel(st_saved)
+            :escape -> elem(OnboardingInput.handle_key(st_saved, 27, 0), 1)
+            :ctrl_g -> MingaEditor.Input.Router.dispatch(st_saved, ?g, 0x02)
+            :open_home -> OnboardingCommands.open_home(st_saved)
+          end
+
+        assert current_onboarding(st_after) == nil
+        assert Options.get(opts, :font_size) == 18
+        assert st_after.appearance.font_size_override == nil
+      end
+    end
+
+    test "removing a managed Claude Code extension reports removal rather than activation" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      decl =
+        Minga.Config.OnboardingExtensions.format_declaration(
+          :claude_bridge,
+          hex: "minga_claude_bridge",
+          app: :minga_claude_bridge,
+          version: "~> 0.1"
+        )
+
+      File.write!(
+        config_path,
+        """
+        use Minga.Config
+
+        # BEGIN minga onboarding
+        #{decl}
+        # END minga onboarding
+        """
+      )
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st_done =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.toggle_ai_plugin(:claude_bridge, false)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src ->
+            "Extension declarations changed; restart Minga."
+          end,
+          async?: false
+        )
+
+      refute File.read!(config_path) =~ "claude_bridge"
+      summary = current_onboarding(st_done).finish.restart_summary
+      assert summary =~ "finish removing Claude Code"
+      refute summary =~ "activate"
+    end
+
+    test "hosted default in config.exs without a managed block leaves Apple toggle unlocked" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      File.write!(
+        config_path,
+        "use Minga.Config\nset :agent_model, \"anthropic:claude-sonnet-4\"\n"
+      )
+
+      ctx = start_editor("")
+      probe_ref = make_ref()
+
+      st_open =
+        open_step3(state(ctx),
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> put_onboarding(%{
+          current_onboarding(
+            open_step3(state(ctx),
+              platform: :macos,
+              config_path: config_path,
+              gui_settings_path: gui_path
+            )
+          )
+          | apple_probe_ref: probe_ref,
+            apple_status: :checking
+        })
+        |> OnboardingCommands.handle_apple_probe(probe_ref, {:ok, 4096})
+
+      assert Onboarding.apple_can_toggle?(current_onboarding(st_open))
+      assert current_onboarding(st_open).apple_source_label == ""
+
+      st_enabled =
+        st_open
+        |> OnboardingCommands.set_apple_intelligence(true)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:agent_model, \"apple:system\")"
+
+      st_disabled =
+        open_step3(st_enabled,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_apple_intelligence(false)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      contents = File.read!(config_path)
+      assert contents =~ "anthropic:claude-sonnet-4"
+      refute contents =~ "apple:system"
+      assert current_onboarding(st_disabled).finish.phase == :completed
+    end
+
+    test "Finish blocks unverified and verifying gateway drafts without dropping them" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+
+      onb_verifying =
+        current_onboarding(st)
+        |> Onboarding.set_gateway_name("acme")
+        |> Onboarding.set_gateway_base_url("https://gw.example.com/v1")
+        |> Onboarding.set_gateway_token("gw-secret")
+        |> Onboarding.start_gateway_verify(make_ref())
+
+      st_verifying =
+        put_onboarding(st, onb_verifying)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st_verifying).finish.phase == :failed
+      assert current_onboarding(st_verifying).gateway_name == "acme"
+      assert current_onboarding(st_verifying).finish.recovery_text =~ "verification"
+      refute File.exists?(config_path)
+
+      onb_unverified = %{onb_verifying | gateway_verify_status: :idle, gateway_verify_ref: nil}
+
+      st_unverified =
+        put_onboarding(st, onb_unverified)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st_unverified).finish.phase == :failed
+      assert current_onboarding(st_unverified).gateway_name == "acme"
+      assert current_onboarding(st_unverified).finish.recovery_text =~ "Verify"
+      refute File.exists?(config_path)
+    end
+
+    test "repeated finish/2 after a successful Save is ignored and preserves Apply recovery state" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "temporary lock"} end,
+          async?: false
+        )
+
+      saved_result = current_onboarding(st).finish
+      assert current_onboarding(st).config_saved? == true
+      assert saved_result.apply_outcome == :rejected
+
+      st_repeated =
+        OnboardingCommands.finish(st,
+          writer_server: writer,
+          loader_server: nil,
+          reload_fun: fn -> flunk("repeated finish/2 must not re-run Save/Apply") end,
+          async?: false
+        )
+
+      assert current_onboarding(st_repeated).finish == saved_result
+      assert current_onboarding(st_repeated).config_saved? == true
+    end
+
+    test "OnboardingWriter.write_if_unchanged rejects concurrent modification without overwriting" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      File.write!(config_path, "use Minga.Config\nset :tab_width, 2\n")
+
+      {:ok, snap} = Minga.Config.OnboardingWriter.snapshot(config_path)
+      File.write!(config_path, "use Minga.Config\nset :tab_width, 8\n")
+
+      assert {:error, :concurrent_modification} =
+               Minga.Config.OnboardingWriter.write_if_unchanged(
+                 config_path,
+                 snap,
+                 "use Minga.Config\nset :tab_width, 4\n"
+               )
+
+      assert File.read!(config_path) =~ "set :tab_width, 8"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

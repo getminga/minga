@@ -147,6 +147,8 @@ defmodule MingaEditor.State.Onboarding do
           options: OnboardingWriter.options_map(),
           clear_options: [OnboardingWriter.managed_option_key()],
           changed_extensions: [OnboardingExtensions.extension_id()],
+          added_extensions: [OnboardingExtensions.extension_id()],
+          removed_extensions: [OnboardingExtensions.extension_id()],
           gateway_saved?: boolean()
         }
 
@@ -493,15 +495,30 @@ defmodule MingaEditor.State.Onboarding do
     }
   end
 
-  @doc "Returns the list of curated extension IDs added or removed in this wizard attempt."
+  @doc "Returns curated AI extension IDs newly selected in this wizard session."
+  @spec added_extensions(t()) :: [OnboardingExtensions.extension_id()]
+  def added_extensions(%__MODULE__{} = state) do
+    state.selected_plugins
+    |> MapSet.difference(state.initial_plugins)
+    |> MapSet.to_list()
+    |> Enum.sort()
+  end
+
+  @doc "Returns curated AI extension IDs deselected in this wizard session."
+  @spec removed_extensions(t()) :: [OnboardingExtensions.extension_id()]
+  def removed_extensions(%__MODULE__{} = state) do
+    state.initial_plugins
+    |> MapSet.difference(state.selected_plugins)
+    |> MapSet.to_list()
+    |> Enum.sort()
+  end
+
+  @doc "Returns the sorted union of added and removed curated extension IDs."
   @spec changed_extensions(t()) :: [OnboardingExtensions.extension_id()]
   def changed_extensions(%__MODULE__{} = state) do
-    added = MapSet.difference(state.selected_plugins, state.initial_plugins)
-    removed = MapSet.difference(state.initial_plugins, state.selected_plugins)
-
-    added
-    |> MapSet.union(removed)
-    |> MapSet.to_list()
+    added_extensions(state)
+    |> Kernel.++(removed_extensions(state))
+    |> Enum.uniq()
     |> Enum.sort()
   end
 
@@ -1237,11 +1254,14 @@ defmodule MingaEditor.State.Onboarding do
       state.gateway_validation_error != "" ->
         state.gateway_validation_error
 
-      state.gateway_verify_status == :verified ->
-        verified_gateway_finish_error(state)
+      state.gateway_verify_status == :verifying ->
+        "Wait for gateway verification to finish, or discard the gateway draft before finishing."
+
+      state.gateway_verify_status != :verified ->
+        "Verify the gateway draft against /models, or discard the gateway draft before finishing."
 
       true ->
-        nil
+        verified_gateway_finish_error(state)
     end
   end
 

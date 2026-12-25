@@ -269,14 +269,17 @@ defmodule MingaAgent.Credentials do
   def store(provider, key, opts \\ []) when is_binary(provider) and is_binary(key) do
     configured_path = credentials_path(opts)
 
-    with :ok <- ensure_directory(Path.dirname(configured_path)),
-         :ok <- update_credentials(configured_path, &Map.put(&1, provider, key)) do
-      # A guarded connection save installs the runtime key before waking discovery.
-      # Explicit environment snapshots never mutate the real process environment.
-      if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
-        do: System.put_env(env_var_for(provider), key)
+    case update_credentials(configured_path, &Map.put(&1, provider, key)) do
+      :ok ->
+        # A guarded connection save installs the runtime key before waking discovery.
+        # Explicit environment snapshots never mutate the real process environment.
+        if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
+          do: System.put_env(env_var_for(provider), key)
 
-      notify_discovery(configured_path)
+        notify_discovery(configured_path)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -294,8 +297,12 @@ defmodule MingaAgent.Credentials do
   def revoke(provider, opts) when is_binary(provider) do
     path = credentials_path(opts)
 
-    with :ok <- update_credentials(path, &Map.delete(&1, provider)) do
-      notify_discovery(path)
+    if noop_missing_delete?(path) do
+      :ok
+    else
+      with :ok <- update_credentials(path, &Map.delete(&1, provider)) do
+        notify_discovery(path)
+      end
     end
   end
 
@@ -315,8 +322,7 @@ defmodule MingaAgent.Credentials do
       "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
     }
 
-    with :ok <- ensure_directory(Path.dirname(path)),
-         :ok <- update_credentials(path, &put_gateway_env(&1, id, env)) do
+    with :ok <- update_credentials(path, &put_gateway_env(&1, id, env)) do
       notify_discovery(path)
     end
   end
@@ -341,10 +347,7 @@ defmodule MingaAgent.Credentials do
       "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
     }
 
-    result =
-      with :ok <- ensure_directory(Path.dirname(path)) do
-        with_credentials_lock(path, fn -> claim_gateway_entry(path, id, env) end)
-      end
+    result = with_credentials_lock(path, fn target -> claim_gateway_entry(target, id, env) end)
 
     case result do
       :ok ->
@@ -357,9 +360,8 @@ defmodule MingaAgent.Credentials do
   end
 
   @spec claim_gateway_entry(String.t(), String.t(), map()) :: :ok | {:error, term()}
-  defp claim_gateway_entry(path, id, env) do
-    with {:ok, target} <- credential_write_target(path, 0),
-         {:ok, existing} <- read_credentials_file(target),
+  defp claim_gateway_entry(target, id, env) do
+    with {:ok, existing} <- read_credentials_file(target),
          false <- gateway_entry_exists?(existing, id) do
       replace_credentials_file(target, :json.format(put_gateway_env(existing, id, env)))
     else
@@ -378,10 +380,18 @@ defmodule MingaAgent.Credentials do
     path = credentials_path(opts)
     id = ModelGateway.route_id(gateway)
 
+    if noop_missing_delete?(path) do
+      :ok
+    else
+      rollback_gateway_locked(path, id, connection_id)
+    end
+  end
+
+  @spec rollback_gateway_locked(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  defp rollback_gateway_locked(path, id, connection_id) do
     result =
-      with_credentials_lock(path, fn ->
-        with {:ok, target} <- credential_write_target(path, 0),
-             {:ok, existing} <- read_credentials_file(target) do
+      with_credentials_lock(path, fn target ->
+        with {:ok, existing} <- read_credentials_file(target) do
           delete_matching_gateway_entry(target, existing, id, connection_id)
         end
       end)
@@ -538,8 +548,8 @@ defmodule MingaAgent.Credentials do
     id = ModelGateway.route_id(gateway)
     credential_path = credentials_path(opts)
 
-    with_credentials_lock(credential_path, fn ->
-      with {:ok, data} <- read_credentials_file(credential_path),
+    with_credentials_lock(credential_path, fn target ->
+      with {:ok, data} <- read_credentials_file(target),
            %{"env" => %{"MINGA_GATEWAY_CONNECTION" => connection}} when is_binary(connection) <-
              route_entry(Map.get(data, "routes"), id),
            ^connection <- Map.get(env, "MINGA_GATEWAY_CONNECTION") do
@@ -898,82 +908,28 @@ defmodule MingaAgent.Credentials do
     if Path.type(link) == :absolute, do: link, else: Path.dirname(path) <> "/" <> link
   end
 
+  @spec noop_missing_delete?(String.t()) :: boolean()
+  defp noop_missing_delete?(path) do
+    not File.exists?(path) and not File.dir?(Path.dirname(path))
+  end
+
   @spec update_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
   defp update_credentials(configured_path, update),
-    do:
-      with_credentials_lock(configured_path, fn -> merge_credentials(configured_path, update) end)
+    do: with_credentials_lock(configured_path, fn target -> merge_credentials(target, update) end)
 
-  @lock_retry_ms 10
-  @lock_max_attempts 500
-
-  @spec with_credentials_lock(String.t(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  @spec with_credentials_lock(String.t(), (String.t() -> :ok | {:error, term()})) ::
+          :ok | {:error, term()}
   defp with_credentials_lock(configured_path, write) do
-    case credential_write_target(configured_path, 0) do
-      {:ok, target} ->
-        :global.trans(
-          {{__MODULE__, :credential_updates, target}, self()},
-          fn -> with_file_lock(target, write) end,
-          [node()],
-          :infinity
-        )
-        |> lock_result()
-
-      {:error, _reason} = error ->
-        error
+    with {:ok, target} <- credential_write_target(configured_path, 0),
+         :ok <- ensure_directory(Path.dirname(target)) do
+      Minga.FileLock.with_lock(target, fn -> write.(target) end)
     end
   end
-
-  @spec with_file_lock(String.t(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
-  defp with_file_lock(target, write) do
-    if File.dir?(Path.dirname(target)) do
-      lock_path = target <> ".lock"
-
-      case acquire_file_lock(lock_path, @lock_max_attempts) do
-        {:ok, io} ->
-          try do
-            write.()
-          after
-            _ = :file.close(io)
-            _ = File.rm(lock_path)
-          end
-
-        {:error, _reason} = error ->
-          error
-      end
-    else
-      write.()
-    end
-  end
-
-  @spec acquire_file_lock(String.t(), non_neg_integer()) ::
-          {:ok, :file.io_device()} | {:error, term()}
-  defp acquire_file_lock(_lock_path, 0), do: {:error, :credential_file_lock_timeout}
-
-  defp acquire_file_lock(lock_path, attempts) do
-    case :file.open(String.to_charlist(lock_path), [:write, :binary, :raw, :exclusive]) do
-      {:ok, io} ->
-        {:ok, io}
-
-      {:error, :eexist} ->
-        receive do
-        after
-          @lock_retry_ms -> acquire_file_lock(lock_path, attempts - 1)
-        end
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  @spec lock_result(:ok | {:error, term()} | :aborted) :: :ok | {:error, term()}
-  defp lock_result(:aborted), do: {:error, :credential_file_lock_aborted}
-  defp lock_result(result), do: result
 
   @spec merge_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
-  defp merge_credentials(configured_path, update) do
-    with {:ok, path} <- credential_write_target(configured_path, 0),
-         {:ok, existing} <- read_credentials_file(path) do
-      replace_credentials_file(path, :json.format(update.(existing)))
+  defp merge_credentials(target, update) do
+    with {:ok, existing} <- read_credentials_file(target) do
+      replace_credentials_file(target, :json.format(update.(existing)))
     end
   end
 

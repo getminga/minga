@@ -64,6 +64,7 @@ impl Error {
                 Some(libc::EPERM) => b"eperm",
                 Some(libc::ENOENT) => b"enoent",
                 Some(libc::ENOSPC) => b"enospc",
+                Some(libc::ELOOP) => b"eloop",
                 _ => b"io",
             },
         }
@@ -74,6 +75,17 @@ impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
+}
+
+pub(super) fn acquire_lock(path: &OsStr) -> Result<OwnedFd, Error> {
+    let bytes = path.as_bytes();
+    if !bytes.starts_with(b"/") || bytes.len() == 1 {
+        return Err(Error::invalid_input());
+    }
+    let c_path = CString::new(bytes).map_err(|_| Error::invalid_input())?;
+    let fd = posix::open_lock(&c_path)?;
+    posix::flock_ex(fd.as_fd())?;
+    Ok(fd)
 }
 
 pub(super) struct Save {
@@ -951,6 +963,29 @@ mod posix {
     pub(super) fn chown(fd: BorrowedFd<'_>, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
         // SAFETY: fd is live.
         status(unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) })
+    }
+
+    pub(super) fn open_lock(path: &CStr) -> io::Result<OwnedFd> {
+        let flags = libc::O_CREAT | libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        // SAFETY: path is NUL-terminated; O_CREAT accepts a mode_t argument.
+        let fd = unsafe { libc::open(path.as_ptr(), flags, STAGE_MODE as libc::c_uint) };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: open returned a new owned file descriptor.
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    }
+
+    pub(super) fn flock_ex(fd: BorrowedFd<'_>) -> io::Result<()> {
+        loop {
+            // SAFETY: fd is live for the duration of the call.
+            match status(unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) }) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub(super) fn close(file: File) -> io::Result<()> {

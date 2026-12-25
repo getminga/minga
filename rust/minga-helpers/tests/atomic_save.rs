@@ -859,3 +859,74 @@ fn replace_refuses_a_concurrent_target_with_identical_contents() {
     assert_eq!(fs::read(&target).unwrap(), b"same bytes");
     assert_missing(&stage_path(&target));
 }
+
+fn recv_lock_reply(output: &mut ChildStdout) -> (u8, Vec<u8>) {
+    let mut header = [0; 4];
+    output.read_exact(&mut header).unwrap();
+    let len = decode_length(header) as usize;
+    let mut body = vec![0; len];
+    output.read_exact(&mut body).unwrap();
+    (body[0], body[1..].to_vec())
+}
+
+fn spawn_lock(lock_path: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_minga-atomic-save"))
+        .arg("lock")
+        .arg(lock_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn lock_acquires_serializes_rejects_symlinks_and_releases_on_eof() {
+    let scratch = Scratch::new();
+    let lock_path = scratch.path("credentials.json.lock");
+
+    let mut first = spawn_lock(&lock_path);
+    let first_in = first.stdin.take().unwrap();
+    let mut first_out = first.stdout.take().unwrap();
+    assert_eq!(recv_lock_reply(&mut first_out), (b'L', vec![]));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let second_path = lock_path.clone();
+    let waiter = std::thread::spawn(move || {
+        let mut second = spawn_lock(&second_path);
+        let mut second_in = second.stdin.take().unwrap();
+        let mut second_out = second.stdout.take().unwrap();
+        let got = recv_lock_reply(&mut second_out);
+        tx.send(got).unwrap();
+        second_in.write_all(&encode_header(4, 0)).unwrap();
+        second_in.flush().unwrap();
+        assert_eq!(recv_lock_reply(&mut second_out), (b'R', vec![]));
+        assert!(second.wait().unwrap().success());
+    });
+
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(120))
+            .is_err(),
+        "second lock holder must block while first holds flock"
+    );
+
+    // Dropping stdin (EOF / abrupt caller death) releases the OS lock without unlinking.
+    drop(first_in);
+    assert!(first.wait().unwrap().success());
+    assert!(lock_path.exists());
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+        (b'L', vec![])
+    );
+    waiter.join().unwrap();
+
+    // Symlink lock paths are rejected via O_NOFOLLOW.
+    let target = scratch.path("real.lock");
+    fs::write(&target, b"").unwrap();
+    let link = scratch.path("link.lock");
+    symlink(&target, &link).unwrap();
+    let mut sym = spawn_lock(&link);
+    let mut sym_out = sym.stdout.take().unwrap();
+    assert_eq!(recv_lock_reply(&mut sym_out), (b'E', b"eloop".to_vec()));
+    assert!(sym.wait().unwrap().success());
+}

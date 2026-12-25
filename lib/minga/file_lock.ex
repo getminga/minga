@@ -1,0 +1,202 @@
+defmodule Minga.FileLock do
+  @moduledoc """
+  Cross-instance advisory file lock backed by `priv/minga-atomic-save lock`.
+
+  Serializes mutations both within the current BEAM node (`:global.trans/4`) and across separate Minga OS processes (`flock(LOCK_EX)`). Because the kernel owns the lock through the helper's open file descriptor, abrupt caller death or BEAM `SIGKILL` releases the lock automatically without leaving stale lock files that block future writes. The lock file itself is never unlinked.
+  """
+
+  @default_timeout_ms 10_000
+
+  @doc """
+  Acquires an exclusive advisory lock on `target_path <> ".lock"` (requiring `target_path`'s parent directory to exist), runs `fun`, and releases the lock before returning.
+  """
+  @spec with_lock(String.t(), (-> result), keyword()) :: result | {:error, term()}
+        when result: term()
+  def with_lock(target_path, fun, opts \\ [])
+      when is_binary(target_path) and is_function(fun, 0) do
+    timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
+    resolved_target = Path.expand(target_path)
+    lock_path = resolved_target <> ".lock"
+
+    :global.trans(
+      {{__MODULE__, resolved_target}, self()},
+      fn -> with_os_lock(lock_path, fun, timeout) end,
+      [node()],
+      :infinity
+    )
+    |> normalize_trans_result()
+  end
+
+  @spec normalize_trans_result(term()) :: term()
+  defp normalize_trans_result(:aborted), do: {:error, :file_lock_aborted}
+  defp normalize_trans_result(result), do: result
+
+  @spec with_os_lock(String.t(), (-> result), pos_integer()) :: result | {:error, term()}
+        when result: term()
+  defp with_os_lock(lock_path, fun, timeout) do
+    owner = self()
+    {worker, monitor} = spawn_monitor(fn -> run_worker(owner, lock_path) end)
+
+    case await_locked(worker, monitor, timeout) do
+      :ok ->
+        try do
+          fun.()
+        after
+          release_worker(worker, monitor)
+        end
+
+      {:error, _reason} = error ->
+        await_worker_down(worker, monitor)
+        error
+    end
+  end
+
+  @spec await_locked(pid(), reference(), pos_integer()) :: :ok | {:error, term()}
+  defp await_locked(worker, monitor, timeout) do
+    receive do
+      {^worker, :locked} ->
+        :ok
+
+      {^worker, {:error, reason}} ->
+        {:error, reason}
+
+      {:DOWN, ^monitor, :process, ^worker, reason} ->
+        {:error, {:file_lock_worker_exit, reason}}
+    after
+      timeout ->
+        {:error, :file_lock_timeout}
+    end
+  end
+
+  @spec release_worker(pid(), reference()) :: :ok
+  defp release_worker(worker, monitor) do
+    send(worker, :release)
+    await_worker_down(worker, monitor)
+  end
+
+  @spec await_worker_down(pid(), reference()) :: :ok
+  defp await_worker_down(worker, monitor) do
+    receive do
+      {^worker, _msg} ->
+        await_worker_down(worker, monitor)
+
+      {:DOWN, ^monitor, :process, ^worker, _reason} ->
+        :ok
+    after
+      5_000 ->
+        Process.exit(worker, :kill)
+        Process.demonitor(monitor, [:flush])
+        :ok
+    end
+  end
+
+  @spec run_worker(pid(), String.t()) :: :ok
+  defp run_worker(owner, lock_path) do
+    Process.flag(:trap_exit, true)
+    owner_ref = Process.monitor(owner)
+
+    case open_port(lock_path) do
+      {:ok, port} ->
+        try do
+          hold_lock(port, owner, owner_ref)
+        after
+          close_port(port)
+        end
+
+      {:error, _reason} = error ->
+        send(owner, {self(), error})
+    end
+
+    :ok
+  end
+
+  @spec hold_lock(port(), pid(), reference()) :: :ok
+  defp hold_lock(port, owner, owner_ref) do
+    case await_helper_reply(port, owner_ref) do
+      {:ok, "L"} ->
+        send(owner, {self(), :locked})
+        await_release(port, owner_ref)
+
+      {:ok, <<"E", reason::binary>>} ->
+        send(owner, {self(), {:error, {:file_lock_failed, reason}}})
+
+      {:error, reason} ->
+        send(owner, {self(), {:error, reason}})
+    end
+  end
+
+  @spec await_release(port(), reference()) :: :ok
+  defp await_release(port, owner_ref) do
+    receive do
+      :release ->
+        send_release(port)
+        _ = await_helper_reply(port, owner_ref)
+        :ok
+
+      {:DOWN, ^owner_ref, :process, _owner, _reason} ->
+        :ok
+
+      {^port, :eof} ->
+        :ok
+
+      {^port, {:exit_status, _status}} ->
+        :ok
+
+      {:EXIT, ^port, _reason} ->
+        :ok
+    end
+  end
+
+  @spec await_helper_reply(port(), reference()) :: {:ok, binary()} | {:error, term()}
+  defp await_helper_reply(port, owner_ref) do
+    receive do
+      {^port, {:data, packet}} ->
+        {:ok, packet}
+
+      {:DOWN, ^owner_ref, :process, _owner, _reason} ->
+        {:error, :owner_down}
+
+      {^port, :eof} ->
+        {:error, :file_lock_helper_eof}
+
+      {^port, {:exit_status, status}} ->
+        {:error, {:file_lock_helper_exit, status}}
+
+      {:EXIT, ^port, reason} ->
+        {:error, {:file_lock_helper_exit, reason}}
+    end
+  end
+
+  @spec send_release(port()) :: :ok
+  defp send_release(port) do
+    Port.command(port, <<4>>)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @spec open_port(String.t()) :: {:ok, port()} | {:error, {:file_lock_unavailable, term()}}
+  defp open_port(lock_path) do
+    executable = Path.join(:code.priv_dir(:minga), "minga-atomic-save")
+
+    {:ok,
+     Port.open({:spawn_executable, executable}, [
+       :binary,
+       :eof,
+       :exit_status,
+       packet: 4,
+       args: ["lock", lock_path]
+     ])}
+  rescue
+    error in ErlangError -> {:error, {:file_lock_unavailable, error.original}}
+    ArgumentError -> {:error, {:file_lock_unavailable, :badarg}}
+  end
+
+  @spec close_port(port()) :: :ok
+  defp close_port(port) do
+    Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+end

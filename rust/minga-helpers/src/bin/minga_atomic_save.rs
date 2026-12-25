@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use minga_helpers::frame::{MAX_PAYLOAD, decode_length, encode_header};
 
-use file::{Error, Policy, Save, SyncMode};
+use file::{Error, Policy, Save, SyncMode, acquire_lock};
 
 fn main() -> ExitCode {
     let mut input = io::stdin().lock();
@@ -36,13 +36,19 @@ fn run(
     input: &mut impl Read,
     output: &mut impl Write,
 ) -> Result<ExitCode, Error> {
-    let (Some(policy), Some(sync), Some(target), Some(stage), None) = (
-        args.next(),
-        args.next(),
-        args.next(),
-        args.next(),
-        args.next(),
-    ) else {
+    let Some(first) = args.next() else {
+        return Err(Error::invalid_input());
+    };
+    if first.as_encoded_bytes() == b"lock" {
+        let (Some(lock_path), None) = (args.next(), args.next()) else {
+            return Err(Error::invalid_input());
+        };
+        return run_lock(&lock_path, input, output);
+    }
+    let policy = first;
+    let (Some(sync), Some(target), Some(stage), None) =
+        (args.next(), args.next(), args.next(), args.next())
+    else {
         return Err(Error::invalid_input());
     };
     let policy = match policy.as_encoded_bytes() {
@@ -86,6 +92,25 @@ fn run(
         _ => return Err(Error::invalid_input()),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn run_lock(
+    lock_path: &std::ffi::OsStr,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<ExitCode, Error> {
+    let _lock = acquire_lock(lock_path)?;
+    reply(output, b'L', b"")?;
+
+    let mut packet = [0; MAX_PAYLOAD + 1];
+    match read_packet(input, &mut packet)? {
+        Some([4]) => {
+            let _ = reply(output, b'R', b"");
+            Ok(ExitCode::SUCCESS)
+        }
+        None => Ok(ExitCode::SUCCESS),
+        _ => Err(Error::invalid_input()),
+    }
 }
 
 fn reply_aborted(output: &mut impl Write, result: Result<(), Error>) -> Result<ExitCode, Error> {

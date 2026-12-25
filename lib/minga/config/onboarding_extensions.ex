@@ -125,13 +125,36 @@ defmodule Minga.Config.OnboardingExtensions do
 
   @doc "Builds the restart summary text for newly changed curated extensions, respecting ADR-0003."
   @spec restart_summary([extension_id()]) :: String.t()
-  def restart_summary([]), do: ""
+  def restart_summary(added_ids) when is_list(added_ids), do: restart_summary(added_ids, [])
 
-  def restart_summary(changed_ids) when is_list(changed_ids) do
+  @doc "Builds the restart summary text distinguishing added and removed curated extensions."
+  @spec restart_summary([extension_id()], [extension_id()]) :: String.t()
+  def restart_summary([], []), do: ""
+
+  def restart_summary(added_ids, removed_ids)
+      when is_list(added_ids) and is_list(removed_ids) do
+    added = Enum.uniq(added_ids)
+    removed = Enum.uniq(removed_ids)
+
+    case {added, removed} do
+      {[], []} ->
+        ""
+
+      {added, []} ->
+        "Restart Minga to activate #{format_extension_names(added)} before starting a chat from Home."
+
+      {[], removed} ->
+        "Restart Minga to finish removing #{format_extension_names(removed)} before starting a chat from Home."
+
+      {added, removed} ->
+        "Restart Minga to activate #{format_extension_names(added)} and finish removing #{format_extension_names(removed)} before starting a chat from Home."
+    end
+  end
+
+  @spec format_extension_names([extension_id()]) :: String.t()
+  defp format_extension_names(ids) do
     names =
-      changed_ids
-      |> Enum.uniq()
-      |> Enum.map(fn id ->
+      Enum.map(ids, fn id ->
         case fetch(id) do
           {:ok, %{name: name}} -> name
           :error -> Atom.to_string(id)
@@ -139,15 +162,9 @@ defmodule Minga.Config.OnboardingExtensions do
       end)
 
     case Enum.reverse(names) do
-      [single] ->
-        "Restart Minga to activate #{single} before starting a chat from Home."
-
-      [second, first] ->
-        "Restart Minga to activate #{first} and #{second} before starting a chat from Home."
-
-      [last | rest_rev] ->
-        init = rest_rev |> Enum.reverse() |> Enum.join(", ")
-        "Restart Minga to activate #{init}, and #{last} before starting a chat from Home."
+      [single] -> single
+      [second, first] -> "#{first} and #{second}"
+      [last | rest_rev] -> "#{rest_rev |> Enum.reverse() |> Enum.join(", ")}, and #{last}"
     end
   end
 

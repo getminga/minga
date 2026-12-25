@@ -375,6 +375,54 @@ defmodule Minga.Config.OnboardingWriter do
   @doc "Restores `path` to a previously captured snapshot (rewriting prior bytes or deleting a newly created file)."
   @spec restore(String.t(), snapshot()) :: :ok | {:error, term()}
   def restore(path, :missing) when is_binary(path) do
+    if not File.exists?(path) and not File.dir?(Path.dirname(path)) do
+      :ok
+    else
+      with_config_lock(path, fn -> restore_unlocked(path, :missing) end)
+    end
+  end
+
+  def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
+    with_config_lock(path, fn -> atomic_write(path, bytes) end)
+  end
+
+  @doc """
+  Writes `source` atomically to `path` under the file lock only if the current file still matches `expected_snapshot`.
+
+  Returns `{:error, :concurrent_modification}` when another writer modified `path` since the snapshot was taken.
+  """
+  @spec write_if_unchanged(String.t(), snapshot(), String.t()) ::
+          :ok | {:error, :concurrent_modification | term()}
+  def write_if_unchanged(path, expected_snapshot, source)
+      when is_binary(path) and is_binary(source) do
+    with_config_lock(path, fn ->
+      with :ok <- verify_expected_snapshot(path, expected_snapshot) do
+        atomic_write(path, source)
+      end
+    end)
+  end
+
+  @doc """
+  Verifies `path` still holds `expected_bytes` and restores `prior_snapshot` under a single lock hold.
+
+  Returns `{:error, :concurrent_modification}` without modifying the file if `path` changed concurrently.
+  """
+  @spec restore_if_matches(String.t(), String.t(), snapshot()) ::
+          :ok | {:error, :concurrent_modification | term()}
+  def restore_if_matches(path, expected_bytes, prior_snapshot)
+      when is_binary(path) and is_binary(expected_bytes) do
+    with_config_lock(path, fn ->
+      case File.read(path) do
+        {:ok, ^expected_bytes} -> restore_unlocked(path, prior_snapshot)
+        {:ok, _other} -> {:error, :concurrent_modification}
+        {:error, :enoent} when prior_snapshot == :missing -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  @spec restore_unlocked(String.t(), snapshot()) :: :ok | {:error, term()}
+  defp restore_unlocked(path, :missing) do
     case File.rm(path) do
       :ok -> :ok
       {:error, :enoent} -> :ok
@@ -382,9 +430,7 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  def restore(path, {:existing, bytes}) when is_binary(path) and is_binary(bytes) do
-    atomic_write(path, bytes)
-  end
+  defp restore_unlocked(path, {:existing, bytes}), do: atomic_write(path, bytes)
 
   @doc """
   Writes onboarding configuration atomically to `config.exs`.
@@ -393,24 +439,52 @@ defmodule Minga.Config.OnboardingWriter do
   - `:path` — explicit target path (defaults to `config_path/0`, honoring `$XDG_CONFIG_HOME`)
   - `:mode` — `:managed` (default) writes/merges managed directives; `:minimal` writes a clean minimal default `use Minga.Config` only when creating a new file
   - `:changes` — full `managed_changes()` map (overrides `options` when provided)
+  - `:expected_snapshot` — when provided, refuses to overwrite `path` if disk content changed since the snapshot (`{:error, :concurrent_modification}`)
   """
   @spec write(options_map(), keyword()) :: :ok | {:error, term()}
   def write(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
     path = Keyword.get_lazy(opts, :path, &config_path/0)
     mode = Keyword.get(opts, :mode, :managed)
     changes = Keyword.get(opts, :changes, %{options: options})
+    expected_snapshot = Keyword.get(opts, :expected_snapshot, :any)
 
-    content =
-      case {mode, File.read(path)} do
-        {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
-        {:minimal, {:ok, existing}} -> {:ok, existing}
-        {:managed, {:error, :enoent}} -> plan_source(:missing, changes)
-        {:managed, {:ok, existing}} -> plan_source(existing, changes)
-        {_mode, {:error, reason}} -> {:error, reason}
+    with_config_lock(path, fn ->
+      with :ok <- verify_expected_snapshot(path, expected_snapshot),
+           {:ok, body} <- plan_write_body(path, mode, changes) do
+        atomic_write(path, body)
       end
+    end)
+  end
 
-    with {:ok, body} <- content do
-      atomic_write(path, body)
+  @spec with_config_lock(String.t(), (-> result)) :: result | {:error, term()}
+        when result: term()
+  defp with_config_lock(path, fun) do
+    with :ok <- File.mkdir_p(Path.dirname(path)) do
+      Minga.FileLock.with_lock(path, fun)
+    end
+  end
+
+  @spec verify_expected_snapshot(String.t(), snapshot() | :any) ::
+          :ok | {:error, :concurrent_modification | term()}
+  defp verify_expected_snapshot(_path, :any), do: :ok
+
+  defp verify_expected_snapshot(path, expected) do
+    case snapshot(path) do
+      {:ok, ^expected} -> :ok
+      {:ok, _other} -> {:error, :concurrent_modification}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec plan_write_body(String.t(), :managed | :minimal, managed_changes()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp plan_write_body(path, mode, changes) do
+    case {mode, File.read(path)} do
+      {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
+      {:minimal, {:ok, existing}} -> {:ok, existing}
+      {:managed, {:error, :enoent}} -> plan_source(:missing, changes)
+      {:managed, {:ok, existing}} -> plan_source(existing, changes)
+      {_mode, {:error, reason}} -> {:error, reason}
     end
   end
 
@@ -903,20 +977,21 @@ defmodule Minga.Config.OnboardingWriter do
          {:ok, begin_line, end_line, _end_text} <- find_comment_block(top_comments) do
       assignments = agent_model_assignments(source)
       after_block = Enum.filter(assignments, fn {line, _val} -> line > end_line end)
-
-      inside_block =
-        Enum.filter(assignments, fn {line, _val} -> line >= begin_line and line <= end_line end)
-
       before_block = Enum.filter(assignments, fn {line, _val} -> line < begin_line end)
 
       cond do
         after_block != [] -> last_assignment(after_block)
-        inside_block != [] -> :none
-        before_block != [] -> last_assignment(before_block)
+        match?({:ok, "apple:system"}, last_assignment(before_block)) -> {:ok, "apple:system"}
         true -> :none
       end
     else
-      _no_block -> find_agent_model_in_source(source)
+      _no_block ->
+        # Without a managed block, the wizard appends after config.exs, so only an existing
+        # apple:system assignment locks the toggle (unchecking would not disable it).
+        case find_agent_model_in_source(source) do
+          {:ok, "apple:system"} -> {:ok, "apple:system"}
+          _other -> :none
+        end
     end
   end
 
