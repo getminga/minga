@@ -968,9 +968,12 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
       )
 
     header_model = EmptyStateBuilder.build(ctx(project_home))
-    assert header_model.git_branch == "feature/incomplete"
+    assert header_model.git_branch == ""
     assert header_model.git_changed_count == 0
+    assert header_model.last_commit_age == ""
     assert header_model.status == "feature/incomplete"
+    refute header_model.status =~ "changed"
+    refute header_model.status =~ "clean"
 
     outside_home =
       home(

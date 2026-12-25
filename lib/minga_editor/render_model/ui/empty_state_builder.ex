@@ -279,8 +279,9 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   end
 
   @spec git_header(Launchpad.t()) :: {String.t(), non_neg_integer(), String.t()}
-  defp git_header(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
-    {branch, changed || 0, visit_age(Map.get(git, :last_commit_at))}
+  defp git_header(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git})
+       when is_integer(changed) do
+    {branch, changed, visit_age(Map.get(git, :last_commit_at))}
   end
 
   defp git_header(%Launchpad{}), do: {"", 0, ""}
