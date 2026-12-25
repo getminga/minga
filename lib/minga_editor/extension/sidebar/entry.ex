@@ -16,7 +16,8 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
 
   @typedoc "Action handler invoked through the editor action pipeline."
   @type action_handler ::
-          (MingaEditor.State.t(), String.t(), map() -> MingaEditor.State.t())
+          (MingaEditor.State.t(), String.t(), map() ->
+             MingaEditor.State.t() | {:schedule, MingaEditor.State.t(), term()})
           | {module(), atom()}
           | {module(), atom(), [term()]}
           | nil
@@ -35,6 +36,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
           icon: String.t(),
           input_handler: module() | nil,
           action_handler: action_handler(),
+          notify_on_close?: boolean(),
           badge_count: non_neg_integer() | nil,
           offer: pos_integer(),
           snapshot: Snapshot.t()
@@ -54,6 +56,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
             icon: "sidebar.left",
             input_handler: nil,
             action_handler: nil,
+            notify_on_close?: false,
             badge_count: nil,
             offer: 1,
             snapshot: Snapshot.new()
@@ -123,4 +126,10 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @spec set_focused(t(), boolean()) :: t()
   def set_focused(%__MODULE__{} = entry, focused?) when is_boolean(focused?),
     do: %{entry | focused?: focused?}
+
+  @doc "Updates the badge count without rotating the offer."
+  @spec set_badge_count(t(), non_neg_integer() | nil) :: t()
+  def set_badge_count(%__MODULE__{} = entry, badge_count)
+      when is_nil(badge_count) or (is_integer(badge_count) and badge_count >= 0),
+      do: %{entry | badge_count: badge_count}
 end

@@ -15,6 +15,7 @@ defmodule MingaEditor.Extension.AsyncJob do
           | {:scope, scope()}
           | {:timeout_ms, pos_integer()}
           | {:busy_message, String.t()}
+          | {:activity, atom()}
   @type result ::
           {:ok, t()} | {:error, :source_unavailable | :invalid_arguments | :invalid_options}
 
