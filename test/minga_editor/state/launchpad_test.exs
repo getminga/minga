@@ -20,7 +20,19 @@ defmodule MingaEditor.State.LaunchpadTest do
                "task-7",
                "action-project_find_file",
                "action-toggle_file_tree",
-               "action-git_status",
+               "action-project_switch",
+               "action-agent_session_history"
+             ]
+
+      with_git = Launchpad.put_git_status_available(lp, true)
+
+      assert Launchpad.item_ids(with_git, ["task-7"]) == [
+               "recent-1",
+               "recent-2",
+               "task-7",
+               "action-project_find_file",
+               "action-toggle_file_tree",
+               "action-git_status_toggle",
                "action-project_switch",
                "action-agent_session_history"
              ]
@@ -45,7 +57,6 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert Launchpad.item_ids(lp, []) == [
                "action-project_find_file",
                "action-toggle_file_tree",
-               "action-git_status",
                "action-project_switch",
                "action-agent_session_history"
              ]

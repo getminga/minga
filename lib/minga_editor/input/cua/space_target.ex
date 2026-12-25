@@ -21,7 +21,6 @@ defmodule MingaEditor.Input.CUA.SpaceTarget do
     :editor,
     :agent,
     :file_tree,
-    :git_status,
     :empty_state,
     :queue,
     :tasks,

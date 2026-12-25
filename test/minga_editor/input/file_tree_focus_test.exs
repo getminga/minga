@@ -172,16 +172,17 @@ defmodule MingaEditor.Input.FileTreeFocusTest do
       Minga.Extension.CodeLease.complete_unload(token)
     end)
 
-    :ok = MingaEditor.Extension.Sidebar.register_git_status(ctx.sidebar_registry, source)
-    send_keys_sync(ctx, "<SPC>osGit Status<CR>")
+    :ok =
+      MingaEditor.Extension.Sidebar.register(ctx.sidebar_registry, source, %{
+        id: "obs_switch",
+        display_name: "Obs Switch",
+        priority: 20,
+        visible?: true,
+        focused?: true
+      })
 
-    switched = editor_state(ctx)
-    assert SidebarWorkflow.active_id(switched) == "git_status"
-    assert FileTreeState.status(switched.workspace.file_tree) == :hidden
-    panel = SidebarWorkflow.git_status_panel(switched)
     send_gui_action(ctx, {:execute_command, "tree_close:#{generation}"})
-    assert SidebarWorkflow.git_status_panel(editor_state(ctx)) == panel
-    assert SidebarWorkflow.active_id(editor_state(ctx)) == "git_status"
+    assert MingaEditor.Extension.Sidebar.active_left(ctx.sidebar_registry).id == "obs_switch"
 
     focus_tree(ctx, :command_open)
     reopened = editor_state(ctx).workspace.file_tree

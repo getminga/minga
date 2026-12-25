@@ -4,7 +4,6 @@ defmodule MingaEditor.Shell.Traditional.DeactivationWorkflow do
   alias MingaEditor.Input.CUA.TUISpaceLeader
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.FlashesWorkflow
-  alias MingaEditor.Shell.Traditional.GitToastWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -21,7 +20,6 @@ defmodule MingaEditor.Shell.Traditional.DeactivationWorkflow do
     |> NoticeWorkflow.dismiss()
     |> FlashesWorkflow.cancel_nav()
     |> FlashesWorkflow.cancel_yank()
-    |> GitToastWorkflow.dismiss()
     |> WhichKeyWorkflow.dismiss()
     |> HoverPopupWorkflow.dismiss()
     |> SignatureHelpWorkflow.dismiss()

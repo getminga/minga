@@ -910,17 +910,8 @@ defmodule MingaEditor.Commands.FileTree do
   @spec reroot(state(), String.t()) :: state()
   defp reroot(state, root), do: FileTreeFreshness.reroot(state, root)
 
-  # Mutual exclusivity: close git status panel when opening file tree.
   @spec close_git_status_if_open(state()) :: state()
-  defp close_git_status_if_open(state) do
-    case SidebarWorkflow.git_status_panel(state) do
-      nil ->
-        state
-
-      _panel ->
-        SidebarWorkflow.close_git_status(state)
-    end
-  end
+  defp close_git_status_if_open(state), do: state
 
   # Opens a file from the tree, reusing an existing buffer when one exists
   # for the same path. Without the dedup check, the file tree creates

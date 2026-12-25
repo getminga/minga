@@ -24,6 +24,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
       input.intent.frame
       |> maybe_put_editing_model(Keyword.get(opts, :editing_model))
       |> maybe_put_platform(Keyword.get(opts, :platform))
+      |> Map.put(:home_git_status_available?, Keyword.get(opts, :git_status_available?, false))
 
     %Context{
       intent: %{input.intent | frame: frame},
@@ -120,6 +121,17 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Enum.map(section(vim_model, :next).items, &{&1.label, &1.chord}) == [
              {"Find a file", "SPC SPC"},
              {"File tree", "SPC o p"},
+             {"Switch project", "SPC p p"}
+           ]
+
+    vim_with_git =
+      EmptyStateBuilder.build(
+        ctx(home([]), editing_model: :vim, platform: :macos, git_status_available?: true)
+      )
+
+    assert Enum.map(section(vim_with_git, :next).items, &{&1.label, &1.chord}) == [
+             {"Find a file", "SPC SPC"},
+             {"File tree", "SPC o p"},
              {"Git status", ""},
              {"Switch project", "SPC p p"}
            ]
@@ -135,7 +147,6 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Enum.map(section(cua_mac, :next).items, &{&1.label, &1.chord}) == [
              {"Find a file", "⌘P"},
              {"File tree", "⌘B"},
-             {"Git status", ""},
              {"Switch project", ""}
            ]
 
@@ -147,7 +158,6 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert Enum.map(section(cua_gtk, :next).items, &{&1.label, &1.chord}) == [
              {"Find a file", "⌃P"},
              {"File tree", "⌃B"},
-             {"Git status", ""},
              {"Switch project", ""}
            ]
   end

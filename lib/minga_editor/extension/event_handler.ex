@@ -11,7 +11,6 @@ defmodule MingaEditor.Extension.EventHandler do
 
   alias Minga.Extension.CallbackInvoker
   alias MingaEditor.Extension.AsyncJob
-  alias MingaEditor.Extension.RepositoryJob
   alias MingaEditor.State, as: EditorState
 
   @typedoc "A runtime editor event offered to registered extensions."
@@ -26,7 +25,7 @@ defmodule MingaEditor.Extension.EventHandler do
   @typedoc "A handler either updates editor state or successfully declines."
   @type callback_result ::
           {:handled, EditorState.t()}
-          | {:schedule, EditorState.t(), AsyncJob.t() | RepositoryJob.t()}
+          | {:schedule, EditorState.t(), AsyncJob.t()}
           | :not_matched
 
   @doc "Handles one runtime editor event in a bounded effect worker."

@@ -148,10 +148,10 @@ defmodule Minga.Keymap.Scope.CUAScopeTest do
     end
   end
 
-  # ── Desktop CUA chords across all four desktop scopes ──────────────────────
+  # ── Desktop CUA chords across all three desktop scopes ─────────────────────
 
-  describe "cua_desktop_chords across editor, agent, file_tree, and git_status" do
-    @desktop_scopes [:editor, :agent, :file_tree, :git_status]
+  describe "cua_desktop_chords across editor, agent, and file_tree" do
+    @desktop_scopes [:editor, :agent, :file_tree]
 
     test "every desktop chord works in every desktop scope and Ctrl+O stays unbound" do
       expected = [

@@ -1,10 +1,8 @@
 defmodule MingaEditor.RenderModel.UI.GitStatusBuilder do
   @moduledoc false
+  # Golden parity oracle kept only until Wave 2 retires `gui_git_status` (0x85) from the protocol schema.
 
   alias Minga.RenderModel.UI.GitStatus
-  alias MingaEditor.GitStatus.CleanTree
-  alias MingaEditor.GitStatus.TUIState
-  alias MingaEditor.Shell.Traditional.GitToast
 
   @spec build(map() | nil, boolean(), map() | nil) :: GitStatus.t()
   def build(nil, syncing, toast) do
@@ -41,50 +39,34 @@ defmodule MingaEditor.RenderModel.UI.GitStatusBuilder do
     }
   end
 
-  @spec build(map() | nil, boolean(), map() | nil, TUIState.t() | nil, CleanTree.facts() | nil) ::
-          GitStatus.t()
-  def build(panel, syncing, toast, tui, facts) do
-    {cursor, collapsed} = TUIState.presentation(tui || TUIState.new())
-    model = build(panel, syncing, toast)
-
-    %{
-      model
-      | terminal_cursor: cursor,
-        terminal_collapsed: collapsed,
-        empty: if(facts, do: CleanTree.empty_list(facts, cursor))
-    }
-  end
-
   @spec panel_to_map(map()) :: map()
   defp panel_to_map(%{__struct__: _module} = panel), do: Map.from_struct(panel)
   defp panel_to_map(panel), do: panel
 
-  # Normalize each source entry into the wire-shaped map the generated
-  # encode_git_status_entry/1 consumes. All derivation lives here (ruling 4): the
-  # path_hash and the multi-field section predicate that used to live in the
-  # encoder become plain fields.
   @spec wire_entries([map()]) :: [GitStatus.wire_entry()]
   defp wire_entries(entries) do
     Enum.map(entries, fn entry ->
       %{
         path_hash: :erlang.phash2(entry.path, 0xFFFFFFFF),
-        section: MingaEditor.GitStatus.Panel.section(entry),
+        section: entry_section(entry),
         status: entry.status,
         path: entry.path
       }
     end)
   end
 
-  # Normalize a raw toast into the non-nullable wire map (presence byte plus the
-  # conditional level/action/message tail). A nil action maps to :none.
+  @spec entry_section(%{
+          required(:status) => atom(),
+          required(:staged) => boolean(),
+          optional(atom()) => term()
+        }) :: 0..3
+  defp entry_section(%{status: :untracked}), do: 2
+  defp entry_section(%{status: :conflict}), do: 3
+  defp entry_section(%{staged: true}), do: 0
+  defp entry_section(%{status: _, staged: false}), do: 1
+
   @spec normalize_toast(map() | nil) :: GitStatus.wire_toast()
   defp normalize_toast(nil), do: %{present: 0}
-
-  defp normalize_toast(%GitToast{id: id, message: message, level: level, retry: retry})
-       when is_binary(message) and level in [:info, :success, :warning, :error] do
-    action = if is_nil(retry), do: :none, else: :pull_and_retry
-    %{present: 1, id: id, level: level, action: action, message: message}
-  end
 
   defp normalize_toast(%{message: message, level: level, action: action} = toast)
        when is_binary(message) and level in [:info, :success, :warning, :error] do

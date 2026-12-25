@@ -698,13 +698,11 @@ struct CommandDispatcherRoutingTests {
             backgroundSubagentLabel: ""
         )
         feed.send(chrome: CoreFrameHarness.fileTree(treeState: FileTreeVisibilityState.ready.rawValue, rootPath: "/tmp")
-            + CoreFrameHarness.statusBar(status)
-            + CoreFrameHarness.gitStatus(branchName: "feature/publication", entryBasePath: "/tmp", panelID: 1, commitTargetID: 101))
+            + CoreFrameHarness.statusBar(status))
 
         #expect(gui.shellInput.activeSidebarSlot == .fileTree)
         #expect(gui.fileTreeState.visible)
         #expect(gui.statusBarState.gitBranch == "feature/publication")
-        #expect(gui.gitStatusState.snapshot.branchName == "feature/publication")
     }
 
     @Test("the Observatory structured list updates observatoryListState")
@@ -747,17 +745,15 @@ struct CommandDispatcherRoutingTests {
     @Test("a keyframe that sends none of the sidebar surfaces hides each one")
     @MainActor func sidebarSurfacesHideWhenAKeyframeSendsNone() throws {
         let (harness, dispatcher, gui) = makeCoreDispatcher()
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.fileTree(rootPath: "/project")
-            + CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101))
-        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.fileTree(rootPath: "/project"))
+        #expect(gui.fileTreeState.visible)
 
         // A delta that sends none keeps every surface as it was.
         harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher)
-        #expect(gui.fileTreeState.visible && gui.gitStatusState.snapshot.visible)
+        #expect(gui.fileTreeState.visible)
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher)
         #expect(!gui.fileTreeState.visible && gui.fileTreeState.projectRoot == "")
-        #expect(!gui.gitStatusState.snapshot.visible)
         #expect(gui.shellInput.activeSidebarSlot == nil)
     }
 
@@ -967,90 +963,6 @@ struct CommandDispatcherRoutingTests {
         #expect(feed.gui.fileTreeState.errorReason == "permission denied")
     }
 
-    @Test("git status from the chrome snapshot updates state when the repo has entries")
-    @MainActor func guiGitStatusRouting() throws {
-        let feed = StatusBarFeed()
-        let rawEntries = [
-            Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 1, path: "lib/editor.ex")
-        ]
-        feed.send(chrome: CoreFrameHarness.gitStatus(ahead: 2, branchName: "main", entries: rawEntries, stashCount: 4, panelID: 41, commitTargetID: 101))
-
-        let gui = feed.gui
-        #expect(gui.gitStatusState.snapshot.visible == true)
-        #expect(gui.gitStatusState.snapshot.panelID == 41)
-        #expect(gui.gitStatusState.snapshot.commitTargetID == 101)
-        #expect(gui.gitStatusState.snapshot.branchName == "main")
-        #expect(gui.gitStatusState.snapshot.ahead == 2)
-        #expect(gui.gitStatusState.snapshot.stashCount == 4)
-        #expect(gui.gitStatusState.snapshot.changedEntries.count == 1)
-        #expect(gui.gitStatusState.snapshot.changedEntries[0].path == "lib/editor.ex")
-    }
-
-    @Test("git status refresh rotates the panel but preserves the commit target session")
-    @MainActor func guiGitStatusRefreshPreservesLocalSession() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "old subject", panelID: 41, commitTargetID: 101))
-
-        gui.gitStatusState.updateDraft("typed subject\n\nbody", for: 41)
-        gui.gitStatusState.setAmendMode(true, for: 41)
-        gui.gitStatusState.toggleSection(.changed)
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(syncing: true, ahead: 3, behind: 1, branchName: "main", entryBasePath: "/repo",
-                                                     lastCommitMessage: "new subject", stashCount: 2, panelID: 42, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.branchName == "main")
-        #expect(gui.gitStatusState.snapshot.panelID == 42)
-        #expect(gui.gitStatusState.snapshot.commitTargetID == 101)
-        #expect(gui.gitStatusState.snapshot.lastCommitMessage == "new subject")
-        #expect(gui.gitStatusState.snapshot.ahead == 3)
-        #expect(gui.gitStatusState.session.draft == "typed subject\n\nbody")
-        #expect(gui.gitStatusState.session.amendMode == true)
-        #expect(gui.gitStatusState.session.collapsedSections == [.changed])
-        #expect(gui.gitStatusState.canSubmit)
-    }
-
-    @Test("a frame the core refuses preserves the last-good git snapshot and local session")
-    @MainActor func rejectedFramePreservesGitStatusAuthorities() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "last-good", entryBasePath: "/repo", lastCommitMessage: "last good subject", panelID: 41, commitTargetID: 101))
-        gui.gitStatusState.updateDraft("local draft", for: 41)
-        gui.gitStatusState.toggleSection(.staged)
-
-        // A repo state the schema does not name is refused.
-        let refused = CoreFrameHarness.gitStatus(repoState: 9, syncing: true, ahead: 9, branchName: "rejected", entryBasePath: "/other-base",
-                                                 lastCommitMessage: "rejected subject", stashCount: 4, panelID: 42, commitTargetID: 43)
-        feed.sendRefused(chrome: refused)
-
-        #expect(gui.gitStatusState.snapshot.branchName == "last-good")
-        #expect(gui.gitStatusState.snapshot.panelID == 41)
-        #expect(gui.gitStatusState.snapshot.commitTargetID == 101)
-        #expect(gui.gitStatusState.snapshot.lastCommitMessage == "last good subject")
-        #expect(gui.gitStatusState.session.draft == "local draft")
-        #expect(gui.gitStatusState.session.collapsedSections == [.staged])
-    }
-
-    @Test("a git status whose paths are not UTF-8 commits: the paths read as empty as before the core owned git status, and the rest of the panel shows")
-    @MainActor func gitStatusPathsThatAreNotUTF8Commit() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        var status = CoreFrameHarness.gitStatus(branchName: "main", entries: [Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/bad.ex")],
-                                                entryBasePath: "/odd-base", lastCommitMessage: "subject", panelID: 41, commitTargetID: 101)
-        let base = try #require(status.firstRange(of: Data("/odd-base".utf8)))
-        status[base.lowerBound + 1] = 0xFF
-        let path = try #require(status.firstRange(of: Data("lib/bad.ex".utf8)))
-        status[path.lowerBound + 4] = 0xFF
-        feed.send(chrome: status)
-
-        #expect(gui.gitStatusState.snapshot.panelID == 41)
-        #expect(gui.gitStatusState.snapshot.branchName == "main")
-        #expect(gui.gitStatusState.snapshot.entryBasePath == "")
-        #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == [""])
-    }
-
     /// Replaces the first byte after the first `marker` in `data` with 0xFF, so that text is no longer valid UTF-8.
     private func corrupting(_ data: Data, after marker: String) throws -> Data {
         var corrupted = data
@@ -1100,141 +1012,6 @@ struct CommandDispatcherRoutingTests {
         feed.send(chrome: try corrupting(CoreFrameHarness.fileTree(generation: 2, treeFlags: 0x03, treeState: 3, selectedId: "c", rootPath: "/proj~", entries: [entries[2]]), after: "/proj"))
         let rooted = try #require(feed.gui.fileTreeState.entries.first)
         #expect(feed.gui.fileTreeState.projectRootIsLossy && feed.gui.fileTreeState.localFileURL(for: rooted) == nil)
-    }
-
-    @Test("amend mode leaves the draft empty when the last commit message was not UTF-8, and prefills a message that was")
-    @MainActor func amendDraftSkipsALossyLastCommitMessage() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101), after: "fix"))
-        #expect(gui.gitStatusState.snapshot.lastCommitMessageIsLossy && gui.gitStatusState.snapshot.lastCommitMessage == "fix\u{FFFD}it")
-        gui.gitStatusState.setAmendMode(true, for: 41)
-        #expect(gui.gitStatusState.session.amendMode && gui.gitStatusState.session.draft == "")
-
-        let fresh = StatusBarFeed()
-        fresh.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entryBasePath: "/repo", lastCommitMessage: "fix it", panelID: 41, commitTargetID: 101))
-        fresh.gui.gitStatusState.setAmendMode(true, for: 41)
-        #expect(fresh.gui.gitStatusState.session.draft == "fix it")
-    }
-
-    @Test("Reveal in Finder is not offered for a git status entry whose path, or the base path, is not UTF-8, and the rest of the panel keeps working")
-    @MainActor func revealIsWithheldForLossyGitPaths() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        let entries = [
-            Wire.GitStatusEntry(pathHash: 1, section: 1, status: 1, path: "lib/odd.ex"),
-            Wire.GitStatusEntry(pathHash: 2, section: 1, status: 1, path: "lib/fine.ex"),
-        ]
-        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: entries, entryBasePath: "/repo", panelID: 41, commitTargetID: 101), after: "lib/odd"))
-        let snapshot = gui.gitStatusState.snapshot
-        let rows = snapshot.changedEntries
-        #expect(snapshot.visible && rows.count == 2)
-        #expect(rows[0].pathIsLossy && snapshot.revealPath(for: rows[0]) == nil)
-        #expect(snapshot.revealPath(for: rows[1]) == "/repo/lib/fine.ex")
-
-        feed.send(chrome: try corrupting(CoreFrameHarness.gitStatus(branchName: "main", entries: [entries[1]], entryBasePath: "/repo", panelID: 42, commitTargetID: 101), after: "/rep"))
-        let based = gui.gitStatusState.snapshot
-        #expect(based.entryBasePathIsLossy && based.changedEntries.count == 1)
-        #expect(based.revealPath(for: based.changedEntries[0]) == nil)
-    }
-
-    @Test("git status hides when no panel token is installed, keeping its syncing state and toast")
-    @MainActor func guiGitStatusHidesOnClearSignal() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        // First show it with real data
-        let rawEntries = [
-            Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 1, path: "lib/editor.ex")
-        ]
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: rawEntries, panelID: 41, commitTargetID: 101))
-        #expect(gui.gitStatusState.snapshot.visible == true)
-
-        // Syncing and toast can update even after the installed panel closes.
-        feed.send(chrome: CoreFrameHarness.gitStatus(repoState: 1, syncing: true, toast: (message: "Push failed", level: 1, action: 1), toastID: 7))
-        #expect(gui.gitStatusState.snapshot.visible == false)
-        #expect(gui.gitStatusState.snapshot.panelID == 0)
-        #expect(gui.gitStatusState.snapshot.commitTargetID == 0)
-        #expect(gui.gitStatusState.snapshot.syncing == true)
-        #expect(gui.gitStatusState.snapshot.toastMessage == "Push failed")
-        #expect(gui.gitStatusState.snapshot.toastAction == .pullAndRetry)
-    }
-
-    @Test("git status keeps unknown-status entries, and the core refuses a status byte the schema does not name")
-    @MainActor func guiGitStatusKeepsUnknownStatus() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: [
-            Wire.GitStatusEntry(pathHash: 12345, section: 1, status: 0, path: "lib/unknown.ex")
-        ], panelID: 41, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.changedEntries.count == 1)
-        #expect(gui.gitStatusState.snapshot.changedEntries[0].status == .unknown)
-
-        // The BEAM's encoder writes 0 for any status it does not name, so a larger byte is malformed and the frame is refused.
-        feed.sendRefused(chrome: CoreFrameHarness.gitStatus(branchName: "next", entries: [
-            Wire.GitStatusEntry(pathHash: 12346, section: 1, status: 99, path: "lib/invalid-status.ex")
-        ], panelID: 41, commitTargetID: 101))
-        #expect(gui.gitStatusState.snapshot.branchName == "main")
-        #expect(gui.gitStatusState.snapshot.changedEntries.map(\.path) == ["lib/unknown.ex"])
-    }
-
-    @Test("git status drops entries with invalid sections")
-    @MainActor func guiGitStatusDropsInvalidSections() throws {
-        let feed = StatusBarFeed()
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", entries: [
-            Wire.GitStatusEntry(pathHash: 12345, section: 99, status: 1, path: "lib/bad-section.ex"),
-            Wire.GitStatusEntry(pathHash: 12346, section: 1, status: 1, path: "lib/good.ex")
-        ], panelID: 41, commitTargetID: 101))
-
-        #expect(feed.gui.gitStatusState.snapshot.totalCount == 1)
-        #expect(feed.gui.gitStatusState.snapshot.changedEntries.map(\.path) == ["lib/good.ex"])
-    }
-
-    @Test("git status shows an installed not-a-repo panel without a project root")
-    @MainActor func guiGitStatusShowsNotARepoPanel() throws {
-        let feed = StatusBarFeed()
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(repoState: 1, panelID: 41, commitTargetID: 101))
-
-        #expect(feed.gui.gitStatusState.snapshot.visible == true)
-        #expect(feed.gui.gitStatusState.snapshot.repoState == .notARepo)
-        #expect(feed.gui.gitStatusState.snapshot.panelID == 41)
-    }
-
-    @Test("git status shows the panel for a normal repo with a clean working tree and its next steps")
-    @MainActor func guiGitStatusShowsCleanRepo() throws {
-        let feed = StatusBarFeed()
-        let cleanTree = Wire.EmptyList(glyph: "●", title: "Nothing to commit on main.", why: "2 commits to push.",
-                                       actions: [Wire.EmptyListAction(id: "git_status_push", key: "P", label: "Push to remote")])
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 41, commitTargetID: 101, cleanTree: cleanTree))
-        #expect(feed.gui.gitStatusState.snapshot.visible == true)
-        #expect(feed.gui.gitStatusState.snapshot.branchName == "main")
-        #expect(feed.gui.gitStatusState.cleanTree == cleanTree)
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 42, commitTargetID: 101))
-        #expect(feed.gui.gitStatusState.cleanTree == nil)
-    }
-
-    @Test("a git status toast clears when the next status carries none, and the core refuses a toast level or action the schema does not name")
-    @MainActor func guiGitStatusToastFallback() throws {
-        let feed = StatusBarFeed()
-        let gui = feed.gui
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", toast: (message: "Remote failed", level: 1, action: 0), toastID: 3, panelID: 41, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.toastMessage == "Remote failed")
-        #expect(gui.gitStatusState.snapshot.toastLevel == .error)
-        #expect(gui.gitStatusState.snapshot.toastAction == .none)
-
-        for (level, action) in [(UInt8(99), UInt8(0)), (UInt8(0), UInt8(99))] {
-            feed.sendRefused(chrome: CoreFrameHarness.gitStatus(branchName: "main", toast: (message: "Unknown", level: level, action: action), toastID: 4, panelID: 41, commitTargetID: 101))
-            #expect(gui.gitStatusState.snapshot.toastMessage == "Remote failed")
-        }
-
-        feed.send(chrome: CoreFrameHarness.gitStatus(branchName: "main", panelID: 42, commitTargetID: 101))
-
-        #expect(gui.gitStatusState.snapshot.toastMessage == nil)
-        #expect(gui.gitStatusState.snapshot.toastLevel == .success)
-        #expect(gui.gitStatusState.snapshot.toastAction == .none)
     }
 
     @Test("completion from the chrome snapshot shows its items, and a selection brings its documentation")

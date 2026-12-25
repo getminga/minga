@@ -11,11 +11,9 @@ defmodule MingaEditor.Frontend.Emit.Context do
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.RenderPipeline.WorkspaceIntent
-  alias MingaEditor.Shell.Traditional.GitToast
   alias MingaEditor.State
   alias MingaEditor.State.Windows
   alias MingaEditor.UI.FontRegistry
-  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
 
   @type t :: %__MODULE__{
           intent: Intent.t(),
@@ -25,7 +23,6 @@ defmodule MingaEditor.Frontend.Emit.Context do
           font_registry: FontRegistry.t(),
           title: String.t(),
           completion: Completion.t() | nil,
-          git_toast: GitToast.t() | nil,
           frame_seq: non_neg_integer() | nil,
           prompt: MingaEditor.Agent.View.PromptFrame.t() | nil,
           surface_placements: [MingaEditor.Layout.SurfaceRegistry.wire_placement()],
@@ -43,7 +40,6 @@ defmodule MingaEditor.Frontend.Emit.Context do
     :font_registry,
     :title,
     :completion,
-    :git_toast,
     :frame_seq,
     :prompt,
     surface_placements: [],
@@ -56,7 +52,6 @@ defmodule MingaEditor.Frontend.Emit.Context do
   @spec from_input(Input.t()) :: t()
   def from_input(%Input{} = input) do
     frame = input.intent.frame
-    shell_state = frame.shell_state
     gui? = MingaEditor.Frontend.gui?(frame.capabilities)
 
     %__MODULE__{
@@ -67,7 +62,6 @@ defmodule MingaEditor.Frontend.Emit.Context do
       font_registry: input.font_registry,
       title: compute_title(input, frame.shell),
       completion: MingaEditor.Shell.Traditional.ModalWorkflow.completion(input),
-      git_toast: git_toast(shell_state),
       frame_seq: input.frame_seq,
       prompt: input.prompt,
       acknowledgement_required?: acknowledgement_required?(frame),
@@ -117,8 +111,4 @@ defmodule MingaEditor.Frontend.Emit.Context do
       end
     end
   end
-
-  @spec git_toast(term()) :: GitToast.t() | nil
-  defp git_toast(%TraditionalState{git_toast: git_toast}), do: git_toast
-  defp git_toast(_shell_state), do: nil
 end

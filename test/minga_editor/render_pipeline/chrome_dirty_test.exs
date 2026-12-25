@@ -5,11 +5,9 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
   alias Minga.Test.Call
   alias Minga.Test.RecordingFrontend
   alias MingaEditor.Extension.Sidebar
-  alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.RenderPipeline.Input
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Traditional.SidebarWorkflow
   alias MingaEditor.Test.FakeShell
 
   setup do
@@ -190,17 +188,7 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       input = Input.from_editor_state(state)
       fp1 = Input.chrome_fingerprint(input)
 
-      state =
-        SidebarWorkflow.replace_git_status(
-          state,
-          GitStatusPanel.new(%{
-            repo_state: :normal,
-            branch: "main",
-            ahead: 0,
-            behind: 0,
-            entries: []
-          })
-        )
+      state = MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Updated")
 
       input2 = Input.from_editor_state(state)
       fp2 = Input.chrome_fingerprint(input2)
