@@ -118,6 +118,7 @@ defmodule Minga.Application do
     # before Minga.Log.MessagesBuffer subscribes and drains it on init.
     Minga.LoggerHandler.ensure_buffer_table()
     Minga.Buffer.CancellationGate.init()
+    Minga.Config.WriterHistory.init()
     Grammar.init_registry()
     DevHandler.attach()
 

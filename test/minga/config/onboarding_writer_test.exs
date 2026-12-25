@@ -1,5 +1,10 @@
 defmodule Minga.Config.OnboardingWriterTest do
-  use ExUnit.Case, async: true
+  # Spawns the real minga-atomic-save executable through a Port during write and restore tests.
+  use ExUnit.Case, async: false
+
+  import Bitwise, only: [band: 2]
+
+  @moduletag timeout: 30_000
 
   alias Minga.Config.OnboardingWriter
 
@@ -461,6 +466,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     test "restores pre-existing bytes on rollback" do
       path = tmp_path("existing/config.exs")
       File.mkdir_p!(Path.dirname(path))
+      File.chmod!(Path.dirname(path), 0o755)
       original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
       File.write!(path, original)
 
@@ -472,20 +478,906 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert File.read!(path) == original
     end
 
-    test "deletes newly created file on rollback" do
+    test "leaves newly created file in place and reports incomplete rollback with target path" do
       path = tmp_path("new/config.exs")
 
       assert {:ok, :missing} = OnboardingWriter.snapshot(path)
       assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
       assert File.exists?(path)
+      {:ok, %{target_path: resolved_path}} = Minga.Config.Writer.resolve_target_location(path)
 
-      assert :ok = OnboardingWriter.restore(path, :missing)
-      refute File.exists?(path)
+      assert {:error, {:incomplete_rollback, ^resolved_path}} =
+               OnboardingWriter.restore(path, :missing)
+
+      assert File.exists?(path)
+      assert File.read!(path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
     end
 
+    test "preserves relative, chained, and dangling symlinks and restrictive permissions on write and restore" do
+      root = tmp_dir("onboarding-symlinks")
+      dotfiles = Path.join(root, "dotfiles")
+      config_dir = Path.join(root, "config")
+      File.mkdir_p!(dotfiles)
+      File.mkdir_p!(config_dir)
+      File.chmod!(dotfiles, 0o755)
+      File.chmod!(config_dir, 0o755)
+
+      # Relative symlink to 0o600 target
+      rel_target = Path.join(dotfiles, "config.exs")
+      rel_link = Path.join(config_dir, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(rel_target, original)
+      File.chmod!(rel_target, 0o600)
+      File.ln_s!("../dotfiles/config.exs", rel_link)
+      rel_link_lstat = File.lstat!(rel_link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(rel_link)
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: rel_link, mode: :managed)
+
+      assert File.lstat!(rel_link).type == :symlink
+      assert File.lstat!(rel_link).inode == rel_link_lstat.inode
+      assert File.read_link!(rel_link) == "../dotfiles/config.exs"
+      assert band(File.stat!(rel_target).mode, 0o7777) == 0o600
+      assert File.read!(rel_target) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      assert :ok = OnboardingWriter.restore(rel_link, snap)
+      assert File.lstat!(rel_link).type == :symlink
+      assert band(File.stat!(rel_target).mode, 0o7777) == 0o600
+      assert File.read!(rel_target) == original
+
+      # Chained symlink with 0o640 target
+      chain_target = Path.join(dotfiles, "chain_target.exs")
+      chain_mid = Path.join(dotfiles, "chain_mid.exs")
+      chain_link = Path.join(config_dir, "chain_config.exs")
+      File.write!(chain_target, "use Minga.Config\n")
+      File.chmod!(chain_target, 0o640)
+      File.ln_s!(chain_target, chain_mid)
+      File.ln_s!(chain_mid, chain_link)
+
+      assert :ok = OnboardingWriter.write(%{theme: :astrodark}, path: chain_link, mode: :managed)
+      assert File.lstat!(chain_link).type == :symlink
+      assert File.lstat!(chain_mid).type == :symlink
+      assert band(File.stat!(chain_target).mode, 0o7777) == 0o640
+      assert File.read!(chain_target) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      # Dangling symlink: creates target while keeping link; rollback leaves it in place.
+      dangling_target = Path.join(dotfiles, "dangling_target.exs")
+      dangling_link = Path.join(config_dir, "dangling_config.exs")
+      File.ln_s!(dangling_target, dangling_link)
+
+      {:ok, %{target_path: resolved_dangling}} =
+        Minga.Config.Writer.resolve_target_location(dangling_link)
+
+      assert {:ok, {:missing_target, ^resolved_dangling} = dangling_snap} =
+               OnboardingWriter.snapshot(dangling_link)
+
+      assert :ok =
+               OnboardingWriter.write(%{theme: :astrodark}, path: dangling_link, mode: :managed)
+
+      assert File.lstat!(dangling_link).type == :symlink
+      assert File.exists?(dangling_target)
+      assert File.read!(dangling_link) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      assert {:error, {:incomplete_rollback, ^resolved_dangling}} =
+               OnboardingWriter.restore(dangling_link, dangling_snap)
+
+      assert File.lstat!(dangling_link).type == :symlink
+      assert File.exists?(dangling_target)
+    end
+
+    test "declines unsupported targets before making changes" do
+      root = tmp_dir("onboarding-unsupported")
+
+      # Read-only 0o400 file
+      ro_path = Path.join(root, "ro_config.exs")
+      File.write!(ro_path, "use Minga.Config\n")
+      File.chmod!(ro_path, 0o400)
+      assert {:error, :eacces} = OnboardingWriter.snapshot(ro_path)
+      assert {:error, :eacces} = OnboardingWriter.write(%{theme: :astrodark}, path: ro_path)
+      assert band(File.stat!(ro_path).mode, 0o7777) == 0o400
+      assert File.read!(ro_path) == "use Minga.Config\n"
+
+      # Hard-linked file
+      hard_a = Path.join(root, "hard_a.exs")
+      hard_b = Path.join(root, "hard_b.exs")
+      File.write!(hard_a, "use Minga.Config\n")
+      File.ln!(hard_a, hard_b)
+      inode = File.stat!(hard_a).inode
+
+      assert {:error, :hard_link_unsupported} = OnboardingWriter.snapshot(hard_b)
+
+      assert {:error, :hard_link_unsupported} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: hard_b)
+
+      assert File.stat!(hard_a).inode == inode
+      assert File.stat!(hard_b).inode == inode
+      assert File.stat!(hard_b).links == 2
+      assert File.read!(hard_b) == "use Minga.Config\n"
+
+      # Symlink loop
+      loop_a = Path.join(root, "loop_a.exs")
+      loop_b = Path.join(root, "loop_b.exs")
+      File.ln_s!(loop_b, loop_a)
+      File.ln_s!(loop_a, loop_b)
+      assert {:error, :eloop} = OnboardingWriter.snapshot(loop_a)
+      assert {:error, :eloop} = OnboardingWriter.write(%{theme: :astrodark}, path: loop_a)
+
+      # Directory
+      dir_path = Path.join(root, "config_dir.exs")
+      File.mkdir_p!(dir_path)
+      assert {:error, :eisdir} = OnboardingWriter.snapshot(dir_path)
+      assert {:error, :eisdir} = OnboardingWriter.write(%{theme: :astrodark}, path: dir_path)
+    end
+
+    test "write/2 refuses when target changes between snapshot/1 and write/2" do
+      root = tmp_dir("onboarding-write-swap")
+      path = Path.join(root, "config.exs")
+      other = Path.join(root, "other.exs")
+      File.write!(path, "use Minga.Config\n")
+      File.write!(other, "use Minga.Config\n")
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Replace regular file with a symlink to another file before write/2.
+      File.rm!(path)
+      File.ln_s!(other, path)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, expected_snapshot: snap)
+
+      assert File.read!(other) == "use Minga.Config\n"
+
+      # Replacing a :missing snapshot path before write/2 is also refused.
+      missing_path = Path.join(root, "was_missing.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_path)
+      File.write!(missing_path, "user created\n")
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write(%{theme: :astrodark},
+                 path: missing_path,
+                 expected_snapshot: :missing
+               )
+
+      assert File.read!(missing_path) == "user created\n"
+    end
+
+    test "write_with_receipt/2 refuses an in-place edit (same inode, newer bytes) after snapshot" do
+      root = tmp_dir("onboarding-inplace-edit")
+      path = Path.join(root, "config.exs")
+      initial = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, initial)
+      inode = File.stat!(path).inode
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Same-inode in-place overwrite between snapshot and write_with_receipt.
+      external_edit =
+        "use Minga.Config\n# external in-place edit\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(path, external_edit)
+      assert File.stat!(path).inode == inode
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      assert File.read!(path) == external_edit
+
+      # Same-inode, identical-length in-place overwrite during native prepare check is also refused.
+      path2 = Path.join(root, "config2.exs")
+      orig2 = "use Minga.Config\nset :theme, :catppuccin_aaaaa\n"
+      same_len_edit = "use Minga.Config\nset :theme, :catppuccin_bbbbb\n"
+      assert byte_size(orig2) == byte_size(same_len_edit)
+      File.write!(path2, orig2)
+      inode2 = File.stat!(path2).inode
+
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path2)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path2,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 before_commit: fn ->
+                   File.write!(path2, same_len_edit)
+                   assert File.stat!(path2).inode == inode2
+                 end
+               )
+
+      assert File.read!(path2) == same_len_edit
+    end
+
+    test "restore/2 refuses without clobbering when target is swapped to symlink, hard link, or read-only file" do
+      root = tmp_dir("onboarding-restore-swap")
+
+      # Swapped to symlink between snapshot and restore
+      sym_swap = Path.join(root, "sym_swap.exs")
+      sym_target = Path.join(root, "sym_target.exs")
+      File.write!(sym_swap, "original\n")
+      File.write!(sym_target, "do not clobber\n")
+      assert {:ok, sym_snap} = OnboardingWriter.snapshot(sym_swap)
+      File.rm!(sym_swap)
+      File.ln_s!(sym_target, sym_swap)
+      assert {:error, :write_target_changed} = OnboardingWriter.restore(sym_swap, sym_snap)
+      assert File.read!(sym_target) == "do not clobber\n"
+
+      # Swapped to hard link between snapshot and restore
+      hard_swap = Path.join(root, "hard_swap.exs")
+      hard_other = Path.join(root, "hard_other.exs")
+      File.write!(hard_swap, "original\n")
+      assert {:ok, hard_snap} = OnboardingWriter.snapshot(hard_swap)
+      File.ln!(hard_swap, hard_other)
+      assert {:error, :hard_link_unsupported} = OnboardingWriter.restore(hard_swap, hard_snap)
+      assert File.stat!(hard_other).links == 2
+
+      # Changed to read-only 0o400 between snapshot and restore
+      ro_swap = Path.join(root, "ro_swap.exs")
+      File.write!(ro_swap, "original\n")
+      assert {:ok, ro_snap} = OnboardingWriter.snapshot(ro_swap)
+      File.write!(ro_swap, "modified\n")
+      File.chmod!(ro_swap, 0o400)
+      on_exit(fn -> File.chmod(ro_swap, 0o644) end)
+      assert {:error, :eacces} = OnboardingWriter.restore(ro_swap, ro_snap)
+      assert File.read!(ro_swap) == "modified\n"
+
+      # :missing snapshot swapped to a symlink must not delete the symlink
+      missing_swap = Path.join(root, "missing_swap.exs")
+      missing_target = Path.join(root, "missing_target.exs")
+      File.write!(missing_target, "keep me\n")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_swap)
+      File.ln_s!(missing_target, missing_swap)
+      assert {:error, :write_target_changed} = OnboardingWriter.restore(missing_swap, :missing)
+      assert File.lstat!(missing_swap).type == :symlink
+      assert File.read!(missing_target) == "keep me\n"
+    end
+
+    test "restore/3 for :missing and {:missing_target, _} refuses conflicts and leaves unreplaced created files in place" do
+      root = tmp_dir("onboarding-missing-concurrent-replace")
+
+      # Unreplaced regular file created during Setup is left in place with {:incomplete_rollback, target_path}.
+      path = Path.join(root, "config.exs")
+      {:ok, %{target_path: resolved_path}} = Minga.Config.Writer.resolve_target_location(path)
+      assert {:ok, :missing} = OnboardingWriter.snapshot(path)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      assert {:error, {:incomplete_rollback, ^resolved_path}} =
+               OnboardingWriter.restore(path, :missing, expected_receipt: receipt)
+
+      assert File.read!(path) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      # Externally replaced file returns :rollback_conflict and preserves newer content.
+      newer = "use Minga.Config\n# concurrent external save\nset :theme, :nord\n"
+      {:ok, info} = Minga.Config.Writer.inspect_target(path)
+      :ok = Minga.Config.Writer.write_target_preserving(info, newer)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, :missing, expected_receipt: receipt)
+
+      assert File.read!(path) == newer
+
+      # Dangling symlink target created during Setup is left in place when unreplaced and preserves newer replacements.
+      target = Path.join(root, "real_config.exs")
+      link = Path.join(root, "link_config.exs")
+      File.ln_s!(target, link)
+      {:ok, %{target_path: resolved_target}} = Minga.Config.Writer.resolve_target_location(link)
+
+      assert {:ok, {:missing_target, ^resolved_target} = link_snap} =
+               OnboardingWriter.snapshot(link)
+
+      assert {:ok, link_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: link_snap
+               )
+
+      assert {:error, {:incomplete_rollback, ^resolved_target}} =
+               OnboardingWriter.restore(link, link_snap, expected_receipt: link_receipt)
+
+      assert File.read!(resolved_target) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      newer_link = "use Minga.Config\n# concurrent symlink save\nset :theme, :doom_one\n"
+      {:ok, link_info} = Minga.Config.Writer.inspect_target(resolved_target)
+      :ok = Minga.Config.Writer.write_target_preserving(link_info, newer_link)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(link, link_snap, expected_receipt: link_receipt)
+
+      assert File.read!(resolved_target) == newer_link
+    end
+
+    test "restore/3 with expected_receipt preserves a newer external edit on conflict" do
+      root = tmp_dir("onboarding-newer-edit")
+      path = Path.join(root, "config.exs")
+      File.write!(path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      # External edit overwrites config.exs while Finish is awaiting settings clear.
+      newer = "use Minga.Config\n# newer manual edit\nset :theme, :catppuccin_frappe\n"
+      File.write!(path, newer)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, snap, expected_receipt: receipt)
+
+      assert File.read!(path) == newer
+
+      # Same-second chmod refuses write_with_outcome/2 against snapshot and restore/3 against receipt.
+      chmod_path = Path.join(root, "chmod_config.exs")
+      File.write!(chmod_path, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.chmod!(chmod_path, 0o600)
+      assert {:ok, chmod_snap} = OnboardingWriter.snapshot(chmod_path)
+
+      File.chmod!(chmod_path, 0o640)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: chmod_path,
+                 mode: :managed,
+                 expected_snapshot: chmod_snap
+               )
+
+      File.chmod!(chmod_path, 0o600)
+      assert {:ok, chmod_snap2} = OnboardingWriter.snapshot(chmod_path)
+
+      assert {:ok, chmod_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: chmod_path,
+                 mode: :managed,
+                 expected_snapshot: chmod_snap2
+               )
+
+      assert :ok = OnboardingWriter.verify_written_receipt(chmod_path, chmod_receipt)
+
+      File.chmod!(chmod_path, 0o640)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.verify_written_receipt(chmod_path, chmod_receipt)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(chmod_path, chmod_snap2, expected_receipt: chmod_receipt)
+
+      assert band(File.stat!(chmod_path).mode, 0o7777) == 0o640
+    end
+
+    test "write/2 declines symlink with unresolved parent traversal before replacing unrelated file" do
+      root = tmp_dir("onboarding-unresolved-link")
+      unrelated = Path.join(root, "unrelated.exs")
+      link = Path.join(root, "config.exs")
+
+      File.write!(unrelated, "use Minga.Config\nbind :normal, \"SPC x\", :keep\n")
+      File.ln_s!("missing_dir/../unrelated.exs", link)
+
+      assert {:error, :enoent} = OnboardingWriter.snapshot(link)
+      assert {:error, :enoent} = OnboardingWriter.write(%{theme: :astrodark}, path: link)
+      assert File.read!(unrelated) == "use Minga.Config\nbind :normal, \"SPC x\", :keep\n"
+    end
+
+    test "creates missing parent directories with mode 0o755 and leaves no directory on :unsafe_staging" do
+      root = tmp_dir("onboarding-missing-dirs")
+      nested_dir = Path.join(root, "new_nested/sub")
+      nested_config = Path.join(nested_dir, "config.exs")
+
+      assert :ok =
+               OnboardingWriter.write(%{theme: :astrodark}, path: nested_config, mode: :managed)
+
+      assert File.read!(nested_config) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert band(File.stat!(Path.join(root, "new_nested")).mode, 0o777) == 0o755
+      assert band(File.stat!(nested_dir).mode, 0o777) == 0o755
+
+      # Group-writable parent (0o775) is declined with :unsafe_staging and creates no child directory.
+      shared_dir = Path.join(root, "shared_0775")
+      File.mkdir_p!(shared_dir)
+      File.chmod!(shared_dir, 0o775)
+      child_dir = Path.join(shared_dir, "would_be_created")
+      shared_config = Path.join(child_dir, "config.exs")
+
+      assert {:error, :unsafe_staging} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: shared_config, mode: :managed)
+
+      refute File.exists?(child_dir)
+    end
+
+    test "write_with_outcome/2 retains intended revision on post-write stamp failure and unconfirmed outcomes, and verify_written_config/4 reconciles safely" do
+      root = tmp_dir("onboarding-write-outcome")
+      path = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, original)
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Case 1: write_target_preserving commits, then post-write stamp lookup fails.
+      assert {:error, {:post_commit_stamp_error, :eacces, intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap,
+                 stamp_fn: fn _target -> {:error, :eacces} end
+               )
+
+      assert intended.bytes =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+      assert {:committed, recovered_receipt} =
+               OnboardingWriter.verify_written_config(path, snap, intended, :committed)
+
+      assert recovered_receipt.content_hash == intended.content_hash
+
+      # Restore works with the recovered receipt when disk still matches intended bytes.
+      assert :ok = OnboardingWriter.restore(path, snap, expected_receipt: recovered_receipt)
+      assert File.read!(path) == original
+
+      # Case 2: helper exits unconfirmed before modifying disk vs after replacing with concurrent edit.
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:write_outcome_unconfirmed, intended2}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert :not_committed ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :helper_terminated)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :worker_lost)
+
+      # Replacement followed by an unrelated concurrent edit returns :ambiguous and preserves it.
+      concurrent = "use Minga.Config\nset :tab_width, 4\n"
+      File.write!(path, concurrent)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :helper_terminated)
+
+      assert File.read!(path) == concurrent
+
+      # Mode mismatch (0o600 -> 0o644) on intended bytes returns :ambiguous.
+      mode_path = Path.join(root, "mode_config.exs")
+      File.write!(mode_path, original)
+      File.chmod!(mode_path, 0o600)
+      assert {:ok, mode_info} = Minga.Config.Writer.inspect_target(mode_path)
+      assert {:ok, mode_snap} = OnboardingWriter.snapshot(mode_path)
+
+      assert {:error, {:write_outcome_unconfirmed, mode_intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: mode_path,
+                 mode: :managed,
+                 expected_snapshot: mode_snap,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert :ok =
+               Minga.Config.Writer.write_target_preserving(
+                 mode_info,
+                 mode_intended.bytes
+               )
+
+      File.chmod!(mode_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(
+                 mode_path,
+                 mode_snap,
+                 mode_intended,
+                 :committed
+               )
+
+      # New file created from :missing snapshot must have 0o600 mode, not 0o644.
+      missing_path = Path.join(root, "new_config.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(missing_path)
+
+      assert {:error, {:write_outcome_unconfirmed, missing_intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: missing_path,
+                 mode: :managed,
+                 expected_snapshot: :missing,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      File.write!(missing_path, missing_intended.bytes)
+      File.chmod!(missing_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(
+                 missing_path,
+                 :missing,
+                 missing_intended,
+                 :committed
+               )
+    end
+
+    test "verify_restored_config/4 verifies target, symlink, bytes, and mode after unconfirmed rollback" do
+      root = tmp_dir("onboarding-verify-restore")
+      target = Path.join(root, "dotfiles_config.exs")
+      link = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(target, original)
+      File.chmod!(target, 0o600)
+      File.ln_s!(target, link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(link)
+
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      # Still holding receipt bytes -> :not_restored when helper stopped, :ambiguous when worker lost.
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :worker_lost)
+
+      # Restored bytes with wrong mode (0o644 != 0o600) -> :ambiguous.
+      File.write!(target, original)
+      File.chmod!(target, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      # Matching mode 0o600 + restored bytes + symlink target -> :restored.
+      File.chmod!(target, 0o600)
+      File.write!(target, File.read!(target))
+      # Ensure inode differs from receipt (atomic rename behavior): replace target atomically.
+      {:ok, target_info} = Minga.Config.Writer.inspect_target(link)
+      assert :ok = Minga.Config.Writer.write_target_preserving(target_info, original)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :helper_terminated)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(link, snap, receipt, :worker_lost)
+
+      # Byte-identical forward receipt on disk with matching mode and target also verifies :restored.
+      identical_bytes = OnboardingWriter.generate_fresh(%{theme: :catppuccin_latte})
+      File.write!(target, identical_bytes)
+      assert {:ok, snap_identical} = OnboardingWriter.snapshot(link)
+
+      assert {:ok, receipt_identical} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap_identical
+               )
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 link,
+                 snap_identical,
+                 receipt_identical,
+                 :helper_terminated
+               )
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 link,
+                 snap_identical,
+                 receipt_identical,
+                 :worker_lost
+               )
+
+      # :missing snapshot: absent -> :restored; receipt present -> :not_restored; modified -> :ambiguous.
+      absent_path = Path.join(root, "absent_config.exs")
+      assert {:ok, :missing} = OnboardingWriter.snapshot(absent_path)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(absent_path, :missing, nil, :noproc)
+
+      assert {:ok, absent_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: absent_path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :helper_terminated
+               )
+
+      File.write!(absent_path, "use Minga.Config\nset :tab_width, 4\n")
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :helper_terminated
+               )
+
+      File.rm!(absent_path)
+
+      assert {:ok, absent_receipt2} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: absent_path,
+                 mode: :managed,
+                 expected_snapshot: :missing
+               )
+
+      File.chmod!(absent_path, 0o644)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt2,
+                 :helper_terminated
+               )
+
+      File.rm!(absent_path)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 absent_path,
+                 :missing,
+                 absent_receipt,
+                 :noproc
+               )
+
+      # {:missing_target, target} symlink: absent target -> :restored; receipt present -> :not_restored.
+      dangling_target = Path.join(root, "dangling_target.exs")
+      dangling_link = Path.join(root, "dangling_config.exs")
+      File.ln_s!(dangling_target, dangling_link)
+
+      assert {:ok, {:missing_target, resolved_dangling_target} = dangling_snap} =
+               OnboardingWriter.snapshot(dangling_link)
+
+      assert Path.basename(resolved_dangling_target) == "dangling_target.exs"
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(dangling_link, dangling_snap, nil, :noproc)
+
+      assert {:ok, dangling_receipt} =
+               OnboardingWriter.write_with_receipt(%{theme: :catppuccin_latte},
+                 path: dangling_link,
+                 mode: :managed,
+                 expected_snapshot: dangling_snap
+               )
+
+      assert :not_restored ==
+               OnboardingWriter.verify_restored_config(
+                 dangling_link,
+                 dangling_snap,
+                 dangling_receipt,
+                 :helper_terminated
+               )
+
+      File.rm!(resolved_dangling_target)
+
+      assert :restored ==
+               OnboardingWriter.verify_restored_config(
+                 dangling_link,
+                 dangling_snap,
+                 dangling_receipt,
+                 :noproc
+               )
+    end
+  end
+
+  describe "format_rollback_error/5" do
+    test "includes failure details and recovery instructions for missing, symlinked, and regular snapshots" do
+      msg_missing =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :enospc
+        )
+
+      assert msg_missing =~ "no space left on device"
+      assert msg_missing =~ "permission denied"
+      assert msg_missing =~ "Recovery: remove /tmp/config.exs"
+
+      msg_incomplete =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          {:incomplete_rollback, "/tmp/config.exs"},
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_incomplete =~ "incomplete rollback"
+      assert msg_incomplete =~ "left in place"
+      assert msg_incomplete =~ "Recovery: inspect /tmp/config.exs (left in place)"
+
+      msg_incomplete_dangling =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:missing_target, "/tmp/dotfiles/config.exs"},
+          {:incomplete_rollback, "/tmp/dotfiles/config.exs"},
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_incomplete_dangling =~ "incomplete rollback"
+      assert msg_incomplete_dangling =~ "Recovery: inspect /tmp/dotfiles/config.exs"
+      assert msg_incomplete_dangling =~ "linked from /tmp/config.exs"
+
+      msg_conflict_missing =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :rollback_conflict,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_conflict_missing =~ "newer changes that were preserved"
+      assert msg_conflict_missing =~ "Recovery: /tmp/config.exs contains newer changes"
+      refute msg_conflict_missing =~ "remove"
+
+      msg_conflict_dangling =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:missing_target, "/tmp/dotfiles/config.exs"},
+          :rollback_conflict,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_conflict_dangling =~ "/tmp/dotfiles/config.exs (linked from /tmp/config.exs)"
+      assert msg_conflict_dangling =~ "newer changes that were preserved"
+      refute msg_conflict_dangling =~ "remove"
+
+      msg_ambig_stopped =
+        OnboardingWriter.format_ambiguous_rollback_error(
+          "/tmp/config.exs",
+          :missing,
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :eacces
+        )
+
+      assert msg_ambig_stopped =~ "without verifying its contents"
+      assert msg_ambig_stopped =~ "Recovery: inspect /tmp/config.exs"
+      refute msg_ambig_stopped =~ "remove"
+
+      msg_pair =
+        OnboardingWriter.format_pair_mismatch_error(
+          "/tmp/config.exs",
+          "/tmp/gui_settings.exs",
+          :write_target_changed
+        )
+
+      assert msg_pair =~ "Cleared /tmp/gui_settings.exs"
+      assert msg_pair =~ "/tmp/config.exs changed before setup finished"
+      assert msg_pair =~ "Recovery: inspect /tmp/config.exs"
+
+      msg_symlink =
+        OnboardingWriter.format_rollback_error(
+          "/tmp/config.exs",
+          {:existing,
+           %{
+             target_path: "/tmp/dotfiles/config.exs",
+             symlink?: true,
+             bytes: "",
+             stat: %File.Stat{},
+             identity: {0, 0, 1, :regular}
+           }},
+          :eacces,
+          "/tmp/gui_settings.exs",
+          :noproc
+        )
+
+      assert msg_symlink =~ "settings writer process is not running"
+      assert msg_symlink =~ "/tmp/dotfiles/config.exs"
+      assert msg_symlink =~ "linked from /tmp/config.exs"
+      assert msg_symlink =~ "still holds your previous settings"
+    end
+
+    test "caps huge paths and reasons safely below the 65535-byte wire limit and preserves Recovery text" do
+      huge_config = "/" <> String.duplicate("very_long_segment/", 4_000) <> "config.exs"
+      huge_gui = "/" <> String.duplicate("another_long_dir/", 4_000) <> "gui_settings.exs"
+      huge_reason = {:unexpected_failure, String.duplicate("x", 80_000)}
+
+      err = OnboardingWriter.format_error(huge_config, huge_reason)
+      assert byte_size(err) <= 4_096
+      assert err =~ "config.exs"
+      refute String.contains?(err, "detacnurt")
+      assert String.valid?(err)
+
+      rollback_err =
+        OnboardingWriter.format_rollback_error(
+          huge_config,
+          :missing,
+          huge_reason,
+          huge_gui,
+          huge_reason
+        )
+
+      assert byte_size(rollback_err) <= 4_096
+      assert rollback_err =~ "Recovery:"
+      assert rollback_err =~ "config.exs"
+      assert rollback_err =~ "gui_settings.exs"
+      refute String.contains?(rollback_err, "detacnurt")
+      assert String.valid?(rollback_err)
+
+      ambig_cfg =
+        OnboardingWriter.format_ambiguous_config_error(huge_config, huge_gui, huge_reason)
+
+      assert byte_size(ambig_cfg) <= 4_096
+      assert ambig_cfg =~ "Recovery:"
+      assert ambig_cfg =~ "config.exs"
+      refute String.contains?(ambig_cfg, "detacnurt")
+
+      ambig_settings =
+        OnboardingWriter.format_ambiguous_settings_error(huge_config, huge_gui, huge_reason)
+
+      assert byte_size(ambig_settings) <= 4_096
+      assert ambig_settings =~ "Recovery:"
+      assert ambig_settings =~ "gui_settings.exs"
+      refute String.contains?(ambig_settings, "detacnurt")
+
+      unconf_rb =
+        OnboardingWriter.format_unconfirmed_rollback_error(
+          huge_config,
+          :missing,
+          huge_gui,
+          huge_reason
+        )
+
+      assert byte_size(unconf_rb) <= 4_096
+      assert unconf_rb =~ "rollback status of"
+      assert unconf_rb =~ "could not be confirmed"
+      assert unconf_rb =~ "Recovery:"
+      refute unconf_rb =~ "failed ("
+      refute String.contains?(unconf_rb, "detacnurt")
+
+      onb =
+        MingaEditor.State.Onboarding.new(
+          config_path: "/tmp/config.exs",
+          gui_settings_path: "/tmp/gui_settings.exs",
+          rollback_snapshot: %{
+            editing_model: :vim,
+            theme: :catppuccin_frappe,
+            font_family: "Menlo",
+            font_size: 13,
+            font_ligatures: true,
+            font_size_override: nil
+          }
+        )
+        |> MingaEditor.State.Onboarding.set_save_error(rollback_err)
+
+      model = MingaEditor.RenderModel.UI.OnboardingBuilder.build_model(onb, nil, :macos)
+      assert is_binary(Minga.Frontend.Adapter.GUI.OnboardingEncoder.encode_command(model))
+    end
+  end
+
+  describe "write/2 syntax and encoding guards" do
     test "returns an error and leaves existing bytes untouched when config.exs is invalid UTF-8" do
       path = tmp_path("invalid-utf8/config.exs")
       File.mkdir_p!(Path.dirname(path))
+      File.chmod!(Path.dirname(path), 0o755)
       original = <<0x23, 0x20, 0xFF, 0xFE, 0x0A>>
       File.write!(path, original)
 
@@ -498,6 +1390,7 @@ defmodule Minga.Config.OnboardingWriterTest do
     test "returns an error and leaves existing bytes untouched when config.exs has a syntax error" do
       path = tmp_path("invalid-syntax/config.exs")
       File.mkdir_p!(Path.dirname(path))
+      File.chmod!(Path.dirname(path), 0o755)
 
       original = """
       doc = \"\"\"
@@ -518,6 +1411,133 @@ defmodule Minga.Config.OnboardingWriterTest do
                OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
 
       assert File.read!(path) == original
+    end
+
+    test "write_with_outcome/2 captures staged_identity and rejects external identical-bytes replacement" do
+      root = tmp_dir("onboarding-staged-identity")
+      path = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Case 1: write_with_outcome binds staged_identity; identical external copies fail receipt/restore.
+      assert {:ok, receipt} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap
+               )
+
+      assert {_, _, _, :regular} = receipt.staged_identity
+      assert :ok = OnboardingWriter.verify_written_receipt(path, receipt)
+
+      {:ok, info} = Minga.Config.Writer.inspect_target(path)
+      written_bytes = File.read!(path)
+      assert :ok = Minga.Config.Writer.write_target_preserving(info, written_bytes)
+
+      assert {:error, :write_target_changed} =
+               OnboardingWriter.verify_written_receipt(path, receipt)
+
+      assert {:error, :rollback_conflict} =
+               OnboardingWriter.restore(path, snap, expected_receipt: receipt)
+
+      # Case 2: Replacement between commit and stamp returns :write_target_changed; reconcile stays :ambiguous.
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:post_commit_stamp_error, :write_target_changed, intended2}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 stamp_fn: fn target ->
+                   {:ok, t_info} = Minga.Config.Writer.inspect_target(target)
+                   :ok = Minga.Config.Writer.write_target_preserving(t_info, File.read!(target))
+                   Minga.Project.WriteTarget.file_stamp(target)
+                 end
+               )
+
+      assert {_, _, _, :regular} = intended2.staged_identity
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :committed)
+
+      # Case 3: External byte-identical write on :worker_lost without verified staged_identity stays :ambiguous.
+      File.write!(path, original)
+      File.chmod!(path, 0o600)
+      assert {:ok, snap3} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:write_outcome_unconfirmed, intended3}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap3,
+                 write_fn: fn target_info, bytes, _stat, _opts ->
+                   File.write!(target_info.target_path, bytes)
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert intended3.staged_identity == nil
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap3, intended3, :worker_lost)
+    end
+
+    test "verify_committed_config_target/2 recovers receipt for original target when config symlink moved" do
+      root = tmp_dir("onboarding-retarget-intended")
+      target_a = Path.join(root, "config_a.exs")
+      target_b = Path.join(root, "config_b.exs")
+      link = Path.join(root, "config.exs")
+      original_a = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      stale_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(target_a, original_a)
+      File.write!(target_b, stale_b)
+      File.chmod!(target_a, 0o600)
+      File.chmod!(target_b, 0o600)
+      File.ln_s!(target_a, link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(link)
+
+      assert {:error, {:write_outcome_unconfirmed, intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap,
+                 write_fn: fn target_info, bytes, stat, opts ->
+                   :ok =
+                     Minga.Config.Writer.write_target_preserving(target_info, bytes, stat, opts)
+
+                   File.rm!(link)
+                   File.ln_s!(target_b, link)
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert {_, _, _, :regular} = intended.staged_identity
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(link, snap, intended, :worker_lost)
+
+      assert {:ok, recovered_receipt} =
+               OnboardingWriter.verify_committed_config_target(snap, intended)
+
+      assert recovered_receipt.target_path == intended.target_path
+      assert recovered_receipt.staged_identity == intended.staged_identity
+
+      {restore_target, restore_snap, restore_receipt} =
+        OnboardingWriter.original_target_rollback_spec(snap, recovered_receipt)
+
+      assert :ok =
+               OnboardingWriter.restore(restore_target, restore_snap,
+                 expected_receipt: restore_receipt
+               )
+
+      assert File.read!(target_a) == original_a
+      assert File.read!(target_b) == stale_b
     end
   end
 
@@ -546,8 +1566,21 @@ defmodule Minga.Config.OnboardingWriterTest do
     end
   end
 
+  defp tmp_dir(prefix) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
+    dir = Path.join(System.tmp_dir!(), "#{prefix}-#{suffix}")
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+
   defp tmp_path(rel) do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
-    Path.join([System.tmp_dir!(), "minga-onboarding-writer-#{suffix}", rel])
+    root = Path.join(System.tmp_dir!(), "minga-onboarding-writer-#{suffix}")
+    File.mkdir_p!(root)
+    File.chmod!(root, 0o755)
+    on_exit(fn -> File.rm_rf(root) end)
+    Path.join(root, rel)
   end
 end
