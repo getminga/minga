@@ -823,7 +823,8 @@ struct TasksDrawerColumns {
     static func measure(_ text: String, attributes: CFDictionary) -> CGFloat {
         // Measure single-line width directly with CoreText instead of NSStringDrawing/UIFoundation.
         guard !text.isEmpty else { return 0 }
-        return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).reduce(0) { widest, slice in
+        // Split on newlines except U+000B (vertical tab), which NSString.size keeps on the same line.
+        return text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline && $0 != "\u{000B}" }).reduce(0) { widest, slice in
             guard !slice.isEmpty,
                   let attributed = CFAttributedStringCreate(nil, String(slice) as CFString, attributes)
             else { return widest }
