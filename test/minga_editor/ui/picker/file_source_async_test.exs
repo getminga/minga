@@ -18,6 +18,7 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.UI.Picker.ProjectFileCandidate
+  alias MingaEditor.UI.Picker.ProjectFileSignals
 
   @moduletag :tmp_dir
 
@@ -165,6 +166,90 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
            ]
   end
 
+  test "candidates preserve git badges and ranking before and after monorepo Git.Repo widens", %{
+    tmp_dir: tmp_dir
+  } do
+    mono = Path.join(tmp_dir, "mono-picker")
+    app_a = Path.join(mono, "apps/a")
+    app_b = Path.join(mono, "apps/b")
+    app_a_extra = Path.join(mono, "apps/a_extra")
+
+    for dir <- [app_a, app_b, app_a_extra] do
+      File.mkdir_p!(Path.join(dir, "lib"))
+    end
+
+    files = ["lib/plain.ex", "lib/target.ex"]
+
+    for f <- files do
+      File.write!(Path.join(app_a, f), "")
+    end
+
+    File.write!(Path.join(app_b, "lib/sibling.ex"), "")
+    File.write!(Path.join(app_a_extra, "lib/adjacent.ex"), "")
+
+    events = :"picker_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    Minga.Events.subscribe(:project_rebuilt, events)
+
+    server =
+      start_supervised!(
+        {Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         file_find_module: SlowFileFind,
+         events_registry: events}
+      )
+
+    {:ok, root} = Root.directory(app_a)
+    {:ok, _snapshot} = Project.activate(server, root)
+    %{rebuild_pid: worker} = Call.state(server)
+    :ok = SlowFileFind.complete(worker, {:ok, files})
+    assert_receive {:minga_event, :project_rebuilt, %{root: ^app_a}}
+
+    GitStub.set_root(mono, mono)
+    GitStub.set_root(app_a, mono)
+    GitStub.set_root(app_b, mono)
+    GitStub.set_branch(mono, "main")
+
+    GitStub.set_status(mono, [
+      %StatusEntry{path: "apps/a/lib/target.ex", status: :modified, staged: false},
+      %StatusEntry{path: "apps/b/lib/sibling.ex", status: :modified, staged: false},
+      %StatusEntry{path: "apps/a_extra/lib/adjacent.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = GitRepo.ensure_started(mono, app_a, events)
+    :ok = GitRepo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = GitRepo.lookup(mono) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [app_b, app_a, mono], do: GitStub.clear(p)
+    end)
+
+    context = TestHelpers.base_state(content: "initial") |> Context.from_editor_state()
+    context = %{context | project_server: server}
+
+    assert ProjectFileSignals.git_status(app_a) == %{"lib/target.ex" => :modified}
+
+    assert Enum.map(FileSource.candidates(context), &{&1.id.path, &1.meta.git}) == [
+             {"lib/target.ex", :modified},
+             {"lib/plain.ex", nil}
+           ]
+
+    {:ok, ^repo_pid} = GitRepo.ensure_started(mono, app_b, events)
+    :ok = GitRepo.await_refresh(repo_pid)
+
+    assert ProjectFileSignals.git_status(app_a) == %{"lib/target.ex" => :modified}
+
+    assert Enum.map(FileSource.candidates(context), &{&1.id.path, &1.meta.git}) == [
+             {"lib/target.ex", :modified},
+             {"lib/plain.ex", nil}
+           ]
+  end
+
   test "selection uses the candidate root after the file tree changes", %{tmp_dir: tmp_dir} do
     original_root = Path.join(tmp_dir, "original")
     current_tree_root = Path.join(tmp_dir, "current")
@@ -247,6 +332,94 @@ defmodule MingaEditor.UI.Picker.FileSourceAsyncTest do
       [enriched] = FileSource.enrich([lean])
       assert enriched.description == ""
       assert enriched.annotation == nil
+    end
+  end
+
+  describe "conversation_context/2" do
+    test "distinguishes absent workspace from stale activations and rooted matches", %{
+      tmp_dir: tmp_dir
+    } do
+      dir_a = Path.join(tmp_dir, "dir_a")
+      dir_b = Path.join(tmp_dir, "dir_b")
+      File.mkdir_p!(dir_a)
+      File.mkdir_p!(dir_b)
+      {:ok, root_a} = Root.directory(dir_a)
+      {:ok, root_b} = Root.directory(dir_b)
+
+      server =
+        start_supervised!(
+          {Project,
+           name: nil, subscribe: false, command_frecency: %{}, file_find_module: SlowFileFind}
+        )
+
+      base = TestHelpers.base_state(content: "chat")
+      base = %{base | interaction: %{base.interaction | project_server: server}}
+
+      assert FileSource.conversation_context(base, "conv-1") == :no_workspace
+
+      rooted = set_file_tree(base, %FileTree{project_root: dir_a})
+
+      assert FileSource.conversation_context(rooted, "conv-1") == %{
+               conversation_origin: "conv-1",
+               project_error: "Directory workspace is no longer active"
+             }
+
+      {:ok, %{activation_id: id_a}} = Project.activate(server, root_a)
+
+      assert FileSource.conversation_context(rooted, "conv-1") == %{
+               conversation_origin: "conv-1",
+               directory_activation: {root_a, id_a}
+             }
+
+      assert FileSource.conversation_context(base, "conv-1") == :no_workspace
+
+      {:ok, %{activation_id: id_b}} = Project.activate(server, root_b)
+
+      assert FileSource.conversation_context(rooted, "conv-1") == %{
+               conversation_origin: "conv-1",
+               project_error: "Directory workspace is no longer active"
+             }
+
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _reason}
+
+      unrooted_unavailable = %{base | interaction: %{base.interaction | project_server: dead}}
+      assert FileSource.conversation_context(unrooted_unavailable, "conv-1") == :no_workspace
+
+      unavailable = %{rooted | interaction: %{rooted.interaction | project_server: dead}}
+
+      assert FileSource.conversation_context(unavailable, "conv-1") == %{
+               conversation_origin: "conv-1",
+               project_error: "Project service is unavailable"
+             }
+
+      browsing_tree =
+        FileTree.open(
+          %FileTree{},
+          Minga.Project.FileTree.new(dir_a),
+          nil,
+          browsing_only?: true
+        )
+
+      browsing_state = set_file_tree(base, browsing_tree)
+      assert FileSource.conversation_context(browsing_state, "conv-1") == :no_workspace
+
+      rerooted_browsing =
+        FileTree.begin_root_scan(browsing_tree, Minga.Project.FileTree.new(dir_b), :reroot)
+
+      assert FileSource.conversation_context(set_file_tree(base, rerooted_browsing), "conv-1") ==
+               :no_workspace
+
+      activated_from_browsing = FileTree.set_project_root(rerooted_browsing, dir_b)
+
+      assert FileSource.conversation_context(
+               set_file_tree(base, activated_from_browsing),
+               "conv-1"
+             ) == %{
+               conversation_origin: "conv-1",
+               directory_activation: {root_b, id_b}
+             }
     end
   end
 

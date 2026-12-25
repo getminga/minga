@@ -190,16 +190,22 @@ defmodule MingaEditor.Handlers.Notifications do
 
   `message` reads like a notice, "What failed: detail"; the text before the first ": " becomes the card's title and the rest its body. The card's id is its title, so the same failure again updates the card. `steps` are the next steps an echo-line notice would offer, built with `MingaEditor.RenderModel.UI.EmptyStateBuilder.next_steps/1`; each becomes a button, and Messages is always last.
   """
-  @spec report_failure(state(), String.t(), [Minga.RenderModel.UI.EmptyList.Action.t()]) ::
+  @spec report_failure(
+          state(),
+          String.t(),
+          [Minga.RenderModel.UI.EmptyList.Action.t()],
+          keyword()
+        ) ::
           state()
-  def report_failure(%EditorState{} = state, message, steps \\ [])
-      when is_binary(message) and is_list(steps) do
+  def report_failure(%EditorState{} = state, message, steps \\ [], opts \\ [])
+      when is_binary(message) and is_list(steps) and is_list(opts) do
     {title, body} = split_failure(message)
+    id = Keyword.get(opts, :id, "failure:" <> title)
 
     put_notification(
       state,
       Notification.new(
-        id: "failure:" <> title,
+        id: id,
         level: :error,
         title: title,
         body: body,

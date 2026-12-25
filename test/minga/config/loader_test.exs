@@ -9,6 +9,7 @@ defmodule Minga.Config.LoaderTest do
   alias Minga.Config.Hooks
   alias Minga.Config.Loader
   alias Minga.Config.ModelineSegments
+  alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Extension.CodeLease
   alias Minga.Extension.ContributionCleanup
@@ -3261,6 +3262,595 @@ defmodule Minga.Config.LoaderTest do
 
       assert :ok = Loader.reload(pid)
       assert Options.get(test_options_server(), :tab_width) == 46
+    end
+  end
+
+  describe "loading onboarding-managed configs" do
+    test "loads empty and comments-only config.exs files after OnboardingWriter writes managed options" do
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_family: "JetBrains Mono",
+        font_size: 15,
+        font_ligatures: false
+      }
+
+      for {label, initial} <- [
+            {"empty", ""},
+            {"comments-only", "# User config\n# Keep these comments\n"}
+          ] do
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_family) == "JetBrains Mono"
+        assert Options.get(options, :font_size) == 15
+        assert Options.get(options, :font_ligatures) == false
+
+        if initial != "" do
+          assert File.read!(config_path) =~ "# Keep these comments"
+        end
+      end
+    end
+
+    test "loads hand-written non-DSL config.exs and preserves unrelated code" do
+      initial = """
+      # Hand-written config without `use Minga.Config`
+      computed_width = 3 * 2
+      Minga.Config.set(:tab_width, computed_width)
+      Minga.Config.bind(:normal, "SPC y", :yank_all, "Yank all")
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :catppuccin_latte,
+        font_family: "Menlo",
+        font_size: 16,
+        font_ligatures: true
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "computed_width = 3 * 2"
+      assert written =~ "Minga.Config.set(:tab_width, computed_width)"
+      assert written =~ ~s|Minga.Config.bind(:normal, "SPC y", :yank_all, "Yank all")|
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_family) == "Menlo"
+      assert Options.get(test_options_server(), :font_size) == 16
+      assert Options.get(test_options_server(), :font_ligatures) == true
+
+      trie = KeymapActive.leader_trie(Process.get(:minga_config_keymap))
+
+      assert {:command, :yank_all} =
+               Minga.Keymap.Bindings.lookup(trie, {?y, 0})
+    end
+
+    test "loads hand-written config that aliases Minga.Config as Minga without resolving through the alias" do
+      initial = """
+      alias Minga.Config, as: Minga
+      Minga.set(:tab_width, 6)
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_family: "Menlo",
+        font_size: 16,
+        font_ligatures: true
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "alias Minga.Config, as: Minga"
+      assert written =~ "Minga.set(:tab_width, 6)"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_family) == "Menlo"
+      assert Options.get(test_options_server(), :font_size) == 16
+      assert Options.get(test_options_server(), :font_ligatures) == true
+    end
+
+    test "repeating setup replaces the existing managed block and keeps non-DSL config loadable" do
+      initial = """
+      # Before managed block (no `use Minga.Config`)
+      Minga.Config.set(:tab_width, 4)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+
+      # After managed block
+      Minga.Config.set(:scroll_margin, 9)
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      first = %{editing_model: :cua, theme: :astrodark, font_size: 15}
+      assert :ok = OnboardingWriter.write(first, path: config_path, mode: :managed)
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert Options.get(test_options_server(), :scroll_margin) == 9
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 15
+
+      second = %{editing_model: :vim, theme: :catppuccin_latte, font_size: 18}
+      assert :ok = OnboardingWriter.write(second, path: config_path, mode: :managed)
+
+      content = File.read!(config_path)
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, content)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, content)
+      assert content =~ "# Before managed block"
+      assert content =~ "# After managed block"
+      refute content =~ ":astrodark"
+
+      assert :ok = Loader.reload(loader)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 4
+      assert Options.get(test_options_server(), :scroll_margin) == 9
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 18
+    end
+
+    test "preserves marker text inside a multiline string and applies new settings via Loader" do
+      initial = """
+      example = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      \"\"\"
+
+      Minga.Config.set(:tab_width, if(String.contains?(example, "set :theme, :catppuccin_frappe"), do: 6, else: 2))
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 17
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "set :theme, :catppuccin_frappe"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 17
+    end
+
+    test "replaces a legacy non-DSL block whose end marker has trailing spaces or tabs and loads cleanly" do
+      for suffix <- ["   ", "\t", " \t "] do
+        initial =
+          "# Custom pre-block\nMinga.Config.set(:tab_width, 4)\n\n" <>
+            "# BEGIN minga onboarding (managed by :setup)\n" <>
+            "set :editing_model, :vim\n" <>
+            "set :theme, :catppuccin_frappe\n" <>
+            "# END minga onboarding#{suffix}\n"
+
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        choices = %{editing_model: :cua, theme: :astrodark, font_size: 16}
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        written = File.read!(config_path)
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
+        assert [_single_end] = Regex.scan(~r/# END minga onboarding/, written)
+        refute written =~ "set :editing_model, :vim"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, suffix})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, suffix})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, suffix}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 4
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_size) == 16
+      end
+    end
+
+    test "preserves annotated legacy closer and custom code across two consecutive setup repeats" do
+      for closer_suffix <- [" (do not edit)", ": do not edit"] do
+        initial = """
+        # BEGIN minga onboarding (managed by :setup)
+        set :editing_model, :vim
+        set :theme, :catppuccin_frappe
+        # END minga onboarding#{closer_suffix}
+
+        Minga.Config.set(:tab_width, 6)
+        """
+
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        assert :ok =
+                 OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark},
+                   path: config_path,
+                   mode: :managed
+                 )
+
+        assert :ok =
+                 OnboardingWriter.write(
+                   %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
+                   path: config_path,
+                   mode: :managed
+                 )
+
+        written = File.read!(config_path)
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
+
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, written)
+
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        refute written =~ "set :theme, :catppuccin_frappe"
+        refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, closer_suffix})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, closer_suffix})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, closer_suffix}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :vim
+        assert Options.get(options, :theme) == :catppuccin_latte
+        assert Options.get(options, :font_size) == 15
+      end
+    end
+
+    test "preserves string interpolation containing marker comments, replaces the real managed block, and reloads cleanly" do
+      initial = """
+      banner = \"\"\"
+      sample \#{
+      # BEGIN minga onboarding (managed by :setup)
+      "interpolated_marker_value"
+      # END minga onboarding
+      }
+      \"\"\"
+
+      Minga.Config.set(:tab_width, if(String.contains?(banner, "interpolated_marker_value"), do: 6, else: 2))
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 17
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ ~s|"interpolated_marker_value"|
+      refute written =~ "set :editing_model, :vim"
+      refute written =~ "set :theme, :catppuccin_frappe"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 17
+
+      assert :ok =
+               OnboardingWriter.write(
+                 %{editing_model: :vim, theme: :catppuccin_latte, font_size: 14},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      assert :ok = Loader.reload(loader)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 14
+    end
+
+    test "preserves parenthesized dotted-call receiver containing marker comments, replaces the real block, and loads cleanly" do
+      initial = """
+      custom = (
+      # BEGIN minga onboarding (managed by :setup)
+      %{tab_width: 6}
+      # END minga onboarding
+      ).tab_width
+
+      Minga.Config.set(:tab_width, custom)
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :font_size, 12
+      # END minga onboarding
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 16
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "%{tab_width: 6}"
+      assert written =~ ").tab_width"
+      refute written =~ "set :editing_model, :vim"
+      refute written =~ "set :font_size, 12"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 16
+    end
+
+    test "preserves a single parenthesized unary expression containing marker comments and reloads saved settings" do
+      for {label, initial} <- [
+            {"not",
+             "(\n# BEGIN minga onboarding\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n)"},
+            {"bang",
+             "(\n# BEGIN minga onboarding\n!\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)"}
+          ] do
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        choices = %{
+          editing_model: :cua,
+          theme: :astrodark,
+          font_size: 15
+        }
+
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        written = File.read!(config_path)
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert written =~ "Elixir.Minga.Config.set(:font_size, 15)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_size) == 15
+      end
+    end
+
+    test "preserves indented standalone comments around parenthesized unary expressions, replaces trailing block, and loads cleanly" do
+      for {label, unary_op, expr} <- [
+            {"not", "not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
+            {"bang", "!", "Minga.Config.set(:tab_width, 6)"}
+          ] do
+        initial = """
+        (
+        # BEGIN minga onboarding
+          # café indented note on opening side
+        #{unary_op}
+        #{expr}
+          # indented note on closing side
+        # END minga onboarding
+        )
+
+        # BEGIN minga onboarding (managed by :setup)
+        set :editing_model, :vim
+        set :theme, :catppuccin_frappe
+        # END minga onboarding
+        """
+
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        choices = %{editing_model: :cua, theme: :astrodark, font_size: 17}
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        written = File.read!(config_path)
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        assert written =~ "# café indented note on opening side"
+        assert written =~ "# indented note on closing side"
+        refute written =~ "set :editing_model, :vim"
+        refute written =~ "set :theme, :catppuccin_frappe"
+        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_size) == 17
+      end
+    end
+
+    test "preserves parenthesized unary expression with continuation-backslash lines and no trailing newline through Loader" do
+      initial =
+        "(\n# BEGIN minga onboarding\n\\\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n\\\n)"
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{editing_model: :cua, theme: :astrodark, font_size: 16}
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ "Minga.Config.set(:tab_width, 6)"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 16)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 16
+    end
+
+    test "replaces a managed block immediately after a trailing continuation backslash on repeat setup and loads cleanly" do
+      initial =
+        "Minga.Config.set(:tab_width, 6) \\\n" <>
+          "# BEGIN minga onboarding (managed by :setup)\n" <>
+          "set :editing_model, :vim\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\n"
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      assert :ok =
+               OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark, font_size: 16},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      assert :ok =
+               OnboardingWriter.write(
+                 %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      written = File.read!(config_path)
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, written)
+      assert written =~ "Minga.Config.set(:tab_width, 6) \\"
+      refute written =~ "set :theme, :catppuccin_frappe"
+      refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 15
     end
   end
 

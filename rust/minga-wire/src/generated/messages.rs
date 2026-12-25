@@ -693,6 +693,111 @@ pub struct OnboardingNav {
     pub footer_next_label: Vec<u8>,
 }
 
+/// The `onboarding_ai_plugin` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingAiPlugin {
+    pub id: Vec<u8>,
+    pub name: Vec<u8>,
+    pub description: Vec<u8>,
+    pub cli_name: Vec<u8>,
+    pub cli_status: OnboardingAiCliStatus,
+    pub cli_status_text: Vec<u8>,
+    pub install_guidance: Vec<u8>,
+    pub selected: u8,
+    pub restart_hint: Vec<u8>,
+}
+
+/// The `onboarding_apple_intelligence` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingAppleIntelligence {
+    pub visible: u8,
+    pub status: OnboardingAppleIntelligenceStatus,
+    pub reason: Vec<u8>,
+    pub selected: u8,
+    pub can_toggle: u8,
+    pub source_label: Vec<u8>,
+    pub label: Vec<u8>,
+}
+
+/// The `onboarding_oauth_state` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingOauthState {
+    pub status: OnboardingOauthStatus,
+    pub error: Vec<u8>,
+    pub status_label: Vec<u8>,
+    pub action_label: Vec<u8>,
+}
+
+/// The `onboarding_api_key_provider` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingApiKeyProvider {
+    pub id: Vec<u8>,
+    pub label: Vec<u8>,
+    pub placeholder: Vec<u8>,
+}
+
+/// The `onboarding_saved_api_key` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingSavedApiKey {
+    pub provider_id: Vec<u8>,
+    pub provider_label: Vec<u8>,
+    pub masked_value: Vec<u8>,
+}
+
+/// The `onboarding_gateway_model` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingGatewayModel {
+    pub id: Vec<u8>,
+    pub selected: u8,
+    pub tools: u8,
+    pub context_window: u32,
+    pub max_output: u32,
+}
+
+/// The `onboarding_gateway` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingGateway {
+    pub expanded: u8,
+    pub has_existing: u8,
+    pub existing_guidance: Vec<u8>,
+    pub name: Vec<u8>,
+    pub base_url: Vec<u8>,
+    pub has_token: u8,
+    pub verify_status: OnboardingGatewayVerifyStatus,
+    pub verify_error: Vec<u8>,
+    pub validation_error: Vec<u8>,
+    pub discovered_models: Vec<OnboardingGatewayModel>,
+    pub manual_models: Vec<OnboardingGatewayModel>,
+    pub can_verify: u8,
+    pub has_draft: u8,
+}
+
+/// The `onboarding_ai_section` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingAiSection {
+    pub plugins: Vec<OnboardingAiPlugin>,
+    pub apple_intelligence: OnboardingAppleIntelligence,
+    pub oauth: OnboardingOauthState,
+    pub api_key_providers: Vec<OnboardingApiKeyProvider>,
+    pub saved_api_keys: Vec<OnboardingSavedApiKey>,
+    pub gateway: OnboardingGateway,
+    pub credentials_note: Vec<u8>,
+    pub config_preview_footnote: Vec<u8>,
+}
+
+/// The `onboarding_finish_result` structure.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnboardingFinishResult {
+    pub phase: OnboardingFinishPhase,
+    pub apply_outcome: OnboardingApplyOutcome,
+    pub status_text: Vec<u8>,
+    pub recovery_text: Vec<u8>,
+    pub restart_summary: Vec<u8>,
+    pub can_retry: u8,
+    pub can_open_home: u8,
+    pub can_continue_to_home: u8,
+}
+
 /// The `popover_block` structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PopoverBlock {
@@ -1669,6 +1774,8 @@ pub struct GuiOnboarding {
     pub appearance: OnboardingAppearanceSection,
     pub config_preview_lines: Vec<OnboardingConfigPreviewLine>,
     pub nav: OnboardingNav,
+    pub ai: OnboardingAiSection,
+    pub finish: OnboardingFinishResult,
 }
 
 /// The `gui_task_review` command.

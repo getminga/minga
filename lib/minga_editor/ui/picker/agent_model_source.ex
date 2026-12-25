@@ -13,7 +13,9 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   alias MingaAgent.ModelCandidate
   alias MingaAgent.ModelResolver
   alias MingaAgent.ModelSelection
+  alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
+  alias MingaAgent.ModelDiscovery
   alias MingaAgent.ModelSelection.Credential.ApiKey
   alias MingaAgent.ModelSelection.Credential.OAuth
   alias MingaAgent.Session
@@ -47,7 +49,7 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   @spec layout() :: MingaEditor.UI.Picker.Source.layout()
   def layout, do: :centered
 
-  @doc "Opens the shared chooser with immutable origin metadata."
+  @doc "Opens the shared chooser with immutable origin metadata, or the Home chooser when Home is active."
   @spec open(EditorState.t()) :: EditorState.t()
   def open(state) do
     with {:ok, _id, connection} <- ConnectionAction.origin(state),
@@ -70,10 +72,62 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       PickerUI.open(state, __MODULE__, origin)
     else
       _unavailable ->
-        NoticeWorkflow.publish(
-          state,
-          "Connection details are unavailable. Reopen the conversation."
-        )
+        if MingaEditor.Input.EmptyState.showing_home?(state) do
+          MingaEditor.Commands.Launchpad.pick_model(state)
+        else
+          NoticeWorkflow.publish(
+            state,
+            "Connection details are unavailable. Reopen the conversation."
+          )
+        end
+    end
+  end
+
+  @doc "Opens the shared model chooser for `*home*` before a conversation has been started."
+  @spec open_home(EditorState.t(), keyword()) :: EditorState.t()
+  def open_home(state, opts \\ [])
+
+  def open_home(%{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state, opts) do
+    origin = %{
+      mode: :home,
+      current_choice: home.model_choice,
+      draft: home.composer_text,
+      provider_opts: state.agent_connection.agent_provider_opts,
+      options_server: state.interaction.options_server,
+      status_notice: Keyword.get(opts, :status),
+      rows: :current
+    }
+
+    PickerUI.open(state, __MODULE__, origin)
+  end
+
+  def open_home(state, _opts), do: open(state)
+
+  @doc "Refreshes an open Home model chooser when shared discovery settles."
+  @spec shared_discovery_changed(EditorState.t()) :: EditorState.t()
+  def shared_discovery_changed(state) do
+    case open_origin(state) do
+      {:ok, %{mode: :home} = origin, :loading} ->
+        if isolated_home_origin?(origin),
+          do: state,
+          else: mark_home_pending_refresh(state, origin)
+
+      {:ok, %{mode: :home} = origin, _settled} ->
+        if isolated_home_origin?(origin) do
+          state
+        else
+          state
+          |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
+          |> PickerUI.refresh_items()
+        end
+
+      {:parent, %{mode: :home} = origin} ->
+        if isolated_home_origin?(origin),
+          do: state,
+          else: mark_home_parent_pending_refresh(state, origin)
+
+      _other ->
+        state
     end
   end
 
@@ -146,38 +200,56 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @spec rows_changed(EditorState.t(), pid() | :all) :: EditorState.t()
   defp rows_changed(state, session) do
-    case open_origin(state) do
-      {:ok, %{remote_revision: _revision}, _load_status} ->
-        state
-
-      {:parent, %{remote_revision: _revision}} ->
-        state
-
-      {:ok, %{target: %{session: owner}} = origin, :loading}
-      when session == :all or session == owner ->
-        PickerUI.update_picker(state, fn picker ->
-          refresh_origin(picker, origin, session, changed_rows(origin, session))
-        end)
-
-      {:ok, %{target: %{session: owner}} = origin, _settled}
-      when session == :all or session == owner ->
-        state
-        |> PickerUI.update_picker(&refresh_origin(&1, origin, session, :current))
-        |> PickerUI.refresh_items()
-
-      {:parent, %{target: %{session: owner}} = origin}
-      when session == :all or session == owner ->
-        PickerUI.update_picker(
-          state,
-          &PickerState.update_parent(&1, fn parent ->
-            refresh_origin(parent, origin, session, changed_rows(origin, session))
-          end)
-        )
-
-      _other ->
-        state
-    end
+    apply_rows_changed(state, open_origin(state), session)
   end
+
+  @spec apply_rows_changed(
+          EditorState.t(),
+          {:ok, map(), MingaEditor.State.Picker.load_status()} | {:parent, map()} | :closed,
+          pid() | :all
+        ) :: EditorState.t()
+  defp apply_rows_changed(state, {:ok, %{remote_revision: _revision}, _load_status}, _session),
+    do: state
+
+  defp apply_rows_changed(state, {:parent, %{remote_revision: _revision}}, _session), do: state
+
+  defp apply_rows_changed(state, {:ok, %{mode: :home} = origin, :loading}, :all),
+    do: mark_home_pending_refresh(state, origin)
+
+  defp apply_rows_changed(state, {:ok, %{mode: :home} = origin, _settled}, :all) do
+    state
+    |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
+    |> PickerUI.refresh_items()
+  end
+
+  defp apply_rows_changed(state, {:parent, %{mode: :home} = origin}, :all),
+    do: mark_home_parent_pending_refresh(state, origin)
+
+  defp apply_rows_changed(state, {:ok, %{target: %{session: owner}} = origin, :loading}, session)
+       when session == :all or session == owner do
+    PickerUI.update_picker(state, fn picker ->
+      refresh_origin(picker, origin, session, changed_rows(origin, session))
+    end)
+  end
+
+  defp apply_rows_changed(state, {:ok, %{target: %{session: owner}} = origin, _settled}, session)
+       when session == :all or session == owner do
+    state
+    |> PickerUI.update_picker(&refresh_origin(&1, origin, session, :current))
+    |> PickerUI.refresh_items()
+  end
+
+  defp apply_rows_changed(state, {:parent, %{target: %{session: owner}} = origin}, session)
+       when session == :all or session == owner do
+    PickerUI.update_picker(
+      state,
+      &PickerState.update_parent(&1, fn parent ->
+        refresh_origin(parent, origin, session, changed_rows(origin, session))
+      end)
+    )
+  end
+
+  defp apply_rows_changed(state, _origin, _session), do: state
 
   @typep row_status :: :current | :route_changed | :discovery_changed | :remote_changed
 
@@ -185,6 +257,29 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   defp changed_rows(_origin, :all), do: :route_changed
   defp changed_rows(%{rows: :route_changed}, _session), do: :route_changed
   defp changed_rows(_origin, _session), do: :discovery_changed
+
+  @spec isolated_home_origin?(map()) :: boolean()
+  defp isolated_home_origin?(origin) do
+    provider_opts = Map.get(origin, :provider_opts, [])
+
+    Keyword.has_key?(provider_opts, :credential_opts) or
+      Keyword.has_key?(provider_opts, :model_resolver_opts)
+  end
+
+  @spec mark_home_pending_refresh(EditorState.t(), map()) :: EditorState.t()
+  defp mark_home_pending_refresh(state, origin) do
+    PickerUI.update_picker(state, &PickerState.put_context(&1, %{origin | rows: :route_changed}))
+  end
+
+  @spec mark_home_parent_pending_refresh(EditorState.t(), map()) :: EditorState.t()
+  defp mark_home_parent_pending_refresh(state, origin) do
+    PickerUI.update_picker(state, fn picker ->
+      PickerState.update_parent(
+        picker,
+        &PickerState.put_context(&1, %{origin | rows: :route_changed})
+      )
+    end)
+  end
 
   @spec refresh_origin(PickerState.t(), map(), pid() | :all, row_status()) :: PickerState.t()
   defp refresh_origin(ps, origin, session, status) do
@@ -325,6 +420,30 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @impl true
   @spec async_fetch(Context.t()) :: {:ok, [Item.t()], Source.fetch_meta()} | {:error, String.t()}
+  def async_fetch(%Context{picker_ui: %{context: %{mode: :home} = origin}}) do
+    {{:ok, models}, notice, validity_meta} = fetch_home_models(origin)
+    remembered = remembered_levels(origin)
+    providers = external_provider_items(origin)
+    now = DateTime.utc_now()
+
+    items =
+      Enum.map(models, fn model ->
+        choice = ModelChoices.choice(model, remembered)
+
+        model
+        |> format_candidate(choice, now)
+        |> with_origin(origin, {:model, model.selection})
+        |> put_choice(choice)
+      end)
+
+    {:ok, items ++ providers ++ connection_items(origin, models),
+     Map.put(
+       validity_meta,
+       :status,
+       Map.get(origin, :status_notice) || notice || home_status_label(models)
+     )}
+  end
+
   def async_fetch(%Context{
         picker_ui: %{context: %{target: %ConnectionTarget{} = target} = origin}
       }) do
@@ -424,6 +543,14 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   # "Connect another provider…" opens the connection actions as a child picker; Escape returns here.
   @impl true
   @spec selection_disposition(Item.t(), map()) :: Source.selection_disposition()
+  def selection_disposition(
+        %Item{meta: %{intent: {:connections, connected}}},
+        %{mode: :home} = origin
+      ) do
+    context = %{mode: :standalone, draft: Map.get(origin, :draft, ""), connected: connected}
+    {:stay_open, {:nested, AgentConnectionSource, context}}
+  end
+
   def selection_disposition(%Item{meta: %{intent: {:connections, connected}}}, origin) do
     context =
       origin
@@ -431,6 +558,12 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       |> Map.put(:connected, connected)
 
     {:stay_open, {:nested, AgentConnectionSource, context}}
+  end
+
+  def selection_disposition(%Item{meta: %{choice: %ModelChoices{} = choice}}, %{mode: :home}) do
+    if ModelChoices.choose_level?(choice),
+      do: {:stay_open, {:nested, AgentModelLevelSource, %{mode: :home, choice: choice}}},
+      else: :accept
   end
 
   def selection_disposition(%Item{meta: %{choice: %ModelChoices{} = choice}}, origin) do
@@ -444,6 +577,36 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
+  def on_select(%Item{meta: %{mode: :home, intent: {:model, selection}} = meta}, state) do
+    chosen =
+      case Map.get(meta, :choice) do
+        %ModelChoices{level: level} when is_binary(level) and level != "" ->
+          case ModelSelection.with_reasoning(selection, level) do
+            {:ok, updated} -> updated
+            {:error, _reason} -> selection
+          end
+
+        _other ->
+          selection
+      end
+
+    MingaEditor.Commands.Launchpad.select_model(state, chosen)
+  end
+
+  def on_select(%Item{meta: %{mode: :home, intent: {:provider, provider_id}}} = item, state) do
+    MingaEditor.Commands.Launchpad.select_model(state, {:provider, provider_id, item.label})
+  end
+
+  def on_select(
+        %Item{meta: %{mode: :home, intent: {:provider_model, provider_id, model_id}}} = item,
+        state
+      ) do
+    MingaEditor.Commands.Launchpad.select_model(
+      state,
+      {:provider_model, provider_id, model_id, item.label}
+    )
+  end
+
   def on_select(
         %Item{meta: %{target: target, intent: {:model, _selection} = intent}},
         state
@@ -469,6 +632,14 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   # Until a listed model can be used, the connection actions stay in this list as first-run setup.
   # After that, only a setup in progress stays here and the rest moves behind one row.
   @spec connection_items(map(), [ModelCandidate.t()]) :: [Item.t()]
+  defp connection_items(%{mode: :home} = origin, models) do
+    if Enum.any?(models, &usable_model?/1) do
+      connect_another_item(origin, connected_credentials(models))
+    else
+      AgentConnectionSource.standalone_items(origin)
+    end
+  end
+
   defp connection_items(origin, models) do
     if Enum.any?(models, &usable_model?/1) do
       connected = connected_credentials(models)
@@ -505,6 +676,25 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   end
 
   @spec external_provider_items(map()) :: [Item.t()]
+  defp external_provider_items(%{mode: :home} = origin) do
+    {active_provider_id, active_model_id} =
+      case Map.get(origin, :current_choice) do
+        {:provider, id, _label} -> {id, nil}
+        {:provider_model, id, model_id, _label} -> {id, model_id}
+        _other -> {nil, nil}
+      end
+
+    :local
+    |> ProviderChoices.list()
+    |> Enum.map(fn choice ->
+      choice
+      |> format_provider_choice(
+        ProviderChoices.active?(choice, active_provider_id, active_model_id)
+      )
+      |> with_origin(origin, ProviderChoices.intent(choice))
+    end)
+  end
+
   defp external_provider_items(%{target: %{session: session}} = origin) do
     active_provider_id = origin.connection.provider_id
     active_model_id = origin.connection.provider_model_name
@@ -565,8 +755,19 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     do: Status.new(:checking, "Checking…")
 
   @spec connect_another_item(map(), CredentialSnapshot.t()) :: [Item.t()]
+  defp connect_another_item(%{mode: :home} = origin, connected) do
+    [connect_another_row(origin, connected)]
+  end
+
   defp connect_another_item(%{target: %{session: session}} = origin, connected)
        when node(session) == node() do
+    [connect_another_row(origin, connected)]
+  end
+
+  defp connect_another_item(_remote, _connected), do: []
+
+  @spec connect_another_row(map(), CredentialSnapshot.t()) :: Item.t()
+  defp connect_another_row(origin, connected) do
     item = %Item{
       id: {:connection, :connect_another_provider},
       label: "Connect another provider…",
@@ -575,10 +776,8 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
       group: "Connections"
     }
 
-    [with_origin(item, origin, {:connections, connected})]
+    with_origin(item, origin, {:connections, connected})
   end
-
-  defp connect_another_item(_remote, _connected), do: []
 
   @spec discovery_meta(
           pid(),
@@ -641,7 +840,116 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
     with {:ok, models} <- Session.get_available_models(session), do: {:ok, models, nil, nil}
   end
 
+  @spec fetch_home_models(map()) ::
+          {{:ok, [ModelCandidate.t()]} | {:error, term()}, String.t() | nil, map()}
+  defp fetch_home_models(origin) do
+    provider_opts = Map.get(origin, :provider_opts, [])
+    options_server = Map.get(origin, :options_server, Minga.Config.Options)
+    current_id = home_current_selection_id(origin, options_server)
+
+    if Keyword.has_key?(provider_opts, :credential_opts) or
+         Keyword.has_key?(provider_opts, :model_resolver_opts) do
+      candidates = fetch_home_candidates(provider_opts, options_server, current_id)
+      {{:ok, candidates}, nil, %{}}
+    else
+      case ModelDiscovery.await_shared() do
+        {:ok, candidates, notice, _token} ->
+          {{:ok, mark_home_current(candidates, current_id)}, notice, %{}}
+
+        :unavailable ->
+          candidates = fetch_home_candidates(provider_opts, options_server, current_id)
+          {{:ok, candidates}, nil, %{}}
+      end
+    end
+  end
+
+  @spec home_current_selection_id(map(), Minga.Config.Options.server()) :: String.t() | nil
+  defp home_current_selection_id(%{current_choice: %ModelSelection{} = selection}, _options),
+    do: ModelSelection.id(selection)
+
+  defp home_current_selection_id(_origin, options_server) do
+    MingaAgent.Config.configured_model(options_server)
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec mark_home_current([ModelCandidate.t()], String.t() | nil) :: [ModelCandidate.t()]
+  defp mark_home_current(candidates, nil), do: candidates
+
+  defp mark_home_current(candidates, current_id) do
+    Enum.map(candidates, fn candidate ->
+      %{candidate | current: home_candidate_matches?(candidate.selection, current_id)}
+    end)
+  end
+
+  @spec home_candidate_matches?(ModelSelection.t(), String.t()) :: boolean()
+  defp home_candidate_matches?(selection, current_id) do
+    id = ModelSelection.id(selection)
+
+    if String.starts_with?(current_id, "ms2_") do
+      base_id = current_id |> String.split(":", parts: 2) |> hd()
+      id == base_id or ModelResolver.default_reference(selection) == current_id
+    else
+      {model_id, provider} = MingaAgent.Config.split_model_spec(current_id)
+
+      selection.route.model_id == model_id and
+        (is_nil(provider) or selection.route.model_provider == provider or
+           Atom.to_string(selection.route.request_provider) == provider)
+    end
+  end
+
+  @spec fetch_home_candidates(keyword(), Minga.Config.Options.server(), String.t() | nil) ::
+          [ModelCandidate.t()]
+  defp fetch_home_candidates(provider_opts, options_server, current_id) do
+    resolver_opts = Keyword.get(provider_opts, :model_resolver_opts, [])
+    credential_opts = Keyword.get(provider_opts, :credential_opts, [])
+    snapshot = Credentials.snapshot(credential_opts)
+
+    config =
+      Keyword.get_lazy(provider_opts, :config, fn ->
+        home_resolver_config(options_server)
+      end)
+
+    candidates =
+      ModelResolver.candidates(
+        Keyword.merge(resolver_opts,
+          config: config,
+          credential_snapshot: snapshot
+        )
+      )
+
+    mark_home_current(candidates, current_id)
+  end
+
+  @spec home_resolver_config(Minga.Config.Options.server()) :: MingaAgent.Config.t()
+  defp home_resolver_config(options_server) do
+    %MingaAgent.Config{
+      model:
+        MingaAgent.Config.configured_model(options_server) ||
+          MingaAgent.Config.unconfigured_model(),
+      model_favorites: Minga.Config.Options.get(options_server, :agent_model_favorites) || [],
+      models: Minga.Config.Options.get(options_server, :agent_models) || []
+    }
+  rescue
+    ArgumentError -> %MingaAgent.Config{}
+  catch
+    :exit, _reason -> %MingaAgent.Config{}
+  end
+
+  @spec home_status_label([ModelCandidate.t()]) :: String.t()
+  defp home_status_label([]),
+    do: "Choose a model or connect a provider. Your draft will not be sent."
+
+  defp home_status_label(_models),
+    do: "Choose a model for your next chat. Selecting a model does not send your draft."
+
   @spec with_origin(Item.t(), map(), term()) :: Item.t()
+  defp with_origin(item, %{mode: :home}, intent) do
+    %{item | meta: %{mode: :home, intent: intent}}
+  end
+
   defp with_origin(item, origin, intent) do
     %{item | meta: %{target: origin.target, intent: intent}}
   end
@@ -653,6 +961,27 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   # The levels each model would use: the ones you picked per model and your default, read from the config, and the
   # level the conversation uses now, from its captured connection.
   @spec remembered_levels(map()) :: ModelChoices.remembered()
+  defp remembered_levels(%{mode: :home} = origin) do
+    options_server = Map.get(origin, :options_server, Minga.Config.Options)
+
+    {overrides, default} =
+      try do
+        MingaAgent.Config.remembered_thinking_levels(options_server)
+      rescue
+        ArgumentError -> {%{}, nil}
+      catch
+        :exit, _reason -> {%{}, nil}
+      end
+
+    in_use =
+      case Map.get(origin, :current_choice) do
+        %ModelSelection{} = selection -> selection.policy.reasoning.effort
+        _other -> nil
+      end
+
+    %{overrides: overrides, default: default, in_use: in_use}
+  end
+
   defp remembered_levels(%{connection: connection}) do
     {overrides, default} = MingaAgent.Config.remembered_thinking_levels()
     %{overrides: overrides, default: default, in_use: level_in_use(connection)}

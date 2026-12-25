@@ -1,7 +1,14 @@
 defmodule MingaEditor.Agent.ConversationWorkflow do
   @moduledoc "Opens and closes a named conversation without replacing the editor's source tree."
 
-  alias MingaEditor.Agent.{Arrival, ConversationRestore, PromptBuffer, SubagentPeekWorkflow}
+  alias MingaEditor.Agent.{
+    Arrival,
+    ConversationRestore,
+    ProjectMove,
+    PromptBuffer,
+    SubagentPeekWorkflow
+  }
+
   alias MingaEditor.Commands.Agent
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
@@ -76,7 +83,12 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec activate(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
   def activate(state, id, arrival \\ :fetch)
 
-  def activate(%EditorState{last_conversation: id} = state, id, _arrival), do: state
+  def activate(%EditorState{last_conversation: id} = state, id, _arrival) do
+    state
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resync_pending_folder(id)
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+  end
 
   def activate(%EditorState{} = state, id, arrival) do
     case Conversations.fetch(state, id) do
@@ -87,14 +99,20 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
           |> Workflow.install_agent_spinner_stop()
           |> Workflow.install_agent_cache_reset()
           |> Conversations.remember(id)
+          |> ProjectMove.retire_confirm_prompt()
           |> Workflow.install_agent_ui(PromptBuffer.ensure(ui))
 
-        cond do
-          arrival == :remote_snapshot -> state
-          remote != nil -> ConversationRestore.refresh(state, remote)
-          is_pid(session) -> Arrival.start(state, id, session)
-          true -> state
-        end
+        state =
+          cond do
+            arrival == :remote_snapshot -> state
+            remote != nil -> ConversationRestore.refresh(state, remote)
+            is_pid(session) -> Arrival.start(state, id, session)
+            true -> state
+          end
+
+        state
+        |> ProjectMove.resync_pending_folder(id)
+        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
 
       :error ->
         state
@@ -109,6 +127,8 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       id -> activate(state, id)
     end
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
 
   @spec close_visible(EditorState.t()) :: EditorState.t()
@@ -204,8 +224,10 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   # With no home left to show, closing enters a fresh home, as it always has.
   # A replaced conversation keeps the workspace as it is, because the next conversation takes the pane at once.
   @spec home_after(EditorState.t(), :close | :replace) :: EditorState.t()
-  defp home_after(%EditorState{workspace: %{launchpad: nil}} = state, :close),
-    do: %{state | workspace: SessionState.enter_home(state.workspace, [])}
+  defp home_after(%EditorState{workspace: %{launchpad: nil}} = state, :close) do
+    %{state | workspace: SessionState.enter_home(state.workspace, [])}
+    |> MingaEditor.State.Launchpad.refresh_readiness()
+  end
 
   defp home_after(state, _intent), do: state
 
@@ -268,6 +290,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       {:ok, windows} ->
         %{state | workspace: SessionState.set_windows(state.workspace, windows)}
         |> Layout.fit_windows()
+        |> ProjectMove.retire_confirm_prompt()
 
       :error ->
         state

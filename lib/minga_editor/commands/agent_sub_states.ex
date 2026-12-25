@@ -797,15 +797,42 @@ defmodule MingaEditor.Commands.AgentSubStates do
 
   @spec local_model_entries(state(), pid(), map() | nil) ::
           {[SlashCommand.model_entry()], model_lookup()}
-  defp local_model_entries(state, session, %{
+  defp local_model_entries(state, session, previous) do
+    if MingaEditor.Agent.ProjectMove.moving_session?(state, session) do
+      moving_model_entries(session, previous)
+    else
+      do_local_model_entries(state, session, previous)
+    end
+  end
+
+  @spec moving_model_entries(pid(), map() | nil) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp moving_model_entries(session, %{
+         model_lookup: {:resident, session, _token, entries} = lookup
+       }),
+       do: {entries, lookup}
+
+  defp moving_model_entries(session, %{model_lookup: {:ready, session, entries} = lookup}),
+    do: {entries, lookup}
+
+  defp moving_model_entries(session, %{
+         model_lookup: {:pending, session, _id, entries} = lookup
+       }),
+       do: {entries, lookup}
+
+  defp moving_model_entries(_session, _previous), do: {[], nil}
+
+  @spec do_local_model_entries(state(), pid(), map() | nil) ::
+          {[SlashCommand.model_entry()], model_lookup()}
+  defp do_local_model_entries(state, session, %{
          model_lookup: {:resident, session, token, entries} = lookup
        }) do
     if Session.model_discovery_current?(session, token),
       do: {entries, lookup},
-      else: local_model_entries(state, session, nil)
+      else: do_local_model_entries(state, session, nil)
   end
 
-  defp local_model_entries(state, session, previous) do
+  defp do_local_model_entries(state, session, previous) do
     case SlashCommand.cached_model_entries(session) do
       {:ok, entries, nil} -> {entries, nil}
       {:ok, entries, token} -> {entries, {:resident, session, token, entries}}

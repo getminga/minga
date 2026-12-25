@@ -43,6 +43,8 @@ defmodule MingaEditor.Agent.UIState do
           queue: QueueSurface.t(),
           connection: ConnectionSnapshot.t() | nil,
           connection_prompt: ConnectionPrompt.t() | nil,
+          pending_volatile_recall: {pid(), reference(), reference()} | nil,
+          unacked_volatile_recalls: {pid(), reference(), [reference()]} | nil,
           chat_lifecycle: chat_lifecycle()
         }
 
@@ -55,10 +57,13 @@ defmodule MingaEditor.Agent.UIState do
             queue: %QueueSurface{},
             connection: nil,
             connection_prompt: nil,
+            pending_volatile_recall: nil,
+            unacked_volatile_recalls: nil,
             chat_lifecycle: :starting
 
   # Placeholder prefix used in input lines to represent a collapsed paste block.
   @paste_placeholder_prefix "\0PASTE:"
+  @max_unacked_volatile_recalls 64
 
   @doc "Creates a new UIState with credential-aware panel defaults."
   @spec new(Minga.Config.Options.server()) :: t()
@@ -193,11 +198,131 @@ defmodule MingaEditor.Agent.UIState do
       | connection: connection,
         panel: panel,
         connection_prompt: prompt,
-        queue: queue
+        queue: queue,
+        pending_volatile_recall:
+          pending_volatile_recall_for_connection(state.pending_volatile_recall, connection),
+        unacked_volatile_recalls:
+          unacked_volatile_recalls_for_connection(state.unacked_volatile_recalls, connection)
     }
 
     restore_chat(state, connection_lifecycle(connection, state.chat_lifecycle))
   end
+
+  @spec pending_volatile_recall_for_connection(
+          {pid(), reference(), reference()} | nil,
+          ConnectionSnapshot.t()
+        ) :: {pid(), reference(), reference()} | nil
+  defp pending_volatile_recall_for_connection(
+         {session, conversation, _recall_ref} = pending,
+         %ConnectionSnapshot{target: %{session: session}, conversation: conversation}
+       ),
+       do: pending
+
+  defp pending_volatile_recall_for_connection(_pending, _connection), do: nil
+
+  @spec unacked_volatile_recalls_for_connection(
+          {pid(), reference(), [reference()]} | nil,
+          ConnectionSnapshot.t()
+        ) :: {pid(), reference(), [reference()]} | nil
+  defp unacked_volatile_recalls_for_connection(
+         {session, conversation, _refs} = unacked,
+         %ConnectionSnapshot{target: %{session: session}, conversation: conversation}
+       ),
+       do: unacked
+
+  defp unacked_volatile_recalls_for_connection(_unacked, _connection), do: nil
+
+  @doc "Returns installed-but-unacknowledged volatile recall receipts for the exact connection."
+  @spec unacked_volatile_recall_refs(t(), pid(), reference()) :: [reference()]
+  def unacked_volatile_recall_refs(
+        %__MODULE__{unacked_volatile_recalls: {session, conversation, refs}},
+        session,
+        conversation
+      )
+      when is_pid(session) and is_reference(conversation),
+      do: Enum.reverse(refs)
+
+  def unacked_volatile_recall_refs(%__MODULE__{}, _session, _conversation), do: []
+
+  @doc "Marks a pending recall receipt as installed in the composer while waiting for Session ack."
+  @spec mark_volatile_recall_installed(t(), pid(), reference(), reference()) :: t()
+  def mark_volatile_recall_installed(%__MODULE__{} = state, session, conversation, recall_ref)
+      when is_pid(session) and is_reference(conversation) and is_reference(recall_ref) do
+    existing =
+      case state.unacked_volatile_recalls do
+        {^session, ^conversation, refs} -> refs
+        _other -> []
+      end
+
+    refs =
+      if recall_ref in existing do
+        existing
+      else
+        Enum.take([recall_ref | existing], @max_unacked_volatile_recalls)
+      end
+
+    state
+    |> clear_volatile_recall(session, conversation, recall_ref)
+    |> Map.put(:unacked_volatile_recalls, {session, conversation, refs})
+  end
+
+  @doc "Removes an installed volatile recall receipt once Session confirms settlement."
+  @spec ack_volatile_recall(t(), pid(), reference(), reference()) :: t()
+  def ack_volatile_recall(
+        %__MODULE__{unacked_volatile_recalls: {session, conversation, refs}} = state,
+        session,
+        conversation,
+        recall_ref
+      )
+      when is_pid(session) and is_reference(conversation) and is_reference(recall_ref) do
+    remaining = List.delete(refs, recall_ref)
+
+    unacked =
+      if remaining == [],
+        do: nil,
+        else: {session, conversation, remaining}
+
+    %{state | unacked_volatile_recalls: unacked}
+  end
+
+  def ack_volatile_recall(%__MODULE__{} = state, _session, _conversation, _recall_ref), do: state
+
+  @doc "Starts or reuses a pending remote volatile recall receipt for the exact connection."
+  @spec begin_volatile_recall(t(), pid(), reference()) :: {reference(), t()}
+  def begin_volatile_recall(
+        %__MODULE__{
+          connection: %{target: %{session: session}, conversation: conversation},
+          pending_volatile_recall: {session, conversation, existing_ref}
+        } = state,
+        session,
+        conversation
+      )
+      when is_pid(session) and is_reference(conversation) and is_reference(existing_ref),
+      do: {existing_ref, state}
+
+  def begin_volatile_recall(
+        %__MODULE__{connection: %{target: %{session: session}, conversation: conversation}} =
+          state,
+        session,
+        conversation
+      )
+      when is_pid(session) and is_reference(conversation) do
+    recall_ref = make_ref()
+    {recall_ref, %{state | pending_volatile_recall: {session, conversation, recall_ref}}}
+  end
+
+  @doc "Clears the pending remote volatile recall receipt when the exact attempt finishes."
+  @spec clear_volatile_recall(t(), pid(), reference(), reference() | nil) :: t()
+  def clear_volatile_recall(
+        %__MODULE__{pending_volatile_recall: {session, conversation, recall_ref}} = state,
+        session,
+        conversation,
+        recall_ref
+      ),
+      do: %{state | pending_volatile_recall: nil}
+
+  def clear_volatile_recall(%__MODULE__{} = state, _session, _conversation, _recall_ref),
+    do: state
 
   @spec queue_for_connection(QueueSurface.t(), ConnectionSnapshot.t()) :: QueueSurface.t()
   defp queue_for_connection(
