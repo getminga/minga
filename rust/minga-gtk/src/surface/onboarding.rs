@@ -2081,7 +2081,7 @@ impl OnboardingInner {
             .build();
         pal_hdr.append(
             &gtk::Label::builder()
-                .label(decode_utf8(&keys.palette_title).to_ascii_uppercase())
+                .label(format_palette_title(&decode_utf8(&keys.palette_title)))
                 .xalign(0.0)
                 .hexpand(true)
                 .single_line_mode(true)
@@ -2756,6 +2756,14 @@ impl OnboardingInner {
     }
 }
 
+fn format_palette_title(title: &str) -> String {
+    if let Some(idx) = title.strip_suffix(')').and_then(|s| s.rfind(" (")) {
+        let (heading, suffix) = title.split_at(idx);
+        return format!("{}{}", heading.to_ascii_uppercase(), suffix);
+    }
+    title.to_ascii_uppercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3094,6 +3102,23 @@ mod tests {
         assert!(
             !src.contains('\u{2318}'),
             "Linux onboarding.rs must never contain the macOS command glyph"
+        );
+    }
+
+    #[test]
+    fn format_palette_title_preserves_shortcut_case() {
+        assert_eq!(format_palette_title("Command palette"), "COMMAND PALETTE");
+        assert_eq!(
+            format_palette_title("Command palette (x)"),
+            "COMMAND PALETTE (x)"
+        );
+        assert_eq!(
+            format_palette_title("Command palette (\u{2303}\u{21e7}P)"),
+            "COMMAND PALETTE (\u{2303}\u{21e7}P)"
+        );
+        assert_eq!(
+            format_palette_title("Docked which-key (C-S-k)"),
+            "DOCKED WHICH-KEY (C-S-k)"
         );
     }
 }

@@ -405,6 +405,51 @@ defmodule Minga.Storyboard.RenderTest do
     end
   end
 
+  @tag scenario: "start.onboarding.keys"
+  @tag skip: Registry.skip_unselected("start.onboarding.keys")
+  test "start.onboarding.keys omits displaced CUA and unbound Vim shortcuts in :gtk4 packets" do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC p n")
+    :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+
+    session =
+      Registry.drive("start.onboarding.keys",
+        keymap_server: keymap,
+        capabilities: Render.capabilities(:gtk4),
+        record_packets: true
+      )
+
+    try do
+      vim_model = Session.model(session)
+      assert vim_model.ui.onboarding.visible?
+      assert vim_model.ui.onboarding.keys.editing_model == :vim
+
+      assert Enum.find(
+               vim_model.ui.onboarding.keys.preview_rows,
+               &(&1.description =~ "new project")
+             ).key == ""
+
+      assert Enum.find(vim_model.ui.onboarding.keys.palette_items, &(&1.label == "New project")).key ==
+               ""
+
+      cua_session = Session.press(session, "j")
+      cua_model = Session.model(cua_session)
+      assert cua_model.ui.onboarding.keys.editing_model == :cua
+
+      assert Enum.find(
+               cua_model.ui.onboarding.keys.preview_rows,
+               &(&1.description =~ "new project")
+             ).key == ""
+
+      assert Enum.find(cua_model.ui.onboarding.keys.palette_items, &(&1.label == "New project")).key ==
+               ""
+
+      assert Enum.all?(Session.packets(cua_session), &(:binary.match(&1, "⌘") == :nomatch))
+    after
+      Session.stop(session)
+    end
+  end
+
   @tag scenario: "edit.whichkey.leader"
   @tag skip: Registry.skip_unselected("edit.whichkey.leader")
   test "edit.whichkey.leader emits ⌘1 on :macos and zero ⌘ glyphs on :gtk4" do

@@ -180,4 +180,12 @@ defmodule Minga.Keymap.PromptKeysTest do
       assert labels[{27, 0}] == "Close"
     end
   end
+
+  describe "format_chord/1" do
+    test "preserves single-key characters whose uppercase expands to multiple letters" do
+      assert PromptKeys.format_chord({?ß, @ctrl}) == "⌃ß"
+      assert PromptKeys.format_chord({?é, @ctrl}) == "⌃É"
+      assert PromptKeys.format_chord({?k, @ctrl}) == "⌃K"
+    end
+  end
 end
