@@ -9,6 +9,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   alias MingaAgent.Session
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaEditor.Agent.ProjectMove
+  alias MingaEditor.Agent.SlashCommand
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Handlers.EventDispatcher
@@ -462,6 +463,129 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert {:error, {:destination_changed, ^canon_target}} = Task.await(task)
     assert Session.working_folder(session) == {:project, canon_source}
+  end
+
+  test "keeps moving_session? active and /export guarded when a second request times out while Move 1 is still validating inside Session",
+       %{tmp_dir: dir} = ctx do
+    source_proj = Path.join(dir, "overlap-guard-source")
+    target_1 = Path.join(dir, "overlap-guard-target-1")
+    target_2 = Path.join(dir, "overlap-guard-target-2")
+    swap_dir = Path.join(dir, "overlap-guard-swap")
+    File.mkdir_p!(Path.join(source_proj, ".git"))
+    File.mkdir_p!(Path.join(target_1, ".git"))
+    File.mkdir_p!(Path.join(target_2, ".git"))
+    File.mkdir_p!(swap_dir)
+    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+    {:ok, canon_target_1} = Minga.Project.Root.canonical_path(target_1)
+    {:ok, canon_target_2} = Minga.Project.Root.canonical_path(target_2)
+
+    ctx =
+      start_editor(ctx,
+        empty: true,
+        swap_dir: swap_dir,
+        project_root: canon_source
+      )
+
+    session_id = "session-overlap-guard-#{System.unique_integer([:positive])}"
+    test_pid = self()
+    starts = :atomics.new(1, [])
+    hold_scan = :atomics.new(1, [])
+
+    on_start = fn _opts ->
+      if :atomics.add_get(starts, 1, 1) == 2 do
+        send(test_pid, {:overlap_provider_restarting, self()})
+
+        receive do
+          :proceed_overlap_restart -> :ok
+        end
+      end
+    end
+
+    session =
+      start_supervised!(
+        {Session,
+         session_id: session_id,
+         provider: RestartGateProvider,
+         persist?: false,
+         model_name: "anthropic/claude-sonnet-4",
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+         provider_opts: [
+           working_folder: {:project, canon_source},
+           project_root: canon_source,
+           on_start: on_start
+         ]},
+        id: {:overlap_guard_session, System.unique_integer([:positive])}
+      )
+
+    shim_path = Path.join(canon_source, "overlap_guard_held.ex")
+
+    shim_buf =
+      start_supervised!(
+        {Task, fn -> held_scan_buffer_loop(shim_path, hold_scan, test_pid) end},
+        id: {:overlap_guard_buf, System.unique_integer([:positive])}
+      )
+
+    assert_receive {:shim_registered, ^shim_buf}
+
+    editor = ctx.editor
+
+    :sys.replace_state(editor, fn state ->
+      entry =
+        Conversation.new(session_id, state.workspace.agent_ui)
+        |> Conversation.attach(session)
+
+      configured =
+        state
+        |> Conversations.open(entry)
+        |> Conversations.open_in_split(session_id)
+        |> AgentLifecycle.sync_transcript()
+        |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
+
+      ProjectMove.submit_target(configured, canon_target_1)
+    end)
+
+    assert_receive {:overlap_provider_restarting, gate_pid}
+
+    # Start Move 2 while Move 1 is holding Session inside perform_working_folder_change;
+    # Move 2 times out waiting on Session and finishes first, clearing only its own attempt ref.
+    :erlang.trace(editor, true, [:receive])
+
+    try do
+      :sys.replace_state(editor, fn state ->
+        ProjectMove.handle_tool_request(state, session_id, canon_target_2, false)
+      end)
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event,
+                       {:prepared, _, ^session_id, ^canon_target_2, :tool, {:error, :no_session}}}}
+    after
+      :erlang.trace(editor, false, [:receive])
+    end
+
+    # Synchronize with editor mailbox after Move 2's prepared event was applied.
+    state_after_move_2 = Call.state(editor)
+    assert ProjectMove.moving_session?(state_after_move_2, session)
+
+    assert {:error, "Wait for the project move to finish before running this command."} =
+             SlashCommand.execute(state_after_move_2, "/export")
+
+    # Release Move 1 and confirm the move finishes cleanly and clears moving_session?.
+    :erlang.trace(editor, true, [:receive])
+
+    try do
+      send(gate_pid, :proceed_overlap_restart)
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event,
+                       {:moved, _, ^session_id, ^canon_target_1, :prompt,
+                        {:ok, ^canon_target_1, false, false}}}}
+    after
+      :erlang.trace(editor, false, [:receive])
+    end
+
+    final_state = Call.state(editor)
+    refute ProjectMove.moving_session?(final_state, session)
+    assert Session.working_folder(session) == {:project, canon_target_1}
   end
 
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do

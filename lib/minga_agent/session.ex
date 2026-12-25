@@ -236,6 +236,7 @@ defmodule MingaAgent.Session do
           recorded_folder: MingaAgent.WorkingFolder.t() | :undecided | :here,
           working_folder: MingaAgent.WorkingFolder.t() | nil,
           stored_working_folder: term(),
+          move_commit_seq: non_neg_integer(),
           tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
@@ -1372,16 +1373,25 @@ defmodule MingaAgent.Session do
   @typedoc "Authoritative eligibility snapshot captured before preparing or committing a project move."
   @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
 
+  @typedoc "Commit outcome returned when `:commit_receipt?` is passed to `change_working_folder/4`."
+  @type move_commit_receipt :: {:committed, pos_integer()} | {:unchanged, non_neg_integer()}
+
   @typedoc "Options for `change_working_folder/4`."
   @type change_working_folder_opt ::
           {:timeout, timeout()}
           | {:deadline_ms, integer()}
           | {:before_commit, (-> :ok | {:error, term()})}
+          | {:commit_receipt?, boolean()}
 
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
   @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
   def working_folder(session, timeout \\ 5_000),
     do: GenServer.call(session, :working_folder, timeout)
+
+  @doc "Returns the monotonic count of committed working-folder changes on this session."
+  @spec move_commit_seq(GenServer.server(), timeout()) :: non_neg_integer()
+  def move_commit_seq(session, timeout \\ 5_000),
+    do: GenServer.call(session, :move_commit_seq, timeout)
 
   @doc "Returns the current working folder and move revision token when idle and writable."
   @spec move_eligibility_fence(GenServer.server()) ::
@@ -1416,6 +1426,7 @@ defmodule MingaAgent.Session do
           [change_working_folder_opt()]
         ) ::
           :ok
+          | {:ok, move_commit_receipt()}
           | {:error,
              :session_busy | :read_only | :invalid_folder | :stale_move | :move_timed_out | term()}
   def change_working_folder(session, folder, expected_fence, opts \\ []) do
@@ -1423,11 +1434,13 @@ defmodule MingaAgent.Session do
     deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
     before_commit = Keyword.get(opts, :before_commit)
 
-    GenServer.call(
-      session,
-      {:change_working_folder, folder, expected_fence, deadline_ms, before_commit},
-      timeout
-    )
+    request =
+      if Keyword.get(opts, :commit_receipt?, false),
+        do:
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit, :receipt},
+        else: {:change_working_folder, folder, expected_fence, deadline_ms, before_commit}
+
+    GenServer.call(session, request, timeout)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -2362,6 +2375,7 @@ defmodule MingaAgent.Session do
       recorded_folder: :here,
       working_folder: nil,
       stored_working_folder: nil,
+      move_commit_seq: 0,
       tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
@@ -3422,12 +3436,16 @@ defmodule MingaAgent.Session do
     {:reply, current_move_fence(state), state}
   end
 
+  defp session_call(:move_commit_seq, _from, state) do
+    {:reply, state.move_commit_seq, state}
+  end
+
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder, nil, nil, nil)
+    change_working_folder_workflow(state, new_folder, nil, nil, nil, false)
   end
 
   defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
-    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil)
+    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil, false)
   end
 
   defp session_call(
@@ -3435,7 +3453,7 @@ defmodule MingaAgent.Session do
          _from,
          state
        ) do
-    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms, nil)
+    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms, nil, false)
   end
 
   defp session_call(
@@ -3443,7 +3461,30 @@ defmodule MingaAgent.Session do
          _from,
          state
        ) do
-    change_working_folder_workflow(state, new_folder, expected_fence, deadline_ms, before_commit)
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      false
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit,
+          :receipt},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      true
+    )
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -18469,10 +18510,12 @@ defmodule MingaAgent.Session do
           MingaAgent.WorkingFolder.t(),
           move_fence() | nil,
           integer() | nil,
-          (-> :ok | {:error, term()}) | nil
+          (-> :ok | {:error, term()}) | nil,
+          boolean()
         ) ::
           {:reply,
            :ok
+           | {:ok, move_commit_receipt()}
            | {:error,
               :session_busy
               | :read_only
@@ -18485,7 +18528,8 @@ defmodule MingaAgent.Session do
          new_folder,
          expected_fence,
          deadline_ms,
-         before_commit
+         before_commit,
+         receipt?
        ) do
     with :ok <- ensure_move_deadline(deadline_ms),
          :ok <- ensure_session_idle_for_move(state),
@@ -18495,15 +18539,18 @@ defmodule MingaAgent.Session do
          :ok <- run_before_commit(before_commit) do
       current_folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
 
-      if WorkingFolder.same_place?(current_folder, new_folder) do
-        {:reply, :ok, state}
-      else
-        perform_working_folder_change(state, new_folder, deadline_ms, before_commit)
-      end
+      if WorkingFolder.same_place?(current_folder, new_folder),
+        do: {:reply, unchanged_move_reply(state, receipt?), state},
+        else:
+          perform_working_folder_change(state, new_folder, deadline_ms, before_commit, receipt?)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
+
+  @spec unchanged_move_reply(state(), boolean()) :: :ok | {:ok, move_commit_receipt()}
+  defp unchanged_move_reply(state, true), do: {:ok, {:unchanged, state.move_commit_seq}}
+  defp unchanged_move_reply(_state, false), do: :ok
 
   @spec run_before_commit((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
   defp run_before_commit(nil), do: :ok
@@ -18558,9 +18605,10 @@ defmodule MingaAgent.Session do
           state(),
           MingaAgent.WorkingFolder.t(),
           integer() | nil,
-          (-> :ok | {:error, term()}) | nil
-        ) :: {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder, deadline_ms, before_commit) do
+          (-> :ok | {:error, term()}) | nil,
+          boolean()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp perform_working_folder_change(state, new_folder, deadline_ms, before_commit, receipt?) do
     case destination_identity(new_folder) do
       :error ->
         {:reply, {:error, :invalid_folder}, state}
@@ -18569,9 +18617,7 @@ defmodule MingaAgent.Session do
         do_perform_working_folder_change(
           state,
           new_folder,
-          deadline_ms,
-          before_commit,
-          dest_identity
+          {deadline_ms, before_commit, dest_identity, receipt?}
         )
     end
   end
@@ -18579,16 +18625,13 @@ defmodule MingaAgent.Session do
   @spec do_perform_working_folder_change(
           state(),
           MingaAgent.WorkingFolder.t(),
-          integer() | nil,
-          (-> :ok | {:error, term()}) | nil,
-          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil
-        ) :: {:reply, :ok | {:error, term()}, state()}
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, boolean()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp do_perform_working_folder_change(
          state,
          new_folder,
-         deadline_ms,
-         before_commit,
-         dest_identity
+         commit_guard
        ) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
@@ -18623,7 +18666,7 @@ defmodule MingaAgent.Session do
           previous_provider_running?,
           new_folder,
           new_root,
-          {deadline_ms, before_commit, dest_identity}
+          commit_guard
         )
 
       {failed, {:error, reason}} ->
@@ -18639,8 +18682,8 @@ defmodule MingaAgent.Session do
           MingaAgent.WorkingFolder.t(),
           String.t(),
           {integer() | nil, (-> :ok | {:error, term()}) | nil,
-           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil}
-        ) :: {:reply, :ok | {:error, term()}, state()}
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, boolean()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp commit_working_folder_change(
          previous,
          restarted,
@@ -18681,16 +18724,16 @@ defmodule MingaAgent.Session do
           boolean(),
           MingaAgent.WorkingFolder.t(),
           {integer() | nil, (-> :ok | {:error, term()}) | nil,
-           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil},
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, boolean()},
           CancellationGate.task_halt() | nil
-        ) :: {:reply, :ok | {:error, term()}, state()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp run_fenced_working_folder_commit(
          previous,
          restarted,
          moved_state,
          previous_running?,
          new_folder,
-         {deadline_ms, before_commit, dest_identity},
+         {deadline_ms, before_commit, dest_identity, receipt?},
          halt
        ) do
     validate = fn ->
@@ -18706,7 +18749,7 @@ defmodule MingaAgent.Session do
     with :ok <- validate.(),
          {:ok, persisted} <-
            persist_session_transition(moved_state, before_rename: validate) do
-      finish_moved_session(persisted, new_folder)
+      finish_moved_session(persisted, new_folder, receipt?)
     else
       {:error, {:snapshot_commit_uncertain, save_reason}} ->
         reconcile_uncertain_move_save(
@@ -18714,7 +18757,8 @@ defmodule MingaAgent.Session do
           moved_state,
           previous_running?,
           new_folder,
-          save_reason
+          save_reason,
+          receipt?
         )
 
       {:error, reason} ->
@@ -18781,16 +18825,19 @@ defmodule MingaAgent.Session do
     state
   end
 
-  @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
-  defp finish_moved_session(persisted, new_folder) do
+  @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t(), boolean()) ::
+          {:reply, :ok | {:ok, move_commit_receipt()}, state()}
+  defp finish_moved_session(persisted, new_folder, receipt?) do
     mark_project_destination_adopted(new_folder)
+    commit_seq = persisted.move_commit_seq + 1
 
     final =
-      persisted
+      %{persisted | move_commit_seq: commit_seq}
       |> notify_messages_changed()
       |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
-    {:reply, :ok, final}
+    reply = if receipt?, do: {:ok, {:committed, commit_seq}}, else: :ok
+    {:reply, reply, final}
   end
 
   @spec mark_project_destination_adopted(MingaAgent.WorkingFolder.t()) :: :ok
@@ -18856,14 +18903,16 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          term()
-        ) :: {:reply, :ok | {:error, term()}, state()}
+          term(),
+          boolean()
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp reconcile_uncertain_move_save(
          previous,
          moved_state,
          previous_running?,
          new_folder,
-         save_reason
+         save_reason,
+         receipt?
        ) do
     stored_new = WorkingFolder.stored(new_folder)
 
@@ -18885,9 +18934,7 @@ defmodule MingaAgent.Session do
         moved_state,
         previous_running?,
         new_folder,
-        stored_new,
-        stored_previous,
-        save_reason
+        {stored_new, stored_previous, save_reason, receipt?}
       )
     end
   end
@@ -18897,18 +18944,14 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           WorkingFolder.t(),
-          WorkingFolder.stored(),
-          WorkingFolder.stored(),
-          term()
-        ) :: {:reply, :ok | {:error, term()}, state()}
+          {WorkingFolder.stored(), WorkingFolder.stored(), term(), boolean()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
   defp load_and_reconcile_move_save(
          previous,
          moved_state,
          previous_running?,
          new_folder,
-         stored_new,
-         stored_previous,
-         save_reason
+         {stored_new, stored_previous, save_reason, receipt?}
        ) do
     case SessionStore.load(
            moved_state.session_id,
@@ -18921,7 +18964,7 @@ defmodule MingaAgent.Session do
             do: moved_state,
             else: finish_synchronous_save(durable_save_candidate(moved_state))
 
-        finish_moved_session(persisted, new_folder)
+        finish_moved_session(persisted, new_folder, receipt?)
 
       {:ok, %{stored_working_folder: ^stored_previous}} ->
         restored = rollback_working_folder_change(moved_state, previous, previous_running?)

@@ -2914,6 +2914,94 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == {:project, canon_a}
     end
 
+    test "activates Y and announces Move 1 when Move 1 (X -> Y) is held staging while Move 2 (stay in X) returns, then Move 1 commits Y",
+         %{tmp_dir: dir} do
+      session_id = "session-overlap-noop-#{System.unique_integer([:positive])}"
+      proj_x = Path.join(dir, "overlap-proj-x")
+      proj_y = Path.join(dir, "overlap-proj-y")
+      File.mkdir_p!(Path.join(proj_x, ".git"))
+      File.mkdir_p!(Path.join(proj_y, ".git"))
+      {:ok, canon_x} = Minga.Project.Root.canonical_path(proj_x)
+      {:ok, canon_y} = Minga.Project.Root.canonical_path(proj_y)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_x}, project_root: canon_x]
+        )
+
+      test_pid = self()
+      hold_scan = :atomics.new(1, [])
+      shim_path = Path.join(canon_x, "overlap_held.ex")
+
+      held_buf =
+        start_supervised!(
+          {Task,
+           fn ->
+             {:ok, _} = Registry.register(Minga.Buffer.Registry, shim_path, nil)
+             send(test_pid, {:overlap_shim_ready, self()})
+             overlap_held_buf_loop(hold_scan, test_pid, nil)
+           end},
+          id: {:overlap_held_buf, System.unique_integer([:positive])}
+        )
+
+      assert_receive {:overlap_shim_ready, ^held_buf}
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      state_0 = %{
+        state_0
+        | workspace:
+            SessionState.activate_buffer(state_0.workspace, %Buffers{
+              active: nil,
+              list: [held_buf],
+              active_index: 0
+            })
+      }
+
+      # Prepare Move 1 (X -> Y), then arm the staging gate before starting execution.
+      state_1 = ProjectMove.submit_target(state_0, canon_y)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^session_id, ^canon_y, :prompt, {:ready, _, _}} = prep_1}
+
+      :atomics.put(hold_scan, 1, 1)
+      moving_1_state = ProjectMove.receive_event(state_1, prep_1)
+      assert_receive {:overlap_staging_held, ^held_buf}
+
+      # While Move 1 is held staging, Move 2 stays in X and returns {:unchanged, 0}.
+      state_2 = ProjectMove.handle_tool_request(moving_1_state, session_id, canon_x, false)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _, ^session_id, ^canon_x, :tool, {:ready, _, _}} = prep_2}
+
+      moving_2_state = ProjectMove.receive_event(state_2, prep_2)
+
+      assert_receive {:project_move_event,
+                      {:moved, %{commit_receipt: {:unchanged, 0}}, ^session_id, ^canon_x, :tool,
+                       {:ok, ^canon_x, false, false}} = moved_2}
+
+      after_noop_2 = ProjectMove.receive_event(moving_2_state, moved_2)
+      assert ProjectMove.moving_session?(after_noop_2, session)
+
+      # Release Move 1: it commits Y ({:committed, 1}) and supersedes Move 2's same-folder no-op.
+      send(held_buf, :proceed_overlap_staging)
+
+      assert_receive {:project_move_event,
+                      {:moved, %{commit_receipt: {:committed, 1}}, ^session_id, ^canon_y, :prompt,
+                       {:ok, ^canon_y, false, false}} = moved_1}
+
+      after_commit_1 = ProjectMove.receive_event(after_noop_2, moved_1)
+
+      assert after_commit_1.workspace.file_tree.project_root == canon_y
+
+      assert after_commit_1.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_y)}."
+
+      assert Session.working_folder(session) == {:project, canon_y}
+      refute ProjectMove.moving_session?(after_commit_1, session)
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"
@@ -5262,6 +5350,32 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
     end
   end
 
+  defp overlap_held_buf_loop(hold_scan, test_pid, held_from) do
+    receive do
+      {:"$gen_call", from, {:prepare_task_reject, _task, _candidate}} ->
+        if :atomics.get(hold_scan, 1) == 1 and is_nil(held_from) do
+          :atomics.put(hold_scan, 1, 0)
+          send(test_pid, {:overlap_staging_held, self()})
+          overlap_held_buf_loop(hold_scan, test_pid, from)
+        else
+          GenServer.reply(from, :empty)
+          overlap_held_buf_loop(hold_scan, test_pid, held_from)
+        end
+
+      {:"$gen_call", from, :pending_task_ids} ->
+        GenServer.reply(from, [])
+        overlap_held_buf_loop(hold_scan, test_pid, held_from)
+
+      {:"$gen_call", from, :cursor} ->
+        GenServer.reply(from, {0, 0})
+        overlap_held_buf_loop(hold_scan, test_pid, held_from)
+
+      :proceed_overlap_staging when is_tuple(held_from) ->
+        GenServer.reply(held_from, :empty)
+        overlap_held_buf_loop(hold_scan, test_pid, nil)
+    end
+  end
+
   defp timeout_shim_loop(session, test_pid) do
     receive do
       {:"$gen_call", from, :move_eligibility_fence} ->
@@ -5272,7 +5386,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, Session.working_folder(session))
         timeout_shim_loop(session, test_pid)
 
-      {:"$gen_call", _from, {:change_working_folder, new_folder, fence, deadline_ms, _before}} ->
+      {:"$gen_call", _from,
+       {:change_working_folder, new_folder, fence, deadline_ms, _before, :receipt}} ->
         send(test_pid, {:deferred_move, new_folder, fence, deadline_ms})
         timeout_shim_loop(session, test_pid)
     end
@@ -5288,7 +5403,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, folder)
         delayed_shim_loop(state)
 
-      {:"$gen_call", _from, {:change_working_folder, new_folder, _fence, _deadline, before}} ->
+      {:"$gen_call", from, :move_commit_seq} ->
+        GenServer.reply(from, 1)
+        delayed_shim_loop(state)
+
+      {:"$gen_call", _from,
+       {:change_working_folder, new_folder, _fence, _deadline, before, :receipt}} ->
         :ok = before.()
         # Simulate Session committing the move slightly after the caller's call timeout expires.
         delayed_shim_loop(%{state | folder: new_folder})
@@ -5301,7 +5421,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, {:ok, {folder, :shim_token}})
         unavailable_move_shim(folder)
 
-      {:"$gen_call", _from, {:change_working_folder, _folder, _fence, _deadline, _before}} ->
+      {:"$gen_call", _from,
+       {:change_working_folder, _folder, _fence, _deadline, _before, :receipt}} ->
         Process.exit(self(), :shutdown)
     end
   end
