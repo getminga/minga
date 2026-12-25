@@ -300,6 +300,18 @@ defmodule MingaEditor.State.Launchpad do
     %{home | focused_id: default_focus}
   end
 
+  @doc "Builds a replacement home, bumping `composer_generation` and resetting `composer_acknowledged_edit_seq` when replacing an active home so visible frontends adopt the new draft."
+  @spec replace(t() | nil, keyword()) :: t()
+  def replace(%__MODULE__{composer_generation: prev}, opts) do
+    %{
+      new(opts)
+      | composer_generation: next_composer_generation(prev),
+        composer_acknowledged_edit_seq: 0
+    }
+  end
+
+  def replace(nil, opts), do: new(opts)
+
   @doc """
   Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions, then All sessions.
   """

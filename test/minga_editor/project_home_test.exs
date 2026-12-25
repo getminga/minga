@@ -705,6 +705,51 @@ defmodule MingaEditor.ProjectHomeTest do
     assert failed.acknowledged_edit_seq == 0
   end
 
+  test "show_home/1, enter_home/2, and enter_empty_state/2 bump composer_generation when replacing an active Home",
+       ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 5, "hello"}}}
+    )
+
+    state = editor_state(editor)
+    assert state.workspace.launchpad.composer_generation == 0
+    assert state.workspace.launchpad.composer_acknowledged_edit_seq == 5
+
+    # show_home/1 replacing an active Home bumps composer_generation so visible frontends adopt "".
+    replaced = MingaEditor.State.show_home(state)
+    assert replaced.workspace.launchpad.composer_text == ""
+    assert replaced.workspace.launchpad.composer_generation == 1
+    assert replaced.workspace.launchpad.composer_acknowledged_edit_seq == 0
+
+    # enter_home/2 and enter_empty_state/2 bump further when replacing again, and wrap u32 max to 1.
+    wrapped_ws =
+      MingaEditor.Session.State.set_launchpad(replaced.workspace, %{
+        replaced.workspace.launchpad
+        | composer_generation: 0xFFFF_FFFF,
+          composer_acknowledged_edit_seq: 9
+      })
+
+    wrapped_home = MingaEditor.Session.State.enter_home(wrapped_ws, project_root: ctx.root)
+    assert wrapped_home.launchpad.composer_generation == 1
+    assert wrapped_home.launchpad.composer_acknowledged_edit_seq == 0
+
+    wrapped_empty =
+      MingaEditor.Session.State.enter_empty_state(wrapped_ws, project_root: ctx.root)
+
+    assert wrapped_empty.launchpad.composer_generation == 1
+    assert wrapped_empty.launchpad.composer_acknowledged_edit_seq == 0
+
+    # Cold start (nil launchpad) stays at generation 0 so initial frames omit trailing bytes.
+    cold_ws = MingaEditor.Session.State.set_launchpad(state.workspace, nil)
+    cold_home = MingaEditor.Session.State.enter_home(cold_ws, project_root: ctx.root)
+    assert cold_home.launchpad.composer_generation == 0
+    assert cold_home.launchpad.composer_acknowledged_edit_seq == 0
+  end
+
   test "mismatched offer on singleton surfaces 192 and 193 leaves Home and New project modal unchanged",
        ctx do
     editor = open_home(ctx)
