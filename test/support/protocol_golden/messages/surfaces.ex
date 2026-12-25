@@ -2802,7 +2802,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         nav: %{ai_restart_pending.nav | can_next: 0},
         finish: %{
           phase: 3,
-          apply_outcome: 2,
+          apply_outcome: 0,
           status_text: "Could not save configuration",
           recovery_text:
             "Your previous config.exs and gui_settings.exs were preserved. Fix permissions and retry, or cancel.",

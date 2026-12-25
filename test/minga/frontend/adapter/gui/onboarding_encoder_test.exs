@@ -263,7 +263,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert save_failed["expected"]["Ai"]["AppleIntelligence"]["Visible"] == 0
     assert save_failed["expected"]["Ai"]["Oauth"]["Status"] == 3
     assert save_failed["expected"]["Finish"]["Phase"] == 3
-    assert save_failed["expected"]["Finish"]["ApplyOutcome"] == 2
+    assert save_failed["expected"]["Finish"]["ApplyOutcome"] == 0
     assert save_failed["expected"]["Finish"]["CanRetry"] == 1
     assert save_failed["expected"]["Finish"]["CanOpenHome"] == 0
     assert save_failed["expected"]["Finish"]["CanContinueToHome"] == 0

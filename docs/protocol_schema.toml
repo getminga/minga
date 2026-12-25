@@ -2100,7 +2100,7 @@ value = 0xAA
 # Payload by kind(u8, onboarding_gateway_update_kind):
 #   0 (set_name): name(string16)
 #   1 (set_base_url): base_url(string16)
-#   2 (set_token): token(string16), write-only bearer token ("" clears draft token; never echoed in gui_onboarding)
+#   2 (set_token): token(string16), write-only bearer token ("" clears draft token; never echoed in gui_onboarding; sent only immediately before onboarding_gateway_verify on explicit Verify /models, never per keystroke or on blur)
 #   3 (toggle_model): model_id(string16) + selected(u8)
 #   4 (upsert_manual_model): model_id(string16) + tools(u8) + context_window(u32) + max_output(u32)
 #   5 (remove_manual_model): model_id(string16)
@@ -3612,6 +3612,7 @@ values = [
 ]
 
 # Config reload / Apply outcome reported by the shared onboarding Finish result (#6181).
+# A failed Save never reaches reload/Apply and keeps apply_outcome = pending with phase = failed; rejected is reserved for Apply after a successful Save.
 [[enums]]
 name = "onboarding_apply_outcome"
 repr = "u8"
@@ -3694,6 +3695,7 @@ fields = [
 
 # Company gateway card expansion state, existing-gateway guidance, and new-gateway draft state (#6181).
 # Carries only has_token (presence of a bearer token), never the raw token itself.
+# can_verify reflects BEAM-known prerequisites (valid unused name, valid HTTPS base_url, not currently verifying); frontends enable Verify /models when can_verify && (hasLocalNonEmptyToken || has_token).
 [[structures]]
 name = "onboarding_gateway"
 fields = [
@@ -3727,7 +3729,7 @@ fields = [
 ]
 
 # Shared Finish result carried outside the step sections in gui_onboarding (#6181).
-# A save failure keeps can_open_home == 0 and can_continue_to_home == 0 so Home actions stay disabled.
+# A save failure keeps apply_outcome == pending (Apply never ran), phase == failed, can_open_home == 0, and can_continue_to_home == 0 so Home actions stay disabled; apply_outcome == rejected is reserved for Apply after a successful Save.
 [[structures]]
 name = "onboarding_finish_result"
 fields = [
