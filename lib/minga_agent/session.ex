@@ -9314,7 +9314,14 @@ defmodule MingaAgent.Session do
         {:reply, {:error, reason}, state}
 
       {nil, :ok} ->
-        {:reply, {:error, :provider_not_ready}, state}
+        case {retryable_provider_failure?(ProviderLifecycle.failure_reason(state.provider)),
+              TurnExecution.error(state.turn_execution)} do
+          {false, message} when is_binary(message) and message != "" ->
+            {:reply, {:error, message}, state}
+
+          _other ->
+            {:reply, {:error, :provider_not_ready}, state}
+        end
 
       {_provider, :ok} ->
         dispatch_admitted_prompt(content, kind, state, draft_revision, reply_to)
@@ -14277,7 +14284,7 @@ defmodule MingaAgent.Session do
   @spec start_source_owned_provider(state()) :: {:ok, pid(), state()} | {:error, term(), state()}
   defp start_source_owned_provider(state) do
     with :ok <-
-           validate_source_owned_provider(
+           validate_source_owned_provider_available(
              state.provider_registry,
              state.provider.source,
              state.provider.module,
@@ -14296,6 +14303,33 @@ defmodule MingaAgent.Session do
       {:error, reason} -> {:error, {:provider_unavailable, reason}, state}
     end
   end
+
+  @spec validate_source_owned_provider_available(
+          GenServer.server(),
+          Minga.Extension.ContributionCleanup.contribution_source(),
+          module(),
+          String.t()
+        ) :: :ok | {:error, term()}
+  defp validate_source_owned_provider_available(registry, source, module, provider_id) do
+    with {:ok, id} <- validate_provider_id(provider_id),
+         {:ok, entry} <- lookup_provider_registry_entry(registry, id),
+         :ok <- validate_provider_registry_entry(entry.spec, source, module) do
+      validate_provider_registry_availability(entry)
+    end
+  catch
+    :exit, reason -> {:error, {:provider_registry_unavailable, provider_id, reason}}
+  end
+
+  @spec validate_provider_registry_availability(MingaAgent.ProviderRegistry.Entry.t()) ::
+          :ok | {:error, term()}
+  defp validate_provider_registry_availability(%ProviderRegistry.Entry{
+         spec: %{id: id},
+         status: %ProviderStatus{availability: {:unavailable, _reason, _remedy}} = status
+       }) do
+    {:error, {:provider_status_unavailable, id, status}}
+  end
+
+  defp validate_provider_registry_availability(%ProviderRegistry.Entry{}), do: :ok
 
   @spec ensure_source_provider_lease(
           Minga.Extension.ContributionCleanup.contribution_source(),
@@ -14551,6 +14585,16 @@ defmodule MingaAgent.Session do
 
   @spec format_error(term()) :: String.t()
   defp format_error({:spawn_failed, msg}), do: "Failed to start agent: #{msg}"
+
+  defp format_error({:provider_unavailable, {:provider_status_unavailable, provider_id, status}}),
+    do: external_unavailable_message(provider_id, {:provider_unavailable, status})
+
+  defp format_error({:provider_unavailable, {:provider_disabled, provider_id}}),
+    do: external_unavailable_message(provider_id, :disabled)
+
+  defp format_error({:provider_unavailable, {:provider_not_found, provider_id}}),
+    do: external_unavailable_message(provider_id, :not_found)
+
   defp format_error(reason), do: inspect(reason)
 
   # Credential snapshots perform bounded filesystem and environment work without network I/O.
@@ -15202,7 +15246,10 @@ defmodule MingaAgent.Session do
       {:error, reason, state} ->
         state = report_provider_start_error(state, reason)
 
-        state = maybe_schedule_provider_restart(state)
+        state =
+          if retryable_provider_failure?(reason),
+            do: maybe_schedule_provider_restart(state),
+            else: state
 
         broadcast(state, {:error, TurnExecution.error(state.turn_execution)})
         {state, {:error, TurnExecution.error(state.turn_execution)}}
@@ -15445,6 +15492,20 @@ defmodule MingaAgent.Session do
       persisted
     end
   end
+
+  @spec retryable_provider_failure?(term()) :: boolean()
+  defp retryable_provider_failure?(
+         {:provider_unavailable, {:provider_status_unavailable, _id, _status}}
+       ),
+       do: false
+
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_disabled, _id}}), do: false
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_not_found, _id}}), do: false
+
+  defp retryable_provider_failure?({:provider_unavailable, {:provider_registry_mismatch, _info}}),
+    do: false
+
+  defp retryable_provider_failure?(_reason), do: true
 
   @spec maybe_schedule_provider_restart(state()) :: state()
   defp maybe_schedule_provider_restart(state) do
@@ -16500,6 +16561,14 @@ defmodule MingaAgent.Session do
        when is_map(intent),
        do: intent
 
+  defp saved_selection_intent(%{provider: provider})
+       when is_registered_external_provider(provider) do
+    case Keyword.get(provider.opts, :model) do
+      model when is_binary(model) and model != "" -> %{"model" => model}
+      _default -> %{"provider" => provider.id, "provider_default" => true}
+    end
+  end
+
   defp saved_selection_intent(state), do: %{"model" => state.provider.model_name}
 
   @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
@@ -17403,28 +17472,37 @@ defmodule MingaAgent.Session do
          provider_name,
          _selection
        ) do
-    restored_model =
-      if data.model_name != "",
-        do: data.model_name,
-        else: spec.display_name
-
+    restored_model = restored_external_model_id(data, spec)
     saved_level = Map.get(data, :provider_thinking_level)
-    {reported, restored_model, suffix_level} = resolve_reported(entry, restored_model)
+
+    {reported, resolved_model, suffix_level} =
+      case restored_model do
+        nil -> {nil, nil, nil}
+        id -> resolve_reported(entry, id)
+      end
+
     {label, levels, level} = external_model(reported, suffix_level || saved_level)
 
     # Before the extension has reported this model, the saved level still reaches the provider and
     # stays in the record; `refresh_external_model/1` describes the model once it is reported.
     provider_opts =
       state
-      |> external_provider_opts(restored_model)
+      |> external_provider_opts(resolved_model)
       |> put_external_thinking_level(if(reported, do: level, else: saved_level))
+
+    lifecycle_model_name =
+      cond do
+        reported -> resolved_model
+        is_nil(restored_model) -> spec.display_name
+        true -> model_name
+      end
 
     ProviderLifecycle.new(
       module: spec.module,
       id: spec.id,
       source: spec.source,
       provider_opts: provider_opts,
-      model_name: if(reported, do: restored_model, else: model_name),
+      model_name: lifecycle_model_name,
       model_label: label,
       thinking_levels: levels,
       provider_name: provider_name,
@@ -17445,6 +17523,21 @@ defmodule MingaAgent.Session do
       provider_name,
       provider_opts
     )
+  end
+
+  @spec restored_external_model_id(SessionStore.session_data(), MingaAgent.Provider.Spec.t()) ::
+          String.t() | nil
+  defp restored_external_model_id(%{selection_intent: %{"provider_default" => true}}, _spec),
+    do: nil
+
+  defp restored_external_model_id(%{selection_intent: %{"model" => model}}, _spec)
+       when is_binary(model) and model != "",
+       do: model
+
+  defp restored_external_model_id(%{model_name: model_name}, spec) do
+    if model_name in ["", AgentConfig.unconfigured_model(), spec.display_name],
+      do: nil,
+      else: model_name
   end
 
   @spec external_unavailable_message(String.t(), term()) :: String.t()

@@ -2600,6 +2600,9 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       if Keyword.has_key?(opts, :model) do
         {:error, {:unexpected_model, Keyword.get(opts, :model)}}
       else
+        opts =
+          Keyword.put_new_lazy(opts, :owner, fn -> Keyword.get(opts, :subscriber) || self() end)
+
         Minga.Test.ScriptedProvider.start_link(opts)
       end
     end
@@ -2718,6 +2721,143 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end)
 
     assert editor_state(editor).workspace.launchpad.composer_text == ""
+  end
+
+  test "provider-only chat persists provider-default intent and keeps :model absent on save/restore" do
+    ext_id = "ext-provider-restore-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+    store_dir = Path.join(Minga.Test.TempDir.create!(), "session-store")
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "Provider Restore Ext"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider_id: ext_id,
+         model_name: nil,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [
+           owner: self(),
+           script: [
+             {:event, %MingaAgent.Event.AgentStart{}},
+             {:event, %MingaAgent.Event.TextDelta{delta: "Saved provider-only reply"}},
+             {:event, %MingaAgent.Event.AgentEnd{}}
+           ]
+         ]},
+        id: :provider_only_save_session
+      )
+
+    assert_receive {:provider_only_started_with_opts, initial_opts}
+    refute Keyword.has_key?(initial_opts, :model)
+
+    :ok = MingaAgent.Session.subscribe(session)
+    assert :ok = MingaAgent.Session.send_prompt(session, "Save provider default")
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    saved_id = MingaAgent.Session.editor_snapshot(session).connection.target.session_id
+
+    assert {:ok, loaded_data} = MingaAgent.SessionStore.load(saved_id, store_dir)
+
+    assert loaded_data.selection_intent == %{
+             "provider" => ext_id,
+             "provider_default" => true
+           }
+
+    :ok = stop_supervised(:provider_only_save_session)
+
+    restored =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider: MingaAgent.Providers.Native,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [owner: self()]},
+        id: :provider_only_restore_session
+      )
+
+    assert :ok = MingaAgent.Session.load_session(restored, saved_id)
+    restored_state = :sys.get_state(restored)
+    assert restored_state.provider.id == ext_id
+    refute Keyword.has_key?(restored_state.provider.opts, :model)
+
+    restored_conn = MingaAgent.Session.editor_snapshot(restored).connection
+    assert restored_conn.provider_id == ext_id
+    assert restored_conn.provider_display_name == "Provider Restore Ext"
+    assert restored_conn.provider_model_name == "Provider Restore Ext"
+  end
+
+  test "explicit provider going unavailable between Home Submit and Session startup refuses start and recovers draft with remedy",
+       ctx do
+    ext_id = "ext-race-unavailable-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "Race Ext"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [owner: self()]
+      )
+
+    Call.replace_state(editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(st, {:provider, ext_id, "Race Ext"})
+    end)
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+    :sys.suspend(manager_pid)
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Race draft preserved"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st))
+      end)
+
+      :ok =
+        MingaAgent.ProviderRegistry.report_status(
+          reporter,
+          {:unavailable, :not_logged_in, "Sign in to Race Ext."}
+        )
+    after
+      :sys.resume(manager_pid)
+    end
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) == "Race draft preserved" and
+        is_binary(st.shell_runtime.state.notice.message) and
+        st.shell_runtime.state.notice.message =~ "Sign in to Race Ext."
+    end)
+
+    refute_receive {:provider_only_started_with_opts, _}, 100
   end
 
   test "New Chat from Home reports unavailability instead of silently falling back to global provider when explicit choice is offline",
