@@ -64,6 +64,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   @typep conversation_cursor :: :saved_cursor | :positioned_cursor
   @typep source_placement :: :replace | {:verified, Conversation.id()}
 
+  @typedoc "Live cursor location captured before a local file buffer stops."
+  @type captured_cursor :: {[String.t()], non_neg_integer()} | nil
+
   # ── Public functions ──────────────────────────────────────────────────
 
   @doc "Registers a buffer and shows it. With a conversation in front, a local file opens in the ordinary editor unless `stay_in_conversation: true`."
@@ -205,9 +208,108 @@ defmodule MingaEditor.Handlers.BufferRegistry do
         old_buffer
       )
 
+  @doc "Captures the live cursor line and candidate paths for a local file buffer before it stops."
+  @spec capture_closed_cursor(state(), pid(), String.t() | nil | :lookup) :: captured_cursor()
+  def capture_closed_cursor(%EditorState{} = state, buffer, source \\ :lookup)
+      when is_pid(buffer) do
+    source =
+      case source do
+        :lookup -> safe_buffer_file_path(buffer)
+        other -> other
+      end
+
+    if is_binary(source) and local_cursor_buffer?(state, buffer) do
+      with line when is_integer(line) and line >= 0 <- safe_cursor_line(buffer),
+           [_ | _] = paths <- close_cursor_paths(state, buffer, source) do
+        {paths, line}
+      else
+        _not_local_or_dead -> nil
+      end
+    end
+  end
+
+  @doc "Records previously captured live buffer cursors into recent cursor history."
+  @spec record_captured_cursors(state(), [captured_cursor()]) :: state()
+  def record_captured_cursors(%EditorState{} = state, captured) when is_list(captured) do
+    Enum.reduce(captured, state, &record_captured_cursor(&2, &1))
+  end
+
+  @doc "Records one previously captured live buffer cursor into recent cursor history."
+  @spec record_captured_cursor(state(), captured_cursor()) :: state()
+  def record_captured_cursor(%EditorState{} = state, {[_ | _] = paths, line})
+      when is_integer(line) and line >= 0 do
+    EditorState.record_recent_cursors(state, Enum.map(paths, &{&1, line}))
+  end
+
+  def record_captured_cursor(%EditorState{} = state, _captured), do: state
+
+  @doc "Retires highlight and editor state for buffers already stopped by picker actions."
+  @spec retire_stopped_buffers(state(), [pid()]) :: state()
+  def retire_stopped_buffers(%EditorState{} = state, buffers) when is_list(buffers) do
+    Enum.reduce(buffers, state, &do_retire_stopped_buffer(&2, &1))
+  end
+
+  @spec safe_buffer_file_path(pid()) :: String.t() | nil
+  defp safe_buffer_file_path(buffer) do
+    Buffer.file_path(buffer)
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec safe_cursor_line(pid()) :: non_neg_integer() | nil
+  defp safe_cursor_line(buffer) do
+    {line, _col} = Buffer.cursor(buffer)
+    line
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec local_cursor_buffer?(state(), pid()) :: boolean()
+  defp local_cursor_buffer?(state, buffer) do
+    identities = state.buffer_lifecycle.file_identities
+
+    cond do
+      FileIdentities.recorded?(identities, buffer) ->
+        is_binary(FileIdentities.local_path(identities, buffer))
+
+      node(buffer) == node() ->
+        safe_local_storage?(buffer)
+
+      true ->
+        false
+    end
+  end
+
+  @spec safe_local_storage?(pid()) :: boolean()
+  defp safe_local_storage?(buffer) do
+    Buffer.storage(buffer) == :local
+  catch
+    :exit, _reason -> false
+  end
+
+  @spec close_cursor_paths(state(), pid(), String.t() | nil) :: [String.t()]
+  defp close_cursor_paths(state, buf, source) do
+    case FileIdentities.local_paths(state.buffer_lifecycle.file_identities, buf) do
+      [_ | _] = paths -> paths
+      [] -> fallback_cursor_paths(source)
+    end
+  end
+
+  @spec fallback_cursor_paths(String.t() | nil) :: [String.t()]
+  defp fallback_cursor_paths(source) when is_binary(source) do
+    case Root.canonical_path(source) do
+      {:ok, canonical} when canonical != source -> [source, canonical]
+      _same_or_error -> [source]
+    end
+  end
+
+  defp fallback_cursor_paths(_source), do: []
+
   @doc "Closes only this exact buffer if its owner confirms it is clean and closable."
   @spec close_if_clean(state(), pid()) :: {:ok, state()} | {:error, term()}
   def close_if_clean(%EditorState{} = state, buffer) when is_pid(buffer) do
+    captured = capture_closed_cursor(state, buffer)
+
     case Buffer.close_if_clean(buffer) do
       {:ok, path} ->
         Minga.Events.broadcast(
@@ -216,19 +318,22 @@ defmodule MingaEditor.Handlers.BufferRegistry do
           state.extension_surfaces.events_registry
         )
 
-        {:ok, finish_clean_close(state, buffer)}
+        {:ok, finish_clean_close(state, buffer, captured)}
 
       :already_closed ->
-        {:ok, finish_clean_close(state, buffer)}
+        {:ok, finish_clean_close(state, buffer, captured)}
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  @spec finish_clean_close(state(), pid()) :: state()
-  defp finish_clean_close(state, buffer) do
-    retired = retire_dead_buffer(state, buffer)
+  @spec finish_clean_close(state(), pid(), captured_cursor()) :: state()
+  defp finish_clean_close(state, buffer, captured) do
+    retired =
+      state
+      |> retire_dead_buffer(buffer)
+      |> record_captured_cursor(captured)
 
     if state.workspace.buffers.active == buffer and retired.workspace.buffers.active == nil and
          is_nil(MingaEditor.State.Conversations.focused_id(retired)) do
@@ -243,9 +348,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   def retire_dead_buffer(%EditorState{} = state, pid) when is_pid(pid) do
     state = ShellWorkflow.ensure_available(state)
     Minga.Log.info(:editor, "Buffer process #{inspect(pid)} died, removing from state")
-    conflict_freed? = conflict_owned_by?(state, pid)
     {crash, state} = EditorState.take_buffer_crash(state, pid)
     was_active? = state.workspace.buffers.active == pid
+
+    state
+    |> do_retire_stopped_buffer(pid)
+    |> CrashRecovery.schedule(crash, was_active?)
+  end
+
+  @spec do_retire_stopped_buffer(state(), pid()) :: state()
+  defp do_retire_stopped_buffer(%EditorState{} = state, pid) when is_pid(pid) do
+    state = ShellWorkflow.ensure_available(state)
+    conflict_freed? = conflict_owned_by?(state, pid)
 
     transitioned =
       state
@@ -262,15 +376,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       |> EditorState.install_buffer_shell_transition(runtime, workspace)
       |> WindowSync.sync_active_window()
 
-    transitioned =
-      if conflict_freed?,
-        do: MingaEditor.Handlers.FileEventHandler.recheck_deferred_conflicts(transitioned),
-        else: transitioned
-
-    # A buffer that crashed with unsaved text announced its swap file.
-    # The file is reopened with that text once the dead buffer is gone.
-    transitioned
-    |> CrashRecovery.schedule(crash, was_active?)
+    if conflict_freed?,
+      do: MingaEditor.Handlers.FileEventHandler.recheck_deferred_conflicts(transitioned),
+      else: transitioned
   end
 
   @spec conflict_owned_by?(state(), pid()) :: boolean()
@@ -1012,7 +1120,15 @@ defmodule MingaEditor.Handlers.BufferRegistry do
         |> monitor_buffer(buffer)
         |> Conversations.remember(origin)
 
-      {:ok, WindowFocus.commit_prepared_buffer_focus(prepared, accepted)}
+      committed = WindowFocus.commit_prepared_buffer_focus(prepared, accepted)
+
+      MingaEditor.State.Launchpad.maybe_release_git_watches(
+        state.workspace.launchpad,
+        committed.workspace.launchpad,
+        committed.extension_surfaces.events_registry
+      )
+
+      {:ok, committed}
     end
   end
 

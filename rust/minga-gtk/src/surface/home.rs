@@ -1264,6 +1264,18 @@ impl HomeInner {
                     meta_row.append(&age_lbl);
                 }
                 info.append(&meta_row);
+            } else {
+                let status = decode_utf8(&home.status);
+                if !status.is_empty() {
+                    let status_lbl = gtk::Label::builder()
+                        .label(&status)
+                        .xalign(0.0)
+                        .ellipsize(pango::EllipsizeMode::End)
+                        .single_line_mode(true)
+                        .css_classes(["minga-home-header-meta"])
+                        .build();
+                    info.append(&status_lbl);
+                }
             }
         }
         self.header_box.append(&info);

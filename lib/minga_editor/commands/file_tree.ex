@@ -769,6 +769,7 @@ defmodule MingaEditor.Commands.FileTree do
     end
 
     state = leave_focus(state)
+    state = FileTreeFreshness.release_git_watch(state)
     state = update_file_tree(state, &FileTreeState.close/1)
     state = FileTreeFreshness.synchronize_watchers(state)
 

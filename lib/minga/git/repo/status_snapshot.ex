@@ -23,6 +23,7 @@ defmodule Minga.Git.Repo.StatusSnapshot do
     last_commit_message: "",
     last_commit_at: nil,
     stash_count: 0,
+    entries_complete?: true,
     degraded?: false,
     degraded_reason: nil
   ]
@@ -38,6 +39,7 @@ defmodule Minga.Git.Repo.StatusSnapshot do
           last_commit_message: String.t(),
           last_commit_at: integer() | nil,
           stash_count: non_neg_integer(),
+          entries_complete?: boolean(),
           degraded?: boolean(),
           degraded_reason: degraded_reason() | nil
         }
