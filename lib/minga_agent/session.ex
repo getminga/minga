@@ -18592,7 +18592,14 @@ defmodule MingaAgent.Session do
          save_reason
        ) do
     stored_new = MingaAgent.WorkingFolder.stored(new_folder)
-    stored_previous = MingaAgent.WorkingFolder.stored(previous.working_folder)
+
+    previous_folder =
+      previous.working_folder || Keyword.get(previous.provider.opts, :working_folder)
+
+    stored_previous =
+      if previous_folder,
+        do: MingaAgent.WorkingFolder.stored(previous_folder),
+        else: previous.stored_working_folder
 
     case SessionStore.load(
            moved_state.session_id,

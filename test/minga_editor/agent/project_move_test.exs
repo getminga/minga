@@ -3363,6 +3363,64 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(reopened_b) == {:project, canon_target_b}
       refute WorkingFolder.read_only?(Session.working_folder(reopened_b))
     end
+
+    test "reconciles :snapshot_commit_uncertain cleanly when Session.working_folder starts as nil",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "uncertain-nil-folder-store")
+      source = Path.join(dir, "uncertain-nil-source")
+      target = Path.join(dir, "uncertain-nil-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+
+      armed = :atomics.new(1, [])
+
+      injector = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(armed, 1) == 1, do: {:error, :sync_failed}, else: :ok
+
+        _other ->
+          :ok
+      end
+
+      session =
+        start_session(
+          persist?: true,
+          session_store_dir: store_dir,
+          session_store_fault_injector: injector,
+          provider_opts: [
+            working_folder: {:project, canon_source},
+            project_root: canon_source
+          ]
+        )
+
+      # Before any turn or load_session, internal state.working_folder is nil while
+      # Session.working_folder/1 falls back to provider.opts[:working_folder].
+      assert :sys.get_state(session).working_folder == nil
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      :atomics.put(armed, 1, 1)
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      assert {:ok, canon_target, true, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:create, target},
+                 false,
+                 session_id: Session.session_id(session),
+                 review_context: clean_context
+               )
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(canon_target)
+      assert File.dir?(Path.join(canon_target, ".git"))
+    end
   end
 
   defp timeout_shim_loop(session, test_pid) do
