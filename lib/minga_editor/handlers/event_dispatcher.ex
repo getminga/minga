@@ -402,6 +402,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+    |> MingaEditor.schedule_render(16)
   end
 
   def dispatch(state, :load_user_themes, _payload, _msg) do

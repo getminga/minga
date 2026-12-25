@@ -748,6 +748,16 @@ defmodule MingaEditor.State do
     }
   end
 
+  @doc "Converts a matching `:retired_executing` folder resync entry for `ref` to `:folder_only` once its worker outcome is known."
+  @spec downgrade_pending_folder_resync(t(), String.t(), reference()) :: t()
+  def downgrade_pending_folder_resync(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.downgrade_pending_folder_resync(state.agent_connection, session_id, ref)
+    }
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

@@ -433,8 +433,13 @@ defmodule MingaEditor.Agent.ProjectMove do
          _stop_in_flight,
          _watches
        )
-       when is_map(pending_confirm),
-       do: NoticeWorkflow.publish(state, cannot_show_message(pending_confirm, :session_ended))
+       when is_map(pending_confirm) do
+    message = cannot_show_message(pending_confirm, :session_ended)
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
 
   defp publish_stopped_notice(
          state,
@@ -1130,6 +1135,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       entry_source = watch_entry_source(entry)
 
       state
+      |> EditorState.downgrade_pending_folder_resync(session_id, ref)
       |> reconcile_stopped_watch_commit(session_id, result)
       |> publish_watched_scratch_outcome(target_path, entry_source, result)
     end
@@ -1139,8 +1145,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp flush_resolved_scratch_watches(state, session_id) do
     {entries, state} = EditorState.pop_resolved_scratch_transfer_watches(state, session_id)
 
-    Enum.reduce(entries, state, fn {_ref, _mon, source, target_path, result, published?}, acc ->
-      acc = reconcile_stopped_watch_commit(acc, session_id, result)
+    Enum.reduce(entries, state, fn {ref, _mon, source, target_path, result, published?}, acc ->
+      acc =
+        acc
+        |> EditorState.downgrade_pending_folder_resync(session_id, ref)
+        |> reconcile_stopped_watch_commit(session_id, result)
 
       if published?,
         do: acc,
@@ -1653,6 +1662,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp maybe_retry_restart_reconcile(state, session_id, live_session) do
     if EditorState.has_restart_pending_project_move?(state, session_id) or
          EditorState.has_early_exit_scratch_check?(state, session_id) or
+         EditorState.has_pending_folder_resync?(state, session_id) or
          Map.has_key?(pending_tool_moves(state), session_id) do
       case EditorState.consume_restart_reconcile_retry(state, session_id) do
         {:retry, next_state} ->

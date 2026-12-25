@@ -672,6 +672,23 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
+  @doc "Converts a matching `:retired_executing` folder resync entry for `ref` to `:folder_only` once its worker outcome is known."
+  @spec downgrade_pending_folder_resync(t(), String.t(), reference()) :: t()
+  def downgrade_pending_folder_resync(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    case Map.get(connection.pending_folder_resyncs, session_id) do
+      {:retired_executing, ^ref, _target_path, _move_files?} ->
+        %{
+          connection
+          | pending_folder_resyncs:
+              Map.put(connection.pending_folder_resyncs, session_id, :folder_only)
+        }
+
+      _other ->
+        connection
+    end
+  end
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
