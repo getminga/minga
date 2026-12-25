@@ -1473,7 +1473,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         state
         |> EditorState.finish_project_move(session_id, ref)
         |> sync_active_workspace_to_conversation(session_id)
-        |> settle_deferred_checks_after_error(session_id)
+        |> settle_deferred_checks_after_error(session_id, target_path)
         |> NoticeWorkflow.publish(format_error(reason))
         |> MingaEditor.schedule_render(16)
     end
@@ -1527,7 +1527,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     else
       state =
         state
-        |> settle_deferred_checks_after_error(session_id)
         |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
         |> spill_or_clear_displaced_resync(session_id)
         |> EditorState.put_pending_folder_resync(
@@ -2368,7 +2367,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp apply_superseded_in_flight_result(state, session_id, live_session, ref, {:error, _reason}) do
     state
     |> EditorState.prune_attempt_seq_if_unused(ref)
-    |> settle_deferred_checks_after_error(session_id)
+    |> settle_deferred_checks_after_error(session_id, nil)
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
   end
@@ -2635,8 +2634,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     folder_fresh? = cur_folder_gen == captured_folder_gen
 
     state = reconcile_restarted_status(state, session_id, live_status, status_fresh?)
-    {resync_entry, state} = EditorState.pop_pending_folder_resync(state, session_id)
-    {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+
+    {resync_entry, state} =
+      pop_or_defer_pending_resync_for_reconcile(state, session_id, committed, folder_fresh?)
+
+    {early_entry, state} =
+      pop_or_defer_early_check_for_reconcile(state, session_id, committed, folder_fresh?)
 
     state =
       state
@@ -2674,6 +2677,109 @@ defmodule MingaEditor.Agent.ProjectMove do
       end
 
     maybe_retry_missing_status(state, session_id, live_session, live_status, status_fresh?)
+  end
+
+  @spec pop_or_defer_pending_resync_for_reconcile(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          boolean()
+        ) :: {term(), EditorState.t()}
+  defp pop_or_defer_pending_resync_for_reconcile(state, session_id, committed, folder_fresh?) do
+    case EditorState.pop_pending_folder_resync(state, session_id) do
+      {{_kind, ref, target_path, _mf?} = entry, next_state} ->
+        if defer_reconcile_check_for_in_flight?(
+             next_state,
+             session_id,
+             ref,
+             target_path,
+             committed,
+             folder_fresh?
+           ) do
+          {nil, EditorState.put_pending_folder_resync(next_state, session_id, entry)}
+        else
+          {entry, next_state}
+        end
+
+      {entry, next_state} ->
+        {entry, next_state}
+    end
+  end
+
+  @spec pop_or_defer_early_check_for_reconcile(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          boolean()
+        ) :: {{reference(), String.t(), :unmoved | :unconfirmed} | nil, EditorState.t()}
+  defp pop_or_defer_early_check_for_reconcile(state, session_id, committed, folder_fresh?) do
+    case EditorState.pop_early_exit_scratch_check(state, session_id) do
+      {{ref, target_path, kind} = entry, next_state} ->
+        if defer_reconcile_check_for_in_flight?(
+             next_state,
+             session_id,
+             ref,
+             target_path,
+             committed,
+             folder_fresh?
+           ) do
+          {_displaced, restored} =
+            EditorState.put_early_exit_scratch_check(
+              next_state,
+              session_id,
+              ref,
+              target_path,
+              kind
+            )
+
+          {nil, restored}
+        else
+          {entry, next_state}
+        end
+
+      {nil, next_state} ->
+        {nil, next_state}
+    end
+  end
+
+  @spec defer_reconcile_check_for_in_flight?(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          boolean()
+        ) :: boolean()
+  defp defer_reconcile_check_for_in_flight?(
+         state,
+         session_id,
+         ref,
+         target_path,
+         committed,
+         folder_fresh?
+       ) do
+    effective_folder =
+      cond do
+        folder_fresh? ->
+          committed
+
+        not EditorState.folder_unconfirmed?(state, session_id) ->
+          case conversation_project_root(state, session_id) do
+            path when is_binary(path) -> {:project, path}
+            nil -> nil
+          end
+
+        true ->
+          nil
+      end
+
+    case committed_target_if_moved(effective_folder, target_path) do
+      committed_target when is_binary(committed_target) ->
+        newer_in_flight_move_to?(state, session_id, ref, committed_target)
+
+      nil ->
+        false
+    end
   end
 
   @spec maybe_retry_missing_status(
@@ -3215,19 +3321,53 @@ defmodule MingaEditor.Agent.ProjectMove do
     {watch_status, state} = pop_resolved_watch(state, retired_ref)
 
     state =
-      apply_retired_restart_outcome(
-        state,
-        session_id,
-        live_session,
-        {target_path, committed_target, move_files?},
-        {pending?, folder_fresh?, early_reported?, stale_folder?},
-        watch_status
-      )
+      if is_binary(committed_target) and
+           newer_in_flight_move_to?(state, session_id, retired_ref, committed_target) do
+        state
+        |> retain_retired_check_if_absent(session_id, retired_ref, target_path, move_files?)
+        |> run_pending_for_session(session_id, live_session)
+      else
+        apply_retired_restart_outcome(
+          state,
+          session_id,
+          live_session,
+          {target_path, committed_target, move_files?},
+          {pending?, folder_fresh?, early_reported?, stale_folder?},
+          watch_status
+        )
+      end
 
     state
     |> EditorState.prune_attempt_seq_if_unused(retired_ref)
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec retain_retired_check_if_absent(
+          EditorState.t(),
+          String.t(),
+          reference(),
+          String.t(),
+          boolean()
+        ) :: EditorState.t()
+  defp retain_retired_check_if_absent(state, session_id, retired_ref, target_path, true) do
+    if Map.has_key?(state.agent_connection.early_exit_scratch_checks, session_id) do
+      state
+    else
+      {_displaced, next_state} =
+        EditorState.put_early_exit_scratch_check(
+          state,
+          session_id,
+          retired_ref,
+          target_path,
+          :unconfirmed
+        )
+
+      next_state
+    end
+  end
+
+  defp retain_retired_check_if_absent(state, _session_id, _retired_ref, _target_path, false),
+    do: state
 
   @spec retire_confirmed_chat_only_watches_for_folder(
           EditorState.t(),
@@ -3962,9 +4102,17 @@ defmodule MingaEditor.Agent.ProjectMove do
       end)
 
     early_refs = MapSet.new(consume_early, &elem(&1, 0))
+    timeout_refs = MapSet.new(consume_timeouts, &elem(&1, 0))
 
     combined =
-      Enum.map(consume_early, fn {r, t, k} -> {r, t, {:early, k}} end) ++
+      Enum.map(consume_early, fn
+        {r, t, :unconfirmed} ->
+          {r, t, {:early, :unconfirmed}}
+
+        {r, t, :unmoved} ->
+          tag = if MapSet.member?(timeout_refs, r), do: {:timeout, true}, else: {:early, :unmoved}
+          {r, t, tag}
+      end) ++
         Enum.flat_map(consume_timeouts, fn {r, t, mf?} ->
           if MapSet.member?(early_refs, r), do: [], else: [{r, t, {:timeout, mf?}}]
         end)
@@ -4004,18 +4152,74 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t()
         ) :: EditorState.t()
   defp apply_unmatched_retained_checks(state, session_id, unmatched, folder) do
-    Enum.reduce(unmatched, state, fn {r, target, _tag}, acc ->
-      message =
-        if EditorState.scratch_transferred?(acc, session_id),
-          do: timeout_unmoved_rollback_message(acc, session_id, target),
-          else: timeout_rollback_message(target, folder)
+    Enum.reduce(unmatched, state, fn {r, target, tag}, acc ->
+      acc =
+        acc
+        |> retire_unresolved_failure(session_id, r)
+        |> EditorState.prune_attempt_seq_if_unused(r)
 
-      acc
-      |> retire_unresolved_failure(session_id, r)
-      |> EditorState.prune_attempt_seq_if_unused(r)
-      |> NoticeWorkflow.publish(message)
+      publish_unmatched_retained_notice(acc, session_id, target, folder, tag)
     end)
   end
+
+  @spec publish_unmatched_retained_notice(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          WorkingFolder.t(),
+          term()
+        ) :: EditorState.t()
+  defp publish_unmatched_retained_notice(
+         state,
+         _session_id,
+         target,
+         folder,
+         {:early, :unconfirmed}
+       ) do
+    display = Project.collapse_home(target)
+    location = folder_location_display(folder)
+
+    NoticeWorkflow.publish(
+      state,
+      "Could not confirm whether scratch files moved to #{display}; chat remains in #{location}."
+    )
+  end
+
+  defp publish_unmatched_retained_notice(state, session_id, target, folder, {:early, :unmoved}) do
+    display = Project.collapse_home(target)
+    location = folder_location_display(folder)
+
+    message =
+      if EditorState.scratch_transferred?(state, session_id) do
+        "Move to #{display} was interrupted before moving scratch files; chat remains in #{location}."
+      else
+        "Move to #{display} was interrupted before moving scratch files; chat remains in #{location} and scratch files remain in Scratch."
+      end
+
+    NoticeWorkflow.publish(state, message)
+  end
+
+  defp publish_unmatched_retained_notice(state, _session_id, target, folder, {:timeout, false}) do
+    display = Project.collapse_home(target)
+    location = folder_location_display(folder)
+    NoticeWorkflow.publish(state, "Move to #{display} timed out; chat remains in #{location}.")
+  end
+
+  defp publish_unmatched_retained_notice(state, session_id, target, folder, _timeout_tag) do
+    message =
+      if EditorState.scratch_transferred?(state, session_id),
+        do: timeout_unmoved_rollback_message(state, session_id, target),
+        else: timeout_rollback_message(target, folder)
+
+    NoticeWorkflow.publish(state, message)
+  end
+
+  @spec folder_location_display(WorkingFolder.t()) :: String.t()
+  defp folder_location_display({kind, path})
+       when kind in [:project, :folder] and is_binary(path),
+       do: Project.collapse_home(path)
+
+  defp folder_location_display(_other), do: "Scratch"
 
   @spec apply_matched_retained_checks(
           EditorState.t(),
@@ -4069,23 +4273,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec settle_deferred_checks_after_error(EditorState.t(), String.t()) :: EditorState.t()
-  defp settle_deferred_checks_after_error(state, session_id) do
-    cond do
-      EditorState.folder_unconfirmed?(state, session_id) ->
-        state
+  @spec settle_deferred_checks_after_error(EditorState.t(), String.t(), String.t() | nil) ::
+          EditorState.t()
+  defp settle_deferred_checks_after_error(state, session_id, target_path) do
+    recorded = conversation_project_root(state, session_id)
 
-      EditorState.has_restart_pending_project_move?(state, session_id) ->
-        state
+    matches_target? =
+      is_binary(recorded) and
+        (is_nil(target_path) or same_canonical_target?(recorded, target_path))
 
-      is_binary(recorded = conversation_project_root(state, session_id)) ->
-        resolve_folder_with_retained_checks(state, session_id, {:project, recorded})
-
-      Map.has_key?(state.agent_connection.confirmed_folder_seqs, session_id) ->
-        resolve_folder_with_retained_checks(state, session_id, WorkingFolder.scratch(session_id))
-
-      true ->
-        state
+    if not EditorState.folder_unconfirmed?(state, session_id) and
+         not EditorState.has_restart_pending_project_move?(state, session_id) and
+         matches_target? do
+      resolve_folder_with_retained_checks(state, session_id, {:project, recorded})
+    else
+      state
     end
   end
 

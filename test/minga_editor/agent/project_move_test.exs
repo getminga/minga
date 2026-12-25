@@ -10768,6 +10768,253 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert succeeded.shell_runtime.state.notice.message =~ "Moved chat and scratch files"
     end
 
+    test "reconciliation reply while retrying a timed-out destination defers primary and retained checks and leaves zero failure cards once retry succeeds",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-reconcile-defers-retry-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_1 = Path.join(dir, "reconcile-defer-1-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule ReconcileDefer do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      old_session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      on_exit(fn -> send(old_session, :stop) end)
+
+      # Time out Move 1 and Move 2 to canon_1 (move_files?: true).
+      prompted_1 =
+        make_state(dir)
+        |> attach_session(id, old_session)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.handle_tool_request(id, canon_1, old_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      send(old_session, :arm_park_cwf_nil)
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+
+      after_to_1 =
+        in_flight_1
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_1, :tool, ref_1, old_session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      send(old_session, :recover_folder)
+
+      prompted_2 =
+        after_to_1
+        |> ProjectMove.handle_tool_request(id, canon_1, old_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      send(old_session, :arm_park_cwf_nil)
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_1}}
+
+      after_to_2 =
+        in_flight_2
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_1, :tool, ref_2, old_session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      # Start Move 3 (move_files?: true) to canon_1 on old_session while pending_folder_resyncs
+      # holds Move 2 and retained_* holds Move 1.
+      send(old_session, :recover_folder)
+
+      prompted_3 =
+        after_to_2
+        |> ProjectMove.handle_tool_request(id, canon_1, old_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
+               prompted_3.shell_runtime.state.modal
+
+      send(old_session, :arm_block_cwf_success)
+      in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
+      assert_receive {:change_working_folder_blocked, _w3, {:project, ^canon_1}}
+
+      # Deliver a matching :session_restarted_reconciled confirming canon_1 while Move 3 executes.
+      token = make_ref()
+      resyncing_3 = EditorState.put_restart_reconcile_token(in_flight_3, id, token)
+      {status_gen, folder_gen} = EditorState.conversation_event_generations(resyncing_3, id)
+
+      reconcile_msg =
+        {:session_restarted_reconciled, id, old_session, {:project, canon_1}, :idle, status_gen,
+         folder_gen, token}
+
+      during_retry = ProjectMove.receive_event(resyncing_3, reconcile_msg)
+
+      assert {:timeout_pending, ^ref_2, ^canon_1, true} =
+               during_retry.agent_connection.pending_folder_resyncs[id]
+
+      assert {^ref_2, ^canon_1, :unmoved} =
+               during_retry.agent_connection.early_exit_scratch_checks[id]
+
+      assert [{^ref_1, ^canon_1, :unmoved}] =
+               during_retry.agent_connection.retained_early_exit_scratch_checks[id]
+
+      assert [{^ref_1, ^canon_1, true}] =
+               during_retry.agent_connection.retained_timeout_resyncs[id]
+
+      refute Enum.any?(
+               during_retry.feedback.notifications.items,
+               &(&1.title =~ "scratch files were not moved")
+             )
+
+      # Unblock Move 3 -> completes and transfers files -> ZERO failure cards remain!
+      send(old_session, :unblock_cwf)
+      succeeded = await_editor_move_event(during_retry)
+
+      assert succeeded.agent_connection.early_exit_scratch_checks == %{}
+      assert succeeded.agent_connection.retained_early_exit_scratch_checks == %{}
+      assert succeeded.agent_connection.retained_timeout_resyncs == %{}
+      assert succeeded.agent_connection.pending_folder_resyncs == %{}
+      assert succeeded.feedback.notifications.items == []
+      assert File.exists?(Path.join(canon_1, "proto.ex"))
+      assert succeeded.shell_runtime.state.notice.message =~ "Moved chat and scratch files"
+    end
+
+    test "second timeout after initial Scratch confirmation keeps earlier attempt pending until authoritative folder observation arrives",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-two-timeouts-after-scratch-confirm-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch_folder = WorkingFolder.scratch(id)
+      proj_1 = Path.join(dir, "scratch-conf-proj1-#{System.unique_integer([:positive])}")
+      proj_2 = Path.join(dir, "scratch-conf-proj2-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      File.mkdir_p!(Path.join(proj_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule ScratchConfirmed do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session = spawn(fn -> blocking_session_loop(parent, scratch_folder, false) end)
+      on_exit(fn -> send(session, :stop) end)
+
+      # Confirm Scratch first (so confirmed_folder_seqs is already populated with recorded: nil).
+      base_state =
+        make_state(dir)
+        |> attach_session(id, session)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.working_folder_changed(session, id, scratch_folder)
+
+      # Time out Move 1 to canon_1 (move_files?: true).
+      prompted_1 =
+        base_state
+        |> ProjectMove.handle_tool_request(id, canon_1, session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      send(session, :arm_park_cwf_nil)
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_1}}
+
+      after_to_1 =
+        in_flight_1
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_1, :tool, ref_1, session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      # Time out Move 2 to canon_2 (move_files?: true): must NOT settle Move 1 from stale Scratch!
+      send(session, :recover_folder)
+
+      prompted_2 =
+        after_to_1
+        |> ProjectMove.handle_tool_request(id, canon_2, session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      send(session, :arm_park_cwf_nil)
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_2}}
+
+      after_to_2 =
+        in_flight_2
+        |> ProjectMove.receive_event(
+          {:moved, id, canon_2, :tool, ref_2, session, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert [{^ref_1, ^canon_1, :unmoved}] =
+               after_to_2.agent_connection.retained_early_exit_scratch_checks[id]
+
+      assert [{^ref_1, ^canon_1, true}] =
+               after_to_2.agent_connection.retained_timeout_resyncs[id]
+
+      # Later authoritative confirmation of canon_1 accurately settles Move 1 as moved-without-scratch!
+      confirmed_1 =
+        ProjectMove.working_folder_changed(after_to_2, session, id, {:project, canon_1})
+
+      assert confirmed_1.agent_connection.retained_early_exit_scratch_checks == %{}
+      assert confirmed_1.agent_connection.retained_timeout_resyncs == %{}
+
+      assert confirmed_1.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_1)}, but scratch files were not moved and remain in Scratch."
+    end
+
+    test "unmatched retained :unconfirmed check reports unconfirmed transfer and current chat location without claiming timeout or Scratch",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-unmatched-unconfirmed-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_1 = Path.join(dir, "unconfirmed-target-#{System.unique_integer([:positive])}")
+      proj_2 = Path.join(dir, "unconfirmed-actual-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      File.mkdir_p!(Path.join(proj_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule UnmatchedUnconfirmed do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      on_exit(fn -> send(session, :stop) end)
+
+      unconfirmed_ref = make_ref()
+
+      state =
+        make_state(dir)
+        |> attach_session(id, session)
+        |> ConversationWorkflow.open(id)
+        |> EditorState.retain_early_exit_scratch_check(
+          id,
+          {unconfirmed_ref, canon_1, :unconfirmed}
+        )
+
+      settled = ProjectMove.working_folder_changed(state, session, id, {:project, canon_2})
+
+      assert settled.agent_connection.retained_early_exit_scratch_checks == %{}
+
+      assert settled.shell_runtime.state.notice.message ==
+               "Could not confirm whether scratch files moved to #{Project.collapse_home(canon_1)}; chat remains in #{Project.collapse_home(canon_2)}."
+
+      refute settled.shell_runtime.state.notice.message =~ "timed out"
+      refute settled.shell_runtime.state.notice.message =~ "remain in Scratch"
+    end
+
     test "folder broadcast while retrying a timed-out destination keeps pending_folder_resyncs deferred and settles both ref_1 and ref_2 if the retry fails",
          %{tmp_dir: dir} do
       parent = self()
