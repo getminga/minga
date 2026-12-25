@@ -679,6 +679,58 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
+  @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(), term()}
+           ], t()}
+  def pop_resolved_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
+    {entries, connection} =
+      AgentConnection.pop_resolved_scratch_transfer_watches(state.agent_connection, session_id)
+
+    {entries, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retires an in-flight move when `session_id` stops, keeping executing workers watched."
+  @spec retire_in_flight_for_stop(t(), String.t()) ::
+          {{:executing | :crash_reconciling, String.t(), boolean()} | nil, reference() | nil, t()}
+  def retire_in_flight_for_stop(%__MODULE__{} = state, session_id) do
+    {info, demonitor_ref, connection} =
+      AgentConnection.retire_in_flight_for_stop(state.agent_connection, session_id)
+
+    {info, demonitor_ref, %{state | agent_connection: connection}}
+  end
+
+  @doc "Retains an in-flight execution entry for restart/stop reconciliation after an early session exit reply."
+  @spec retain_exited_in_flight_move(
+          t(),
+          String.t(),
+          reference(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          boolean()
+        ) :: t()
+  def retain_exited_in_flight_move(
+        %__MODULE__{} = state,
+        session_id,
+        ref,
+        source,
+        target_path,
+        move_files?
+      ) do
+    connection =
+      AgentConnection.retain_exited_in_flight_move(
+        state.agent_connection,
+        session_id,
+        ref,
+        source,
+        target_path,
+        move_files?
+      )
+
+    %{state | agent_connection: connection}
+  end
+
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
           {[

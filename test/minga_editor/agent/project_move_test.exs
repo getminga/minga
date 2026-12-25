@@ -4158,6 +4158,333 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert err_card.title =~ "could not move scratch files"
       assert err_card.body =~ "already exists"
     end
+
+    test "retains a persistent failure card for an earlier watched scratch failure even if a new approval arrives before reconciliation",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-new-approval-err-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+      id_n = "session-new-approval-after-err-#{System.unique_integer([:positive])}"
+      {:scratch, dir_n} = scratch_n = WorkingFolder.scratch(id_n)
+      File.mkdir_p!(dir_n)
+      File.write!(Path.join(dir_n, "proto.ex"), "defmodule ProtoNewApproval do end")
+      on_exit(fn -> File.rm_rf(dir_n) end)
+
+      old_n =
+        spawn_link(fn ->
+          blocking_session_loop(parent, scratch_n, :commit_then_collide_and_block)
+        end)
+
+      on_exit(fn -> send(old_n, :stop) end)
+
+      target_1 = Path.join(outside_base, "new-approval-first")
+      target_2 = Path.join(outside_base, "new-approval-second")
+      File.mkdir_p!(Path.join(target_1, ".git"))
+      File.mkdir_p!(Path.join(target_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(target_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(target_2)
+
+      prompted =
+        base_state
+        |> attach_session(id_n, old_n)
+        |> ConversationWorkflow.open(id_n)
+        |> dispatch_editor_event(
+          {:agent_event, old_n, {:move_to_project_requested, id_n, target_1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted.shell_runtime.state.modal
+
+      in_flight_1 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx_1)
+
+      assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_1}}
+
+      new_n =
+        start_session(
+          session_id: id_n,
+          provider_opts: [working_folder: {:project, canon_1}, project_root: canon_1]
+        )
+
+      restarted =
+        in_flight_1
+        |> Conversations.update(id_n, &Conversation.refresh_session_pid(&1, old_n, new_n))
+        |> ProjectMove.session_restarted(id_n, old_n, new_n)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id_n, ^new_n, _, _, _, _}} =
+                       reconcile_msg
+
+      # Old scratch transfer fails BEFORE reconcile arrives, then a brand-new approval arrives BEFORE reconcile!
+      send(old_n, :unblock_cwf)
+      after_watch_failure = await_editor_move_event(restarted)
+
+      # New approval supersedes restart_pending_project_moves and starts Move 2.
+      after_new_approval =
+        dispatch_editor_event(
+          after_watch_failure,
+          {:agent_event, new_n, {:move_to_project_requested, id_n, target_2, true}}
+        )
+
+      # Reconcile arrives afterward, and Move 2 finishes cleanly to canon_2.
+      done =
+        after_new_approval
+        |> dispatch_editor_event(reconcile_msg)
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert done.agent_connection.scratch_transfer_watches == %{}
+      assert Session.working_folder(new_n) == {:project, canon_2}
+      assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done, id_n)
+      assert File.exists?(Path.join(dir_n, "proto.ex"))
+
+      err_card = NotificationCenter.newest_error(done.feedback.notifications)
+      assert err_card != nil
+      assert err_card.title =~ "could not move scratch files"
+      assert err_card.body =~ "already exists"
+    end
+
+    test "reports stopped executing move and still observes late worker outcome after terminal stop following scratch acceptance",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-terminal-stop-exec-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+
+      # 1. Terminal stop while scratch move is executing reports the target and observes late confirmation.
+      id_1 = "session-stop-exec-ok-#{System.unique_integer([:positive])}"
+      {:scratch, dir_1} = scratch_1 = WorkingFolder.scratch(id_1)
+      File.mkdir_p!(dir_1)
+      File.write!(Path.join(dir_1, "proto.ex"), "defmodule ProtoStopOk do end")
+      on_exit(fn -> File.rm_rf(dir_1) end)
+
+      sess_1 = spawn_link(fn -> blocking_session_loop(parent, scratch_1, :block_cwf_success) end)
+      on_exit(fn -> send(sess_1, :stop) end)
+
+      target_1 = Path.join(outside_base, "stop-exec-confirmed")
+      File.mkdir_p!(Path.join(target_1, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(target_1)
+
+      prompted_1 =
+        base_state
+        |> attach_session(id_1, sess_1)
+        |> ConversationWorkflow.open(id_1)
+        |> dispatch_editor_event(
+          {:agent_event, sess_1, {:move_to_project_requested, id_1, target_1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      in_flight_1 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+
+      assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_1}}
+
+      stopped_event_1 = %SessionStoppedEvent{
+        session_id: id_1,
+        pid: sess_1,
+        reason: {:restart_exhausted, :killed}
+      }
+
+      after_stop_1 =
+        EventDispatcher.dispatch(in_flight_1, :agent_session_stopped, stopped_event_1, nil)
+
+      assert {:ok, %{session: nil, status: :error}} = Conversations.fetch(after_stop_1, id_1)
+      assert after_stop_1.shell_runtime.state.notice.message =~ Project.collapse_home(target_1)
+      assert after_stop_1.shell_runtime.state.notice.message =~ "the chat session ended"
+      assert map_size(after_stop_1.agent_connection.scratch_transfer_watches) == 1
+
+      # Unblock worker: late {:moved, ...} confirms the move and transfers scratch files.
+      send(sess_1, :unblock_cwf)
+      confirmed = await_editor_move_event(after_stop_1)
+
+      assert confirmed.agent_connection.scratch_transfer_watches == %{}
+      assert {:ok, %{project_root: ^canon_1}} = Conversations.fetch(confirmed, id_1)
+      assert canon_1 in Project.known_projects(confirmed.interaction.project_server)
+      assert File.exists?(Path.join(canon_1, "proto.ex"))
+      assert confirmed.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+      assert confirmed.shell_runtime.state.notice.message =~ Project.collapse_home(canon_1)
+
+      # 2. Terminal stop followed by worker :kill surfaces a persistent scratch failure card.
+      id_2 = "session-stop-exec-kill-#{System.unique_integer([:positive])}"
+      {:scratch, dir_2} = scratch_2 = WorkingFolder.scratch(id_2)
+      File.mkdir_p!(dir_2)
+      File.write!(Path.join(dir_2, "proto.ex"), "defmodule ProtoStopKill do end")
+      on_exit(fn -> File.rm_rf(dir_2) end)
+
+      sess_2 = spawn_link(fn -> blocking_session_loop(parent, scratch_2, :block_cwf_success) end)
+      on_exit(fn -> send(sess_2, :stop) end)
+
+      target_2 = Path.join(outside_base, "stop-exec-killed")
+      File.mkdir_p!(Path.join(target_2, ".git"))
+
+      prompted_2 =
+        confirmed
+        |> attach_session(id_2, sess_2)
+        |> ConversationWorkflow.open(id_2)
+        |> dispatch_editor_event(
+          {:agent_event, sess_2, {:move_to_project_requested, id_2, target_2, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      in_flight_2 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+
+      assert_receive {:change_working_folder_blocked, worker_2, _}
+
+      stopped_event_2 = %SessionStoppedEvent{
+        session_id: id_2,
+        pid: sess_2,
+        reason: {:restart_exhausted, :killed}
+      }
+
+      after_stop_2 =
+        EventDispatcher.dispatch(in_flight_2, :agent_session_stopped, stopped_event_2, nil)
+
+      [{_ref_2, {^id_2, mon_2, ^scratch_2, ^target_2, :pending}}] =
+        Map.to_list(after_stop_2.agent_connection.scratch_transfer_watches)
+
+      Process.exit(worker_2, :kill)
+      assert_receive {:DOWN, ^mon_2, :process, ^worker_2, :killed} = down_2
+
+      {:noreply, after_worker_kill} = MingaEditor.handle_info(down_2, after_stop_2)
+      assert after_worker_kill.agent_connection.scratch_transfer_watches == %{}
+      assert File.exists?(Path.join(dir_2, "proto.ex"))
+      assert after_worker_kill.shell_runtime.state.notice.message =~ "did not complete"
+
+      err_card = NotificationCenter.newest_error(after_worker_kill.feedback.notifications)
+      assert err_card != nil
+      assert err_card.title =~ "Scratch file transfer for"
+      assert err_card.body =~ "move worker failed"
+    end
+
+    test "retains and reconciles execution outcome when worker reports session exit before restart event arrives",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-exit-before-restart-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+
+      # 1. Restart path: old_pid persists destination and exits while worker is calling CWF;
+      # worker delivers {:moved, ..., {:error, {:session_exited, :killed}}} BEFORE session_restarted.
+      id_r = "session-exit-before-restart-#{System.unique_integer([:positive])}"
+      {:scratch, dir_r} = scratch_r = WorkingFolder.scratch(id_r)
+      on_exit(fn -> File.rm_rf(dir_r) end)
+
+      old_r = spawn(fn -> blocking_session_loop(parent, scratch_r, true) end)
+      target_r = Path.join(outside_base, "exit-before-restart-persisted")
+      File.mkdir_p!(Path.join(target_r, ".git"))
+      {:ok, canon_r} = Minga.Project.Root.canonical_path(target_r)
+
+      in_flight_r =
+        base_state
+        |> attach_session(id_r, old_r)
+        |> ConversationWorkflow.open(id_r)
+        |> dispatch_editor_event(
+          {:agent_event, old_r, {:move_to_project_requested, id_r, target_r, true}}
+        )
+        |> await_editor_move_event()
+
+      {ref_r, _epoch_r} = Map.fetch!(in_flight_r.agent_connection.project_move_requests, id_r)
+      assert_receive {:change_working_folder_blocked, _worker_r, {:project, ^canon_r}}
+
+      # Kill old_r so call_change_working_folder hits :exit -> {:error, {:session_exited, :killed}}.
+      Process.exit(old_r, :kill)
+
+      assert_receive {:project_move_event,
+                      {:moved, ^id_r, ^target_r, :tool, ^ref_r, ^old_r, 0,
+                       {:error, {:session_exited, {:killed, _}}}}} = moved_exited_msg
+
+      after_exit_reply = dispatch_editor_event(in_flight_r, moved_exited_msg)
+      assert after_exit_reply.agent_connection.in_flight_project_moves == %{}
+
+      assert {:retired_executing, ^ref_r, ^scratch_r, ^target_r, false} =
+               after_exit_reply.agent_connection.restart_pending_project_moves[id_r]
+
+      assert {:ok, %{project_root: nil}} = Conversations.fetch(after_exit_reply, id_r)
+
+      # Replacement session reloads the persisted destination from SessionStore.
+      new_r =
+        start_session(
+          session_id: id_r,
+          provider_opts: [working_folder: {:project, canon_r}, project_root: canon_r]
+        )
+
+      reconciled =
+        after_exit_reply
+        |> Conversations.update(id_r, &Conversation.refresh_session_pid(&1, old_r, new_r))
+        |> ProjectMove.session_restarted(id_r, old_r, new_r)
+        |> await_editor_move_event()
+
+      assert reconciled.agent_connection.restart_pending_project_moves == %{}
+      assert {:ok, %{project_root: ^canon_r}} = Conversations.fetch(reconciled, id_r)
+      assert Project.root(reconciled.interaction.project_server) == canon_r
+      assert reconciled.workspace.file_tree.project_root == canon_r
+      assert reconciled.shell_runtime.state.notice.message =~ "Moved chat to"
+
+      # 2. Stop path: if session_stopped arrives instead of session_restarted after {:session_exited, _},
+      # the retained move clears cleanly and notifies the user.
+      id_s = "session-exit-before-stop-#{System.unique_integer([:positive])}"
+      {:scratch, dir_s} = scratch_s = WorkingFolder.scratch(id_s)
+      on_exit(fn -> File.rm_rf(dir_s) end)
+
+      old_s = spawn(fn -> blocking_session_loop(parent, scratch_s, true) end)
+      target_s = Path.join(outside_base, "exit-before-stop-target")
+
+      in_flight_s =
+        reconciled
+        |> attach_session(id_s, old_s)
+        |> ConversationWorkflow.open(id_s)
+        |> dispatch_editor_event(
+          {:agent_event, old_s, {:move_to_project_requested, id_s, target_s, true}}
+        )
+        |> await_editor_move_event()
+
+      assert_receive {:change_working_folder_blocked, _worker_s, _}
+      Process.exit(old_s, :kill)
+      after_exit_stop_reply = await_editor_move_event(in_flight_s)
+
+      assert {:retired_executing, _, ^scratch_s, ^target_s, false} =
+               after_exit_stop_reply.agent_connection.restart_pending_project_moves[id_s]
+
+      after_stop = ProjectMove.session_stopped(after_exit_stop_reply, id_s)
+      assert after_stop.agent_connection.restart_pending_project_moves == %{}
+      assert after_stop.shell_runtime.state.notice.message =~ "the chat session ended"
+    end
   end
 
   @spec blocking_session_loop(pid(), MingaAgent.WorkingFolder.t(), boolean() | atom()) :: :ok
@@ -4209,6 +4536,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         File.write!(Path.join(dir, "proto.ex"), "existing target file")
         GenServer.reply(from, :ok)
         blocking_session_loop(owner, new_folder, false)
+
+      {:"$gen_call", {caller_pid, _tag} = from, {:change_working_folder, new_folder}}
+      when mode == :block_cwf_success ->
+        send(owner, {:change_working_folder_blocked, caller_pid, new_folder})
+
+        receive do
+          :unblock_cwf ->
+            GenServer.reply(from, :ok)
+            blocking_session_loop(owner, new_folder, false)
+
+          :stop ->
+            :ok
+        end
 
       {:"$gen_call", from, {:change_working_folder, {:project, dir} = new_folder}}
       when mode == :commit_then_collide_and_block ->

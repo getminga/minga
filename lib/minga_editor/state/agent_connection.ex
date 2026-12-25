@@ -596,6 +596,89 @@ defmodule MingaEditor.State.AgentConnection do
     end
   end
 
+  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
+  @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
+          {[
+             {reference(), reference() | nil, WorkingFolder.t(), String.t(), term()}
+           ], t()}
+  def pop_resolved_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {matching, remaining} =
+      Enum.split_with(connection.scratch_transfer_watches, fn
+        {_ref, {^session_id, _mon, _src, _t, {:resolved, _result}}} -> true
+        _other -> false
+      end)
+
+    entries =
+      Enum.map(matching, fn {ref, {_id, mon, source, target_path, {:resolved, result}}} ->
+        {ref, mon, source, target_path, result}
+      end)
+
+    {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
+  end
+
+  @doc "Retires an in-flight move when `session_id` stops: watches executing workers or returns reconcile monitor for demonitoring."
+  @spec retire_in_flight_for_stop(t(), String.t()) ::
+          {{:executing | :crash_reconciling, String.t(), boolean()} | nil, reference() | nil, t()}
+  def retire_in_flight_for_stop(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    case Map.pop(connection.in_flight_project_moves, session_id) do
+      {{ref, _pid, monitor_ref, source, target_path, move_files?, :executing}, remaining} ->
+        watches =
+          put_pending_watch(
+            connection.scratch_transfer_watches,
+            ref,
+            session_id,
+            monitor_ref,
+            source,
+            target_path
+          )
+
+        {{:executing, target_path, move_files?}, nil,
+         %{connection | in_flight_project_moves: remaining, scratch_transfer_watches: watches}}
+
+      {{_ref, _pid, monitor_ref, _source, target_path, move_files?, {:crash_reconciling, _}},
+       remaining} ->
+        {{:crash_reconciling, target_path, move_files?}, monitor_ref,
+         %{connection | in_flight_project_moves: remaining}}
+
+      {nil, _in_flight} ->
+        {nil, nil, connection}
+    end
+  end
+
+  @doc "Retains an in-flight execution entry for restart/stop reconciliation after an early session exit reply."
+  @spec retain_exited_in_flight_move(
+          t(),
+          String.t(),
+          reference(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean()
+        ) :: t()
+  def retain_exited_in_flight_move(
+        %__MODULE__{} = connection,
+        session_id,
+        ref,
+        source,
+        target_path,
+        move_files?
+      )
+      when is_binary(session_id) and is_reference(ref) and is_binary(target_path) and
+             is_boolean(move_files?) do
+    %{
+      connection
+      | project_move_requests:
+          delete_matching_request(connection.project_move_requests, session_id, ref),
+        restart_pending_project_moves:
+          Map.put(
+            connection.restart_pending_project_moves,
+            session_id,
+            {:retired_executing, ref, source, target_path, move_files?}
+          )
+    }
+  end
+
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
           {[
@@ -797,18 +880,18 @@ defmodule MingaEditor.State.AgentConnection do
     case Map.get(connection.in_flight_project_moves, session_id) do
       {ref, ^old_pid, monitor_ref, source, target_path, move_files?, _phase} ->
         remaining_requests =
-          case Map.get(connection.project_move_requests, session_id) do
-            {^ref, _epoch} -> Map.delete(connection.project_move_requests, session_id)
-            _other -> connection.project_move_requests
-          end
+          delete_matching_request(connection.project_move_requests, session_id, ref)
 
         {demonitor_ref, watches} =
           if move_files? and match?({:scratch, _}, source) do
             {nil,
-             Map.put(
+             put_pending_watch(
                connection.scratch_transfer_watches,
                ref,
-               {session_id, monitor_ref, source, target_path, :pending}
+               session_id,
+               monitor_ref,
+               source,
+               target_path
              )}
           else
             {monitor_ref, connection.scratch_transfer_watches}
@@ -832,6 +915,26 @@ defmodule MingaEditor.State.AgentConnection do
 
       _other ->
         {nil, connection}
+    end
+  end
+
+  @spec put_pending_watch(
+          map(),
+          reference(),
+          String.t(),
+          reference(),
+          WorkingFolder.t(),
+          String.t()
+        ) ::
+          map()
+  defp put_pending_watch(watches, ref, session_id, monitor_ref, source, target_path),
+    do: Map.put(watches, ref, {session_id, monitor_ref, source, target_path, :pending})
+
+  @spec delete_matching_request(map(), String.t(), reference()) :: map()
+  defp delete_matching_request(requests, session_id, ref) do
+    case Map.get(requests, session_id) do
+      {^ref, _epoch} -> Map.delete(requests, session_id)
+      _other -> requests
     end
   end
 

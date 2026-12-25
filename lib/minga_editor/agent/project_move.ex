@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | :no_session
           | :session_unavailable
           | :session_timeout
+          | {:session_exited, term()}
           | {:unreviewed_edits, String.t()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -152,6 +153,7 @@ defmodule MingaEditor.Agent.ProjectMove do
             ref = make_ref()
 
             state
+            |> flush_resolved_scratch_watches(session_id)
             |> EditorState.begin_project_move(session_id, ref)
             |> dismiss_open_confirm()
             |> start_prepare(session_id, session, input, :prompt, ref, 0)
@@ -213,7 +215,11 @@ defmodule MingaEditor.Agent.ProjectMove do
       when is_binary(session_id) and is_binary(canonical_path) do
     ref = make_ref()
     {_dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
-    state = EditorState.begin_project_move(state, session_id, ref)
+
+    state =
+      state
+      |> flush_resolved_scratch_watches(session_id)
+      |> EditorState.begin_project_move(session_id, ref)
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
@@ -303,15 +309,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Clears any pending move, retained confirmation, or open confirmation modal when `session_id`'s session stops."
   @spec session_stopped(EditorState.t(), String.t()) :: EditorState.t()
   def session_stopped(state, session_id) when is_binary(session_id) do
-    state
-    |> EditorState.in_flight_project_move_monitor(session_id)
-    |> maybe_demonitor_worker()
+    {stop_in_flight, demonitor_ref, state} =
+      EditorState.retire_in_flight_for_stop(state, session_id)
 
-    {watches, state} = EditorState.clear_scratch_transfer_watches(state, session_id)
+    maybe_demonitor_worker(demonitor_ref)
 
-    Enum.each(watches, fn {_ref, monitor_ref, _src, _target, _status} ->
-      maybe_demonitor_worker(monitor_ref)
-    end)
+    state = flush_resolved_scratch_watches(state, session_id)
+    pending_watches = pending_watches_for_session(state, session_id)
 
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
@@ -325,8 +329,22 @@ defmodule MingaEditor.Agent.ProjectMove do
       open_confirm || retained_confirm,
       pending_move || preparing_input,
       restart_entry,
-      watches
+      stop_in_flight,
+      pending_watches
     )
+  end
+
+  @spec pending_watches_for_session(EditorState.t(), String.t()) :: [
+          {reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}
+        ]
+  defp pending_watches_for_session(state, session_id) do
+    Enum.flat_map(state.agent_connection.scratch_transfer_watches, fn
+      {ref, {^session_id, mon, source, target_path, :pending}} ->
+        [{ref, mon, source, target_path, :pending}]
+
+      _other ->
+        []
+    end)
   end
 
   @spec preparing_move_input(EditorState.t(), String.t()) :: String.t() | nil
@@ -344,22 +362,41 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
           | {:interrupted_prepare, reference(), String.t()}
           | nil,
-          [
-            {reference(), reference() | nil, WorkingFolder.t(), String.t(),
-             :pending | {:resolved, term()}}
-          ]
+          {:executing | :crash_reconciling, String.t(), boolean()} | nil,
+          [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}]
         ) :: EditorState.t()
-  defp publish_stopped_notice(state, pending_confirm, _pending_move, _restart_entry, _watches)
+  defp publish_stopped_notice(
+         state,
+         pending_confirm,
+         _pending_move,
+         _restart_entry,
+         _stop_in_flight,
+         _watches
+       )
        when is_map(pending_confirm),
        do: NoticeWorkflow.publish(state, cannot_show_message(pending_confirm, :session_ended))
 
-  defp publish_stopped_notice(state, nil, canonical_path, _restart_entry, _watches)
+  defp publish_stopped_notice(
+         state,
+         nil,
+         canonical_path,
+         _restart_entry,
+         _stop_in_flight,
+         _watches
+       )
        when is_binary(canonical_path) do
     display = Project.collapse_home(canonical_path)
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
-  defp publish_stopped_notice(state, nil, nil, {_tag, _ref, _src, target_path, _mf}, _watches) do
+  defp publish_stopped_notice(
+         state,
+         nil,
+         nil,
+         {_tag, _ref, _src, target_path, _mf},
+         _stop_in_flight,
+         _watches
+       ) do
     display = Project.collapse_home(target_path)
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
@@ -369,13 +406,42 @@ defmodule MingaEditor.Agent.ProjectMove do
          nil,
          nil,
          {:interrupted_prepare, _ref, target_path},
+         _stop_in_flight,
          _watches
        ) do
     display = Project.collapse_home(target_path)
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
-  defp publish_stopped_notice(state, nil, nil, nil, [
+  defp publish_stopped_notice(
+         state,
+         nil,
+         nil,
+         nil,
+         {_phase, target_path, true},
+         _watches
+       ) do
+    display = Project.collapse_home(target_path)
+
+    NoticeWorkflow.publish(
+      state,
+      "Could not confirm scratch file transfer for #{display}: the chat session ended."
+    )
+  end
+
+  defp publish_stopped_notice(
+         state,
+         nil,
+         nil,
+         nil,
+         {_phase, target_path, false},
+         _watches
+       ) do
+    display = Project.collapse_home(target_path)
+    NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
+  end
+
+  defp publish_stopped_notice(state, nil, nil, nil, nil, [
          {_ref, _mon, _src, target_path, :pending} | _
        ]) do
     display = Project.collapse_home(target_path)
@@ -386,7 +452,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     )
   end
 
-  defp publish_stopped_notice(state, nil, nil, nil, _watches), do: state
+  defp publish_stopped_notice(state, nil, nil, nil, nil, _watches), do: state
 
   @doc "Reconciles a committed working folder change reported by `session_pid`."
   @spec working_folder_changed(EditorState.t(), pid(), String.t(), WorkingFolder.t()) ::
@@ -496,6 +562,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         state,
         {:moved, session_id, target_path, origin, ref, worker_session, attempt_epoch, result}
       ) do
+    in_flight_entry = Map.get(state.agent_connection.in_flight_project_moves, session_id)
+
     was_in_flight? =
       EditorState.in_flight_project_move_matches?(state, session_id, ref, worker_session)
 
@@ -508,6 +576,19 @@ defmodule MingaEditor.Agent.ProjectMove do
     cond do
       live_session != worker_session ->
         maybe_handle_watched_scratch_moved(state, session_id, ref, target_path, result)
+
+      match?({:error, {:session_exited, _}}, result) and
+          match?({^ref, ^worker_session, _, _, _, _, _}, in_flight_entry) ->
+        {^ref, ^worker_session, _mon, source, _target, move_files?, _phase} = in_flight_entry
+
+        EditorState.retain_exited_in_flight_move(
+          state,
+          session_id,
+          ref,
+          source,
+          target_path,
+          move_files?
+        )
 
       EditorState.current_project_move?(state, session_id, ref) ->
         apply_current_moved_result(
@@ -827,6 +908,9 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error(:session_timeout),
     do: "Could not move chat to project: the chat session timed out."
 
+  def format_error({:session_exited, _reason}),
+    do: "Open a local agent chat to move it to a project."
+
   def format_error({:unreviewed_edits, label}), do: unreviewed_message(label)
 
   def format_error({:collision, path}),
@@ -933,22 +1017,113 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: EditorState.t()
   defp handle_watched_scratch_result(state, session_id, ref, target_path, result) do
     if EditorState.has_restart_pending_project_move?(state, session_id) do
-      EditorState.resolve_scratch_transfer_watch(state, ref, result)
+      state
+      |> maybe_publish_watched_failure_early(target_path, result)
+      |> EditorState.resolve_scratch_transfer_watch(ref, result)
     else
-      {_entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
-      publish_watched_scratch_outcome(state, target_path, result)
+      {entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
+      entry_source = watch_entry_source(entry)
+
+      state
+      |> reconcile_stopped_watch_commit(session_id, result)
+      |> publish_watched_scratch_outcome(target_path, entry_source, result)
     end
   end
 
-  @spec publish_watched_scratch_outcome(EditorState.t(), String.t(), safe_execute_result()) ::
+  @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) :: EditorState.t()
+  defp flush_resolved_scratch_watches(state, session_id) do
+    {entries, state} = EditorState.pop_resolved_scratch_transfer_watches(state, session_id)
+
+    Enum.reduce(entries, state, fn {_ref, _mon, source, target_path, result}, acc ->
+      acc
+      |> reconcile_stopped_watch_commit(session_id, result)
+      |> publish_watched_scratch_outcome(target_path, source, result)
+    end)
+  end
+
+  @spec watch_entry_source(
+          {String.t(), reference() | nil, WorkingFolder.t(), String.t(), term()}
+          | nil
+        ) :: WorkingFolder.t() | nil
+  defp watch_entry_source({_id, _mon, source, _target, _status}), do: source
+  defp watch_entry_source(nil), do: nil
+
+  @spec maybe_publish_watched_failure_early(
+          EditorState.t(),
+          String.t(),
+          safe_execute_result()
+        ) :: EditorState.t()
+  defp maybe_publish_watched_failure_early(state, target_path, result) do
+    case watched_failure_message(target_path, {:scratch, target_path}, result) do
+      nil ->
+        state
+
+      message ->
+        state
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message)
+    end
+  end
+
+  @spec reconcile_stopped_watch_commit(EditorState.t(), String.t(), safe_execute_result()) ::
           EditorState.t()
-  defp publish_watched_scratch_outcome(state, _target_path, {:ok, canonical, created?, true}) do
+  defp reconcile_stopped_watch_commit(state, session_id, {:ok, canonical, _created?, _mf?}) do
+    if resolve_local_session(state, session_id) == nil do
+      reconcile_committed_folder(state, session_id, WorkingFolder.at(canonical),
+        activate_if_active?: false
+      )
+    else
+      state
+    end
+  end
+
+  defp reconcile_stopped_watch_commit(
+         state,
+         session_id,
+         {:committed_with_error, canonical, _reason}
+       ) do
+    if resolve_local_session(state, session_id) == nil do
+      reconcile_committed_folder(state, session_id, WorkingFolder.at(canonical),
+        activate_if_active?: false
+      )
+    else
+      state
+    end
+  end
+
+  defp reconcile_stopped_watch_commit(state, session_id, {:error_with_folder, committed, _reason}) do
+    if resolve_local_session(state, session_id) == nil do
+      reconcile_committed_folder(state, session_id, committed, activate_if_active?: false)
+    else
+      state
+    end
+  end
+
+  defp reconcile_stopped_watch_commit(state, _session_id, _other), do: state
+
+  @spec publish_watched_scratch_outcome(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          safe_execute_result()
+        ) :: EditorState.t()
+  defp publish_watched_scratch_outcome(
+         state,
+         _target_path,
+         _src,
+         {:ok, canonical, created?, true}
+       ) do
     state
     |> NoticeWorkflow.publish(success_message(canonical, created?, true))
     |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_watched_scratch_outcome(state, _target_path, {:ok, canonical, _created?, false}) do
+  defp publish_watched_scratch_outcome(
+         state,
+         _target_path,
+         _src,
+         {:ok, canonical, _created?, false}
+       ) do
     display = Project.collapse_home(canonical)
 
     state
@@ -956,41 +1131,45 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_watched_scratch_outcome(
-         state,
-         _target_path,
-         {:committed_with_error, canonical, reason}
-       ) do
-    message = format_post_commit_error(canonical, reason)
+  defp publish_watched_scratch_outcome(state, target_path, source, result) do
+    case watched_failure_message(target_path, source, result) do
+      nil ->
+        state
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
+      message ->
+        state
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message)
+        |> MingaEditor.schedule_render(16)
+    end
   end
 
-  defp publish_watched_scratch_outcome(state, target_path, {:error_with_folder, _folder, reason}) do
-    message = format_scratch_watch_error(target_path, reason)
+  @spec watched_failure_message(
+          String.t(),
+          WorkingFolder.t() | nil,
+          safe_execute_result()
+        ) :: String.t() | nil
+  defp watched_failure_message(_target_path, _source, {:committed_with_error, canonical, reason}),
+    do: format_post_commit_error(canonical, reason)
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
-  end
+  defp watched_failure_message(target_path, source, {:error_with_folder, _folder, reason}),
+    do: format_scratch_watch_error(target_path, source, reason)
 
-  defp publish_watched_scratch_outcome(state, target_path, {:error, reason}) do
-    message = format_scratch_watch_error(target_path, reason)
+  defp watched_failure_message(target_path, source, {:error, reason}),
+    do: format_scratch_watch_error(target_path, source, reason)
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
-  end
+  defp watched_failure_message(_target_path, _source, _other), do: nil
 
-  @spec format_scratch_watch_error(String.t(), move_error()) :: String.t()
-  defp format_scratch_watch_error(target_path, reason) do
+  @spec format_scratch_watch_error(String.t(), WorkingFolder.t() | nil, move_error()) ::
+          String.t()
+  defp format_scratch_watch_error(target_path, {:scratch, _dir}, reason) do
     display = Project.collapse_home(target_path)
     "Scratch file transfer for #{display} did not complete: #{format_error(reason)}"
+  end
+
+  defp format_scratch_watch_error(target_path, _source, reason) do
+    display = Project.collapse_home(target_path)
+    "Move to #{display} did not complete: #{format_error(reason)}"
   end
 
   @spec apply_superseded_in_flight_result(
@@ -1400,7 +1579,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          {false, false},
          {:resolved, watch_result}
        ) do
-    publish_watched_scratch_outcome(state, target_path, watch_result)
+    publish_watched_scratch_outcome(state, target_path, nil, watch_result)
   end
 
   defp apply_retired_restart_outcome(
@@ -1551,7 +1730,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     do: publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
 
   defp maybe_publish_resolved_watch(state, target_path, _committed_target, false, watch_result),
-    do: publish_watched_scratch_outcome(state, target_path, watch_result)
+    do: publish_watched_scratch_outcome(state, target_path, nil, watch_result)
 
   @spec reconcile_restarted_interrupted_prepare(
           EditorState.t(),
@@ -1946,7 +2125,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           move_error()
         ) :: safe_execute_result()
   defp maybe_annotate_committed_error(_session, _source, _target_path, reason)
-       when reason in [:session_busy, :read_only, :no_session, :invalid_folder],
+       when reason in [:session_busy, :read_only, :no_session, :session_timeout, :invalid_folder],
+       do: {:error, reason}
+
+  defp maybe_annotate_committed_error(
+         _session,
+         _source,
+         _target_path,
+         {:session_exited, _} = reason
+       ),
        do: {:error, reason}
 
   defp maybe_annotate_committed_error(_session, _source, _target_path, {tag, _, _} = reason)
@@ -2253,7 +2440,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp call_change_working_folder(session, new_folder) do
     Session.change_working_folder(session, new_folder)
   catch
-    :exit, reason -> {:error, reason}
+    :exit, {:timeout, _call} -> {:error, :session_timeout}
+    :exit, reason -> {:error, {:session_exited, reason}}
   end
 
   @spec register_project_only(EditorState.t(), String.t()) :: EditorState.t()
