@@ -3200,5 +3200,324 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(primary_path) == "not json{"
     end
+
+    test "resolves uncertain final noticed commit before reversing transfer and keeps files consistent on unreadable recovery + compensating failure",
+         %{tmp_dir: dir} do
+      # Subcase A: final noticed commit hits :after_rename uncertainty, disk already holds noticed
+      # without folder_commit_pending; Session resolves the commit instead of reversing files.
+      session_id_a = "session-uncertain-final-resolve-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_a} = scratch_a_folder = WorkingFolder.scratch(session_id_a)
+      store_dir = Path.join(dir, "store-uncertain-final-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_a) end)
+      File.write!(Path.join(scratch_a, "keep.txt"), "final commit payload")
+
+      target_a = Path.join(dir, "uncertain-final-target-a")
+      File.mkdir_p!(Path.join(target_a, ".git"))
+      {:ok, binding_a} = MoveBinding.pin(target_a)
+      canon_a = binding_a.canonical_path
+
+      arm_final_uncertain? = :atomics.new(1, [])
+      arm_compensating_fail? = :atomics.new(1, [])
+      rename_count_a = :atomics.new(1, [])
+
+      injector_a = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_uncertain?, 1) == 1 do
+            n = :atomics.add_get(rename_count_a, 1, 1)
+
+            # 1st rename is candidate (with folder_commit_pending); 2nd rename is final noticed.
+            if n == 2 do
+              :atomics.put(arm_compensating_fail?, 1, 1)
+              {:error, :final_post_rename_fault}
+            else
+              :ok
+            end
+          else
+            :ok
+          end
+
+        :before_session_snapshot_rename ->
+          if :atomics.get(arm_compensating_fail?, 1) == 1 do
+            {:error, :compensating_save_failed}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_a =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_a,
+          session_store_fault_injector: injector_a,
+          provider_opts: [working_folder: scratch_a_folder, project_root: scratch_a]
+        )
+
+      Session.subscribe(session_a)
+      assert :ok = Session.send_prompt(session_a, "Initial turn before final uncertain")
+      assert_receive {:agent_event, ^session_a, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_uncertain?, 1, 1)
+
+      assert {:ok, ^canon_a, false, true} =
+               ProjectMove.execute_move_io(
+                 session_a,
+                 scratch_a_folder,
+                 binding_a.target,
+                 true,
+                 move_binding: binding_a,
+                 session_id: session_id_a
+               )
+
+      assert Session.working_folder(session_a) == {:project, canon_a}
+      assert File.read!(Path.join(canon_a, "keep.txt")) == "final commit payload"
+      refute File.exists?(scratch_a)
+      assert_receive {:agent_event, ^session_a, {:working_folder_changed, ^session_id_a, _}}
+
+      stop_and_wait(session_a)
+
+      assert {:ok, record_a} = SessionStore.load_recoverable(session_id_a, store_dir)
+      assert record_a.stored_working_folder == WorkingFolder.stored({:project, canon_a})
+
+      reopened_a =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
+        )
+
+      assert :ok = Session.load_session(reopened_a, session_id_a)
+      assert Session.working_folder(reopened_a) == {:project, canon_a}
+      stop_and_wait(reopened_a)
+
+      # Subcase B: final noticed rename hits :after_rename uncertainty, recovery sync also fails so
+      # primary is unreadable, AND compensating save fails; files remain at canon_b matching disk
+      # instead of splitting files back to scratch while primary on disk holds canon_b.
+      session_id_b = "session-uncertain-final-unreadable-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_b} = scratch_b_folder = WorkingFolder.scratch(session_id_b)
+      on_exit(fn -> File.rm_rf(scratch_b) end)
+      File.write!(Path.join(scratch_b, "keep-b.txt"), "subcase b payload")
+
+      target_b = Path.join(dir, "uncertain-final-target-b")
+      File.mkdir_p!(Path.join(target_b, ".git"))
+      {:ok, binding_b} = MoveBinding.pin(target_b)
+      canon_b = binding_b.canonical_path
+
+      arm_final_b? = :atomics.new(1, [])
+      block_recovery_sync_b? = :atomics.new(1, [])
+      fail_compensating_b? = :atomics.new(1, [])
+      rename_count_b = :atomics.new(1, [])
+
+      injector_b = fn
+        :after_session_snapshot_rename ->
+          if :atomics.get(arm_final_b?, 1) == 1 do
+            n = :atomics.add_get(rename_count_b, 1, 1)
+
+            if n == 2 do
+              :atomics.put(block_recovery_sync_b?, 1, 1)
+              :atomics.put(fail_compensating_b?, 1, 1)
+              {:error, :final_post_rename_fault}
+            else
+              :ok
+            end
+          else
+            :ok
+          end
+
+        :before_session_snapshot_recovery_sync ->
+          if :atomics.compare_exchange(block_recovery_sync_b?, 1, 1, 2) == :ok do
+            {:error, :recovery_sync_unavailable}
+          else
+            :ok
+          end
+
+        :before_session_snapshot_rename ->
+          if :atomics.get(fail_compensating_b?, 1) == 1 do
+            {:error, :compensating_save_failed}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
+      session_b =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id_b,
+          session_store_fault_injector: injector_b,
+          provider_opts: [working_folder: scratch_b_folder, project_root: scratch_b]
+        )
+
+      Session.subscribe(session_b)
+      assert :ok = Session.send_prompt(session_b, "Initial turn before unreadable final")
+      assert_receive {:agent_event, ^session_b, {:status_changed, :idle}}
+
+      :atomics.put(arm_final_b?, 1, 1)
+
+      assert {:error,
+              {:rollback_persist_failed, {:snapshot_commit_uncertain, :final_post_rename_fault},
+               :compensating_save_failed}} =
+               ProjectMove.execute_move_io(
+                 session_b,
+                 scratch_b_folder,
+                 binding_b.target,
+                 true,
+                 move_binding: binding_b,
+                 session_id: session_id_b
+               )
+
+      assert File.read!(Path.join(canon_b, "keep-b.txt")) == "subcase b payload"
+      refute File.exists?(Path.join(scratch_b, "keep-b.txt"))
+      stop_and_wait(session_b)
+
+      :atomics.put(block_recovery_sync_b?, 1, 0)
+      assert {:ok, record_b} = SessionStore.load_recoverable(session_id_b, store_dir)
+      assert record_b.stored_working_folder == WorkingFolder.stored({:project, canon_b})
+    end
+
+    test "propagates :retain_target from {:copied, ...} rollback failures and restore_existing_dst :enoent",
+         %{tmp_dir: dir} do
+      # Case 1: {:copied, ...} entry copied cleanly, later entry fails, and rm_rf_fn fails cleaning up dst.
+      session_id_rm = "session-copied-rm-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_rm} = scratch_rm_folder = WorkingFolder.scratch(session_id_rm)
+      on_exit(fn -> File.rm_rf(scratch_rm) end)
+      File.write!(Path.join(scratch_rm, "a.txt"), "copied payload")
+      File.write!(Path.join(scratch_rm, "b.txt"), "second payload")
+
+      dest_rm = Path.join(dir, "copied-rm-fail-dest")
+      File.mkdir_p!(Path.join(dest_rm, ".git"))
+      {:ok, binding_rm} = MoveBinding.pin(dest_rm)
+      canon_rm = binding_rm.canonical_path
+
+      session_rm =
+        start_session(
+          session_id: session_id_rm,
+          provider_opts: [working_folder: scratch_rm_folder, project_root: scratch_rm]
+        )
+
+      move_exdev_then_fail_b = fn src, _dst ->
+        case Path.basename(src) do
+          "a.txt" -> {:error, :exdev}
+          "b.txt" -> {:error, :eacces}
+        end
+      end
+
+      rm_fail_copied_dst = fn path ->
+        if Path.basename(path) == "a.txt" and String.starts_with?(path, canon_rm) do
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, :eacces}, ^canon_rm}} =
+               ProjectMove.execute_move_io(
+                 session_rm,
+                 scratch_rm_folder,
+                 binding_rm.target,
+                 true,
+                 move_binding: binding_rm,
+                 session_id: session_id_rm,
+                 move_fn: move_exdev_then_fail_b,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_fail_copied_dst
+               )
+
+      assert File.read!(Path.join(canon_rm, "a.txt")) == "copied payload"
+      assert File.read!(Path.join(scratch_rm, "a.txt")) == "copied payload"
+      assert Session.working_folder(session_rm) == scratch_rm_folder
+
+      # Case 2: {:copied, ...} entry cannot verify source (src vanished) during rollback.
+      session_id_missing = "session-copied-missing-src-#{System.unique_integer([:positive])}"
+
+      {:scratch, scratch_missing} =
+        scratch_missing_folder = WorkingFolder.scratch(session_id_missing)
+
+      on_exit(fn -> File.rm_rf(scratch_missing) end)
+      File.write!(Path.join(scratch_missing, "a.txt"), "copied payload")
+      File.write!(Path.join(scratch_missing, "b.txt"), "trigger failure")
+
+      dest_missing = Path.join(dir, "copied-missing-src-dest")
+      File.mkdir_p!(Path.join(dest_missing, ".git"))
+      {:ok, binding_missing} = MoveBinding.pin(dest_missing)
+      canon_missing = binding_missing.canonical_path
+
+      session_missing =
+        start_session(
+          session_id: session_id_missing,
+          provider_opts: [working_folder: scratch_missing_folder, project_root: scratch_missing]
+        )
+
+      move_delete_a_on_b = fn src, _dst ->
+        case Path.basename(src) do
+          "a.txt" ->
+            {:error, :exdev}
+
+          "b.txt" ->
+            File.rm!(Path.join(scratch_missing, "a.txt"))
+            {:error, :eio}
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, :eio}, ^canon_missing}} =
+               ProjectMove.execute_move_io(
+                 session_missing,
+                 scratch_missing_folder,
+                 binding_missing.target,
+                 true,
+                 move_binding: binding_missing,
+                 session_id: session_id_missing,
+                 move_fn: move_delete_a_on_b,
+                 cp_r_fn: &File.cp_r/2
+               )
+
+      assert File.read!(Path.join(canon_missing, "a.txt")) == "copied payload"
+      assert Session.working_folder(session_missing) == scratch_missing_folder
+
+      # Case 3: restore_existing_dst gets {:error, :enoent} from restore_renamed_entry and must
+      # return :retain_target rather than collapsing :enoent to :ok.
+      session_id_enoent = "session-restore-enoent-#{System.unique_integer([:positive])}"
+
+      {:scratch, scratch_enoent} =
+        scratch_enoent_folder = WorkingFolder.scratch(session_id_enoent)
+
+      on_exit(fn -> File.rm_rf(scratch_enoent) end)
+      File.write!(Path.join(scratch_enoent, "a.txt"), "renamed payload")
+      File.write!(Path.join(scratch_enoent, "b.txt"), "second payload")
+
+      dest_enoent = Path.join(dir, "restore-enoent-dest")
+      File.mkdir_p!(Path.join(dest_enoent, ".git"))
+      {:ok, binding_enoent} = MoveBinding.pin(dest_enoent)
+      canon_enoent = binding_enoent.canonical_path
+
+      session_enoent =
+        start_session(
+          session_id: session_id_enoent,
+          provider_opts: [working_folder: scratch_enoent_folder, project_root: scratch_enoent]
+        )
+
+      move_a_fail_b = fn src, dst ->
+        case Path.basename(src) do
+          "a.txt" -> File.rename(src, dst)
+          "b.txt" -> {:error, :eacces}
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, :eacces}, ^canon_enoent}} =
+               ProjectMove.execute_move_io(
+                 session_enoent,
+                 scratch_enoent_folder,
+                 binding_enoent.target,
+                 true,
+                 move_binding: binding_enoent,
+                 session_id: session_id_enoent,
+                 move_fn: move_a_fail_b,
+                 restore_fn: fn _dst, _src -> {:error, :enoent} end
+               )
+
+      assert File.read!(Path.join(canon_enoent, "a.txt")) == "renamed payload"
+      assert Session.working_folder(session_enoent) == scratch_enoent_folder
+    end
   end
 end

@@ -1331,11 +1331,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
          {:ok, _src_stat} <- File.lstat(src),
-         {:ok, _dst_stat} <- File.lstat(dst) do
-      _ = normalize_file_result(ctx.ops.rm_rf_fn.(dst))
+         :ok <- remove_copied_dst_if_present(dst, ctx.ops) do
+      :ok
+    else
+      _other -> :retain_target
     end
-
-    :ok
   end
 
   defp rollback_single_entry({:delete_failed, src, dst}, ctx) do
@@ -1347,16 +1347,32 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec remove_copied_dst_if_present(String.t(), transfer_ops()) :: :ok | {:error, term()}
+  defp remove_copied_dst_if_present(dst, ops) do
+    case File.lstat(dst) do
+      {:ok, _dst_stat} -> normalize_file_result(ops.rm_rf_fn.(dst))
+      {:error, :enoent} -> :ok
+      {:error, _reason} = err -> err
+    end
+  end
+
   @spec restore_existing_dst(String.t(), String.t(), transfer_ops()) :: :ok | :retain_target
   defp restore_existing_dst(src, dst, ops) do
-    with {:error, :enoent} <- File.lstat(src),
-         {:ok, _stat} <- File.lstat(dst),
+    case File.lstat(src) do
+      {:ok, _stat} -> :ok
+      {:error, :enoent} -> restore_missing_src_from_dst(dst, src, ops)
+      {:error, _reason} -> :retain_target
+    end
+  end
+
+  @spec restore_missing_src_from_dst(String.t(), String.t(), transfer_ops()) ::
+          :ok | :retain_target
+  defp restore_missing_src_from_dst(dst, src, ops) do
+    with {:ok, _stat} <- File.lstat(dst),
          :ok <- restore_renamed_entry(dst, src, ops) do
       :ok
     else
-      {:ok, _stat} -> :ok
-      {:error, :enoent} -> :ok
-      {:error, _reason} -> :retain_target
+      _other -> :retain_target
     end
   end
 

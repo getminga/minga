@@ -18812,15 +18812,10 @@ defmodule MingaAgent.Session do
          notice = "Working folder changed to #{Minga.Project.collapse_home(ctx.new_root)}.",
          noticed = append_system_message(persisted, notice, :info),
          {:ok, committed} <- persist_session_transition(noticed) do
-      final =
-        committed
-        |> notify_messages_changed()
-        |> broadcast({:working_folder_changed, committed.session_id, ctx.new_folder})
-
-      {:reply, :ok, final}
+      complete_verified_folder_commit(committed, ctx.new_folder)
     else
       {:error, {:snapshot_commit_uncertain, _sync_reason} = uncertain_reason} ->
-        handle_uncertain_folder_commit(ctx, uncertain_reason, stage_result)
+        handle_uncertain_final_commit(ctx, persisted, uncertain_reason, stage_result)
 
       {:error, reason} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
@@ -18831,6 +18826,101 @@ defmodule MingaAgent.Session do
           ctx.previous_running?,
           rollback_reason
         )
+    end
+  end
+
+  @spec complete_verified_folder_commit(state(), MingaAgent.WorkingFolder.t()) ::
+          {:reply, :ok, state()}
+  defp complete_verified_folder_commit(committed, new_folder) do
+    final =
+      committed
+      |> notify_messages_changed()
+      |> broadcast({:working_folder_changed, committed.session_id, new_folder})
+
+    {:reply, :ok, final}
+  end
+
+  @spec handle_uncertain_final_commit(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          state(),
+          {:snapshot_commit_uncertain, term()},
+          {:staged | :already_staged, String.t()} | :disabled
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp handle_uncertain_final_commit(ctx, persisted, uncertain_reason, stage_result) do
+    notice = "Working folder changed to #{Minga.Project.collapse_home(ctx.new_root)}."
+    noticed = append_system_message(persisted, notice, :info)
+    target_folder = MingaAgent.WorkingFolder.stored(ctx.new_folder)
+    previous_folder = previous_stored_folder(ctx.previous)
+
+    case SessionStore.load_recoverable(
+           ctx.candidate.session_id,
+           ctx.candidate.session_store_dir,
+           artifact_store_opts(ctx.candidate)
+         ) do
+      {:ok, %{stored_working_folder: disk_folder}} when disk_folder == target_folder ->
+        clear_persisted_folder_rollback(noticed)
+        complete_verified_folder_commit(finish_synchronous_save(noticed), ctx.new_folder)
+
+      {:error, :enoent} ->
+        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+
+        restored =
+          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+        reply_folder_change_failure(restored, rollback_reason)
+
+      {:ok, %{stored_working_folder: disk_folder}} when disk_folder == previous_folder ->
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+
+        rollback_persisted_folder_change(
+          ctx.restarted,
+          ctx.previous,
+          ctx.previous_running?,
+          rollback_reason
+        )
+
+      _unreadable_or_other ->
+        compensate_unreadable_final_commit(ctx, uncertain_reason)
+    end
+  end
+
+  @spec compensate_unreadable_final_commit(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          {:snapshot_commit_uncertain, term()}
+        ) :: {:reply, {:error, term()}, state()}
+  defp compensate_unreadable_final_commit(ctx, uncertain_reason) do
+    restored =
+      rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+    case persist_session_transition(restored) do
+      {:ok, saved} ->
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+        reply_folder_change_failure(saved, rollback_reason)
+
+      {:error, persist_reason} ->
+        # Primary on disk may already hold the non-pending `noticed` record, so keep any
+        # transferred scratch files at the destination rather than splitting them from disk.
+        reported = report_session_transition_failure(restored, persist_reason)
+        {:reply, {:error, {:rollback_persist_failed, uncertain_reason, persist_reason}}, reported}
     end
   end
 
