@@ -382,6 +382,88 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
     assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
   end
 
+  test "refuses move and preserves source working folder when destination is renamed while final review scan is held",
+       %{tmp_dir: dir} do
+    source_proj = Path.join(dir, "rename-dest-source")
+    target_proj = Path.join(dir, "rename-dest-target")
+    moved_away = Path.join(dir, "rename-dest-moved-away")
+    swap_dir = Path.join(dir, "rename-dest-swap")
+    File.mkdir_p!(Path.join(source_proj, ".git"))
+    File.mkdir_p!(Path.join(target_proj, ".git"))
+    File.mkdir_p!(swap_dir)
+    {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+    {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+    session_id = "session-rename-dest-#{System.unique_integer([:positive])}"
+    test_pid = self()
+    starts = :atomics.new(1, [])
+    hold_scan = :atomics.new(1, [])
+
+    on_start = fn _opts ->
+      if :atomics.add_get(starts, 1, 1) == 2 do
+        send(test_pid, {:rename_provider_restarting, self()})
+
+        receive do
+          :proceed_rename_restart -> :ok
+        end
+      end
+    end
+
+    session =
+      start_supervised!(
+        {Session,
+         session_id: session_id,
+         provider: RestartGateProvider,
+         persist?: false,
+         model_name: "anthropic/claude-sonnet-4",
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+         provider_opts: [
+           working_folder: {:project, canon_source},
+           project_root: canon_source,
+           on_start: on_start
+         ]},
+        id: {:rename_dest_session, System.unique_integer([:positive])}
+      )
+
+    shim_path = Path.join(canon_source, "rename_held.ex")
+
+    shim_buf =
+      start_supervised!(
+        {Task, fn -> held_scan_buffer_loop(shim_path, hold_scan, test_pid) end},
+        id: {:rename_held_buf, System.unique_integer([:positive])}
+      )
+
+    assert_receive {:shim_registered, ^shim_buf}
+
+    task =
+      Task.async(fn ->
+        ProjectMove.execute_move_io(
+          session,
+          {:project, canon_source},
+          {:existing, canon_target},
+          false,
+          session_id: session_id,
+          review_context: %{
+            displayed_pending?: false,
+            buffers: [shim_buf],
+            events_registry: Minga.Events.default_registry(),
+            acquire_opts: [swap_dir: swap_dir]
+          }
+        )
+      end)
+
+    assert_receive {:rename_provider_restarting, gate_pid}
+    :atomics.put(hold_scan, 1, 1)
+    send(gate_pid, :proceed_rename_restart)
+
+    assert_receive {:validation_scan_held, ^shim_buf}
+    File.rename!(canon_target, moved_away)
+    send(shim_buf, :proceed_scan)
+
+    assert {:error, {:destination_changed, ^canon_target}} = Task.await(task)
+    assert Session.working_folder(session) == {:project, canon_source}
+  end
+
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do
     {:ok, _} = Registry.register(Minga.Buffer.Registry, path, nil)
     send(test_pid, {:shim_registered, self()})

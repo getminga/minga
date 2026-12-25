@@ -545,8 +545,9 @@ defmodule MingaAgent.WorkingFolder do
 
   def launch_directory?(_selection, _root), do: false
 
+  @doc "Resolves a directory path's canonical path and physical `{device, inode}` identity."
   @spec directory_identity(String.t()) :: {:ok, String.t(), FileIdentity.t()} | :error
-  defp directory_identity(root) do
+  def directory_identity(root) when is_binary(root) do
     with {:ok, path} <- Root.canonical_path(root),
          {:ok, %File.Stat{type: :directory} = stat} <- File.stat(path) do
       {:ok, path, FileIdentity.from_stat(stat)}

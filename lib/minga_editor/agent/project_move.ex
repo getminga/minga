@@ -58,6 +58,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:review_unavailable, String.t()}
           | {:coordinator_unavailable, String.t()}
           | {:missing_directory, String.t()}
+          | {:destination_changed, String.t()}
           | {:before_commit_failed, term()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -67,12 +68,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "A validated target waiting for scratch-file confirmation."
   @type pending_target :: %{
-          session: pid(),
-          session_id: String.t(),
-          source: WorkingFolder.t(),
-          target: WorkingFolder.move_target(),
-          scratch_entries: [String.t()],
-          origin: origin()
+          required(:session) => pid(),
+          required(:session_id) => String.t(),
+          required(:source) => WorkingFolder.t(),
+          required(:target) => WorkingFolder.move_target(),
+          required(:scratch_entries) => [String.t()],
+          required(:origin) => origin(),
+          optional(:source_canon_prefixes) => [String.t()]
         }
 
   @typedoc "Outcome returned by a background preparation task."
@@ -107,14 +109,18 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "Identity and idle-generation snapshot of one preparation or execution attempt."
   @type move_attempt :: %{
-          ref: reference(),
-          session: pid(),
-          idle_gen: non_neg_integer()
+          required(:ref) => reference(),
+          required(:session) => pid(),
+          required(:idle_gen) => non_neg_integer(),
+          optional(:source_canon_prefixes) => [String.t()]
         }
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
-          {:open_checked, String.t(), pid(), {:ok, WorkingFolder.t()} | {:error, move_error()}}
+          {:open_checked, String.t(), pid(),
+           {:ok, WorkingFolder.t()}
+           | {:ok, WorkingFolder.t(), [String.t()]}
+           | {:error, move_error()}}
           | {:prepared, move_attempt(), String.t(), String.t(), origin(), prepare_result()}
           | {:moved, move_attempt(), String.t(), String.t(), origin(), execute_result()}
           | {:project_created, create_attempt(), create_result()}
@@ -191,7 +197,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           nil
         )
 
-      unreviewed_edits?(state, pending.session_id, pending.source) ->
+      unreviewed_edits?(
+        state,
+        pending.session_id,
+        Map.get(pending, :source_canon_prefixes, pending.source)
+      ) ->
         NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
 
       true ->
@@ -254,8 +264,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
   def receive_event(state, {:open_checked, session_id, session, result}) do
     case {active_local_session(state), result} do
+      {{^session_id, ^session}, {:ok, source, canon_prefixes}} ->
+        open_prompt_if_still_eligible(state, session_id, source, canon_prefixes)
+
       {{^session_id, ^session}, {:ok, source}} ->
-        open_prompt_if_still_eligible(state, session_id, source)
+        open_prompt_if_still_eligible(state, session_id, source, source)
 
       {{^session_id, ^session}, {:error, reason}} ->
         state
@@ -278,7 +291,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         input,
         origin,
         result,
-        attempt.idle_gen
+        attempt.idle_gen,
+        Map.get(attempt, :source_canon_prefixes)
       )
     else
       pop_matching_attempt(state, session_id, attempt.ref)
@@ -290,7 +304,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     current_attempt? = matching_active_attempt?(state, session_id, attempt.ref)
 
     case result do
-      {:ok, canonical, created?, move_files?} when local_session == attempt.session ->
+      {:ok, canonical, created?, move_files?}
+      when current_attempt? and local_session == attempt.session ->
         state
         |> pop_matching_attempt(session_id, attempt.ref)
         |> register_and_activate_project(canonical)
@@ -368,57 +383,41 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           origin(),
           prepare_result(),
-          non_neg_integer() | nil
+          non_neg_integer() | nil,
+          [String.t()] | nil
         ) :: EditorState.t()
-  defp apply_prepared_result(state, session_id, session, input, origin, result, prep_gen) do
+  defp apply_prepared_result(
+         state,
+         session_id,
+         session,
+         input,
+         origin,
+         result,
+         prep_gen,
+         canon_prefixes
+       ) do
     case result do
       {:ready, source, target} ->
-        cond do
-          conversation_busy?(state, session_id) ->
-            handle_busy_move(state, session_id, session, elem(target, 1), origin, prep_gen)
-
-          unreviewed_edits?(state, session_id, source) ->
-            state
-            |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
-            |> MingaEditor.schedule_render(16)
-
-          true ->
-            start_execute(state, session_id, session, source, target, false, origin)
-        end
+        apply_ready_prepared(
+          state,
+          session_id,
+          session,
+          origin,
+          {source, target},
+          prep_gen,
+          canon_prefixes
+        )
 
       {:prompt_scratch_confirm, pending} ->
-        cond do
-          conversation_busy?(state, session_id) ->
-            handle_busy_move(
-              state,
-              session_id,
-              session,
-              elem(pending.target, 1),
-              origin,
-              prep_gen
-            )
-
-          unreviewed_edits?(state, session_id, pending.source) ->
-            state
-            |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
-            |> MingaEditor.schedule_render(16)
-
-          ModalWorkflow.admit_open(state, :prompt) != :ok ->
-            state
-
-          true ->
-            target_path = elem(pending.target, 1)
-
-            state
-            |> PromptUI.open(MoveToProjectConfirm,
-              context: %{
-                pending: pending,
-                target_path: target_path,
-                create?: elem(pending.target, 0) == :create
-              }
-            )
-            |> MingaEditor.schedule_render(16)
-        end
+        apply_scratch_confirm_prepared(
+          state,
+          session_id,
+          session,
+          origin,
+          pending,
+          prep_gen,
+          canon_prefixes
+        )
 
       {:error, :session_busy} ->
         handle_busy_move(state, session_id, session, input, origin, prep_gen)
@@ -426,6 +425,85 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, reason} ->
         state
         |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec apply_ready_prepared(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          origin(),
+          {WorkingFolder.t(), WorkingFolder.move_target()},
+          non_neg_integer() | nil,
+          [String.t()] | nil
+        ) :: EditorState.t()
+  defp apply_ready_prepared(
+         state,
+         session_id,
+         session,
+         origin,
+         {source, target},
+         prep_gen,
+         canon_prefixes
+       ) do
+    cond do
+      conversation_busy?(state, session_id) ->
+        handle_busy_move(state, session_id, session, elem(target, 1), origin, prep_gen)
+
+      unreviewed_edits?(state, session_id, canon_prefixes || source) ->
+        state
+        |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
+        |> MingaEditor.schedule_render(16)
+
+      true ->
+        start_execute(state, session_id, session, source, target, false, origin)
+    end
+  end
+
+  @spec apply_scratch_confirm_prepared(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          origin(),
+          pending_target(),
+          non_neg_integer() | nil,
+          [String.t()] | nil
+        ) :: EditorState.t()
+  defp apply_scratch_confirm_prepared(
+         state,
+         session_id,
+         session,
+         origin,
+         pending,
+         prep_gen,
+         canon_prefixes
+       ) do
+    pending_scope = Map.get(pending, :source_canon_prefixes) || canon_prefixes || pending.source
+
+    cond do
+      conversation_busy?(state, session_id) ->
+        handle_busy_move(state, session_id, session, elem(pending.target, 1), origin, prep_gen)
+
+      unreviewed_edits?(state, session_id, pending_scope) ->
+        state
+        |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
+        |> MingaEditor.schedule_render(16)
+
+      ModalWorkflow.admit_open(state, :prompt) != :ok ->
+        state
+
+      true ->
+        target_path = elem(pending.target, 1)
+
+        state
+        |> PromptUI.open(MoveToProjectConfirm,
+          context: %{
+            pending: pending,
+            target_path: target_path,
+            create?: elem(pending.target, 0) == :create
+          }
+        )
         |> MingaEditor.schedule_render(16)
     end
   end
@@ -703,14 +781,26 @@ defmodule MingaEditor.Agent.ProjectMove do
     TaskReviewWorkflow.pending_for_task?(state.workspace, session_id)
   end
 
-  @doc "Returns true when `session_id` has displayed unreviewed edits inside `source`."
-  @spec unreviewed_edits?(EditorState.t(), String.t(), WorkingFolder.t()) :: boolean()
-  def unreviewed_edits?(state, session_id, source) when is_binary(session_id) do
-    canon_prefixes = source_canon_prefixes(source)
+  @doc "Returns true when `session_id` has displayed unreviewed edits inside `source` or pre-resolved `canon_prefixes`."
+  @spec unreviewed_edits?(EditorState.t(), String.t(), WorkingFolder.t() | [String.t()]) ::
+          boolean()
+  def unreviewed_edits?(state, session_id, canon_prefixes)
+      when is_binary(session_id) and is_list(canon_prefixes) do
+    case TaskReviewWorkflow.pending_paths_for_task(state.workspace, session_id) do
+      [] -> false
+      paths -> Enum.any?(paths, &path_in_prefixes?(&1, canon_prefixes))
+    end
+  end
 
-    state.workspace
-    |> TaskReviewWorkflow.pending_paths_for_task(session_id)
-    |> Enum.any?(&path_in_prefixes?(&1, canon_prefixes))
+  def unreviewed_edits?(state, session_id, source) when is_binary(session_id) do
+    case TaskReviewWorkflow.pending_paths_for_task(state.workspace, session_id) do
+      [] ->
+        false
+
+      paths ->
+        canon_prefixes = fallback_editor_canon_prefixes(source)
+        Enum.any?(paths, &path_in_prefixes?(&1, canon_prefixes))
+    end
   end
 
   @doc "Returns true when `session` currently has an in-flight move-to-project preparation or commit."
@@ -765,6 +855,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:missing_directory, path}),
     do: "#{Project.collapse_home(path)} no longer exists. Submit again to create it."
 
+  def format_error({:destination_changed, path}),
+    do:
+      "Destination #{Project.collapse_home(path)} changed or disappeared before the move completed."
+
   def format_error({:before_commit_failed, reason}),
     do: "Could not validate pending changes before moving chat (#{inspect(reason)})."
 
@@ -790,7 +884,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     review_context = capture_review_context(state, session_id)
 
     work = fn ->
-      result = check_open_eligibility(session_id, session, review_context)
+      result =
+        case check_open_eligibility(session_id, session, review_context) do
+          {:ok, source} -> {:ok, source, source_canon_prefixes(source)}
+          {:error, _reason} = error -> error
+        end
+
       send(editor, {:project_move_event, {:open_checked, session_id, session, result}})
     end
 
@@ -806,6 +905,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     work = fn ->
       result = prepare_move(session_id, session, input, origin, review_context)
+      attempt = attach_source_prefixes(attempt, result)
 
       send(
         editor,
@@ -916,7 +1016,8 @@ defmodule MingaEditor.Agent.ProjectMove do
                source: source,
                target: target,
                scratch_entries: entries,
-               origin: origin
+               origin: origin,
+               source_canon_prefixes: source_canon_prefixes(source)
              }}
 
           {:error, reason} ->
@@ -1237,6 +1338,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           new_folder = WorkingFolder.at(canonical)
 
           with :ok <- ensure_movable_destination(new_folder),
+               {:ok, dest_identity} <- fetch_destination_identity(canonical),
                {:ok, refreshed_opts} <- refresh_opts(opts, source),
                :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
             commit_move_to_session(
@@ -1247,7 +1349,7 @@ defmodule MingaEditor.Agent.ProjectMove do
               canonical,
               false,
               rollback_info,
-              opts
+              Keyword.put(opts, :destination_check, {canonical, dest_identity})
             )
           else
             {:error, :stale_move} ->
@@ -1639,9 +1741,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
   defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
-    {:created, _published_git, created_dirs, _canon, _claim, _identity, _coord} = rollback_info
+    {:created, _published_git, created_dirs, _canon, _claim, identity, _coord} = rollback_info
 
     with :ok <- ensure_created_project_destination(new_folder, canonical),
+         {:ok, dest_identity} <- ensure_created_identity(canonical, identity),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
          :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
       commit_move_to_session(
@@ -1652,7 +1755,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         canonical,
         created_dirs != [],
         rollback_info,
-        opts
+        Keyword.put(opts, :destination_check, {canonical, dest_identity})
       )
     else
       {:error, :stale_move} ->
@@ -1833,14 +1936,59 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec before_commit_check(WorkingFolder.t(), keyword()) :: :ok | {:error, move_error()}
   defp before_commit_check(source, opts) do
-    with {:ok, refreshed_opts} <- refresh_opts(opts, source) do
-      ensure_unreviewed_clean(
-        Keyword.get(refreshed_opts, :session_id),
-        source,
-        Keyword.get(refreshed_opts, :review_context)
-      )
+    dest_check = Keyword.get(opts, :destination_check)
+
+    with :ok <- ensure_destination_intact(dest_check),
+         {:ok, refreshed_opts} <- refresh_opts(opts, source),
+         :ok <-
+           ensure_unreviewed_clean(
+             Keyword.get(refreshed_opts, :session_id),
+             source,
+             Keyword.get(refreshed_opts, :review_context)
+           ) do
+      ensure_destination_intact(dest_check)
     end
   end
+
+  @spec fetch_destination_identity(String.t()) ::
+          {:ok, FileIdentity.t()} | {:error, :invalid_folder}
+  defp fetch_destination_identity(canonical) do
+    case dir_identity(canonical) do
+      identity when is_tuple(identity) -> {:ok, identity}
+      nil -> {:error, :invalid_folder}
+    end
+  end
+
+  @spec ensure_created_identity(String.t(), FileIdentity.t() | nil) ::
+          {:ok, FileIdentity.t()} | {:error, {:destination_changed, String.t()}}
+  defp ensure_created_identity(_canonical, identity) when is_tuple(identity),
+    do: {:ok, identity}
+
+  defp ensure_created_identity(canonical, _nil),
+    do: {:error, {:destination_changed, canonical}}
+
+  @spec ensure_destination_intact({String.t(), FileIdentity.t() | nil} | nil) ::
+          :ok | {:error, {:destination_changed, String.t()}}
+  defp ensure_destination_intact(nil), do: :ok
+
+  defp ensure_destination_intact({canonical, expected_identity})
+       when is_binary(canonical) and is_tuple(expected_identity) do
+    if dir_identity(canonical) == expected_identity,
+      do: :ok,
+      else: {:error, {:destination_changed, canonical}}
+  end
+
+  defp ensure_destination_intact({canonical, _nil}) when is_binary(canonical),
+    do: {:error, {:destination_changed, canonical}}
+
+  @spec attach_source_prefixes(move_attempt(), prepare_result()) :: move_attempt()
+  defp attach_source_prefixes(attempt, {:ready, source, _target}),
+    do: Map.put(attempt, :source_canon_prefixes, source_canon_prefixes(source))
+
+  defp attach_source_prefixes(attempt, {:prompt_scratch_confirm, pending}),
+    do: Map.put(attempt, :source_canon_prefixes, pending.source_canon_prefixes)
+
+  defp attach_source_prefixes(attempt, _error), do: attempt
 
   @spec run_before_commit_task(
           WorkingFolder.t(),
@@ -2003,6 +2151,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> Enum.map(&(String.trim_trailing(canonical_scope_path(&1), "/") <> "/"))
     |> Enum.uniq()
   end
+
+  @spec fallback_editor_canon_prefixes(WorkingFolder.t()) :: [String.t()]
+  defp fallback_editor_canon_prefixes({kind, root}) when kind in [:project, :folder, :scratch],
+    do: [String.trim_trailing(canonical_scope_path(root), "/") <> "/"]
+
+  defp fallback_editor_canon_prefixes(_other), do: []
 
   @spec path_in_prefixes?(String.t(), [String.t()]) :: boolean()
   defp path_in_prefixes?(_path, []), do: false
@@ -2215,16 +2369,20 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp prepared_origin_current?(state, session_id, session, :tool),
     do: resolve_local_session(state, session_id) == session
 
-  @spec open_prompt_if_still_eligible(EditorState.t(), String.t(), WorkingFolder.t()) ::
-          EditorState.t()
-  defp open_prompt_if_still_eligible(state, session_id, source) do
+  @spec open_prompt_if_still_eligible(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t(),
+          WorkingFolder.t() | [String.t()]
+        ) :: EditorState.t()
+  defp open_prompt_if_still_eligible(state, session_id, source, scope_check) do
     cond do
       conversation_busy?(state, session_id) ->
         state
         |> NoticeWorkflow.publish(@busy_message)
         |> MingaEditor.schedule_render(16)
 
-      unreviewed_edits?(state, session_id, source) ->
+      unreviewed_edits?(state, session_id, scope_check) ->
         state
         |> NoticeWorkflow.publish(unreviewed_message(project_label(source)))
         |> MingaEditor.schedule_render(16)

@@ -17,6 +17,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
   alias MingaEditor.Agent.ProjectMove
+  alias MingaEditor.Agent.TaskReview
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
@@ -2797,6 +2798,147 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       after_confirm = ProjectMove.receive_event(with_modal, confirm_event)
 
       assert {:new_project, _} = after_confirm.shell_runtime.state.modal
+    end
+
+    test "ignores late {:moved, ...} result from an older attempt after a newer move completes",
+         %{tmp_dir: dir} do
+      session_id = "session-late-moved-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end\n")
+
+      proj_a = Path.join(dir, "late-proj-a")
+      proj_b = Path.join(dir, "late-proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      # Move 1: prepare scratch -> proj_a and capture its {:moved, attempt_1, ...} without delivering yet.
+      state_1 = state_0 |> ProjectMove.submit_target(canon_a) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context_1}}} =
+               state_1.shell_runtime.state.modal
+
+      moving_1_state = MoveToProjectConfirm.on_submit("y", state_1, context_1)
+
+      assert_receive {:project_move_event,
+                      {:moved, _attempt_1, ^session_id, ^canon_a, :prompt,
+                       {:ok, ^canon_a, false, true}} = late_moved_1}
+
+      assert Session.working_folder(session) == {:project, canon_a}
+
+      # Move 2 starts on the same session and wins (proj_a -> proj_b).
+      after_move_2 =
+        moving_1_state
+        |> ProjectMove.handle_tool_request(session_id, canon_b, false)
+        |> await_move_ok(session_id)
+
+      assert after_move_2.workspace.file_tree.project_root == canon_b
+
+      assert after_move_2.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_b)}."
+
+      # Deliver Move 1's late {:moved, ...}: Project B stays active and Move 1 does not announce itself.
+      after_late_1 = ProjectMove.receive_event(after_move_2, late_moved_1)
+
+      assert after_late_1.workspace.file_tree.project_root == canon_b
+
+      assert after_late_1.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_b)}."
+
+      assert Session.working_folder(session) == {:project, canon_b}
+      refute ProjectMove.moving_session?(after_late_1, session)
+    end
+
+    test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
+         %{tmp_dir: dir} do
+      session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "editor-proj")
+      sibling = Path.join(dir, "editor-proj-other")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(sibling, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_sibling} = Minga.Project.Root.canonical_path(sibling)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      state = attach_session(make_state(dir), session_id, session)
+
+      # With no mounted pending entries, unreviewed_edits?/3 short-circuits without inspecting source.
+      refute ProjectMove.unreviewed_edits?(
+               state,
+               session_id,
+               {:project, Path.join(dir, "missing-repo-never-inspected")}
+             )
+
+      # Mount a TaskReview whose pending edit lives only in sibling (outside canon_source).
+      buf_win_id =
+        Enum.find_value(state.workspace.windows.map, fn
+          {win_id, %{content: {:buffer, _buf}}} -> win_id
+          _other -> nil
+        end)
+
+      {:ok, %{content: {:buffer, active_buf}}} =
+        MingaEditor.State.Windows.fetch(state.workspace.windows, buf_win_id)
+
+      outside_path = Path.join(canon_sibling, "outside.ex")
+      inside_path = Path.join(canon_source, "inside.ex")
+
+      outside_review = %TaskReview{
+        task: session_id,
+        title: "Review",
+        pending: [{{active_buf, {:step, "s1"}}, outside_path, {0, 0}, nil, {false, nil, nil}}]
+      }
+
+      outside_workspace =
+        SessionState.put_feature_state(
+          state.workspace,
+          :builtin,
+          :task_review,
+          {outside_review, {active_buf, buf_win_id, nil, nil, nil}, nil, nil, nil}
+        )
+
+      outside_state = %{state | workspace: outside_workspace}
+
+      # Worker open check captures canon_prefixes and delivers {:ok, source, canon_prefixes}.
+      _ = ProjectMove.open(outside_state)
+
+      assert_receive {:project_move_event,
+                      {:open_checked, ^session_id, ^session,
+                       {:ok, {:project, ^canon_source}, canon_prefixes}}}
+
+      assert canon_prefixes == [canon_source <> "/"]
+      refute ProjectMove.unreviewed_edits?(outside_state, session_id, canon_prefixes)
+
+      inside_review = %TaskReview{
+        outside_review
+        | pending: [{{active_buf, {:step, "s2"}}, inside_path, {0, 0}, nil, {false, nil, nil}}]
+      }
+
+      inside_workspace =
+        SessionState.put_feature_state(
+          state.workspace,
+          :builtin,
+          :task_review,
+          {inside_review, {active_buf, buf_win_id, nil, nil, nil}, nil, nil, nil}
+        )
+
+      inside_state = %{state | workspace: inside_workspace}
+      assert ProjectMove.unreviewed_edits?(inside_state, session_id, canon_prefixes)
     end
 
     test "refuses and cleans up newly created directory and .git repo when a refreshed check detects a late pending edit",

@@ -18558,6 +18558,35 @@ defmodule MingaAgent.Session do
           (-> :ok | {:error, term()}) | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp perform_working_folder_change(state, new_folder, deadline_ms, before_commit) do
+    case destination_identity(new_folder) do
+      :error ->
+        {:reply, {:error, :invalid_folder}, state}
+
+      dest_identity ->
+        do_perform_working_folder_change(
+          state,
+          new_folder,
+          deadline_ms,
+          before_commit,
+          dest_identity
+        )
+    end
+  end
+
+  @spec do_perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp do_perform_working_folder_change(
+         state,
+         new_folder,
+         deadline_ms,
+         before_commit,
+         dest_identity
+       ) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
@@ -18591,8 +18620,7 @@ defmodule MingaAgent.Session do
           previous_provider_running?,
           new_folder,
           new_root,
-          deadline_ms,
-          before_commit
+          {deadline_ms, before_commit, dest_identity}
         )
 
       {failed, {:error, reason}} ->
@@ -18607,8 +18635,8 @@ defmodule MingaAgent.Session do
           boolean(),
           MingaAgent.WorkingFolder.t(),
           String.t(),
-          integer() | nil,
-          (-> :ok | {:error, term()}) | nil
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil}
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp commit_working_folder_change(
          previous,
@@ -18616,8 +18644,7 @@ defmodule MingaAgent.Session do
          previous_running?,
          new_folder,
          new_root,
-         deadline_ms,
-         before_commit
+         commit_guard
        ) do
     notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
     moved_state = append_system_message(restarted, notice, :info)
@@ -18631,8 +18658,7 @@ defmodule MingaAgent.Session do
             moved_state,
             previous_running?,
             new_folder,
-            deadline_ms,
-            before_commit,
+            commit_guard,
             halt
           )
         after
@@ -18651,8 +18677,8 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          integer() | nil,
-          (-> :ok | {:error, term()}) | nil,
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil},
           CancellationGate.task_halt() | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp run_fenced_working_folder_commit(
@@ -18661,14 +18687,14 @@ defmodule MingaAgent.Session do
          moved_state,
          previous_running?,
          new_folder,
-         deadline_ms,
-         before_commit,
+         {deadline_ms, before_commit, dest_identity},
          halt
        ) do
     validate = fn ->
       with :ok <- ensure_move_deadline(deadline_ms),
            :ok <- ensure_no_pending_file_commit(halt, new_folder),
            :ok <- run_before_commit(before_commit),
+           :ok <- ensure_destination_identity(new_folder, dest_identity),
            :ok <- ensure_no_pending_file_commit(halt, new_folder) do
         ensure_move_deadline(deadline_ms)
       end
@@ -18692,6 +18718,29 @@ defmodule MingaAgent.Session do
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
     end
+  end
+
+  @spec destination_identity(MingaAgent.WorkingFolder.t()) ::
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil | :error
+  defp destination_identity(folder) do
+    case MingaAgent.WorkingFolder.root(folder) do
+      root when is_binary(root) -> MingaAgent.WorkingFolder.directory_identity(root)
+      nil -> nil
+    end
+  end
+
+  @spec ensure_destination_identity(
+          MingaAgent.WorkingFolder.t(),
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil
+        ) :: :ok | {:error, {:destination_changed, String.t()}}
+  defp ensure_destination_identity(_folder, nil), do: :ok
+
+  defp ensure_destination_identity(folder, {:ok, _path, _id} = expected) do
+    root = MingaAgent.WorkingFolder.root(folder)
+
+    if is_binary(root) and MingaAgent.WorkingFolder.directory_identity(root) == expected,
+      do: :ok,
+      else: {:error, {:destination_changed, root || ""}}
   end
 
   @spec ensure_no_pending_file_commit(
