@@ -927,7 +927,9 @@ defmodule MingaAgent.ModelDiscovery do
 
     context = %{
       context
-      | refreshed: System.monotonic_time(:millisecond),
+      | snapshot: nil,
+        dirty?: false,
+        refreshed: System.monotonic_time(:millisecond),
         ready?: true,
         credentials_failed?: true,
         candidates: reject_credentials(context.candidates, true, true),
@@ -996,45 +998,54 @@ defmodule MingaAgent.ModelDiscovery do
          {candidates, notice, route_version, route_guards, configured}
        )
        when is_list(candidates) do
-    if context.dirty? or not revision_current?(context.route_revision, route_version) do
-      rebuild(state, key)
-    else
-      state
-      |> put_context(key, %{
-        context
-        | candidates: candidates,
-          configured: configured,
-          notice: notice,
-          route_version: route_version,
-          route_guards: route_guards,
-          ready?: true,
-          build_failed?: false
-      })
-      |> publish_context(key)
+    cond do
+      Map.get(context, :credentials_failed?, false) or is_nil(context.snapshot) ->
+        state
+
+      context.dirty? or not revision_current?(context.route_revision, route_version) ->
+        rebuild(state, key)
+
+      true ->
+        state
+        |> put_context(key, %{
+          context
+          | candidates: candidates,
+            configured: configured,
+            notice: notice,
+            route_version: route_version,
+            route_guards: route_guards,
+            ready?: true,
+            build_failed?: false
+        })
+        |> publish_context(key)
     end
   end
 
   defp install(state, key, context, :build, _error) do
-    message = "Could not prepare available models."
+    if Map.get(context, :credentials_failed?, false) or is_nil(context.snapshot) do
+      state
+    else
+      message = "Could not prepare available models."
 
-    configured =
-      if key == :shared do
-        resolve_terminal_configured(context, message)
-      else
-        nil
-      end
+      configured =
+        if key == :shared do
+          resolve_terminal_configured(context, message)
+        else
+          nil
+        end
 
-    context = %{
-      context
-      | candidates: [],
-        configured: configured,
-        notice: message,
-        route_version: revision_value(context.route_revision),
-        ready?: true,
-        build_failed?: true
-    }
+      context = %{
+        context
+        | candidates: [],
+          configured: configured,
+          notice: message,
+          route_version: revision_value(context.route_revision),
+          ready?: true,
+          build_failed?: true
+      }
 
-    state |> put_context(key, context) |> publish_context(key)
+      state |> put_context(key, context) |> publish_context(key)
+    end
   end
 
   @spec install_snapshot(state(), term(), context(), Credentials.Snapshot.t(), tuple()) :: state()
@@ -1236,8 +1247,7 @@ defmodule MingaAgent.ModelDiscovery do
     context = Map.fetch!(state.contexts, key)
 
     cond do
-      is_nil(context.snapshot) and key == :shared and
-          Map.get(context, :credentials_failed?, false) ->
+      key == :shared and Map.get(context, :credentials_failed?, false) ->
         configured = resolve_terminal_configured(context, "Could not read model credentials.")
         state |> put_context(key, %{context | configured: configured}) |> publish_context(key)
 

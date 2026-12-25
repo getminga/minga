@@ -1254,6 +1254,76 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
              after_unready_send.shell_runtime.state.modal
   end
 
+  test "failed :credentials refresh clears prior snapshot so :option_changed and in-flight :build cannot restore stale credentials" do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("anthropic", "sk-ant-valid")
+
+    {:ok, _} = Options.set(:agent_model, "anthropic:claude-sonnet-4-20250514")
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, initial_candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    assert initial_candidates != []
+
+    initial_spec = MingaAgent.ModelSelection.id(hd(initial_candidates).selection)
+    {:ok, _} = Options.set(:agent_model, initial_spec)
+    assert {:ok, _, _, _} = MingaAgent.ModelDiscovery.await_shared()
+
+    assert {:ok, {:ok, %MingaAgent.ModelSelection{}}} =
+             MingaAgent.ModelDiscovery.cached_shared_configured(initial_spec)
+
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+    cred_ref = make_ref()
+    stale_build_ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+
+      jobs =
+        state.jobs
+        |> Map.put(cred_ref, {:shared, :credentials, version})
+        |> Map.put(stale_build_ref, {:shared, :build, version})
+
+      %{state | jobs: jobs}
+    end)
+
+    # Refresh :credentials fails after prior valid snapshot while an earlier :build was in flight.
+    send(discovery_pid, {cred_ref, {:error, :eacces}})
+    _ = Call.state(discovery_pid)
+
+    assert {:error, "Could not read model credentials."} =
+             MingaAgent.ModelDiscovery.shared_credentials_error()
+
+    assert {:ok, {:error, {:route_unavailable, "Could not read model credentials."}}} =
+             MingaAgent.ModelDiscovery.cached_shared_configured(initial_spec)
+
+    # Stale in-flight :build completes with old candidates, then :option_changed triggers rebuild.
+    send(
+      discovery_pid,
+      {stale_build_ref,
+       {initial_candidates, nil, 0, %{}, {initial_spec, {:ok, hd(initial_candidates).selection}}}}
+    )
+
+    other_spec =
+      Enum.find_value(initial_candidates, "anthropic:claude-haiku-4-5-20251001", fn c ->
+        id = MingaAgent.ModelSelection.id(c.selection)
+        if id != initial_spec, do: id
+      end)
+
+    {:ok, _} = Options.set(:agent_model, other_spec)
+    _ = Call.state(discovery_pid)
+
+    assert {:ok, [], "Could not read model credentials.", _token} =
+             MingaAgent.ModelDiscovery.cached_shared()
+
+    assert {:ok, {:error, {:route_unavailable, "Could not read model credentials."}}} =
+             MingaAgent.ModelDiscovery.cached_shared_configured(other_spec)
+
+    assert [{:shared_status, :ready}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+  end
+
   defp hold_shared_cold_discovery(opts) do
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
     on_exit(terminate_shared)
