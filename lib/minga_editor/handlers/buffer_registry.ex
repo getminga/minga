@@ -1645,12 +1645,14 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   end
 
   @spec active_tab_id(state()) :: Tab.id() | nil
-  defp active_tab_id(%EditorState{} = state) do
+  defp active_tab_id(%EditorState{shell_runtime: %{state: %TraditionalState{}}} = state) do
     case Runtime.active_tab(state.shell_runtime) do
       %Tab{id: id} -> id
       nil -> nil
     end
   end
+
+  defp active_tab_id(%EditorState{}), do: nil
 
   # With no active tab (the project home), every file tab is inactive and holds its buffers in its snapshot.
   @spec inactive_file_tab_buffer_pids(state(), Tab.id() | nil) :: [pid()]

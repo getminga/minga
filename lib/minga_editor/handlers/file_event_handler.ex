@@ -275,8 +275,11 @@ defmodule MingaEditor.Handlers.FileEventHandler do
          buf
        ) do
     state
-    |> MingaEditor.Shell.Traditional.ModalWorkflow.resolve_conflict(buf)
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.resolve_conflict(buf,
+      resume_pending_confirm?: false
+    )
     |> recheck_deferred_conflicts()
+    |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
   end
 
   defp resolve_saved_conflict(state, _buf), do: state

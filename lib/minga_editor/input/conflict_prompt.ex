@@ -26,17 +26,18 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
   # An answer is a letter pressed without Control, Alt or Command.
   @chord_mods 0x0E
+  @escape 27
 
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(
         %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{buffer: buf}}}}} = state,
-        _cp,
-        _mods
+        cp,
+        mods
       )
       when not is_pid(buf) do
-    retire_and_route(state, buf)
+    retire_and_route(state, buf, cp, mods)
   end
 
   def handle_key(
@@ -50,7 +51,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
     if Process.alive?(buf) do
       handle_live_conflict_key(state, conflict, cp, mods)
     else
-      retire_and_route(state, buf)
+      retire_and_route(state, buf, cp, mods)
     end
   end
 
@@ -71,7 +72,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         :ok ->
           {:handled,
            state
-           |> ModalWorkflow.resolve_conflict(buf)
+           |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
            |> NoticeWorkflow.publish("Wrote #{name}")
            |> FileEventHandler.recheck_deferred_conflicts()}
 
@@ -88,7 +89,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         :ok ->
           {:handled,
            state
-           |> ModalWorkflow.resolve_conflict(buf)
+           |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
            |> NoticeWorkflow.publish("#{name} reloaded (changed on disk)")
            |> FileEventHandler.recheck_deferred_conflicts()}
 
@@ -109,7 +110,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
 
     {:handled,
      state
-     |> ModalWorkflow.resolve_conflict(buf)
+     |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
      |> NoticeWorkflow.dismiss()
      |> FileEventHandler.recheck_deferred_conflicts()}
   catch
@@ -140,7 +141,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
       name = Path.basename(conflict.message)
       publish_conflict_error(state, conflict, "#{name} conflict check failed: #{inspect(reason)}")
     else
-      retire_and_route(state, buf)
+      retire_and_route(state, buf, 0, 0)
     end
   end
 
@@ -155,15 +156,19 @@ defmodule MingaEditor.Input.ConflictPrompt do
     {:handled, updated}
   end
 
-  @spec retire_and_route(state(), term()) :: MingaEditor.Input.Handler.result()
-  defp retire_and_route(state, buf) do
+  @spec retire_and_route(state(), term(), non_neg_integer(), non_neg_integer()) ::
+          MingaEditor.Input.Handler.result()
+  defp retire_and_route(state, buf, cp, mods) do
     next = retire_stale_conflict(state, buf)
 
-    case next do
-      %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{}}}}} ->
+    cond do
+      match?(%{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{}}}}}, next) ->
         {:handled, next}
 
-      _no_conflict ->
+      cp == @escape and band(mods, @chord_mods) == 0 ->
+        {:handled, next}
+
+      true ->
         {:passthrough, next}
     end
   end
@@ -171,7 +176,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
   @spec retire_stale_conflict(state(), term()) :: state()
   defp retire_stale_conflict(state, buf) do
     state
-    |> ModalWorkflow.resolve_conflict(buf)
+    |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
     |> NoticeWorkflow.dismiss()
     |> FileEventHandler.recheck_deferred_conflicts()
   end
@@ -184,7 +189,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
       ) do
     if is_pid(buf) and Process.alive?(buf),
       do: {:handled, state},
-      else: retire_and_route(state, buf)
+      else: retire_and_route(state, buf, 0, 0)
   end
 
   def handle_paste(state, _text), do: {:passthrough, state}

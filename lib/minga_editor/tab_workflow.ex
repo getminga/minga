@@ -6,6 +6,7 @@ defmodule MingaEditor.TabWorkflow do
   """
 
   alias MingaEditor.Agent.ConversationWorkflow
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.HighlightSync
   alias MingaEditor.NativeIPC.NavigationFinalizer
   alias MingaEditor.Shell.Runtime
@@ -75,6 +76,7 @@ defmodule MingaEditor.TabWorkflow do
     |> EditorState.show_home()
     |> collect_buffer_cursors_async()
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+    |> ProjectMove.retire_confirm_prompt()
   end
 
   @spec collect_buffer_cursors_async(EditorState.t()) :: EditorState.t()
@@ -169,6 +171,8 @@ defmodule MingaEditor.TabWorkflow do
     state
     |> ConversationWorkflow.rejoin_focused()
     |> ModalWorkflow.dismiss_if_stale()
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
     |> NoticeWorkflow.reconcile_source()
     |> TraditionalWorkflow.install_agent_spinner_stop()
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()

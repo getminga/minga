@@ -1242,7 +1242,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         with_bg = Conversations.open(state, conv)
 
         updated =
-          MingaEditor.Handlers.EventDispatcher.background_conversation_event(with_bg, id, event)
+          MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+            with_bg,
+            id,
+            bg_session,
+            event
+          )
 
         assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(updated, id)
 
@@ -1250,6 +1255,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
           MingaEditor.Handlers.EventDispatcher.background_conversation_event(
             updated,
             id,
+            bg_session,
             {:error, "Later error"}
           )
 
@@ -1342,6 +1348,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         MingaEditor.Handlers.EventDispatcher.background_conversation_event(
           on_b,
           id_b,
+          session_b,
           {:error, "Unrelated error"}
         )
 

@@ -2618,7 +2618,10 @@ defmodule MingaEditor do
         {:noreply, state |> observe_input_focus() |> Renderer.render_or_async()}
 
       :unknown ->
-        language_client_down(state, ref, pid)
+        case MingaEditor.Agent.ProjectMove.worker_down(state, ref, pid, reason) do
+          {:handled, updated} -> {:noreply, updated}
+          :unrelated -> language_client_down(state, ref, pid)
+        end
     end
   end
 
@@ -2960,8 +2963,15 @@ defmodule MingaEditor do
 
   defp route_agent_event(state, _session_pid, _event, :unreachable), do: {:noreply, state}
 
-  defp route_agent_event(state, _session_pid, event, {:conversation, id}) do
-    state = MingaEditor.Handlers.EventDispatcher.background_conversation_event(state, id, event)
+  defp route_agent_event(state, session_pid, event, {:conversation, id}) do
+    state =
+      MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+        state,
+        id,
+        session_pid,
+        event
+      )
+
     {:noreply, schedule_render(state, 16)}
   end
 

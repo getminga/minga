@@ -25,6 +25,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.FeatureState
   alias MingaEditor.FoldMap
   alias MingaEditor.FocusOwner
   alias MingaEditor.Handlers.BufferRegistry
@@ -46,6 +47,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.State
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.Tab
+  alias MingaEditor.State.TabBar
   alias MingaEditor.Viewport
   alias MingaEditor.State.Mouse, as: MouseState
   alias MingaEditor.State.Windows
@@ -273,10 +275,55 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     match?({%TaskReview{task: ^task_id, pending: [_ | _]}, _, _, _, _}, mounted_review(workspace))
   end
 
+  @doc "Reports whether any retained tab snapshot holds an unreviewed task review for `task_id`."
+  @spec pending_for_task_in_tabs?(TabBar.t() | nil, String.t()) :: boolean()
+  def pending_for_task_in_tabs?(%TabBar{tabs: tabs}, task_id) when is_binary(task_id) do
+    Enum.any?(tabs, fn %Tab{context: context} ->
+      pending_for_task_in_context?(context, task_id)
+    end)
+  end
+
+  def pending_for_task_in_tabs?(nil, task_id) when is_binary(task_id), do: false
+
   @doc "Returns the pending file paths in the mounted task review for `task_id`."
   @spec pending_paths_for_task(SessionState.t(), String.t()) :: [String.t()]
   def pending_paths_for_task(workspace, task_id) when is_binary(task_id) do
     case mounted_review(workspace) do
+      {%TaskReview{task: ^task_id, pending: pending}, _, _, _, _} ->
+        for entry <- pending, path = elem(entry, 1), is_binary(path), do: path
+
+      _other ->
+        []
+    end
+  end
+
+  @doc "Returns the pending file paths across any retained tab snapshots for `task_id`."
+  @spec pending_paths_for_task_in_tabs(TabBar.t() | nil, String.t()) :: [String.t()]
+  def pending_paths_for_task_in_tabs(%TabBar{tabs: tabs}, task_id) when is_binary(task_id) do
+    Enum.flat_map(tabs, fn %Tab{context: context} ->
+      pending_paths_for_task_in_context(context, task_id)
+    end)
+  end
+
+  def pending_paths_for_task_in_tabs(nil, task_id) when is_binary(task_id), do: []
+
+  @spec pending_for_task_in_context?(Tab.context() | Tab.legacy_context(), String.t()) ::
+          boolean()
+  defp pending_for_task_in_context?(context, task_id) do
+    %Tab.Context{windows: windows, feature_state: feature_state} = Tab.Context.from_map(context)
+
+    match?(
+      {%TaskReview{task: ^task_id, pending: [_ | _]}, _, _, _, _},
+      mounted_review_in(windows, feature_state)
+    )
+  end
+
+  @spec pending_paths_for_task_in_context(Tab.context() | Tab.legacy_context(), String.t()) ::
+          [String.t()]
+  defp pending_paths_for_task_in_context(context, task_id) do
+    %Tab.Context{windows: windows, feature_state: feature_state} = Tab.Context.from_map(context)
+
+    case mounted_review_in(windows, feature_state) do
       {%TaskReview{task: ^task_id, pending: pending}, _, _, _, _} ->
         for entry <- pending, path = elem(entry, 1), is_binary(path), do: path
 
@@ -691,14 +738,24 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   @spec mounted_review(SessionState.t()) ::
           {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil}
           | nil
-  defp mounted_review(%SessionState{windows: windows} = workspace) do
-    with {_, {buffer, id, _, _, _}, _, _, _} = mounted <- mounted(workspace),
+  defp mounted_review(%SessionState{windows: windows, feature_state: feature_state}) do
+    mounted_review_in(windows, feature_state)
+  end
+
+  @spec mounted_review_in(Windows.t() | nil, FeatureState.t() | nil) ::
+          {TaskReview.t(), pane(), non_neg_integer(), ReviewPresentation.t(), source() | nil}
+          | nil
+  defp mounted_review_in(%Windows{} = windows, %FeatureState{} = feature_state) do
+    with {_, {buffer, id, _, _, _}, _, _, _} = mounted <-
+           FeatureState.get(feature_state, :builtin, :task_review),
          {:ok, %Window{content: {:buffer, ^buffer}}} <- Windows.fetch(windows, id) do
       if WindowTree.member?(windows.tree, id), do: mounted
     else
       _ -> nil
     end
   end
+
+  defp mounted_review_in(_windows, _feature_state), do: nil
 
   @doc "Displays the source header only on the window and history revision that own it."
   @spec source_header(source_selection() | nil, Window.id(), pid(), RenderSnapshot.t()) ::

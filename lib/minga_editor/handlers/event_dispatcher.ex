@@ -402,9 +402,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         _msg
       ) do
     case handle_agent_session_restarted(state, event) do
-      {:ok, state} ->
+      {:ok, state, old_pid, new_pid} ->
         state
-        |> MingaEditor.Agent.TaskWorkflow.restarted(event.old_pid, event.new_pid)
+        |> MingaEditor.Agent.TaskWorkflow.restarted(old_pid, new_pid)
         |> MingaEditor.schedule_render(16)
 
       {:stale, state} ->
@@ -434,6 +434,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+    |> MingaEditor.schedule_render(16)
   end
 
   def dispatch(state, :load_user_themes, _payload, _msg) do
@@ -505,16 +506,18 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end
   end
 
-  @doc "Projects connection, display status and attributed file activity for a conversation not currently presented."
-  @spec background_conversation_event(EditorState.t(), String.t(), term()) :: EditorState.t()
+  @doc "Projects connection, status, move requests and attributed file activity for a background conversation."
+  @spec background_conversation_event(EditorState.t(), String.t(), pid(), term()) ::
+          EditorState.t()
   def background_conversation_event(
         state,
         id,
+        session_pid,
         {:connection_changed,
-         %ConnectionSnapshot{target: %{session_id: id, session: pid}} = connection}
+         %ConnectionSnapshot{target: %{session_id: id, session: session_pid}} = connection}
       ) do
     Conversations.update(state, id, fn
-      %Conversation{session: ^pid, ui: ui} = entry ->
+      %Conversation{session: ^session_pid, ui: ui} = entry ->
         Conversation.set_ui(entry, UIState.project_connection(ui, connection))
 
       replaced ->
@@ -522,45 +525,63 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, id, {:display_status_changed, status}) do
+  def background_conversation_event(state, id, session_pid, {:display_status_changed, status}) do
     state
-    |> Conversations.update(id, &Conversation.set_status(&1, status))
-    |> drain_background_pending_move(id, status)
+    |> note_matching_conversation_status(id, session_pid)
+    |> Conversations.update(id, fn
+      %Conversation{session: ^session_pid} = entry -> Conversation.set_status(entry, status)
+      other -> other
+    end)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
   end
 
-  def background_conversation_event(state, id, {:status_changed, status}) do
-    state =
-      Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+  def background_conversation_event(state, id, session_pid, {:status_changed, status}) do
+    state
+    |> note_matching_conversation_status(id, session_pid)
+    |> Conversations.update(id, fn
+      %Conversation{session: ^session_pid, ui: ui} = entry ->
         activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
         updated = Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
 
-        if status in [:thinking, :tool_executing],
-          do: Conversation.clear_restored_home_draft_error(updated),
+        updated =
+          if status in [:thinking, :tool_executing],
+            do: Conversation.clear_restored_home_draft_error(updated),
+            else: updated
+
+        if status in [:idle, :stopped, :error],
+          do: Conversation.set_status(updated, status),
           else: updated
-      end)
 
-    drain_background_pending_move(state, id, status)
+      other ->
+        other
+    end)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session_pid, status)
   end
 
-  def background_conversation_event(state, id, {:stop_target_changed, nil}) do
-    drain_background_pending_move(state, id, :idle)
+  def background_conversation_event(state, id, session_pid, {:stop_target_changed, nil}) do
+    drain_background_pending_move(state, id, session_pid, :idle)
   end
 
-  def background_conversation_event(state, id, :compaction_settled) do
-    drain_background_pending_move(state, id, :idle)
+  def background_conversation_event(state, id, session_pid, :compaction_settled) do
+    drain_background_pending_move(state, id, session_pid, :idle)
   end
 
-  def background_conversation_event(state, id, {:thinking_level_result, payload}) do
-    apply_background_thinking_result(state, id, payload)
+  def background_conversation_event(state, id, session_pid, {:thinking_level_result, payload}) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        apply_background_thinking_result(state, id, payload)
+
+      _other ->
+        state
+    end
   end
 
-  def background_conversation_event(state, id, {:context_usage_report, usage})
+  def background_conversation_event(state, id, session_pid, {:context_usage_report, usage})
       when is_map(usage) do
-    with {:ok, %Conversation{session: session}} when is_pid(session) <-
-           Conversations.fetch(state, id) do
+    with {:ok, %Conversation{session: ^session_pid}} <- Conversations.fetch(state, id) do
       MingaEditor.Agent.SlashCommand.deliver_system_message(
         state,
-        session,
+        session_pid,
         MingaEditor.Agent.SlashCommand.context_report(usage),
         :info
       )
@@ -569,11 +590,10 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     state
   end
 
-  def background_conversation_event(state, id, {:compact_error, reason}) do
-    with {:ok, %Conversation{session: session}} when is_pid(session) <-
-           Conversations.fetch(state, id) do
+  def background_conversation_event(state, id, session_pid, {:compact_error, reason}) do
+    with {:ok, %Conversation{session: ^session_pid}} <- Conversations.fetch(state, id) do
       message = if is_binary(reason), do: reason, else: inspect(reason)
-      MingaEditor.Agent.SlashCommand.deliver_system_message(state, session, message, :error)
+      MingaEditor.Agent.SlashCommand.deliver_system_message(state, session_pid, message, :error)
     end
 
     state
@@ -581,26 +601,33 @@ defmodule MingaEditor.Handlers.EventDispatcher do
 
   def background_conversation_event(
         state,
-        _id,
-        {:move_to_project_requested, session_id, canonical_path, create?}
+        id,
+        session_pid,
+        {:move_to_project_requested, id, canonical_path, create?}
       )
-      when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?) do
-    MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, canonical_path, create?)
+      when is_binary(canonical_path) and is_boolean(create?) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        MingaEditor.Agent.ProjectMove.handle_tool_request(state, id, canonical_path, create?)
+
+      _other ->
+        state
+    end
   end
 
-  def background_conversation_event(state, id, {:error, message}) do
+  def background_conversation_event(state, id, session_pid, {:error, message}) do
     case Conversations.fetch(state, id) do
       {:ok,
        %Conversation{
-         session: session,
+         session: ^session_pid,
          pending_home_draft: draft,
-         pending_home_draft_session: session
+         pending_home_draft_session: ^session_pid
        }}
       when is_binary(draft) and draft != "" ->
         state
         |> Conversations.update(id, &Conversation.set_status(&1, :error))
         |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
-          session,
+          session_pid,
           message
         )
 
@@ -612,15 +639,29 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   def background_conversation_event(
         state,
         id,
+        session_pid,
+        {:working_folder_changed, id, folder}
+      ) do
+    MingaEditor.Agent.ProjectMove.working_folder_changed(state, session_pid, id, folder)
+  end
+
+  def background_conversation_event(
+        state,
+        id,
+        session_pid,
         {:file_changed, conversation, path, _before, _after, _tool_call, _tool_name}
       )
       when is_reference(conversation) do
     Conversations.update(state, id, fn
       %Conversation{
-        session: pid,
+        session: ^session_pid,
         ui:
-          %{connection: %{target: %{session: pid, session_id: ^id}, conversation: ^conversation}} =
-              ui
+          %{
+            connection: %{
+              target: %{session: ^session_pid, session_id: ^id},
+              conversation: ^conversation
+            }
+          } = ui
       } = entry ->
         Conversation.set_ui(
           entry,
@@ -632,31 +673,36 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, id, event) do
+  def background_conversation_event(state, id, session_pid, event) do
     if MingaEditor.Commands.AgentSession.settles_pending_home_draft?(event) do
-      Conversations.update(state, id, fn entry ->
-        entry
-        |> Conversation.clear_pending_home_draft(entry.session)
-        |> Conversation.clear_restored_home_draft_error()
+      Conversations.update(state, id, fn
+        %Conversation{session: ^session_pid} = entry ->
+          entry
+          |> Conversation.clear_pending_home_draft(session_pid)
+          |> Conversation.clear_restored_home_draft_error()
+
+        other ->
+          other
       end)
     else
       state
     end
   end
 
-  @spec drain_background_pending_move(EditorState.t(), String.t(), atom()) :: EditorState.t()
-  defp drain_background_pending_move(state, id, status)
-       when status in [:idle, :stopped, :error] do
+  @spec drain_background_pending_move(EditorState.t(), String.t(), pid(), atom()) ::
+          EditorState.t()
+  defp drain_background_pending_move(state, id, session_pid, status)
+       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
     case Conversations.fetch(state, id) do
-      {:ok, %Conversation{session: session}} when is_pid(session) ->
-        MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session, status)
+      {:ok, %Conversation{session: ^session_pid}} ->
+        MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session_pid, status)
 
       _other ->
         state
     end
   end
 
-  defp drain_background_pending_move(state, _id, _status), do: state
+  defp drain_background_pending_move(state, _id, _session_pid, _status), do: state
 
   @spec apply_background_thinking_result(EditorState.t(), String.t(), term()) :: EditorState.t()
   defp apply_background_thinking_result(state, id, {:set, level, :ok}) when is_binary(level),
@@ -735,7 +781,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
        }}
       when reason == :noconnection or
              (is_tuple(reason) and elem(reason, 0) in [:noconnection, :nodedown]) ->
-        if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
+        retire_remote_driver(driver)
         disconnected = RemoteSession.set_connection_status(remote, :disconnected)
 
         state
@@ -747,11 +793,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         |> SessionEventWorkflow.session_unreachable(pid, :unavailable)
 
       {:ok, %Conversation{session: ^pid, ui: _ui, remote_driver: driver}} ->
-        if driver, do: MingaEditor.Remote.SessionClient.Attachment.retire(driver)
-
+        retire_remote_driver(driver)
         state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
-
         finish_conversation(state, id, pid, reason)
+
+      {:ok, %Conversation{remote_session: nil, ui: _ui, remote_driver: driver}} ->
+        maybe_finish_unattached_restart(state, id, pid, driver, reason)
 
       :error ->
         MingaEditor.Commands.BufferManagement.handle_agent_session_down(state, pid, reason)
@@ -759,6 +806,31 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       _detached ->
         MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
     end
+  end
+
+  @spec maybe_finish_unattached_restart(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          pid() | nil,
+          term()
+        ) :: EditorState.t()
+  defp maybe_finish_unattached_restart(state, id, pid, driver, reason) do
+    if EditorState.unattached_restart_pid?(state, id, pid) do
+      retire_remote_driver(driver)
+      state = MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
+      finish_conversation(state, id, pid, reason)
+    else
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft(state, pid)
+    end
+  end
+
+  @spec retire_remote_driver(pid() | nil) :: :ok
+  defp retire_remote_driver(nil), do: :ok
+
+  defp retire_remote_driver(driver) do
+    MingaEditor.Remote.SessionClient.Attachment.retire(driver)
+    :ok
   end
 
   @spec finish_conversation(EditorState.t(), String.t(), pid(), term()) ::
@@ -778,6 +850,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
       end
 
     state = Conversations.ended(state, id, status)
+    state = EditorState.note_conversation_status_event(state, id)
+    state = EditorState.clear_unattached_restart_pids(state, id)
+    state = MingaEditor.Agent.ProjectMove.session_stopped(state, id)
 
     if state.last_conversation == id do
       state
@@ -793,11 +868,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @spec handle_agent_session_restarted(
           EditorState.t(),
           SessionManager.SessionRestartedEvent.t()
-        ) :: {:ok, EditorState.t()} | {:stale, EditorState.t()}
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp handle_agent_session_restarted(state, %SessionManager.SessionRestartedEvent{} = event) do
     case Conversations.fetch(state, event.session_id) do
-      {:ok, %Conversation{session: old, remote_session: nil}} when old == event.old_pid ->
-        restart_conversation(state, event)
+      {:ok, %Conversation{session: old, remote_session: nil}} when is_pid(old) ->
+        restart_conversation(state, old, event)
 
       {:ok, _replaced_or_remote} ->
         log_stale_agent_session_restart(event, :unowned_old_pid)
@@ -809,7 +884,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec restart_extension_session(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
+          {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp restart_extension_session(state, event) do
     case MingaEditor.Commands.BufferManagement.prepare_agent_session_restart(state, event.old_pid) do
       {:owned, normalized} -> subscribe_extension_restart(normalized, event)
@@ -818,11 +893,11 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   @spec subscribe_extension_restart(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
+          {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
   defp subscribe_extension_restart(state, %{new_pid: new_pid} = event) do
     with {:ok, ^new_pid} <-
            safe_session_lookup(state.agent_connection.session_manager, event.session_id),
-         :ok <- subscribe_to_restarted_session(state, event) do
+         :ok <- subscribe_to_restarted_session(state, new_pid, event) do
       {:ok,
        MingaEditor.Commands.BufferManagement.handle_agent_session_restarted(
          state,
@@ -830,37 +905,91 @@ defmodule MingaEditor.Handlers.EventDispatcher do
          event.old_pid,
          new_pid,
          event.reason
-       )}
+       ), event.old_pid, new_pid}
     else
       _unavailable -> {:stale, state}
     end
   end
 
-  @spec restart_conversation(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          {:ok, EditorState.t()} | {:stale, EditorState.t()}
-  defp restart_conversation(state, %{session_id: id, old_pid: old, new_pid: new} = event) do
-    with {:ok, ^new} <- safe_session_lookup(state.agent_connection.session_manager, id),
-         :ok <- subscribe_to_restarted_session(state, event) do
-      state =
-        state
-        |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
-          old,
-          "Agent session restarted before sending your prompt."
-        )
-        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, new))
-        |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
-        |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, new)
+  @spec restart_conversation(
+          EditorState.t(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
+  defp restart_conversation(state, old, %{session_id: id} = event) do
+    unattached_restart? = EditorState.unattached_restart_pid?(state, id, event.old_pid)
 
-      if state.last_conversation == id,
-        do: {:ok, MingaEditor.Agent.Arrival.start(state, id, new)},
-        else: {:ok, state}
-    else
-      :stale ->
+    case safe_session_lookup(state.agent_connection.session_manager, id) do
+      {:ok, live_pid}
+      when is_pid(live_pid) and live_pid != old and
+             (old == event.old_pid or live_pid == event.new_pid or unattached_restart?) ->
+        apply_conversation_restart(state, old, live_pid, event)
+
+      {:ok, _current_pid} ->
+        log_stale_agent_session_restart(event, :unowned_old_pid)
         {:stale, state}
 
       outcome ->
+        state =
+          if old == event.old_pid or unattached_restart?,
+            do: EditorState.record_unattached_restart_pid(state, id, event.new_pid),
+            else: state
+
         log_stale_agent_session_restart(event, outcome)
         {:stale, state}
+    end
+  end
+
+  @spec apply_conversation_restart(
+          EditorState.t(),
+          pid(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: {:ok, EditorState.t(), pid(), pid()} | {:stale, EditorState.t()}
+  defp apply_conversation_restart(state, old, live_pid, %{session_id: id} = event) do
+    case subscribe_to_restarted_session(state, live_pid, event) do
+      :ok ->
+        state =
+          state
+          |> EditorState.clear_unattached_restart_pids(id)
+          |> restore_restarted_home_draft(old, event.old_pid)
+          |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old, live_pid))
+          |> MingaEditor.Agent.ProjectMove.session_restarted(id, old, live_pid)
+          |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+          |> MingaEditor.Agent.DraftWorkflow.reconcile_restarted_queue(id, old, live_pid)
+
+        state =
+          if state.last_conversation == id,
+            do: MingaEditor.Agent.Arrival.start(state, id, live_pid),
+            else: state
+
+        {:ok, state, old, live_pid}
+
+      :stale ->
+        state =
+          state
+          |> EditorState.record_unattached_restart_pid(id, event.new_pid)
+          |> EditorState.record_unattached_restart_pid(id, live_pid)
+
+        {:stale, state}
+    end
+  end
+
+  @spec restore_restarted_home_draft(EditorState.t(), pid(), pid()) :: EditorState.t()
+  defp restore_restarted_home_draft(state, old, event_old_pid) do
+    reason = "Agent session restarted before sending your prompt."
+
+    state =
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(state, old, reason)
+
+    if event_old_pid != old do
+      MingaEditor.Commands.AgentSession.restore_pending_home_draft_with_error(
+        state,
+        event_old_pid,
+        reason
+      )
+    else
+      state
     end
   end
 
@@ -871,10 +1000,17 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     :exit, reason -> {:error, {:exit, reason}}
   end
 
-  @spec subscribe_to_restarted_session(EditorState.t(), SessionManager.SessionRestartedEvent.t()) ::
-          :ok | :stale
-  defp subscribe_to_restarted_session(state, %SessionManager.SessionRestartedEvent{} = event) do
-    case subscribe_to_session(state, event.new_pid) do
+  @spec subscribe_to_restarted_session(
+          EditorState.t(),
+          pid(),
+          SessionManager.SessionRestartedEvent.t()
+        ) :: :ok | :stale
+  defp subscribe_to_restarted_session(
+         state,
+         target_pid,
+         %SessionManager.SessionRestartedEvent{} = event
+       ) do
+    case subscribe_to_session(state, target_pid) do
       :ok ->
         :ok
 
@@ -927,6 +1063,17 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   defp subscribe_through_ingest(_ingest, pid, _opts) do
     # minga:allow-blocking — Editor, only when Ingest is down during a session restart
     AgentSession.subscribe(pid, self(), questions?: true)
+  end
+
+  @spec note_matching_conversation_status(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp note_matching_conversation_status(state, id, session_pid) do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: ^session_pid}} ->
+        EditorState.note_conversation_status_event(state, id)
+
+      _other ->
+        state
+    end
   end
 
   @spec log_stale_agent_session_restart(SessionManager.SessionRestartedEvent.t(), term()) :: :ok

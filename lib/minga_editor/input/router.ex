@@ -460,6 +460,7 @@ defmodule MingaEditor.Input.Router do
     |> maybe_schedule_document_highlight(snapshot.old_buffer, snapshot.old_cursor)
     |> LspActions.schedule_inlay_hints_on_scroll()
     |> MingaEditor.Commands.Extensions.resume_update_confirmation()
+    |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
     |> MingaEditor.do_render()
   end
 
