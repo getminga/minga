@@ -389,12 +389,20 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @spec local_session(context(), String.t(), boolean()) ::
           {:ok, pid(), String.t() | nil} | {:error, term()}
   defp local_session(context, id, true) do
-    case SessionManager.stop_session(context.manager, id) do
-      :ok -> SessionManager.await_stopped(context.manager, id)
-      {:error, :not_found} -> :ok
-    end
+    case SessionManager.get_session(context.manager, id) do
+      {:ok, existing} ->
+        if writable_in_target_project?(existing, context) do
+          {:ok, existing, nil}
+        else
+          _ = SessionManager.stop_session(context.manager, id)
+          SessionManager.await_stopped(context.manager, id)
+          load_local_session(context, id)
+        end
 
-    load_local_session(context, id)
+      {:error, :not_found} ->
+        SessionManager.await_stopped(context.manager, id)
+        load_local_session(context, id)
+    end
   end
 
   defp local_session(context, id, false) do
@@ -402,6 +410,23 @@ defmodule MingaEditor.Agent.ConversationRestore do
       {:ok, session} -> {:ok, session, nil}
       {:error, :not_found} -> load_local_session(context, id)
     end
+  end
+
+  @spec writable_in_target_project?(pid(), context()) :: boolean()
+  defp writable_in_target_project?(session, context) do
+    expected_root =
+      context.opts
+      |> Keyword.get(:provider_opts, [])
+      |> Keyword.get(:project_root)
+      |> canonical_source_root()
+
+    # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+    folder = Session.working_folder(session)
+    # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
+    source_root = canonical_source_root(Session.source_project_root(session))
+
+    is_binary(expected_root) and not WorkingFolder.read_only?(folder) and
+      source_root == expected_root
   end
 
   @spec load_local_session(context(), String.t()) ::

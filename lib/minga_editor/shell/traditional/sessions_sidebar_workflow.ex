@@ -117,7 +117,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def on_tasks_changed(%EditorState{} = editor, %Tasks{} = before, opts \\ []) do
     after_tasks = editor.agent_connection.tasks
 
-    if task_signature(before) == task_signature(after_tasks) do
+    if live_order_signature(before) == live_order_signature(after_tasks) do
       editor
     else
       sidebar = state(editor)
@@ -336,7 +336,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :open -> open_entry(editor, entry, true)
       :peek -> open_entry(editor, entry, false)
       :open_split -> open_entry(editor, entry, true)
-      :review -> TaskReviewWorkflow.open(editor)
+      :review -> review_entry(editor, entry)
       :rename -> start_rename(editor, entry, opts)
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
@@ -373,8 +373,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_command(editor, _sidebar, :sessions_new, _opts),
     do: AgentCommands.new_agent_session(editor)
 
-  defp dispatch_command(editor, _sidebar, :sessions_review, _opts),
-    do: TaskReviewWorkflow.open(editor)
+  defp dispatch_command(editor, sidebar, :sessions_review, opts),
+    do: with_selected(editor, sidebar, opts, &review_entry/2)
 
   defp dispatch_command(editor, _sidebar, :sessions_close, _opts), do: close(editor)
 
@@ -610,6 +610,26 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       update(editor, &SessionsSidebar.select(&1, entry.key))
     end
   end
+
+  @spec review_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
+  defp review_entry(editor, %{session_id: id, cross_project?: true, project: project})
+       when is_binary(id),
+       do: NoticeWorkflow.publish(editor, "Switch to #{project} to review its changes")
+
+  defp review_entry(editor, %{session_id: id, pid: pid} = entry) when is_binary(id) do
+    focused = open_entry(editor, entry, true)
+
+    case focused.workspace.agent_ui.connection do
+      %{target: %{session_id: ^id, session: session}} when is_nil(pid) or session == pid ->
+        TaskReviewWorkflow.open(focused)
+
+      _unavailable ->
+        NoticeWorkflow.publish(focused, "That agent's review is not connected")
+    end
+  end
+
+  defp review_entry(editor, _entry),
+    do: NoticeWorkflow.publish(editor, "That agent's review is not connected")
 
   @spec maybe_focus_question(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
           EditorState.t()
@@ -897,18 +917,33 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
   end
 
-  @spec task_signature(Tasks.t()) :: map()
-  defp task_signature(%Tasks{entries: entries}) do
-    Map.new(entries, fn {pid, %Entry{} = entry} ->
+  @spec live_order_signature(Tasks.t()) :: [tuple()]
+  defp live_order_signature(%Tasks{entries: entries}) do
+    entries
+    |> Enum.map(fn {pid, %Entry{} = entry} ->
+      state_kind = Entry.state(entry)
+
       approval_offer =
         case entry.approval do
           %{offer: offer} when is_integer(offer) -> offer
           _other -> 0
         end
 
-      {pid, {entry.task_id, Entry.state(entry), approval_offer, entry.parent}}
+      sort_at = entry.changed_at || entry.started_at || 0
+      attention_rank = if state_kind in [:needs_you, :working, :failed], do: 0, else: 1
+      sort_key = {attention_rank, live_urgency_rank(state_kind), -sort_at, entry.seq}
+      {sort_key, {pid, entry.task_id, state_kind, approval_offer, entry.parent}}
     end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
   end
+
+  @spec live_urgency_rank(atom()) :: non_neg_integer()
+  defp live_urgency_rank(:needs_you), do: 0
+  defp live_urgency_rank(:working), do: 1
+  defp live_urgency_rank(:failed), do: 2
+  defp live_urgency_rank(:waiting), do: 3
+  defp live_urgency_rank(_state), do: 4
 
   @spec record_offer_from_index(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
           SessionsSidebar.t()

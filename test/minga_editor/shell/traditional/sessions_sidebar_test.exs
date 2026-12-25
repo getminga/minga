@@ -973,6 +973,174 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute Process.alive?(first_pid)
     refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(conv.session))
     assert MingaAgent.Session.source_project_root(conv.session) == canonical_other.path
+
+    # A second reload when the session is already writable in the target project reuses the live PID.
+    writable_pid = conv.session
+
+    assert {:ok, {reused_conv, {:local, _title}}} =
+             MingaEditor.Agent.ConversationRestore.acquire(switched_ctx, {id, nil}, 0, true)
+
+    assert reused_conv.session == writable_pid
+    assert Process.alive?(writable_pid)
+  end
+
+  test "R and Act Menu review target the selected session instead of the currently connected Chat session",
+       ctx do
+    now = System.os_time(:millisecond)
+
+    start_stub = fn ->
+      spawn_link(fn -> Process.sleep(:infinity) end)
+    end
+
+    p_a = start_stub.()
+    p_b = start_stub.()
+
+    put_fake_entry(ctx, p_a, %Entry{
+      pid: p_a,
+      seq: 1,
+      task_id: "sess-a",
+      title: "Session A",
+      started_at: now - 10_000,
+      changed_at: now - 1_000,
+      status: :thinking
+    })
+
+    put_fake_entry(ctx, p_b, %Entry{
+      pid: p_b,
+      seq: 2,
+      task_id: "sess-b",
+      title: "Session B",
+      started_at: now - 20_000,
+      changed_at: now - 5_000,
+      status: :thinking
+    })
+
+    state = editor_state(ctx)
+    # Connect Chat to Session A while selecting Session B in the sidebar.
+    conv_a = MingaEditor.State.Conversation.new("sess-a", MingaEditor.Agent.UIState.new())
+    conv_b = MingaEditor.State.Conversation.new("sess-b", MingaEditor.Agent.UIState.new())
+
+    state =
+      %{
+        state
+        | conversations: %{"sess-a" => conv_a, "sess-b" => conv_b},
+          last_conversation: "sess-a"
+      }
+      |> MingaEditor.State.Conversations.open_in_split("sess-a")
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], selected_key: "session:sess-b")
+
+    # Pressing R switches to Session B (never Session A) and does not review Session A.
+    reviewed_key =
+      SessionsSidebarWorkflow.run(state, :sessions_review, now: now, saved_sessions: [])
+
+    assert reviewed_key.last_conversation == "sess-b"
+    refute SessionsSidebarWorkflow.focused?(reviewed_key)
+
+    # Act Menu :review likewise switches to Session B instead of Session A.
+    reviewed_menu =
+      SessionsSidebarWorkflow.run_act_menu_action(
+        state,
+        "session:sess-b",
+        %{},
+        :review,
+        now: now,
+        saved_sessions: []
+      )
+
+    assert reviewed_menu.last_conversation == "sess-b"
+    refute SessionsSidebarWorkflow.focused?(reviewed_menu)
+  end
+
+  test "same-state task reorder via TaskWorkflow.observe refreshes offer mapping", ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    start_stub = fn ->
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+    end
+
+    p_first = start_stub.()
+    p_second = start_stub.()
+    approval_first = fake_approval(p_first, "mix test --only first")
+    approval_second = fake_approval(p_second, "mix test --only second")
+
+    put_fake_entry(ctx, p_first, %Entry{
+      pid: p_first,
+      seq: 1,
+      task_id: "t-order-1",
+      title: "Order first",
+      started_at: now - 10_000,
+      changed_at: now - 2_000,
+      status: :tool_executing,
+      approval: approval_first
+    })
+
+    put_fake_entry(ctx, p_second, %Entry{
+      pid: p_second,
+      seq: 2,
+      task_id: "t-order-2",
+      title: "Order second",
+      started_at: now - 10_000,
+      changed_at: now - 5_000,
+      status: :tool_executing,
+      approval: approval_second
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    assert Enum.map(list0.rows, & &1.title) == ["Order first", "Order second"]
+    old_offer = list0.offer
+
+    # Update p_second with a newer changed_at (same :needs_you state & same approval offer)
+    # so the two rows swap order.
+    state1 =
+      update_in(state0.agent_connection.tasks.entries[p_second], fn entry ->
+        %{entry | changed_at: now}
+      end)
+
+    state1 =
+      SessionsSidebarWorkflow.on_tasks_changed(state1, state0.agent_connection.tasks,
+        now: now,
+        saved_sessions: []
+      )
+
+    list1 = SessionsSidebarBuilder.build_for_editor(state1, true, now: now, saved_sessions: [])
+    assert Enum.map(list1.rows, & &1.title) == ["Order second", "Order first"]
+    assert list1.offer > old_offer
+
+    # Stale offer click on row 1 is rejected.
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state1,
+        old_offer,
+        "approve_once",
+        1,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute_receive {:approval_decision, _, _}, 50
+
+    # New offer click on row 1 targets Order second (the newly first row).
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state1,
+        list1.offer,
+        "approve_once",
+        1,
+        now: now,
+        saved_sessions: []
+      )
+
+    expected_target = approval_second.approval.target
+    expected_decision = Offer.decision_for_key(approval_second.approval.offer, "y")
+    assert_receive {:approval_decision, ^expected_target, ^expected_decision}
   end
 
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do
