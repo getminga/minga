@@ -464,7 +464,13 @@ defmodule MingaEditor.State.Launchpad do
       provider_id: provider_id,
       extension_ready?:
         if(is_binary(provider_id),
-          do: compute_extension_provider_ready?(provider_id, state, provider_opts),
+          do:
+            compute_extension_choice_ready?(
+              home.model_choice,
+              provider_id,
+              state,
+              provider_opts
+            ),
           else: false
         )
     }
@@ -672,8 +678,8 @@ defmodule MingaEditor.State.Launchpad do
       {:provider, provider_id, label} ->
         extension_unavailable_reason(provider_id, label)
 
-      {:provider_model, provider_id, _model_id, label} ->
-        extension_unavailable_reason(provider_id, label)
+      {:provider_model, provider_id, model_id, label} ->
+        extension_model_unavailable_reason(provider_id, model_id, label)
 
       nil ->
         default_unavailable_reason(state, state.interaction.options_server, provider_opts)
@@ -683,22 +689,19 @@ defmodule MingaEditor.State.Launchpad do
   @spec selected_unavailable_reason(ModelSelection.t(), keyword()) :: String.t()
   defp selected_unavailable_reason(
          %ModelSelection{
-           route: %{origin: {:contributed, route_id, _model_id}, provider_label: label}
-         },
+           route: %{origin: {:contributed, _route_id, _model_id}, provider_label: label}
+         } = selection,
          provider_opts
        ) do
-    case Map.get(cached_route_statuses(provider_opts), route_id) do
-      %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} ->
-        bound_remedy(remedy)
+    case contributed_route_status(selection, provider_opts) do
+      {:unavailable, message} ->
+        bound_remedy(message)
 
-      %InferenceRouteStatus{availability: {:ready, _other_account}} ->
-        "#{label} is signed in to a different account. Choose a model again."
-
-      %InferenceRouteStatus{availability: :unknown} ->
+      :pending ->
         "#{label} is not ready yet. Choose another model or wait for it to connect."
 
-      nil ->
-        InferenceRouteRegistry.unregistered_message(route_id)
+      :ready ->
+        "#{label} is unavailable."
     end
   end
 
@@ -730,6 +733,26 @@ defmodule MingaEditor.State.Launchpad do
     end)
   end
 
+  @spec extension_model_unavailable_reason(String.t(), String.t(), String.t()) :: String.t()
+  defp extension_model_unavailable_reason(provider_id, model_id, label) do
+    case ProviderRegistry.cached_lookup(provider_id) do
+      {:ok, %{status: %{availability: {:unavailable, _reason, remedy}}}} ->
+        "#{label} cannot send: #{bound_remedy(remedy)}"
+
+      {:ok, %ProviderRegistry.Entry{} = entry} ->
+        if ProviderRegistry.model_offered?(entry, model_id),
+          do: "#{label} is unavailable.",
+          else:
+            "#{label} was removed from #{entry.spec.display_name}. Choose another model in /model."
+
+      {:error, :disabled} ->
+        "#{label} is disabled."
+
+      {:error, :not_found} ->
+        "#{label} is no longer available."
+    end
+  end
+
   @spec extension_unavailable_reason(String.t(), String.t()) :: String.t()
   defp extension_unavailable_reason(provider_id, label) do
     case ProviderRegistry.cached_lookup(provider_id) do
@@ -741,9 +764,6 @@ defmodule MingaEditor.State.Launchpad do
 
       {:error, :not_found} ->
         "#{label} is no longer available."
-
-      _other ->
-        "#{label} is unavailable."
     end
   end
 
@@ -1158,16 +1178,10 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec selected_native_ready?(ModelSelection.t(), keyword()) :: boolean()
   defp selected_native_ready?(
-         %ModelSelection{route: %{origin: {:contributed, route_id, _model_id}}, credential: cred},
+         %ModelSelection{route: %{origin: {:contributed, _route_id, _model_id}}} = selection,
          provider_opts
        ) do
-    case Map.get(cached_route_statuses(provider_opts), route_id) do
-      %InferenceRouteStatus{availability: {:ready, account}} ->
-        match?(%RouteOwned{account_ref: ^account}, cred)
-
-      _unavailable_or_missing ->
-        false
-    end
+    contributed_route_status(selection, provider_opts) == :ready
   end
 
   defp selected_native_ready?(%ModelSelection{route: %{request_provider: :apple}}, provider_opts),
@@ -1446,28 +1460,103 @@ defmodule MingaEditor.State.Launchpad do
   @spec route_selection_readiness(ModelSelection.t(), keyword()) ::
           :ready | :pending | :unavailable
   defp route_selection_readiness(
-         %ModelSelection{route: %{origin: {:contributed, route_id, _}}, credential: cred},
+         %ModelSelection{route: %{origin: {:contributed, _route_id, _model_id}}} = selection,
          provider_opts
        ) do
-    if route_probe_pending?(route_id, provider_opts) do
-      :pending
-    else
-      cached_route_account_readiness(route_id, cred, provider_opts)
+    case contributed_route_status(selection, provider_opts) do
+      :ready -> :ready
+      :pending -> :pending
+      {:unavailable, _message} -> :unavailable
     end
   end
 
   defp route_selection_readiness(%ModelSelection{}, _provider_opts), do: :ready
 
-  @spec cached_route_account_readiness(String.t(), ModelSelection.credential_ref(), keyword()) ::
-          :ready | :unavailable
-  defp cached_route_account_readiness(route_id, cred, provider_opts) do
-    case Map.get(cached_route_statuses(provider_opts), route_id) do
-      %InferenceRouteStatus{availability: {:ready, account}} ->
-        if match?(%RouteOwned{account_ref: ^account}, cred), do: :ready, else: :unavailable
+  @spec contributed_route_status(ModelSelection.t(), keyword()) ::
+          :ready | :pending | {:unavailable, String.t()}
+  defp contributed_route_status(
+         %ModelSelection{
+           route: %{origin: {:contributed, route_id, _model_id}, provider_label: label},
+           credential: cred
+         } = selection,
+         provider_opts
+       ) do
+    if route_probe_pending?(route_id, provider_opts) do
+      :pending
+    else
+      case Map.get(cached_route_statuses(provider_opts), route_id) do
+        %InferenceRouteStatus{availability: {:ready, account}} ->
+          contributed_ready_account_status(
+            selection,
+            route_id,
+            label,
+            account,
+            cred,
+            provider_opts
+          )
 
-      _other ->
-        :unavailable
+        %InferenceRouteStatus{availability: {:unavailable, _reason, remedy}} ->
+          {:unavailable, remedy}
+
+        %InferenceRouteStatus{availability: :unknown} ->
+          {:unavailable,
+           "#{label} is not ready yet. Choose another model or wait for it to connect."}
+
+        nil ->
+          {:unavailable, InferenceRouteRegistry.unregistered_message(route_id)}
+      end
     end
+  end
+
+  @spec contributed_ready_account_status(
+          ModelSelection.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          ModelSelection.credential_ref(),
+          keyword()
+        ) :: :ready | {:unavailable, String.t()}
+  defp contributed_ready_account_status(
+         selection,
+         route_id,
+         _label,
+         account,
+         %RouteOwned{account_ref: account},
+         provider_opts
+       ) do
+    registry = route_registry(provider_opts)
+
+    case InferenceRouteRegistry.cached_lookup_snapshot(registry, route_id) do
+      {:ok, entry} ->
+        case ModelResolver.validate_contributed_selection(selection, entry) do
+          :ok -> :ready
+          {:error, message} -> {:unavailable, message}
+        end
+
+      :unavailable ->
+        :ready
+
+      {:error, :not_found} ->
+        {:unavailable, InferenceRouteRegistry.unregistered_message(route_id)}
+    end
+  end
+
+  defp contributed_ready_account_status(
+         _selection,
+         _route_id,
+         label,
+         _account,
+         _other_cred,
+         _provider_opts
+       ) do
+    {:unavailable, "#{label} is signed in to a different account. Choose a model again."}
+  end
+
+  @spec route_registry(keyword()) :: GenServer.server()
+  defp route_registry(provider_opts) do
+    provider_opts
+    |> Keyword.get(:model_resolver_opts, [])
+    |> Keyword.get(:inference_routes, InferenceRouteRegistry)
   end
 
   @spec route_probe_pending?(String.t(), keyword()) :: boolean()
@@ -1653,12 +1742,9 @@ defmodule MingaEditor.State.Launchpad do
 
   @spec cached_route_statuses_snapshot(keyword()) :: route_status_snapshot()
   defp cached_route_statuses_snapshot(provider_opts) do
-    registry =
-      provider_opts
-      |> Keyword.get(:model_resolver_opts, [])
-      |> Keyword.get(:inference_routes, InferenceRouteRegistry)
-
-    InferenceRouteRegistry.cached_statuses_snapshot(registry)
+    provider_opts
+    |> route_registry()
+    |> InferenceRouteRegistry.cached_statuses_snapshot()
   end
 
   @spec cached_route_statuses(keyword()) :: %{String.t() => InferenceRouteStatus.t()}
@@ -1723,24 +1809,43 @@ defmodule MingaEditor.State.Launchpad do
   defp extension_provider_ready?(
          provider_id,
          _state,
-         %__MODULE__{readiness_cache: %{provider_id: provider_id, extension_ready?: ready?}},
+         %__MODULE__{
+           model_choice: choice,
+           readiness_cache: %{choice: choice, provider_id: provider_id, extension_ready?: ready?}
+         },
          _provider_opts
        )
        when is_boolean(ready?),
        do: ready?
 
-  defp extension_provider_ready?(provider_id, state, _home, provider_opts),
-    do: compute_extension_provider_ready?(provider_id, state, provider_opts)
+  defp extension_provider_ready?(provider_id, state, home, provider_opts),
+    do:
+      compute_extension_choice_ready?(home_model_choice(home), provider_id, state, provider_opts)
 
-  @spec compute_extension_provider_ready?(String.t(), map(), keyword()) :: boolean()
-  defp compute_extension_provider_ready?(provider_id, state, provider_opts) do
+  @spec compute_extension_choice_ready?(model_choice() | nil, String.t(), map(), keyword()) ::
+          boolean()
+  defp compute_extension_choice_ready?(choice, provider_id, state, provider_opts) do
     case ProviderRegistry.cached_lookup(provider_id) do
-      {:ok, %{spec: %{module: Native}}} -> compute_native_ready?(state, nil, provider_opts)
-      {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}} -> false
-      {:ok, _entry} -> true
-      {:error, _reason} -> false
+      {:ok, %{spec: %{module: Native}}} ->
+        compute_native_ready?(state, nil, provider_opts)
+
+      {:ok, %{status: %{availability: {:unavailable, _reason, _remedy}}}} ->
+        false
+
+      {:ok, %ProviderRegistry.Entry{} = entry} ->
+        extension_choice_model_offered?(choice, entry)
+
+      {:error, _reason} ->
+        false
     end
   end
+
+  @spec extension_choice_model_offered?(model_choice() | nil, ProviderRegistry.Entry.t()) ::
+          boolean()
+  defp extension_choice_model_offered?({:provider_model, _id, model_id, _label}, entry),
+    do: ProviderRegistry.model_offered?(entry, model_id)
+
+  defp extension_choice_model_offered?(_choice, _entry), do: true
 
   @spec home_model_choice(t() | nil) :: model_choice() | nil
   defp home_model_choice(%__MODULE__{model_choice: choice}), do: choice

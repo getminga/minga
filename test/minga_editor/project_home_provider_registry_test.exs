@@ -3387,6 +3387,379 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end
   end
 
+  test "explicit external model removed after selection drops Home readiness, retains draft on Submit, and opens picker",
+       ctx do
+    ext_id = "ext-model-removed-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ExplicitModelScriptedProvider,
+        display_name: "External Catalog"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "old-model", name: "Old Model"},
+        %{id: "new-model", name: "New Model"}
+      ])
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [owner: self()]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {old_idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Old Model"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, old_idx}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.model_choice ==
+             {:provider_model, ext_id, "old-model", "Old Model"}
+
+    assert Launchpad.send_ready?(editor_state(editor))
+    assert home_empty_state(editor_state(editor)).provider_status == :connected
+
+    # Provider replaces its inventory so Old Model is no longer offered.
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "new-model", name: "New Model"}
+      ])
+
+    wait_until(editor, fn st ->
+      home_empty_state(st).provider_status == :none and not Launchpad.send_ready?(st)
+    end)
+
+    assert Launchpad.unavailable_reason(editor_state(editor)) =~ "Old Model was removed"
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep explicit ext draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+    settled = editor_state(editor)
+    assert settled.workspace.launchpad.composer_text == "Keep explicit ext draft"
+    assert settled.shell_runtime.state.notice.message =~ "Old Model was removed"
+    assert {:picker, %{picker_ui: next_pui}} = settled.shell_runtime.state.modal
+    assert next_pui.source == MingaEditor.UI.Picker.AgentModelSource
+  end
+
+  test "explicit external model removed between Home Submit and Session startup refuses start and recovers draft",
+       ctx do
+    ext_id = "ext-model-race-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ExplicitModelScriptedProvider,
+        display_name: "External Race Catalog"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "old-model", name: "Old Model"},
+        %{id: "new-model", name: "New Model"}
+      ])
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          owner: self(),
+          script: [
+            {:event, %MingaAgent.Event.AgentStart{}},
+            {:event, %MingaAgent.Event.TextDelta{delta: "Should not run"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ]
+        ]
+      )
+
+    Call.replace_state(editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(
+        st,
+        {:provider_model, ext_id, "old-model", "Old Model"}
+      )
+    end)
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+    :sys.suspend(manager_pid)
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Ext startup race draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st))
+      end)
+
+      :ok =
+        MingaAgent.ProviderRegistry.report_models(reporter, [
+          %{id: "new-model", name: "New Model"}
+        ])
+    after
+      :sys.resume(manager_pid)
+    end
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Ext startup race draft" and
+        is_binary(st.shell_runtime.state.notice.message) and
+        st.shell_runtime.state.notice.message =~
+          "old-model was removed from External Race Catalog"
+    end)
+
+    refute_receive {:scripted_provider_prompt, _, _}, 100
+  end
+
+  test "contributed route model removed after selection drops Home readiness, retains draft on Submit, and opens picker",
+       ctx do
+    events = :"route_removed_events_#{System.unique_integer([:positive])}"
+    registry = :"route_removed_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    model_a =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "model-a",
+        display_name: "Model A",
+        reasoning_levels: ["off"]
+      )
+
+    model_b =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "model-b",
+        display_name: "Model B",
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_removed},
+          id: "route_removed",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Removed"
+        ],
+        config: [models: [model_a, model_b]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+    editor =
+      open_home(ctx,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: registry,
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {idx_a, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Model A"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx_a}}}
+    )
+
+    assert Launchpad.send_ready?(editor_state(editor))
+    assert home_empty_state(editor_state(editor)).provider_status == :connected
+
+    # Replace the route's inventory so Model A is removed while Model B stays ready.
+    {:ok, reporter_2} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_removed},
+          id: "route_removed",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Removed"
+        ],
+        config: [models: [model_b]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
+
+    Call.replace_state(editor.editor, &Launchpad.refresh_readiness/1)
+
+    refute Launchpad.send_ready?(editor_state(editor))
+    assert home_empty_state(editor_state(editor)).provider_status == :none
+    assert Launchpad.unavailable_reason(editor_state(editor)) =~ "Model A was removed"
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep contributed draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+    settled = editor_state(editor)
+    assert settled.workspace.launchpad.composer_text == "Keep contributed draft"
+    assert settled.shell_runtime.state.notice.message =~ "Model A was removed"
+    assert {:picker, %{picker_ui: next_pui}} = settled.shell_runtime.state.modal
+    assert next_pui.source == MingaEditor.UI.Picker.AgentModelSource
+  end
+
+  test "contributed route model removed between Home Submit and Session startup refuses start and recovers draft",
+       ctx do
+    events = :"route_race_events_#{System.unique_integer([:positive])}"
+    registry = :"route_race_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    model_a =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "model-a",
+        display_name: "Model A",
+        reasoning_levels: ["off"]
+      )
+
+    model_b =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "model-b",
+        display_name: "Model B",
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_race},
+          id: "route_race",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Race"
+        ],
+        config: [models: [model_a, model_b]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+    editor =
+      open_home(ctx,
+        events_registry: events,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: registry,
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {idx_a, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Model A"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx_a}}}
+    )
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+    :sys.suspend(manager_pid)
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input,
+         {:gui_action, {:empty_state_composer_change, "Contributed startup race draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st))
+      end)
+
+      {:ok, reporter_2} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_race},
+            id: "route_race",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route Race"
+          ],
+          config: [models: [model_b]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
+    after
+      :sys.resume(manager_pid)
+    end
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Contributed startup race draft" and
+        is_binary(st.shell_runtime.state.notice.message) and
+        st.shell_runtime.state.notice.message =~ "no longer available"
+    end)
+
+    refute_receive {:fixture_route_stream_request, _, _}, 100
+  end
+
   defp drain_shared_discovery_events do
     receive do
       {:minga_event, :agent_shared_model_discovery_changed, %{}} ->

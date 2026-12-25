@@ -13,13 +13,20 @@ defmodule MingaAgent.ProviderRegistry do
   defmodule Entry do
     @moduledoc "Runtime registry entry for one provider."
     @enforce_keys [:spec, :enabled?]
-    defstruct [:spec, :enabled?, status: %Status{availability: :unknown}, models: []]
+    defstruct [
+      :spec,
+      :enabled?,
+      status: %Status{availability: :unknown},
+      models: [],
+      models_reported?: false
+    ]
 
     @type t :: %__MODULE__{
             spec: Spec.t(),
             enabled?: boolean(),
             status: Status.t(),
-            models: [MingaAgent.ProviderRegistry.model_entry()]
+            models: [MingaAgent.ProviderRegistry.model_entry()],
+            models_reported?: boolean()
           }
   end
 
@@ -285,7 +292,7 @@ defmodule MingaAgent.ProviderRegistry do
   def handle_call({:report_models, %Reporter{provider_id: id} = reporter, models}, _from, state) do
     case {Map.fetch(state.entries, id), Map.fetch(state.reporters, id)} do
       {{:ok, entry}, {:ok, ^reporter}} ->
-        updated = %{entry | models: models}
+        updated = %{entry | models: models, models_reported?: true}
         next = %{state | entries: Map.put(state.entries, id, updated)}
         sync_entries(next)
         publish_status(next.events, id, entry.spec.display_name, entry.status)
@@ -357,6 +364,20 @@ defmodule MingaAgent.ProviderRegistry do
     end)
 
     {:reply, :ok, next}
+  end
+
+  @doc "Returns true when `model_id` is offered by `entry` or the provider has not reported a model list."
+  @spec model_offered?(Entry.t(), String.t()) :: boolean()
+  def model_offered?(%Entry{models_reported?: false}, _model_id), do: true
+
+  def model_offered?(%Entry{models: models}, model_id) when is_binary(model_id) do
+    Enum.any?(models, &model_entry_matches?(&1, model_id))
+  end
+
+  @spec model_entry_matches?(model_entry(), String.t()) :: boolean()
+  defp model_entry_matches?(%{id: id} = model, model_id) do
+    id == model_id or
+      Enum.any?(Map.get(model, :thinking_levels, []), &(id <> "-" <> &1 == model_id))
   end
 
   @spec sync_entries(state()) :: true

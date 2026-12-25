@@ -297,6 +297,8 @@ defmodule MingaAgent.Session do
           drain_reply_to: pid() | nil,
           created_at: DateTime.t() | nil,
           credentials_configured: boolean(),
+          validate_initial_external_model?: boolean(),
+          initial_resolution_problem?: boolean(),
           job_owner: pid() | nil,
           job_owner_ref: reference() | nil,
           job_epoch: non_neg_integer(),
@@ -2331,6 +2333,15 @@ defmodule MingaAgent.Session do
       drain_reply_to: nil,
       created_at: now,
       credentials_configured: credentials_configured?,
+      validate_initial_external_model?:
+        validate_initial_external_model?(provider_module, raw_model_name),
+      initial_resolution_problem?:
+        initial_resolution_problem?(
+          provider_module,
+          model_selection,
+          resolution_problem,
+          raw_model_name
+        ),
       job_owner: nil,
       job_owner_ref: nil,
       job_epoch: 0,
@@ -9291,6 +9302,24 @@ defmodule MingaAgent.Session do
   defp dispatch_admitted_prompt(
          _content,
          _kind,
+         %{
+           credentials_configured: false,
+           initial_resolution_problem?: true,
+           connection: connection
+         } =
+           state,
+         _draft,
+         _to
+       ) do
+    case Connection.problem(connection) do
+      {:resolution, reason} -> {:reply, {:error, ModelResolver.message(reason)}, state}
+      _other -> {:reply, {:error, :credentials_not_configured}, state}
+    end
+  end
+
+  defp dispatch_admitted_prompt(
+         _content,
+         _kind,
          %{credentials_configured: false} = state,
          _draft,
          _to
@@ -9329,6 +9358,20 @@ defmodule MingaAgent.Session do
   end
 
   defp dispatch_admitted_prompt(content, kind, state, draft_revision, reply_to) do
+    case validate_initial_contributed_before_dispatch(state) do
+      :ok -> dispatch_validated_prompt(content, kind, state, draft_revision, reply_to)
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  @spec dispatch_validated_prompt(
+          prompt_input(),
+          TurnExecution.prompt_kind(),
+          state(),
+          draft_admission(),
+          prompt_reply()
+        ) :: {:reply, term(), state()} | {:noreply, state()}
+  defp dispatch_validated_prompt(content, kind, state, draft_revision, reply_to) do
     cond do
       not task_turn_scope?(state, task_target(reply_to)) ->
         {:reply, {:error, :project_mismatch}, state}
@@ -12690,7 +12733,9 @@ defmodule MingaAgent.Session do
         state
         | provider: next_lifecycle,
           model_selection: nil,
-          unresolved_route: nil
+          unresolved_route: nil,
+          validate_initial_external_model?: false,
+          initial_resolution_problem?: false
       }
       |> install_credential_readiness(:configured)
 
@@ -14288,7 +14333,8 @@ defmodule MingaAgent.Session do
              state.provider_registry,
              state.provider.source,
              state.provider.module,
-             state.provider.id
+             state.provider.id,
+             startup_model_to_validate(state)
            ),
          {:ok, lease} <-
            ensure_source_provider_lease(
@@ -14297,24 +14343,37 @@ defmodule MingaAgent.Session do
              ProviderLifecycle.lease(state.provider)
            ) do
       {:ok, lifecycle} = ProviderLifecycle.install_lease(state.provider, lease)
-      start_provider_process(%{state | provider: lifecycle})
+
+      start_provider_process(%{
+        state
+        | provider: lifecycle,
+          validate_initial_external_model?: false
+      })
     else
       {:error, {:provider_lease_unavailable, _reason} = reason} -> {:error, reason, state}
       {:error, reason} -> {:error, {:provider_unavailable, reason}, state}
     end
   end
 
+  @spec startup_model_to_validate(state()) :: String.t() | nil
+  defp startup_model_to_validate(%{validate_initial_external_model?: true, provider: provider}),
+    do: Keyword.get(provider.opts, :model)
+
+  defp startup_model_to_validate(_state), do: nil
+
   @spec validate_source_owned_provider_available(
           GenServer.server(),
           Minga.Extension.ContributionCleanup.contribution_source(),
           module(),
-          String.t()
+          String.t(),
+          String.t() | nil
         ) :: :ok | {:error, term()}
-  defp validate_source_owned_provider_available(registry, source, module, provider_id) do
+  defp validate_source_owned_provider_available(registry, source, module, provider_id, model_id) do
     with {:ok, id} <- validate_provider_id(provider_id),
          {:ok, entry} <- lookup_provider_registry_entry(registry, id),
-         :ok <- validate_provider_registry_entry(entry.spec, source, module) do
-      validate_provider_registry_availability(entry)
+         :ok <- validate_provider_registry_entry(entry.spec, source, module),
+         :ok <- validate_provider_registry_availability(entry) do
+      validate_provider_registry_model(entry, model_id)
     end
   catch
     :exit, reason -> {:error, {:provider_registry_unavailable, provider_id, reason}}
@@ -14330,6 +14389,81 @@ defmodule MingaAgent.Session do
   end
 
   defp validate_provider_registry_availability(%ProviderRegistry.Entry{}), do: :ok
+
+  @spec validate_provider_registry_model(ProviderRegistry.Entry.t(), String.t() | nil) ::
+          :ok | {:error, term()}
+  defp validate_provider_registry_model(_entry, nil), do: :ok
+
+  defp validate_provider_registry_model(%ProviderRegistry.Entry{} = entry, model_id)
+       when is_binary(model_id) do
+    if ProviderRegistry.model_offered?(entry, model_id) do
+      :ok
+    else
+      {:error, {:provider_model_removed, entry.spec.id, entry.spec.display_name, model_id}}
+    end
+  end
+
+  @spec validate_initial_contributed_before_dispatch(state()) :: :ok | {:error, String.t()}
+  defp validate_initial_contributed_before_dispatch(
+         %{
+           credentials_configured: true,
+           model_selection:
+             %ModelSelection{route: %{origin: {:contributed, route_id, _model_id}}} = selection,
+           turn_execution: execution,
+           transcript: transcript
+         } = state
+       ) do
+    if TurnExecution.active?(execution) or Transcript.messages(transcript) != [] do
+      :ok
+    else
+      registry =
+        state
+        |> model_resolution_opts()
+        |> Keyword.get(:inference_routes, InferenceRouteRegistry)
+
+      case lookup_route_for_home_prompt(registry, route_id) do
+        {:ok, entry} -> ModelResolver.validate_contributed_selection(selection, entry)
+        {:error, :not_found} -> {:error, InferenceRouteRegistry.unregistered_message(route_id)}
+        :unavailable -> :ok
+      end
+    end
+  end
+
+  defp validate_initial_contributed_before_dispatch(_state), do: :ok
+
+  @spec lookup_route_for_home_prompt(GenServer.server(), String.t()) ::
+          {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found} | :unavailable
+  @spec validate_initial_external_model?(module(), String.t()) :: boolean()
+  defp validate_initial_external_model?(MingaAgent.Providers.Native, _raw_model_name), do: false
+
+  defp validate_initial_external_model?(_provider_module, raw_model_name),
+    do: explicit_initial_model_name?(raw_model_name)
+
+  @spec initial_resolution_problem?(
+          module(),
+          ModelSelection.t() | nil,
+          ModelResolver.resolution_error() | nil,
+          String.t()
+        ) :: boolean()
+  defp initial_resolution_problem?(MingaAgent.Providers.Native, nil, nil, _raw_model_name),
+    do: false
+
+  defp initial_resolution_problem?(MingaAgent.Providers.Native, nil, _problem, raw_model_name),
+    do: explicit_initial_model_name?(raw_model_name)
+
+  defp initial_resolution_problem?(_module, _selection, _problem, _raw_model_name), do: false
+
+  @spec explicit_initial_model_name?(String.t()) :: boolean()
+  defp explicit_initial_model_name?(raw_model_name) when is_binary(raw_model_name),
+    do: raw_model_name not in ["", AgentConfig.unconfigured_model()]
+
+  defp explicit_initial_model_name?(_raw_model_name), do: false
+
+  defp lookup_route_for_home_prompt(registry, route_id) do
+    InferenceRouteRegistry.lookup(registry, route_id)
+  catch
+    :exit, _reason -> :unavailable
+  end
 
   @spec ensure_source_provider_lease(
           Minga.Extension.ContributionCleanup.contribution_source(),
@@ -14588,6 +14722,9 @@ defmodule MingaAgent.Session do
 
   defp format_error({:provider_unavailable, {:provider_status_unavailable, provider_id, status}}),
     do: external_unavailable_message(provider_id, {:provider_unavailable, status})
+
+  defp format_error({:provider_unavailable, {:provider_model_removed, _id, display_name, model}}),
+    do: "#{model} was removed from #{display_name}. Choose another model in /model."
 
   defp format_error({:provider_unavailable, {:provider_disabled, provider_id}}),
     do: external_unavailable_message(provider_id, :disabled)
@@ -15073,7 +15210,8 @@ defmodule MingaAgent.Session do
         model_selection: selection,
         pending_thinking_level: nil,
         unresolved_route: nil,
-        credentials_configured: true
+        credentials_configured: true,
+        initial_resolution_problem?: false
     }
   end
 
@@ -15496,6 +15634,11 @@ defmodule MingaAgent.Session do
   @spec retryable_provider_failure?(term()) :: boolean()
   defp retryable_provider_failure?(
          {:provider_unavailable, {:provider_status_unavailable, _id, _status}}
+       ),
+       do: false
+
+  defp retryable_provider_failure?(
+         {:provider_unavailable, {:provider_model_removed, _id, _display_name, _model}}
        ),
        do: false
 
@@ -17320,6 +17463,8 @@ defmodule MingaAgent.Session do
         },
         queued_model_selection: nil,
         pending_thinking_level: nil,
+        validate_initial_external_model?: false,
+        initial_resolution_problem?: false,
         created_at: Map.get(data, :created_at)
     }
 

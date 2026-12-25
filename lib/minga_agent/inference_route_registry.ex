@@ -253,6 +253,25 @@ defmodule MingaAgent.InferenceRouteRegistry do
     end
   end
 
+  @doc "Reads a registered route from ETS without messaging the registry, distinguishing an unavailable table from a missing id."
+  @spec cached_lookup_snapshot(server(), String.t()) ::
+          {:ok, Entry.t()} | {:error, :not_found} | :unavailable
+  def cached_lookup_snapshot(server, id) when is_binary(id) do
+    case lookup_ets(server, :route_entries) do
+      {:ok, entries} ->
+        case Map.fetch(entries, id) do
+          {:ok, entry} -> {:ok, entry}
+          :error -> {:error, :not_found}
+        end
+
+      :empty ->
+        {:error, :not_found}
+
+      :unavailable ->
+        :unavailable
+    end
+  end
+
   @doc "Looks up a registered route by id from ETS without messaging the registry."
   @spec cached_lookup(server(), String.t()) :: {:ok, Entry.t()} | {:error, :not_found}
   def cached_lookup(server, id) when is_binary(id) do

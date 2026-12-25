@@ -600,11 +600,8 @@ defmodule MingaAgent.ModelResolver do
     with :ok <- contributed_backend(spec),
          {:ok, entry} <- fetch_route(route_id, opts),
          {:ok, entry} <- load_route_catalog(entry, opts),
-         :ok <- route_owned_available(stored.credential, entry),
-         {:ok, model} <- RouteEntry.model(entry, model_id),
-         {:ok, expected} <- contributed_route(entry.spec, model),
-         :ok <- contributed_declaration_unchanged(stored, expected, model) do
-      {:ok, expected}
+         :ok <- route_owned_available(stored.credential, entry) do
+      validate_contributed_stored_entry(stored, entry, model_id)
     else
       {:error, {:route_unavailable, _message}} = error ->
         error
@@ -655,6 +652,26 @@ defmodule MingaAgent.ModelResolver do
     end
   end
 
+  @spec validate_contributed_stored_entry(Stored.t(), RouteEntry.t(), String.t()) ::
+          {:ok, Route.t()} | {:error, resolution_error()}
+  defp validate_contributed_stored_entry(stored, entry, model_id) do
+    with {:ok, model} <- RouteEntry.model(entry, model_id),
+         {:ok, expected} <- contributed_route(entry.spec, model),
+         :ok <- contributed_declaration_unchanged(stored, expected, model) do
+      {:ok, expected}
+    else
+      {:error, :model_not_found} ->
+        correction(
+          "#{stored.route.display_name} was removed from #{entry.spec.display_name}. Choose another model in /model."
+        )
+
+      _changed ->
+        correction(
+          "The saved #{entry.spec.id} model route or its model declaration changed. Choose it again in /model."
+        )
+    end
+  end
+
   @spec contributed_declaration_unchanged(
           Stored.t() | ModelSelection.t(),
           Route.t(),
@@ -684,6 +701,10 @@ defmodule MingaAgent.ModelResolver do
         do: :ok,
         else: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
     else
+      {:error, :model_not_found} ->
+        {:error,
+         "#{selection.route.display_name} was removed from #{entry.spec.display_name}. Choose another model in /model."}
+
       _changed ->
         {:error,
          "The #{route_id} model route or its model declaration changed. Choose it again in /model."}
