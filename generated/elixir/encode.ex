@@ -3266,6 +3266,8 @@ defmodule Minga.Protocol.Encode do
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :cancel_label)),
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:cancel_key | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :cancel_key)),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:steps | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_new_project_step(value, command, [index | [:steps | path]]) end)] end).(Map.fetch!(model, :steps)),
+      (fn value -> validate_uint!(command, [:generation | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :generation)),
+      (fn value -> validate_uint!(command, [:acknowledged_edit_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :acknowledged_edit_seq)),
     ]
   end
 

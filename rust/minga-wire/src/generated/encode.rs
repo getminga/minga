@@ -4468,6 +4468,8 @@ pub fn encode_gui_new_project_modal(value: &GuiNewProjectModal, out: &mut Vec<u8
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    write_u32(out, value.generation);
+    write_u32(out, value.acknowledged_edit_seq);
     Ok(())
 }
 

@@ -54,6 +54,8 @@ defmodule Minga.Frontend.Adapter.GUI.NewProjectModalEncoder do
     payload =
       model.steps
       |> Enum.reduce(writer, fn label, acc -> Writer.string16(acc, :step_label, label) end)
+      |> Writer.uint32(:generation, 0)
+      |> Writer.uint32(:acknowledged_edit_seq, 0)
       |> Writer.finish()
 
     :gui_new_project_modal

@@ -7656,6 +7656,14 @@ pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewPro
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_generation = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_acknowledged_edit_seq = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiNewProjectModal {
         visible: f_visible,
         is_existing_git: f_is_existing_git,
@@ -7672,6 +7680,8 @@ pub fn decode_gui_new_project_modal(cursor: &mut Cursor<'_>) -> Result<GuiNewPro
         cancel_label: f_cancel_label,
         cancel_key: f_cancel_key,
         steps: f_steps,
+        generation: f_generation,
+        acknowledged_edit_seq: f_acknowledged_edit_seq,
     })
 }
 
