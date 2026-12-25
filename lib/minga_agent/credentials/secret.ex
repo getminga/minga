@@ -117,6 +117,27 @@ defmodule MingaAgent.Credentials.Secret do
   defp write_oauth_for_account(_tokens, _path, _account, _expected),
     do: {:error, :account_mismatch}
 
+  @doc "Returns true when a sealed secret holds non-empty text."
+  @spec non_empty?(t() | nil) :: boolean()
+  def non_empty?(%__MODULE__{material: text}) when is_binary(text), do: text != ""
+  def non_empty?(_other), do: false
+
+  @doc "Returns a non-reversible SHA-256 digest of a sealed secret for correlation fingerprints."
+  @spec digest(t() | nil) :: binary() | nil
+  def digest(%__MODULE__{material: text}) when is_binary(text),
+    do: :crypto.hash(:sha256, text)
+
+  def digest(_other), do: nil
+
+  @doc "Opens sealed token material only to claim a brand-new gateway entry in `credentials.json`."
+  @spec claim_new_gateway(t(), ModelGateway.t(), [String.t()], keyword()) ::
+          {:ok, String.t()} | {:error, :invalid_secret | :already_exists | term()}
+  def claim_new_gateway(%__MODULE__{material: token}, gateway, ids, opts) do
+    if ModelGateway.valid_token?(token),
+      do: Credentials.claim_new_gateway(gateway, token, ids, opts),
+      else: {:error, :invalid_secret}
+  end
+
   @doc "Opens sealed redirect text only for completion of an owned OAuth flow."
   @spec complete_manual_oauth(t(), String.t(), keyword()) :: OAuth.Flow.connection_result()
   def complete_manual_oauth(%__MODULE__{material: redirect}, flow_ref, opts)

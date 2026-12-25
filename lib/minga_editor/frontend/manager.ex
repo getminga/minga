@@ -305,9 +305,15 @@ defmodule MingaEditor.Frontend.Manager do
         handle_decoded_event(event, state)
 
       {:error, reason} ->
+        opcode =
+          case data do
+            <<op, _rest::binary>> -> "0x" <> Integer.to_string(op, 16)
+            <<>> -> "none"
+          end
+
         Minga.Log.warning(
           :port,
-          "Failed to decode event: #{inspect(reason)}, data: #{inspect(data)}"
+          "Failed to decode event: #{inspect(reason)}, opcode: #{opcode}, bytes: #{byte_size(data)}"
         )
 
         {:noreply, state}

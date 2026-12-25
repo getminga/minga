@@ -101,6 +101,8 @@ struct OnboardingViewTests {
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setFontLigatures(false)) == .onboardingSetFontLigatures(enabled: false))
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.copyConfigPreview) == .onboardingCopyConfigPreview)
         #expect(FrontendActionComposition.outbound(OnboardingView.Action.setAvailableFonts("Menlo\nMonaco")) == .onboardingSetAvailableFonts(families: "Menlo\nMonaco"))
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.retryFailed) == .onboardingRetryFailed)
+        #expect(FrontendActionComposition.outbound(OnboardingView.Action.openHome) == .onboardingOpenHome)
     }
 
     @Test("OnboardingTextField routes auto-focus through EditorFocusPolicy, handles Escape/Return, and preserves draft while editing")

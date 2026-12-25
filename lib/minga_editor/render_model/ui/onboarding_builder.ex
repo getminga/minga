@@ -27,6 +27,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
   alias Minga.RenderModel.UI.Onboarding.PreviewRow
   alias Minga.RenderModel.UI.Onboarding.Step
   alias Minga.RenderModel.UI.Onboarding.ThemeOption
+  alias MingaAgent.Credentials.Secret
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Traditional.State, as: ShellState
@@ -397,7 +398,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilder do
         if(onboarding.gateway_has_existing?, do: @existing_gateway_guidance, else: ""),
       name: onboarding.gateway_name,
       base_url: onboarding.gateway_base_url,
-      has_token?: is_binary(onboarding.gateway_token) and onboarding.gateway_token != "",
+      has_token?: Secret.non_empty?(onboarding.gateway_token),
       verify_status: onboarding.gateway_verify_status,
       verify_error: onboarding.gateway_verify_error,
       validation_error: onboarding.gateway_validation_error,

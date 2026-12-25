@@ -27,6 +27,8 @@ public struct OnboardingView: View {
         case setFontLigatures(Bool)
         case copyConfigPreview
         case setAvailableFonts(String)
+        case retryFailed
+        case openHome
     }
 
     public static let minFontSize: Int = 6
@@ -752,7 +754,9 @@ private struct OnboardingHeaderZone: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             titleRow
-            if !header.saveError.isEmpty {
+            if let finish = state.finish, finish.phase != 0 {
+                finishBanner(finish)
+            } else if !header.saveError.isEmpty {
                 saveErrorBanner
             }
             if !state.steps.isEmpty {
@@ -842,10 +846,115 @@ private struct OnboardingHeaderZone: View {
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
-        .pointingHandCursor(isEnabled: true)
+        .disabled(isFinishRunning)
+        .pointingHandCursor(isEnabled: !isFinishRunning)
         .fixedSize(horizontal: true, vertical: false)
         .onboardingFocusRing(active: keyboard.focusedControl == .skip, cornerRadius: Radius.md, color: theme.roleColor(.focus))
         .anatomyPart("onboarding.skip", text: nav.skipLabel, font: .body)
+    }
+
+    private var isFinishRunning: Bool {
+        state.finish?.phase == 1
+    }
+
+    private func finishBanner(_ finish: OnboardingFinishResult) -> some View {
+        let accentColor: Color = {
+            switch finish.phase {
+            case 1: theme.roleColor(.focus)
+            case 2: finish.applyOutcome == 4 ? theme.roleColor(.warning) : theme.roleColor(.done)
+            default: theme.roleColor(.failure)
+            }
+        }()
+        let markState: SpineState = {
+            switch finish.phase {
+            case 1: .working
+            case 2: finish.applyOutcome == 4 ? .waiting : .done
+            default: .failed
+            }
+        }()
+        let titleText = finish.statusText.isEmpty ? (finish.phase == 1 ? "Saving setup…" : "Setup status") : finish.statusText
+        let detailText = finish.recoveryText.isEmpty && finish.phase == 3 ? header.saveError : finish.recoveryText
+        let showHomeButton = finish.canOpenHome || finish.canContinueToHome
+        let homeLabel = finish.canOpenHome ? "Open Home" : "Continue to Home"
+
+        return VStack(alignment: .leading, spacing: Spacing.md) {
+            HStack(alignment: .top, spacing: Spacing.md) {
+                StateMark(state: markState, color: accentColor)
+                    .frame(width: Typography.Step.title.rawValue, height: Typography.Step.title.rawValue)
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(titleText)
+                        .font(Typography.font(.body, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !detailText.isEmpty {
+                        Text(detailText)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !finish.restartSummary.isEmpty {
+                        Text(finish.restartSummary)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.textMuted))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if finish.canRetry || showHomeButton {
+                HStack(spacing: Spacing.md) {
+                    if finish.canRetry {
+                        Button {
+                            sendAction?(.retryFailed)
+                        } label: {
+                            Text("Retry failed")
+                                .font(Typography.font(.body, weight: .medium))
+                                .foregroundStyle(theme.roleColor(.text))
+                                .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
+                                .frame(height: OnboardingMetrics.secondaryButtonHeight)
+                                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor(isEnabled: true)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.md)
+                                .stroke(theme.roleColor(.border), lineWidth: Spacing.pixel)
+                        )
+                        .anatomyPart("onboarding.retryFailed", text: "Retry failed", font: .body)
+                    }
+
+                    if showHomeButton {
+                        Button {
+                            sendAction?(.openHome)
+                        } label: {
+                            Text(homeLabel)
+                                .font(Typography.font(.body, weight: .semibold))
+                                .foregroundStyle(theme.roleColor(.surfaceBar))
+                                .padding(.horizontal, OnboardingMetrics.buttonPaddingH)
+                                .frame(height: OnboardingMetrics.secondaryButtonHeight)
+                                .background(theme.roleColor(.focus), in: RoundedRectangle(cornerRadius: Radius.md))
+                                .contentShape(RoundedRectangle(cornerRadius: Radius.md))
+                        }
+                        .buttonStyle(.plain)
+                        .pointingHandCursor(isEnabled: true)
+                        .anatomyPart("onboarding.openHome", text: homeLabel, font: .body)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+        .padding(.vertical, OnboardingMetrics.stepPaddingV)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            accentColor.opacity(OnboardingMetrics.errorFillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.lg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(accentColor.opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
+        )
+        .anatomyPart("onboarding.finishResult", text: titleText, font: .body)
     }
 
     private var saveErrorBanner: some View {
@@ -2632,7 +2741,8 @@ private struct OnboardingFooterZone: View {
                     .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
-                .pointingHandCursor(isEnabled: true)
+                .disabled(isFinishRunning)
+                .pointingHandCursor(isEnabled: !isFinishRunning)
                 .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                 .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
             } else {
@@ -2683,8 +2793,8 @@ private struct OnboardingFooterZone: View {
                     .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
                 .buttonStyle(.plain)
-                .disabled(!nav.canNext)
-                .pointingHandCursor(isEnabled: nav.canNext)
+                .disabled(!nav.canNext || isFinishRunning)
+                .pointingHandCursor(isEnabled: nav.canNext && !isFinishRunning)
                 .onboardingFocusRing(active: keyboard.focusedControl == .next, cornerRadius: Radius.md, color: theme.roleColor(.focus))
                 .anatomyPart("onboarding.next", text: nav.nextLabel, font: .body)
             }
@@ -2700,6 +2810,10 @@ private struct OnboardingFooterZone: View {
                 .frame(height: Spacing.pixel)
         }
         .anatomyPart("onboarding.footer")
+    }
+
+    private var isFinishRunning: Bool {
+        state.finish?.phase == 1
     }
 
     private var isFinalStep: Bool {

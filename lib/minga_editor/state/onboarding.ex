@@ -22,6 +22,7 @@ defmodule MingaEditor.State.Onboarding do
   alias Minga.RenderModel.UI.Onboarding.SavedApiKey
   alias Minga.RenderModel.UI.Onboarding.Token
   alias MingaAgent.Credentials
+  alias MingaAgent.Credentials.Secret
   alias MingaAgent.ModelGateway
 
   @steps [:keys, :appearance]
@@ -123,7 +124,7 @@ defmodule MingaEditor.State.Onboarding do
           gateway_existing_names: MapSet.t(String.t()),
           gateway_name: String.t(),
           gateway_base_url: String.t(),
-          gateway_token: String.t() | nil,
+          gateway_token: Secret.t() | nil,
           gateway_verify_status: Gateway.verify_status(),
           gateway_verify_error: String.t(),
           gateway_validation_error: String.t(),
@@ -131,12 +132,15 @@ defmodule MingaEditor.State.Onboarding do
           gateway_manual_models: [GatewayModel.t()],
           gateway_verify_ref: reference() | nil,
           # Shared Finish execution state
+          touched_options: MapSet.t(OnboardingWriter.managed_option_key()),
           finish: FinishResult.t(),
           finish_ref: reference() | nil,
+          finish_monitor_ref: reference() | nil,
           config_saved?: boolean(),
           gateway_saved?: boolean()
         }
 
+  @derive {Inspect, except: [:gateway_token]}
   @enforce_keys [:config_path, :gui_settings_path, :rollback_snapshot]
   defstruct steps: @steps,
             active_step: :keys,
@@ -192,8 +196,10 @@ defmodule MingaEditor.State.Onboarding do
             gateway_discovered_models: [],
             gateway_manual_models: [],
             gateway_verify_ref: nil,
+            touched_options: MapSet.new(),
             finish: %FinishResult{},
             finish_ref: nil,
+            finish_monitor_ref: nil,
             config_saved?: false,
             gateway_saved?: false
 
@@ -218,6 +224,12 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Returns the default API key provider list offered on Step 3."
   @spec api_key_providers() :: [ApiKeyProvider.t()]
   def api_key_providers, do: @api_key_providers
+
+  @doc "Returns true only for the three advertised Direct API provider IDs (`anthropic`, `openai`, `google`)."
+  @spec allowed_api_key_provider?(String.t()) :: boolean()
+  def allowed_api_key_provider?(provider_id) when is_binary(provider_id) do
+    Enum.any?(@api_key_providers, &(&1.id == provider_id))
+  end
 
   @doc "Returns the model spec written when Apple Intelligence is chosen as the new-conversation default."
   @spec apple_model_id() :: String.t()
@@ -398,13 +410,20 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Returns the map of managed options to preview and persist in `config.exs`."
   @spec draft_options(t()) :: OnboardingWriter.options_map()
   def draft_options(%__MODULE__{} = state) do
-    base = %{
+    all = %{
       editing_model: state.editing_model,
       theme: state.theme,
       font_family: persisted_font_family(state),
       font_size: state.font_size,
       font_ligatures: state.font_ligatures?
     }
+
+    base =
+      if state.origin == :setup do
+        Map.take(all, MapSet.to_list(state.touched_options))
+      else
+        all
+      end
 
     cond do
       state.apple_touched? and state.apple_selected? and state.apple_source_label == "" ->
@@ -563,13 +582,25 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Sets the draft editing model (`:vim` or `:cua`)."
   @spec set_editing_model(t(), :vim | :cua) :: t()
   def set_editing_model(%__MODULE__{} = state, model) when model in [:vim, :cua] do
-    if finish_running?(state), do: state, else: %{state | editing_model: model}
+    if finish_running?(state),
+      do: state,
+      else: %{
+        state
+        | editing_model: model,
+          touched_options: MapSet.put(state.touched_options, :editing_model)
+      }
   end
 
   @doc "Sets the draft theme atom."
   @spec set_theme(t(), atom()) :: t()
   def set_theme(%__MODULE__{} = state, theme) when is_atom(theme) do
-    if finish_running?(state), do: state, else: %{state | theme: theme}
+    if finish_running?(state),
+      do: state,
+      else: %{
+        state
+        | theme: theme,
+          touched_options: MapSet.put(state.touched_options, :theme)
+      }
   end
 
   @doc "Selects a font option by name, or enters custom-font mode when `family` is `\"\"`."
@@ -583,7 +614,8 @@ defmodule MingaEditor.State.Onboarding do
       %{
         state
         | custom_font_selected?: true,
-          custom_font_status: compute_font_status(text, state.available_fonts)
+          custom_font_status: compute_font_status(text, state.available_fonts),
+          touched_options: MapSet.put(state.touched_options, :font_family)
       }
     end
   end
@@ -601,7 +633,8 @@ defmodule MingaEditor.State.Onboarding do
           state
           | font_family: trimmed,
             custom_font_selected?: false,
-            custom_font_focused?: false
+            custom_font_focused?: false,
+            touched_options: MapSet.put(state.touched_options, :font_family)
         }
       end
     end
@@ -636,7 +669,8 @@ defmodule MingaEditor.State.Onboarding do
         state
         | custom_font_selected?: true,
           custom_font_text: text,
-          custom_font_status: compute_font_status(text, state.available_fonts)
+          custom_font_status: compute_font_status(text, state.available_fonts),
+          touched_options: MapSet.put(state.touched_options, :font_family)
       }
     end
   end
@@ -644,13 +678,25 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Sets the draft font size clamped to `6..72` pt."
   @spec set_font_size(t(), integer()) :: t()
   def set_font_size(%__MODULE__{} = state, size) when is_integer(size) do
-    if finish_running?(state), do: state, else: %{state | font_size: clamp_font_size(size)}
+    if finish_running?(state),
+      do: state,
+      else: %{
+        state
+        | font_size: clamp_font_size(size),
+          touched_options: MapSet.put(state.touched_options, :font_size)
+      }
   end
 
   @doc "Sets the draft font ligatures toggle."
   @spec set_font_ligatures(t(), boolean()) :: t()
   def set_font_ligatures(%__MODULE__{} = state, enabled?) when is_boolean(enabled?) do
-    if finish_running?(state), do: state, else: %{state | font_ligatures?: enabled?}
+    if finish_running?(state),
+      do: state,
+      else: %{
+        state
+        | font_ligatures?: enabled?,
+          touched_options: MapSet.put(state.touched_options, :font_ligatures)
+      }
   end
 
   @doc "Updates the frontend-reported monospace font families and refreshes custom font matching."
@@ -791,6 +837,18 @@ defmodule MingaEditor.State.Onboarding do
     %{state | oauth_status: :idle, oauth_error: "", oauth_ref: nil, oauth_worker_pid: nil}
   end
 
+  @doc "Records a retryable OAuth sign-out error while preserving `:signed_in` status."
+  @spec set_oauth_sign_out_error(t(), String.t()) :: t()
+  def set_oauth_sign_out_error(%__MODULE__{} = state, message) when is_binary(message) do
+    %{
+      state
+      | oauth_status: :signed_in,
+        oauth_error: message,
+        oauth_ref: nil,
+        oauth_worker_pid: nil
+    }
+  end
+
   @doc "Applies an async OAuth completion result matching `ref`."
   @spec apply_oauth_result(t(), reference(), :ok | {:error, term()}) :: t()
   def apply_oauth_result(%__MODULE__{oauth_ref: ref} = state, ref, :ok)
@@ -866,19 +924,24 @@ defmodule MingaEditor.State.Onboarding do
     end
   end
 
-  @doc "Updates the new-gateway draft base URL and invalidates any prior verification."
+  @doc "Updates the new-gateway draft base URL, clearing the draft bearer token when the normalized endpoint changes."
   @spec set_gateway_base_url(t(), String.t()) :: t()
   def set_gateway_base_url(%__MODULE__{} = state, base_url) when is_binary(base_url) do
     if finish_running?(state) do
       state
     else
-      %{state | gateway_base_url: base_url}
+      endpoint_changed? =
+        normalize_gateway_url(state.gateway_base_url) != normalize_gateway_url(base_url)
+
+      next_token = if endpoint_changed?, do: nil, else: state.gateway_token
+
+      %{state | gateway_base_url: base_url, gateway_token: next_token}
       |> invalidate_gateway_verification()
       |> refresh_gateway_validation()
     end
   end
 
-  @doc "Sets or clears the write-only new-gateway draft bearer token (never echoed on the wire)."
+  @doc "Sets or clears the write-only sealed new-gateway draft bearer token (never echoed on the wire)."
   @spec set_gateway_token(t(), String.t()) :: t()
   def set_gateway_token(%__MODULE__{} = state, "") do
     if finish_running?(state) do
@@ -893,7 +956,7 @@ defmodule MingaEditor.State.Onboarding do
     if finish_running?(state) do
       state
     else
-      %{state | gateway_token: token}
+      %{state | gateway_token: Secret.new(token)}
       |> invalidate_gateway_verification()
     end
   end
@@ -997,10 +1060,14 @@ defmodule MingaEditor.State.Onboarding do
     end
   end
 
-  @doc "Computes a fingerprint of the current new-gateway draft inputs to discard stale `/models` results."
+  @doc "Computes a fingerprint of the current new-gateway draft inputs using a SHA-256 digest of any sealed token."
   @spec gateway_draft_fingerprint(t()) :: integer()
   def gateway_draft_fingerprint(%__MODULE__{} = state) do
-    :erlang.phash2({state.gateway_name, state.gateway_base_url, state.gateway_token})
+    :erlang.phash2({
+      state.gateway_name,
+      normalize_gateway_url(state.gateway_base_url),
+      Secret.digest(state.gateway_token)
+    })
   end
 
   @doc "Marks the new-gateway draft as verifying `/models` under `ref`."
@@ -1080,7 +1147,7 @@ defmodule MingaEditor.State.Onboarding do
   def gateway_has_draft?(%__MODULE__{} = state) do
     String.trim(state.gateway_name) != "" or
       String.trim(state.gateway_base_url) != "" or
-      (is_binary(state.gateway_token) and state.gateway_token != "") or
+      Secret.non_empty?(state.gateway_token) or
       state.gateway_discovered_models != [] or
       state.gateway_manual_models != []
   end
@@ -1124,11 +1191,59 @@ defmodule MingaEditor.State.Onboarding do
 
   def verified_gateway_struct(%__MODULE__{}), do: nil
 
+  @doc "Returns a validation error message when a gateway draft cannot be saved during Finish, or `nil` if Finish may proceed."
+  @spec gateway_finish_error(t()) :: String.t() | nil
+  def gateway_finish_error(%__MODULE__{} = state) do
+    cond do
+      not gateway_has_draft?(state) ->
+        nil
+
+      state.gateway_validation_error != "" ->
+        state.gateway_validation_error
+
+      state.gateway_verify_status == :verified ->
+        verified_gateway_finish_error(state)
+
+      true ->
+        nil
+    end
+  end
+
+  @spec verified_gateway_finish_error(t()) :: String.t() | nil
+  defp verified_gateway_finish_error(%__MODULE__{} = state) do
+    draft = %{
+      name: state.gateway_name,
+      base_url: state.gateway_base_url,
+      manual_models: state.gateway_manual_models
+    }
+
+    case OnboardingWriter.build_gateway(draft, existing_names: state.gateway_existing_names) do
+      {:ok, _gw} ->
+        if Secret.non_empty?(state.gateway_token),
+          do: nil,
+          else: "Enter a bearer token for the verified gateway before finishing."
+
+      {:error, reason} ->
+        reason
+    end
+  end
+
   @doc "Returns the verified gateway commit payload for `FinishRunner`, or `nil` if no new gateway is ready to save."
   @spec gateway_commit(t()) ::
-          %{gateway: ModelGateway.t(), token: String.t(), discovered_ids: [String.t()]} | nil
-  def gateway_commit(%__MODULE__{gateway_verify_status: :verified, gateway_token: token} = state)
-      when is_binary(token) and token != "" do
+          %{gateway: ModelGateway.t(), token: Secret.t(), discovered_ids: [String.t()]} | nil
+  def gateway_commit(%__MODULE__{gateway_verify_status: :verified, gateway_token: token} = state) do
+    if Secret.non_empty?(token) do
+      build_gateway_commit(state, token)
+    else
+      nil
+    end
+  end
+
+  def gateway_commit(%__MODULE__{}), do: nil
+
+  @spec build_gateway_commit(t(), Secret.t()) ::
+          %{gateway: ModelGateway.t(), token: Secret.t(), discovered_ids: [String.t()]} | nil
+  defp build_gateway_commit(state, token) do
     case verified_gateway_struct(state) do
       %ModelGateway{} = gw ->
         selected_ids =
@@ -1143,16 +1258,16 @@ defmodule MingaEditor.State.Onboarding do
     end
   end
 
-  def gateway_commit(%__MODULE__{}), do: nil
-
   # ── Shared Finish state ────────────────────────────────────────────────────
 
-  @doc "Marks Finish as running with a correlation reference."
-  @spec set_finish_running(t(), reference()) :: t()
-  def set_finish_running(%__MODULE__{} = state, ref) when is_reference(ref) do
+  @doc "Marks Finish as running with a correlation reference and optional worker monitor reference."
+  @spec set_finish_running(t(), reference(), reference() | nil) :: t()
+  def set_finish_running(%__MODULE__{} = state, ref, monitor_ref \\ nil)
+      when is_reference(ref) do
     %{
       state
       | finish_ref: ref,
+        finish_monitor_ref: monitor_ref,
         save_error: "",
         custom_font_focused?: false,
         ai_input_focused?: false,
@@ -1184,9 +1299,36 @@ defmodule MingaEditor.State.Onboarding do
       state
       | finish: result,
         finish_ref: nil,
+        finish_monitor_ref: nil,
         config_saved?: state.config_saved? or saved?,
         save_error: save_error
     }
+  end
+
+  @doc "Transitions a crashed Finish worker back to `:failed`, releasing the running lock."
+  @spec set_finish_down(t()) :: t()
+  def set_finish_down(%__MODULE__{config_saved?: saved?} = state) do
+    {outcome, status, recovery} =
+      if saved? do
+        {:rejected, "Setup saved; apply worker crashed",
+         "Your config.exs changes were saved, but reloading stopped unexpectedly. Retry failed or continue to Home."}
+      else
+        {:pending, "Save failed unexpectedly",
+         "Saving stopped unexpectedly before completion. Retry or cancel."}
+      end
+
+    result = %FinishResult{
+      phase: :failed,
+      apply_outcome: outcome,
+      status_text: status,
+      recovery_text: recovery,
+      restart_summary: "",
+      can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: saved?
+    }
+
+    set_finish_result(state, result)
   end
 
   @doc "Splits a newline-delimited UTF-8 font list, trims whitespace, and removes empty entries."
@@ -1332,7 +1474,7 @@ defmodule MingaEditor.State.Onboarding do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
-  @spec initial_apple_state(String.t() | nil, {:ok, String.t(), String.t()} | :none) ::
+  @spec initial_apple_state(String.t() | nil, {:ok, String.t() | nil, String.t()} | :none) ::
           {boolean(), String.t()}
   defp initial_apple_state(_saved, {:ok, @apple_model_id, label}),
     do: {true, "Set in #{label}"}
@@ -1345,6 +1487,22 @@ defmodule MingaEditor.State.Onboarding do
 
   defp initial_apple_state(_saved, _external),
     do: {false, ""}
+
+  @spec normalize_gateway_url(String.t()) :: String.t()
+  defp normalize_gateway_url(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    case URI.new(trimmed) do
+      {:ok, %URI{scheme: scheme, host: host} = uri} when is_binary(scheme) and is_binary(host) ->
+        path = if uri.path, do: String.trim_trailing(uri.path, "/"), else: nil
+
+        %{uri | scheme: String.downcase(scheme), host: String.downcase(host), path: path}
+        |> URI.to_string()
+
+      _other ->
+        trimmed
+    end
+  end
 
   @spec invalidate_gateway_verification(t()) :: t()
   defp invalidate_gateway_verification(%__MODULE__{} = state) do
@@ -1423,7 +1581,10 @@ defmodule MingaEditor.State.Onboarding do
 
   @spec oauth_error_text(term()) :: String.t()
   defp oauth_error_text(:browser_launch_failed), do: "Could not open browser for sign-in."
-  defp oauth_error_text(reason) when is_binary(reason), do: reason
+  defp oauth_error_text(:timeout), do: "ChatGPT sign-in timed out. Please try again."
+  defp oauth_error_text(:access_denied), do: "ChatGPT sign-in was denied. Please try again."
+  defp oauth_error_text(:invalid_grant), do: "ChatGPT sign-in expired. Please try again."
+  defp oauth_error_text(:cancelled), do: "ChatGPT sign-in was cancelled."
   defp oauth_error_text(_other), do: "ChatGPT sign-in failed. Please try again."
 
   @spec gateway_verify_error_text(term()) :: String.t()

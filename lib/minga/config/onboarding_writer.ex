@@ -250,22 +250,24 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @doc """
-  Returns the config source that explicitly sets `:agent_model` outside the managed block (if any), e.g. `"config.exs"`, `"gui_settings.exs"`, or `"after.exs"`.
+  Returns the config source that effectively sets `:agent_model` outside the managed block (if any), honoring load and source order including explicit `nil`.
+
+  Load order is `config.exs` -> `gui_settings.exs` -> `after.exs`. An assignment in `config.exs` before the managed block does not shadow a `:agent_model` directive written inside the managed block, so returning `:none` lets the user clear the wizard-owned choice.
   """
   @spec external_agent_model_source(String.t(), String.t()) ::
-          {:ok, String.t(), String.t()} | :none
+          {:ok, String.t() | nil, String.t()} | :none
   def external_agent_model_source(config_path, gui_settings_path)
       when is_binary(config_path) and is_binary(gui_settings_path) do
     after_path = Path.join(Path.dirname(config_path), "after.exs")
 
     candidates = [
-      {after_path, "after.exs"},
-      {gui_settings_path, "gui_settings.exs"},
-      {config_path, display_path(config_path)}
+      {after_path, "after.exs", :whole_file},
+      {gui_settings_path, "gui_settings.exs", :whole_file},
+      {config_path, display_path(config_path), :respect_managed_block}
     ]
 
-    Enum.find_value(candidates, :none, fn {path, label} ->
-      case external_agent_model_in_file(path, path == config_path) do
+    Enum.find_value(candidates, :none, fn {path, label, mode} ->
+      case external_agent_model_in_file(path, mode) do
         {:ok, value} -> {:ok, value, label}
         :none -> nil
       end
@@ -551,8 +553,10 @@ defmodule Minga.Config.OnboardingWriter do
           {[String.t()], MapSet.t(managed_option_key()),
            MapSet.t(OnboardingExtensions.extension_id())}
   defp preserve_managed_lines(existing_lines, options, clear_options, remove_extensions) do
-    Enum.reduce(existing_lines, {[], MapSet.new(), MapSet.new()}, fn line, acc ->
-      preserve_one_managed_line(line, options, clear_options, remove_extensions, acc)
+    existing_lines
+    |> split_managed_declarations()
+    |> Enum.reduce({[], MapSet.new(), MapSet.new()}, fn chunk, acc ->
+      preserve_one_managed_line(chunk, options, clear_options, remove_extensions, acc)
     end)
   end
 
@@ -679,19 +683,110 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
+  @spec split_managed_declarations([String.t()]) :: [String.t()]
+  defp split_managed_declarations([]), do: []
+
+  defp split_managed_declarations(lines) do
+    block_source = Enum.join(lines, "\n")
+
+    if String.trim(block_source) == "" do
+      lines
+    else
+      case parse_declaration_spans(block_source) do
+        {:ok, spans} -> slice_lines_by_spans(lines, spans)
+        :error -> lines
+      end
+    end
+  end
+
+  @spec parse_declaration_spans(String.t()) :: {:ok, [{pos_integer(), pos_integer()}]} | :error
+  defp parse_declaration_spans(source) do
+    parser_opts = [
+      columns: true,
+      token_metadata: true,
+      literal_encoder: fn _literal, meta -> {:ok, {:__literal__, meta, []}} end
+    ]
+
+    with {:ok, ast, _comments} <- Code.string_to_quoted_with_comments(source, parser_opts),
+         {:ok, token_spans} <- paired_token_spans(source) do
+      ast_spans =
+        ast
+        |> top_level_expressions()
+        |> Enum.map(&expression_line_span/1)
+        |> Enum.reject(&is_nil/1)
+
+      {:ok, merge_line_spans(ast_spans ++ token_spans)}
+    else
+      _error -> :error
+    end
+  end
+
+  @spec merge_line_spans([{pos_integer(), pos_integer()}]) :: [{pos_integer(), pos_integer()}]
+  defp merge_line_spans(spans) do
+    spans
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {min_l, max_l}, [{prev_min, prev_max} | rest] when min_l <= prev_max ->
+        [{prev_min, max(prev_max, max_l)} | rest]
+
+      span, acc ->
+        [span | acc]
+    end)
+    |> Enum.reverse()
+  end
+
+  @spec slice_lines_by_spans([String.t()], [{pos_integer(), pos_integer()}]) :: [String.t()]
+  defp slice_lines_by_spans(lines, spans) do
+    total = length(lines)
+    indexed = Enum.with_index(lines, 1)
+
+    {chunks, next_line} =
+      Enum.reduce(spans, {[], 1}, fn {min_l, max_l}, {acc, cursor} ->
+        leading =
+          indexed
+          |> Enum.filter(fn {_line, idx} -> idx >= cursor and idx < min_l end)
+          |> Enum.map(fn {line, _idx} -> line end)
+
+        chunk_text =
+          indexed
+          |> Enum.filter(fn {_line, idx} -> idx >= min_l and idx <= max_l end)
+          |> Enum.map_join("\n", fn {line, _idx} -> line end)
+
+        acc_with_leading = Enum.reduce(leading, acc, fn l, a -> [l | a] end)
+
+        next_acc =
+          if chunk_text == "", do: acc_with_leading, else: [chunk_text | acc_with_leading]
+
+        {next_acc, max(cursor, max_l + 1)}
+      end)
+
+    trailing =
+      if next_line <= total do
+        indexed
+        |> Enum.filter(fn {_line, idx} -> idx >= next_line end)
+        |> Enum.map(fn {line, _idx} -> line end)
+      else
+        []
+      end
+
+    Enum.reverse(chunks) ++ trailing
+  end
+
   @spec parse_block_declarations([String.t()]) :: %{
           options: options_map(),
           extensions: %{optional(OnboardingExtensions.extension_id()) => String.t()},
           gateways: [String.t()]
         }
   defp parse_block_declarations(lines) do
-    Enum.reduce(lines, %{options: %{}, extensions: %{}, gateways: []}, fn line, acc ->
-      trimmed = String.trim(line)
+    lines
+    |> split_managed_declarations()
+    |> Enum.reduce(%{options: %{}, extensions: %{}, gateways: []}, fn chunk, acc ->
+      trimmed = String.trim(chunk)
 
       if trimmed == "" or String.starts_with?(trimmed, "#") do
         acc
       else
-        record_block_ast(trimmed, line, acc)
+        record_block_ast(trimmed, chunk, acc)
       end
     end)
     |> Map.update!(:gateways, &Enum.reverse/1)
@@ -773,53 +868,87 @@ defmodule Minga.Config.OnboardingWriter do
     :exit, _reason -> MapSet.new()
   end
 
-  @spec external_agent_model_in_file(String.t(), boolean()) :: {:ok, String.t()} | :none
-  defp external_agent_model_in_file(path, strip_managed_block?) do
+  @spec external_agent_model_in_file(String.t(), :whole_file | :respect_managed_block) ::
+          {:ok, String.t() | nil} | :none
+  defp external_agent_model_in_file(path, :whole_file) do
     with {:ok, bytes} <- File.read(path),
          :ok <- check_utf8(bytes) do
-      source = if strip_managed_block?, do: strip_managed_block_lines(bytes), else: bytes
-      find_agent_model_in_source(source)
+      find_agent_model_in_source(bytes)
     else
       _missing_or_invalid -> :none
     end
   end
 
-  @spec strip_managed_block_lines(String.t()) :: String.t()
-  defp strip_managed_block_lines(source) do
+  defp external_agent_model_in_file(path, :respect_managed_block) do
+    with {:ok, bytes} <- File.read(path),
+         :ok <- check_utf8(bytes) do
+      find_external_agent_model_in_config(bytes)
+    else
+      _missing_or_invalid -> :none
+    end
+  end
+
+  @spec find_external_agent_model_in_config(String.t()) :: {:ok, String.t() | nil} | :none
+  defp find_external_agent_model_in_config(source) do
     with {:ok, top_comments} <- parse_top_comments(source),
          {:ok, begin_line, end_line, _end_text} <- find_comment_block(top_comments) do
-      newlines = :binary.matches(source, "\n")
-      start_offset = line_start_offset(newlines, begin_line)
-      end_offset = line_end_offset(source, newlines, end_line)
-      prefix = binary_part(source, 0, start_offset)
-      suffix = binary_part(source, end_offset, byte_size(source) - end_offset)
-      prefix <> suffix
+      assignments = agent_model_assignments(source)
+      after_block = Enum.filter(assignments, fn {line, _val} -> line > end_line end)
+
+      inside_block =
+        Enum.filter(assignments, fn {line, _val} -> line >= begin_line and line <= end_line end)
+
+      before_block = Enum.filter(assignments, fn {line, _val} -> line < begin_line end)
+
+      cond do
+        after_block != [] -> last_assignment(after_block)
+        inside_block != [] -> :none
+        before_block != [] -> last_assignment(before_block)
+        true -> :none
+      end
     else
-      _no_block -> source
+      _no_block -> find_agent_model_in_source(source)
     end
   end
 
-  @spec find_agent_model_in_source(String.t()) :: {:ok, String.t()} | :none
+  @spec find_agent_model_in_source(String.t()) :: {:ok, String.t() | nil} | :none
   defp find_agent_model_in_source(source) do
-    case Code.string_to_quoted(source) do
+    source |> agent_model_assignments() |> last_assignment()
+  end
+
+  @spec last_assignment([{pos_integer(), String.t() | nil}]) :: {:ok, String.t() | nil} | :none
+  defp last_assignment([]), do: :none
+
+  defp last_assignment(list) do
+    {_line, val} = Enum.reduce(list, nil, fn entry, _acc -> entry end)
+    {:ok, val}
+  end
+
+  @spec agent_model_assignments(String.t()) :: [{pos_integer(), String.t() | nil}]
+  defp agent_model_assignments(source) do
+    case Code.string_to_quoted(source, columns: true) do
       {:ok, ast} ->
         ast
-        |> Macro.prewalker()
-        |> Enum.reduce(:none, fn
-          {:set, _meta, [:agent_model, value]}, _acc when is_binary(value) ->
-            {:ok, value}
-
-          {{:., _dot, [_recv, :set]}, _meta, [:agent_model, value]}, _acc when is_binary(value) ->
-            {:ok, value}
-
-          _node, acc ->
-            acc
-        end)
+        |> top_level_expressions()
+        |> Enum.flat_map(&extract_agent_model_expr/1)
 
       {:error, _reason} ->
-        :none
+        []
     end
   end
+
+  @spec extract_agent_model_expr(Macro.t()) :: [{pos_integer(), String.t() | nil}]
+  defp extract_agent_model_expr({:set, meta, [:agent_model, value]})
+       when is_binary(value) or is_nil(value) do
+    [{Keyword.get(meta, :line, 1), value}]
+  end
+
+  defp extract_agent_model_expr({{:., _dot, [_recv, :set]}, meta, [:agent_model, value]})
+       when is_binary(value) or is_nil(value) do
+    [{Keyword.get(meta, :line, 1), value}]
+  end
+
+  defp extract_agent_model_expr(_expr), do: []
 
   @spec build_manual_model_specs([gateway_model_entry()]) ::
           {:ok, [{String.t(), keyword()}]} | {:error, String.t()}

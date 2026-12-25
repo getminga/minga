@@ -438,6 +438,7 @@ package final class ProtocolWriter: OutboundActionEncoding, @unchecked Sendable 
              .onboardingNext, .onboardingBack, .onboardingFinish, .onboardingSkip, .onboardingCancel,
              .onboardingSetEditingModel, .onboardingCustomFontFocus, .onboardingSetFontSize,
              .onboardingSetFontLigatures, .onboardingCopyConfigPreview,
+             .onboardingRetryFailed, .onboardingOpenHome,
              .fileTreeEditCancel, .fileTreeCollapseAll,
              .fileTreeRefresh, .togglePanel, .systemWillSleep,
              .systemDidWake, .powerThermalState, .commandCopy, .commandCut,

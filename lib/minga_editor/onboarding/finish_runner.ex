@@ -14,12 +14,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   alias Minga.Config.Writer
   alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias MingaAgent.Credentials
+  alias MingaAgent.Credentials.Secret
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelGateway
 
   @type gateway_commit :: %{
           gateway: ModelGateway.t(),
-          token: String.t(),
+          token: Secret.t(),
           discovered_ids: [String.t()]
         }
 
@@ -63,10 +64,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
     with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
          {:ok, config_snap} <- snapshot_config(config_path),
-         {:ok, writer_snap} <- snapshot_writer(writer_server, gui_settings_path),
          {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
          :ok <- write_config(config_path, proposed_source),
-         :ok <-
+         {:ok, overlay_comp} <-
            clear_overlay_or_rollback(
              overlay_keys,
              writer_server,
@@ -79,7 +79,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              gateway_commit,
              cred_opts,
              writer_server,
-             writer_snap,
+             overlay_comp,
              config_path,
              config_snap
            ),
@@ -90,7 +90,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
              claimed_conn_id,
              cred_opts,
              writer_server,
-             writer_snap,
+             overlay_comp,
              config_path,
              config_snap
            ) do
@@ -152,15 +152,6 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
-  @spec snapshot_writer(GenServer.server(), String.t()) ::
-          {:ok, Writer.snapshot()} | {:error, String.t()}
-  defp snapshot_writer(writer_server, gui_settings_path) do
-    case Writer.snapshot(writer_server) do
-      {:ok, snap} -> {:ok, snap}
-      {:error, reason} -> {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
-    end
-  end
-
   @spec compute_proposed_source(OnboardingWriter.snapshot(), OnboardingWriter.managed_changes()) ::
           {:ok, String.t()} | {:error, String.t()}
   defp compute_proposed_source(:missing, changes) do
@@ -195,9 +186,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           String.t(),
           OnboardingWriter.snapshot(),
           String.t()
-        ) :: :ok | {:error, String.t()}
+        ) :: {:ok, Writer.overlay_compensation() | nil} | {:error, String.t()}
   defp clear_overlay_or_rollback([], _writer_server, _config_path, _config_snap, _gui_path),
-    do: :ok
+    do: {:ok, nil}
 
   defp clear_overlay_or_rollback(
          overlay_keys,
@@ -206,13 +197,14 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          config_snap,
          gui_settings_path
        ) do
-    case Writer.clear_options(writer_server, overlay_keys) do
-      :ok ->
-        :ok
+    case Writer.clear_options_with_compensation(writer_server, overlay_keys) do
+      {:ok, comp} ->
+        {:ok, comp}
 
       {:error, reason} ->
-        rollback_config(config_path, config_snap)
-        {:error, OnboardingWriter.format_error(gui_settings_path, reason)}
+        rb_errors = collect_rollback_errors([rollback_config(config_path, config_snap)])
+        msg = OnboardingWriter.format_error(gui_settings_path, reason)
+        {:error, append_rollback_errors(msg, rb_errors)}
     end
   end
 
@@ -220,7 +212,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           gateway_commit() | nil,
           keyword(),
           GenServer.server(),
-          Writer.snapshot(),
+          Writer.overlay_compensation() | nil,
           String.t(),
           OnboardingWriter.snapshot()
         ) :: {:ok, String.t() | nil} | {:error, String.t()}
@@ -228,7 +220,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          nil,
          _cred_opts,
          _writer_server,
-         _writer_snap,
+         _overlay_comp,
          _config_path,
          _config_snap
        ),
@@ -238,25 +230,35 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          %{gateway: gateway, token: token, discovered_ids: ids},
          cred_opts,
          writer_server,
-         writer_snap,
+         overlay_comp,
          config_path,
          config_snap
        ) do
-    case Credentials.claim_new_gateway(gateway, token, ids, cred_opts) do
+    case Secret.claim_new_gateway(token, gateway, ids, cred_opts) do
       {:ok, connection_id} ->
         {:ok, connection_id}
 
       {:error, :already_exists} ->
-        rollback_writer(writer_server, writer_snap)
-        rollback_config(config_path, config_snap)
+        rb_errors =
+          collect_rollback_errors([
+            rollback_writer(writer_server, overlay_comp),
+            rollback_config(config_path, config_snap)
+          ])
 
-        {:error,
-         "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."}
+        msg =
+          "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."
+
+        {:error, append_rollback_errors(msg, rb_errors)}
 
       {:error, reason} ->
-        rollback_writer(writer_server, writer_snap)
-        rollback_config(config_path, config_snap)
-        {:error, "Could not save gateway credential: #{inspect(reason)}"}
+        rb_errors =
+          collect_rollback_errors([
+            rollback_writer(writer_server, overlay_comp),
+            rollback_config(config_path, config_snap)
+          ])
+
+        msg = "Could not save gateway credential: #{inspect(reason)}"
+        {:error, append_rollback_errors(msg, rb_errors)}
     end
   end
 
@@ -266,7 +268,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           String.t() | nil,
           keyword(),
           GenServer.server(),
-          Writer.snapshot(),
+          Writer.overlay_compensation() | nil,
           String.t(),
           OnboardingWriter.snapshot()
         ) :: :ok | {:error, String.t()}
@@ -276,7 +278,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          _connection_id,
          _cred_opts,
          _writer_server,
-         _writer_snap,
+         _overlay_comp,
          _config_path,
          _config_snap
        ),
@@ -288,7 +290,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          connection_id,
          cred_opts,
          writer_server,
-         writer_snap,
+         overlay_comp,
          config_path,
          config_snap
        )
@@ -298,46 +300,51 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         :ok
 
       {:error, reason} ->
-        rollback_gateway(gateway_commit, connection_id, cred_opts)
-        rollback_writer(writer_server, writer_snap)
-        rollback_config(config_path, config_snap)
-        {:error, "Could not finish saving setup: #{inspect(reason)}"}
+        rb_errors =
+          collect_rollback_errors([
+            rollback_gateway(gateway_commit, connection_id, cred_opts),
+            rollback_writer(writer_server, overlay_comp),
+            rollback_config(config_path, config_snap)
+          ])
+
+        msg = "Could not finish saving setup: #{inspect(reason)}"
+        {:error, append_rollback_errors(msg, rb_errors)}
     end
   end
 
-  @spec rollback_config(String.t(), OnboardingWriter.snapshot()) :: :ok
+  @spec rollback_config(String.t(), OnboardingWriter.snapshot()) :: :ok | {:error, String.t()}
   defp rollback_config(config_path, config_snap) do
     case OnboardingWriter.restore(config_path, config_snap) do
       :ok ->
         :ok
 
       {:error, reason} ->
-        Minga.Log.warning(
-          :config,
-          "Failed to roll back #{config_path} after save failure: #{inspect(reason)}"
-        )
+        detail =
+          "failed to roll back #{OnboardingWriter.display_path(config_path)}: #{inspect(reason)}"
 
-        :ok
+        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
     end
   end
 
-  @spec rollback_writer(GenServer.server(), Writer.snapshot()) :: :ok
-  defp rollback_writer(writer_server, writer_snap) do
-    case Writer.restore(writer_server, writer_snap) do
+  @spec rollback_writer(GenServer.server(), Writer.overlay_compensation() | nil) ::
+          :ok | {:error, String.t()}
+  defp rollback_writer(_writer_server, nil), do: :ok
+
+  defp rollback_writer(writer_server, overlay_comp) do
+    case Writer.compensate_overlay(writer_server, overlay_comp) do
       :ok ->
         :ok
 
       {:error, reason} ->
-        Minga.Log.warning(
-          :config,
-          "Failed to roll back gui_settings overlay after save failure: #{inspect(reason)}"
-        )
-
-        :ok
+        detail = "failed to roll back gui_settings overlay: #{inspect(reason)}"
+        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
     end
   end
 
-  @spec rollback_gateway(gateway_commit() | nil, String.t() | nil, keyword()) :: :ok
+  @spec rollback_gateway(gateway_commit() | nil, String.t() | nil, keyword()) ::
+          :ok | {:error, String.t()}
   defp rollback_gateway(%{gateway: gateway}, connection_id, cred_opts)
        when is_binary(connection_id) do
     case Credentials.rollback_new_gateway(gateway, connection_id, cred_opts) do
@@ -345,16 +352,28 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         :ok
 
       {:error, reason} ->
-        Minga.Log.warning(
-          :config,
-          "Failed to roll back new gateway credential #{gateway.name}: #{inspect(reason)}"
-        )
-
-        :ok
+        detail = "failed to roll back gateway credential #{gateway.name}: #{inspect(reason)}"
+        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
     end
   end
 
   defp rollback_gateway(_gateway_commit, _connection_id, _cred_opts), do: :ok
+
+  @spec collect_rollback_errors([:ok | {:error, String.t()}]) :: [String.t()]
+  defp collect_rollback_errors(results) do
+    Enum.flat_map(results, fn
+      :ok -> []
+      {:error, detail} -> [detail]
+    end)
+  end
+
+  @spec append_rollback_errors(String.t(), [String.t()]) :: String.t()
+  defp append_rollback_errors(message, []), do: message
+
+  defp append_rollback_errors(message, errors) do
+    "#{message} Rollback also failed: #{Enum.join(errors, "; ")}."
+  end
 
   # ── Apply phase helpers ───────────────────────────────────────────────────
 

@@ -777,7 +777,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: Commands.Onboarding.back(state)
 
   defp dispatch_action(state, :onboarding_finish),
-    do: Commands.Onboarding.finish(state)
+    do: Commands.Onboarding.finish(state, async?: true)
 
   defp dispatch_action(state, :onboarding_skip),
     do: Commands.Onboarding.skip(state)
@@ -849,7 +849,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: Commands.Onboarding.set_ai_input_focus(state, focused?)
 
   defp dispatch_action(state, :onboarding_retry_failed),
-    do: Commands.Onboarding.retry_failed(state)
+    do: Commands.Onboarding.retry_failed(state, async?: true)
 
   defp dispatch_action(state, :onboarding_open_home),
     do: Commands.Onboarding.open_home(state)

@@ -496,16 +496,47 @@ defmodule MingaEditor do
     # The OTP debug log may retain an earlier attachment fetch even after its picker closes.
     status = Map.replace(status, :log, :redacted)
 
-    if private_attachment_modal?(Map.get(status, :state)) or
-         private_attachment_message?(Map.get(status, :message)) do
-      status
-      |> Map.replace(:state, :redacted)
-      |> Map.replace(:message, :attachment_picker)
-      |> Map.replace(:reason, :redacted)
-    else
-      status
+    cond do
+      private_attachment_modal?(Map.get(status, :state)) or
+          private_attachment_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :attachment_picker)
+        |> Map.replace(:reason, :redacted)
+
+      sensitive_onboarding_modal?(Map.get(status, :state)) or
+          sensitive_onboarding_message?(Map.get(status, :message)) ->
+        status
+        |> Map.replace(:state, :redacted)
+        |> Map.replace(:message, :onboarding_redacted)
+        |> Map.replace(:reason, :redacted)
+
+      true ->
+        status
     end
   end
+
+  @spec sensitive_onboarding_modal?(term()) :: boolean()
+  defp sensitive_onboarding_modal?(%EditorState{
+         shell_runtime: %{
+           state: %{modal: {:onboarding, %MingaEditor.State.Onboarding{gateway_token: token}}}
+         }
+       }),
+       do: MingaAgent.Credentials.Secret.non_empty?(token)
+
+  defp sensitive_onboarding_modal?(_state), do: false
+
+  @spec sensitive_onboarding_message?(term()) :: boolean()
+  defp sensitive_onboarding_message?({:minga_input, {:onboarding_api_key_save, _, _}}), do: true
+
+  defp sensitive_onboarding_message?(
+         {:minga_input, {:onboarding_gateway_update, {:set_token, _}}}
+       ),
+       do: true
+
+  defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
+  defp sensitive_onboarding_message?(_message), do: false
 
   @spec private_attachment_modal?(term()) :: boolean()
   defp private_attachment_modal?(%EditorState{
@@ -2207,15 +2238,12 @@ defmodule MingaEditor do
   # Process died. Check buffer monitors and git remote tasks.
   # Agent session deaths are handled via :agent_session_stopped events from SessionManager.
   def handle_info({:DOWN, ref, :process, pid, reason} = message, state) do
-    case local_request_response(state, message) do
+    case Commands.Onboarding.handle_finish_down(state, ref, reason) do
       {:handled, updated} ->
-        {:noreply, updated}
+        {:noreply, Renderer.render_or_async(updated)}
 
       :unrelated ->
-        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
-          {:ok, remote} -> {:noreply, %{state | remote: remote}}
-          :unrelated -> handle_dependency_down(state, ref, pid, reason)
-        end
+        handle_non_onboarding_down(message, ref, pid, reason, state)
     end
   end
 
@@ -2587,6 +2615,21 @@ defmodule MingaEditor do
   end
 
   # ── :DOWN classifier ────────────────────────────────────────────────────────
+
+  @spec handle_non_onboarding_down(term(), reference(), pid(), term(), state()) ::
+          {:noreply, state()}
+  defp handle_non_onboarding_down(message, ref, pid, reason, state) do
+    case local_request_response(state, message) do
+      {:handled, updated} ->
+        {:noreply, updated}
+
+      :unrelated ->
+        case MingaEditor.State.Remote.release_down(state.remote, pid, ref) do
+          {:ok, remote} -> {:noreply, %{state | remote: remote}}
+          :unrelated -> handle_dependency_down(state, ref, pid, reason)
+        end
+    end
+  end
 
   @spec handle_dependency_down(EditorState.t(), reference(), pid(), term()) ::
           {:noreply, EditorState.t()}

@@ -591,6 +591,8 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
         "onboarding_set_available_fonts" => GuiAction::OnboardingSetAvailableFonts {
             families: bytes(v, "Families"),
         },
+        "onboarding_retry_failed" => GuiAction::OnboardingRetryFailed,
+        "onboarding_open_home" => GuiAction::OnboardingOpenHome,
         "chat_scrolled_away_from_bottom" => GuiAction::ChatScrolledAwayFromBottom,
         "chat_returned_to_bottom" => GuiAction::ChatReturnedToBottom,
         "chat_visible_anchor" => GuiAction::ChatVisibleAnchor {

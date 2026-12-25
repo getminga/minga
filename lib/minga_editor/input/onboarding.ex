@@ -125,7 +125,7 @@ defmodule MingaEditor.Input.Onboarding do
 
   defp route_wizard_key(state, onboarding, @enter, 0) do
     if Onboarding.final_step?(onboarding) do
-      OnboardingCommands.finish(state)
+      OnboardingCommands.finish(state, async?: true)
     else
       OnboardingCommands.next(state)
     end

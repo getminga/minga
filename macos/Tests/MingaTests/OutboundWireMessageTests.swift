@@ -29,6 +29,7 @@ struct OutboundWireMessageTests {
         case onboardingSetEditingModel, onboardingSetTheme, onboardingSetFontFamily, onboardingCustomFontFocus
         case onboardingCustomFontChange, onboardingSetFontSize, onboardingSetFontLigatures
         case onboardingCopyConfigPreview, onboardingSetAvailableFonts
+        case onboardingRetryFailed, onboardingOpenHome
         case tasksDrawerAction, tasksDrawerKey, taskReviewAction, surfaceAction, surfaceActionPayload
         case agentNotificationOpen, pickerQueryChanged, pickerItemActivate
         case actMenuAction, actMenuKey, actMenuFilterText, actMenuTarget, reviewRibbonAct, pickerFit, fileTreeEditConfirm, fileTreeEditCancel
@@ -95,6 +96,8 @@ struct OutboundWireMessageTests {
             case .onboardingSetFontLigatures: self = .onboardingSetFontLigatures
             case .onboardingCopyConfigPreview: self = .onboardingCopyConfigPreview
             case .onboardingSetAvailableFonts: self = .onboardingSetAvailableFonts
+            case .onboardingRetryFailed: self = .onboardingRetryFailed
+            case .onboardingOpenHome: self = .onboardingOpenHome
             case .tasksDrawerAction: self = .tasksDrawerAction
             case .tasksDrawerKey: self = .tasksDrawerKey
             case .taskReviewAction: self = .taskReviewAction
@@ -289,6 +292,8 @@ struct OutboundWireMessageTests {
         (.onboardingCopyConfigPreview, .fixture("gui_action.onboarding_copy_config_preview.empty")),
         (.onboardingSetAvailableFonts(families: "JetBrains Mono\nSF Mono\nDejaVu Sans Mono"), .fixture("gui_action.onboarding_set_available_fonts.typical")),
         (.onboardingSetAvailableFonts(families: ""), .fixture("gui_action.onboarding_set_available_fonts.empty")),
+        (.onboardingRetryFailed, .fixture("gui_action.onboarding_retry_failed.empty")),
+        (.onboardingOpenHome, .fixture("gui_action.onboarding_open_home.empty")),
         (.tasksDrawerAction(rowID: "task-1", action: "select", offer: 5), .fixture("gui_action.tasks_drawer_action.click")),
         (.tasksDrawerAction(rowID: "", action: "empty:agent_new", offer: 5, targetVisible: true), .fixture("gui_action.tasks_drawer_action.click_visible_empty_row")),
         (.tasksDrawerKey(codepoint: 121, modifiers: 0, offer: 5), .fixture("gui_action.tasks_drawer_action.key")),

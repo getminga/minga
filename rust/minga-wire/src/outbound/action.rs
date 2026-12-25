@@ -887,6 +887,8 @@ pub enum GuiAction {
     OnboardingSetAvailableFonts {
         families: Vec<u8>,
     },
+    OnboardingRetryFailed,
+    OnboardingOpenHome,
     ChatScrolledAwayFromBottom,
     ChatReturnedToBottom,
     ChatVisibleAnchor {
@@ -1149,6 +1151,8 @@ impl GuiAction {
             GuiAction::OnboardingSetAvailableFonts { .. } => {
                 op::GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS
             }
+            GuiAction::OnboardingRetryFailed => op::GUI_ACTION_ONBOARDING_RETRY_FAILED,
+            GuiAction::OnboardingOpenHome => op::GUI_ACTION_ONBOARDING_OPEN_HOME,
             GuiAction::ChatScrolledAwayFromBottom => op::GUI_ACTION_CHAT_SCROLLED_AWAY_FROM_BOTTOM,
             GuiAction::ChatReturnedToBottom => op::GUI_ACTION_CHAT_RETURNED_TO_BOTTOM,
             GuiAction::ChatVisibleAnchor { .. } => op::GUI_ACTION_CHAT_VISIBLE_ANCHOR,
@@ -1352,7 +1356,9 @@ impl GuiAction {
             | GuiAction::OnboardingFinish
             | GuiAction::OnboardingSkip
             | GuiAction::OnboardingCancel
-            | GuiAction::OnboardingCopyConfigPreview => {}
+            | GuiAction::OnboardingCopyConfigPreview
+            | GuiAction::OnboardingRetryFailed
+            | GuiAction::OnboardingOpenHome => {}
             GuiAction::NewProjectModalChange { path_text } => {
                 check!(write_string16(out, path_text));
             }

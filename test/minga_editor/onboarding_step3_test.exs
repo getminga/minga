@@ -72,7 +72,7 @@ defmodule MingaEditor.OnboardingStep3Test do
       st =
         st
         |> OnboardingCommands.set_apple_intelligence(true)
-        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       assert Options.get(opts, :agent_model) == "apple:system"
       assert File.read!(config_path) =~ ~s|Elixir.Minga.Config.set(:agent_model, "apple:system")|
@@ -93,7 +93,7 @@ defmodule MingaEditor.OnboardingStep3Test do
         reopened
         |> OnboardingCommands.handle_apple_probe(ref2, {:ok, 4096})
         |> OnboardingCommands.set_apple_intelligence(false)
-        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
 
       refute File.read!(config_path) =~ ":agent_model"
       assert Options.get(opts, :agent_model) == nil
@@ -462,7 +462,11 @@ defmodule MingaEditor.OnboardingStep3Test do
                    gui_settings_path: gui_path,
                    changes: %{options: %{theme: :catppuccin_latte}, new_gateway: new_gw},
                    overlay_keys: [:theme],
-                   gateway_commit: %{gateway: new_gw, token: "acme-token", discovered_ids: ["g1"]}
+                   gateway_commit: %{
+                     gateway: new_gw,
+                     token: Secret.new("acme-token"),
+                     discovered_ids: ["g1"]
+                   }
                  },
                  writer_server: writer,
                  loader_server: nil,
@@ -490,7 +494,11 @@ defmodule MingaEditor.OnboardingStep3Test do
                    gui_settings_path: gui_path,
                    changes: %{options: %{theme: :catppuccin_latte}, new_gateway: new_gw},
                    overlay_keys: [:theme],
-                   gateway_commit: %{gateway: new_gw, token: "acme-token", discovered_ids: ["g1"]}
+                   gateway_commit: %{
+                     gateway: new_gw,
+                     token: Secret.new("acme-token"),
+                     discovered_ids: ["g1"]
+                   }
                  },
                  writer_server: writer,
                  loader_server: nil,
@@ -523,7 +531,11 @@ defmodule MingaEditor.OnboardingStep3Test do
                    gui_settings_path: gui_path,
                    changes: %{options: %{editing_model: :vim}, new_gateway: gw},
                    overlay_keys: [:editing_model],
-                   gateway_commit: %{gateway: gw, token: "tok", discovered_ids: ["m1"]}
+                   gateway_commit: %{
+                     gateway: gw,
+                     token: Secret.new("tok"),
+                     discovered_ids: ["m1"]
+                   }
                  },
                  writer_server: writer,
                  route_registry: registry,
@@ -550,7 +562,11 @@ defmodule MingaEditor.OnboardingStep3Test do
                    gui_settings_path: gui_path,
                    changes: %{options: %{editing_model: :vim}, new_gateway: gw2},
                    overlay_keys: [:editing_model],
-                   gateway_commit: %{gateway: gw2, token: "tok2", discovered_ids: ["m2"]},
+                   gateway_commit: %{
+                     gateway: gw2,
+                     token: Secret.new("tok2"),
+                     discovered_ids: ["m2"]
+                   },
                    changed_extensions: [:claude_bridge]
                  },
                  writer_server: writer,
@@ -669,7 +685,8 @@ defmodule MingaEditor.OnboardingStep3Test do
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
-          reload_fun: fn -> {:rejected, "temporary lock"} end
+          reload_fun: fn -> {:rejected, "temporary lock"} end,
+          async?: false
         )
 
       onb = current_onboarding(st)
@@ -686,7 +703,8 @@ defmodule MingaEditor.OnboardingStep3Test do
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
-          reload_fun: fn -> {:rejected, "still locked"} end
+          reload_fun: fn -> {:rejected, "still locked"} end,
+          async?: false
         )
 
       assert current_onboarding(st_still_rejected).finish.apply_outcome == :rejected
@@ -707,7 +725,8 @@ defmodule MingaEditor.OnboardingStep3Test do
           route_registry: registry,
           credential_opts: cred_opts,
           restart_reason_fun: fn _src -> nil end,
-          reload_fun: fn -> {:evaluated, :ok, nil, nil} end
+          reload_fun: fn -> {:evaluated, :ok, nil, nil} end,
+          async?: false
         )
 
       assert current_onboarding(st_ok).finish.phase == :completed
@@ -820,6 +839,445 @@ defmodule MingaEditor.OnboardingStep3Test do
     end
   end
 
+  describe "review regression fixes (#6193)" do
+    test "open/2 starts CLI and Apple probes automatically when :ai is in steps" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          steps: [:keys, :appearance, :ai],
+          platform: :macos,
+          config_path: Path.join(dir, "config.exs"),
+          gui_settings_path: Path.join(dir, "gui_settings.exs"),
+          route_registry: nil,
+          credential_opts: [config_dir: dir],
+          oauth_path: Path.join(dir, "oauth.json"),
+          cli_finder: fn _ -> nil end,
+          apple_probe_fun: fn -> {:ok, 4096} end
+        )
+
+      onb = current_onboarding(st)
+      assert is_reference(onb.cli_probe_ref)
+      assert is_reference(onb.apple_probe_ref)
+      assert_receive {:onboarding_cli_probe, cli_ref, _statuses}
+      assert cli_ref == onb.cli_probe_ref
+      assert_receive {:onboarding_apple_probe, apple_ref, {:ok, 4096}}
+      assert apple_ref == onb.apple_probe_ref
+    end
+
+    test "Finish runs asynchronously by default, exposes :running, and releases lock on worker :DOWN" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      st_running =
+        OnboardingCommands.finish(st,
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            send(test_pid, {:reload_started, self()})
+
+            receive do
+              :release -> {:evaluated, :ok, nil, nil}
+            end
+          end
+        )
+
+      onb = current_onboarding(st_running)
+      assert Onboarding.finish_running?(onb)
+      assert is_reference(onb.finish_ref)
+      assert is_reference(onb.finish_monitor_ref)
+      assert_receive {:reload_started, worker_pid}
+
+      # Simulate abnormal worker crash and verify handle_finish_down/3 releases the lock.
+      Process.exit(worker_pid, :kill)
+      assert_receive {:DOWN, mon_ref, :process, ^worker_pid, :killed}
+      assert mon_ref == onb.finish_monitor_ref
+
+      assert {:handled, st_failed} =
+               OnboardingCommands.handle_finish_down(st_running, mon_ref, :killed)
+
+      failed_onb = current_onboarding(st_failed)
+      refute Onboarding.finish_running?(failed_onb)
+      assert failed_onb.finish.phase == :failed
+      assert failed_onb.finish.can_retry?
+      assert failed_onb.finish_ref == nil
+      assert failed_onb.finish_monitor_ref == nil
+    end
+
+    test "GuiActionHandler finish/retry and Input.Onboarding Enter run asynchronously" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          steps: [:keys, :appearance],
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      assert {:handled, st_key} = OnboardingInput.handle_key(st, 13, 0)
+      assert Onboarding.finish_running?(current_onboarding(st_key))
+      assert_receive {:onboarding_finish_result, ref, _outcome}
+      assert ref == current_onboarding(st_key).finish_ref
+
+      st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
+
+      assert Onboarding.finish_running?(current_onboarding(st_action))
+      assert_receive {:onboarding_finish_result, ref2, _outcome2}
+      assert ref2 == current_onboarding(st_action).finish_ref
+
+      failed_onb =
+        current_onboarding(st)
+        |> Onboarding.set_finish_result(%Minga.RenderModel.UI.Onboarding.FinishResult{
+          phase: :failed,
+          apply_outcome: :pending,
+          can_retry?: true
+        })
+
+      st_retry =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          put_onboarding(st, failed_onb),
+          :onboarding_retry_failed
+        )
+
+      assert Onboarding.finish_running?(current_onboarding(st_retry))
+      assert_receive {:onboarding_finish_result, ref3, _outcome3}
+      assert ref3 == current_onboarding(st_retry).finish_ref
+    end
+
+    test "scoped Writer rollback keeps unrelated edit accepted during Finish and surfaces rollback errors" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      cred_opts = [config_dir: dir]
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      {:ok, gw} = ModelGateway.new("acme", base_url: "https://acme.example/v1")
+
+      # Direct Writer compensation test: unrelated :font_size queued AFTER clear_options survives rollback and flush.
+      assert {:ok, comp} = Writer.clear_options_with_compensation(writer, [:theme])
+      refute File.read!(gui_path) =~ "set :theme"
+      :ok = Writer.persist(writer, :font_size, 21)
+      assert :ok = Writer.compensate_overlay(writer, comp)
+      :ok = Writer.flush(writer)
+
+      content = File.read!(gui_path)
+      assert content =~ "set :theme, :astrodark"
+      assert content =~ "set :font_size, 21"
+
+      # Surface rollback failure when restoring config.exs fails after a post-credential hook error.
+      ro_dir = Path.join(dir, "readonly")
+      File.mkdir_p!(ro_dir)
+      ro_config = Path.join(ro_dir, "config.exs")
+      File.write!(ro_config, "use Minga.Config\n")
+      ro_gui = Path.join(dir, "ro_gui.exs")
+
+      ro_writer =
+        start_supervised!({Writer, name: nil, path: ro_gui, debounce_ms: 10_000}, id: :ro_writer)
+
+      assert {:error, _result, msg} =
+               FinishRunner.run(
+                 %{
+                   config_path: ro_config,
+                   gui_settings_path: ro_gui,
+                   changes: %{options: %{theme: :catppuccin_latte}, new_gateway: gw},
+                   overlay_keys: [:theme],
+                   gateway_commit: %{
+                     gateway: gw,
+                     token: Secret.new("acme-token"),
+                     discovered_ids: ["g1"]
+                   }
+                 },
+                 writer_server: ro_writer,
+                 loader_server: nil,
+                 route_registry: nil,
+                 credential_opts: cred_opts,
+                 after_credential_hook: fn ->
+                   # Make parent directory read-only so config restore fails.
+                   File.chmod!(ro_dir, 0o555)
+                   {:error, :simulated_hook_failure}
+                 end
+               )
+
+      File.chmod!(ro_dir, 0o755)
+      assert msg =~ "simulated_hook_failure"
+      assert msg =~ "Rollback also failed"
+    end
+
+    test "edit-scoped :setup draft_options leaves untouched managed options out of Finish writes" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      initial = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:editing_model, :cua)
+      Elixir.Minga.Config.set(:theme, :astrodark)
+      Elixir.Minga.Config.set(:font_family, "Fira Code")
+      Elixir.Minga.Config.set(:font_size, 13)
+      Elixir.Minga.Config.set(:font_ligatures, false)
+      # END minga onboarding
+      """
+
+      File.write!(config_path, initial)
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st =
+        open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+
+      draft = Onboarding.draft_options(current_onboarding(st))
+      assert Map.keys(draft) == [:font_size]
+
+      st = OnboardingCommands.finish(st, writer_server: writer, loader_server: nil, async?: false)
+      assert current_onboarding(st).finish.apply_outcome == :applied
+
+      updated_source = File.read!(config_path)
+      assert updated_source =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert updated_source =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert updated_source =~ "Elixir.Minga.Config.set(:font_family, \"Fira Code\")"
+      assert updated_source =~ "Elixir.Minga.Config.set(:font_size, 18)"
+      assert updated_source =~ "Elixir.Minga.Config.set(:font_ligatures, false)"
+    end
+
+    test "source-order Apple precedence allows clearing later wizard directive and preserves loader fallback" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      # Earlier external directive before managed block must NOT block clearing wizard-owned apple:system.
+      File.write!(config_path, """
+      use Minga.Config
+      set :agent_model, "anthropic:claude-sonnet-4"
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+      """)
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.start_apple_probe(apple_probe_fun: fn -> {:ok, 4096} end)
+
+      ref = current_onboarding(st).apple_probe_ref
+      assert_receive {:onboarding_apple_probe, ^ref, {:ok, 4096}}
+      st = OnboardingCommands.handle_apple_probe(st, ref, {:ok, 4096})
+
+      assert current_onboarding(st).apple_source_label == ""
+      assert Onboarding.apple_can_toggle?(current_onboarding(st))
+
+      # Toggle off and finish with a real reload that restores the earlier fallback.
+      st =
+        st
+        |> OnboardingCommands.set_apple_intelligence(false)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            {:ok, _} = Options.set(opts, :agent_model, "anthropic:claude-sonnet-4")
+            {:evaluated, :ok, nil, nil}
+          end,
+          async?: false
+        )
+
+      assert Options.get(opts, :agent_model) == "anthropic:claude-sonnet-4"
+      assert current_onboarding(st).finish.apply_outcome == :applied
+    end
+
+    test "invalid gateway draft after verify blocks Finish and retains draft and validation error" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      cred_opts = [config_dir: dir]
+      registry = start_supervised!({InferenceRouteRegistry, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      st =
+        open_step3(state(ctx),
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          route_registry: registry,
+          credential_opts: cred_opts
+        )
+        |> OnboardingCommands.gateway_update({:set_name, "acme"})
+        |> OnboardingCommands.gateway_update({:set_base_url, "https://acme.example/v1"})
+        |> OnboardingCommands.gateway_update({:set_token, "tok"})
+        |> OnboardingCommands.gateway_verify(
+          credential_opts: cred_opts,
+          route_registry: registry,
+          verify_fun: fn _gw, _tok -> {:ok, ["m1"]} end
+        )
+
+      vref = current_onboarding(st).gateway_verify_ref
+      fp = Onboarding.gateway_draft_fingerprint(current_onboarding(st))
+      assert_receive {:onboarding_gateway_verify_result, ^vref, ^fp, {:ok, ["m1"]}}
+      st = OnboardingCommands.handle_gateway_verify_result(st, vref, fp, {:ok, ["m1"]})
+
+      # Break the verified gateway with an invalid manual model (max_output >= context_window).
+      st =
+        OnboardingCommands.gateway_update(
+          st,
+          {:upsert_manual_model, "bad-model", true, 4096, 8192}
+        )
+
+      st_blocked =
+        OnboardingCommands.finish(st,
+          writer_server: writer,
+          loader_server: nil,
+          route_registry: registry,
+          credential_opts: cred_opts,
+          async?: false
+        )
+
+      onb = current_onboarding(st_blocked)
+      assert onb.finish.phase == :failed
+      assert onb.finish.apply_outcome == :pending
+      refute onb.finish.can_open_home?
+      assert onb.gateway_name == "acme"
+      assert onb.gateway_validation_error =~ "max_output"
+      refute File.exists?(config_path)
+    end
+
+    test "changing normalized gateway URL clears draft bearer token and secrets stay sealed and redacted" do
+      ctx = start_editor("")
+      st = open_step3(state(ctx))
+
+      onb =
+        current_onboarding(st)
+        |> Onboarding.set_gateway_name("acme")
+        |> Onboarding.set_gateway_base_url("https://acme.example/v1")
+        |> Onboarding.set_gateway_token("super-secret-bearer")
+
+      # Equivalent normalized URL retains the sealed token.
+      same_url = Onboarding.set_gateway_base_url(onb, "https://ACME.example/v1/")
+      assert Secret.non_empty?(same_url.gateway_token)
+
+      # Inspect and Editor.format_status redact credential material.
+      refute inspect(same_url) =~ "super-secret-bearer"
+
+      st_with_tok = put_onboarding(st, same_url)
+      status = MingaEditor.format_status(%{state: st_with_tok, message: :ok, reason: :normal})
+      assert status.state == :redacted
+
+      msg_status =
+        MingaEditor.format_status(%{
+          state: st,
+          message: {:minga_input, {:onboarding_api_key_save, "anthropic", "sk-ant-secret"}},
+          reason: :normal
+        })
+
+      assert msg_status.message == :onboarding_redacted
+
+      # Changing the endpoint clears the old draft token.
+      changed_url = Onboarding.set_gateway_base_url(same_url, "https://other.example/v1")
+      assert changed_url.gateway_token == nil
+
+      # Undecodable frontend payloads never log raw bytes.
+      fake_port = make_ref()
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:noreply, _state} =
+            MingaEditor.Frontend.Manager.handle_info(
+              {fake_port, {:data, <<0xFF, "sk-ant-raw-secret">>}},
+              %{port: fake_port}
+            )
+        end)
+
+      refute log =~ "sk-ant-raw-secret"
+    end
+
+    test "OAuth error projection uses fixed safe messages and sign-out failures keep :signed_in" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: oauth_path,
+          revoke_fun: fn _path -> {:error, :eacces} end
+        )
+
+      st = open_step3(state(ctx), oauth_owner: owner)
+      ref = make_ref()
+      onb = Onboarding.set_oauth_waiting(current_onboarding(st), ref)
+      failed = Onboarding.apply_oauth_result(onb, ref, {:error, "raw provider body secret=xyz"})
+      assert failed.oauth_error == "ChatGPT sign-in failed. Please try again."
+      refute failed.oauth_error =~ "secret=xyz"
+
+      signed_in = %{current_onboarding(st) | oauth_status: :signed_in}
+      st_signed = put_onboarding(st, signed_in)
+      st_after = OnboardingCommands.oauth_sign_out(st_signed)
+      assert current_onboarding(st_after).oauth_status == :signed_in
+      assert current_onboarding(st_after).oauth_error =~ "Could not sign out"
+    end
+
+    test "Direct API key save and delete enforce the exact three advertised provider IDs" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      cred_opts = [config_dir: dir]
+      oauth_path = Path.join(dir, "oauth.json")
+      File.write!(oauth_path, ~s({"openai-codex":{"access":"keep-me"}}))
+
+      st = open_step3(state(ctx), credential_opts: cred_opts, oauth_path: oauth_path)
+
+      st =
+        st
+        |> OnboardingCommands.api_key_save("openrouter", "sk-or-test", credential_opts: cred_opts)
+        |> OnboardingCommands.api_key_save("openai_codex", "sk-codex-test",
+          credential_opts: cred_opts
+        )
+        |> OnboardingCommands.api_key_delete("openai_codex",
+          credential_opts: Keyword.put(cred_opts, :oauth_path, oauth_path)
+        )
+
+      assert current_onboarding(st).saved_api_keys == []
+      assert File.read!(oauth_path) =~ "keep-me"
+
+      # Advertised providers still work.
+      st =
+        OnboardingCommands.api_key_save(st, "anthropic", "sk-ant-1234",
+          credential_opts: cred_opts
+        )
+
+      assert [%{provider_id: "anthropic"}] = current_onboarding(st).saved_api_keys
+      st = OnboardingCommands.api_key_delete(st, "anthropic", credential_opts: cred_opts)
+      assert current_onboarding(st).saved_api_keys == []
+    end
+  end
+
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
 
   defp open_step3(st, opts \\ []) do
@@ -835,7 +1293,8 @@ defmodule MingaEditor.OnboardingStep3Test do
           gui_settings_path: Path.join(dir, "gui_settings.exs"),
           route_registry: nil,
           credential_opts: [config_dir: dir],
-          oauth_path: Path.join(dir, "oauth.json")
+          oauth_path: Path.join(dir, "oauth.json"),
+          probe_async?: false
         ],
         opts
       )

@@ -708,6 +708,78 @@ defmodule Minga.Config.OnboardingWriterTest do
       ai_lines = Enum.filter(lines, & &1.is_active_step?)
       assert Enum.map(ai_lines, & &1.twist_kind) == [:head, :last]
     end
+
+    test "hydrates, preserves without duplicating, and removes formatted multiline extension declarations" do
+      source = """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.extension(
+        :claude_bridge,
+        git: "https://example.com/fork/claude_bridge.git",
+        ref: "main"
+      )
+      # END minga onboarding
+      """
+
+      hydrated = OnboardingWriter.hydrate_source(source)
+      assert Map.has_key?(hydrated.extensions, :claude_bridge)
+      assert hydrated.extensions.claude_bridge =~ "https://example.com/fork/claude_bridge.git"
+
+      {:ok, reselected} =
+        OnboardingWriter.plan_source(source, %{add_extensions: [:claude_bridge]})
+
+      assert length(Regex.scan(~r/:claude_bridge/, reselected)) == 1
+      assert reselected =~ "https://example.com/fork/claude_bridge.git"
+
+      {:ok, removed} =
+        OnboardingWriter.plan_source(source, %{remove_extensions: [:claude_bridge]})
+
+      refute removed =~ ":claude_bridge"
+      refute removed =~ "example.com/fork"
+    end
+
+    test "external_agent_model_source/2 honors source order and explicit nil" do
+      dir = tmp_path("precedence")
+      File.mkdir_p!(dir)
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      after_path = Path.join(dir, "after.exs")
+
+      # Earlier external directive before a managed :agent_model does NOT shadow it.
+      File.write!(config_path, """
+      use Minga.Config
+      set :agent_model, "anthropic:claude-sonnet-4"
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+      """)
+
+      assert OnboardingWriter.external_agent_model_source(config_path, gui_path) == :none
+
+      # Explicit nil in after.exs DOES override the managed block.
+      File.write!(after_path, "use Minga.Config\nset :agent_model, nil\n")
+
+      assert OnboardingWriter.external_agent_model_source(config_path, gui_path) ==
+               {:ok, nil, "after.exs"}
+
+      # Remove after.exs; explicit assignment AFTER managed block in config.exs overrides it.
+      File.rm!(after_path)
+
+      File.write!(config_path, """
+      use Minga.Config
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+
+      set :agent_model, "openai:gpt-4.1"
+      """)
+
+      assert {:ok, "openai:gpt-4.1", _label} =
+               OnboardingWriter.external_agent_model_source(config_path, gui_path)
+    end
   end
 
   defp tmp_path(rel) do

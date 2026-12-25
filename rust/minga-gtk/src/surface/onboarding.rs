@@ -13,12 +13,13 @@ use gtk::{cairo, gdk, glib, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::enums::{
-    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingTone, OnboardingTwistKind,
+    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingFinishPhase, OnboardingTone,
+    OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
     GuiOnboarding, OnboardingAppearanceSection, OnboardingConfigPreviewLine,
-    OnboardingEditingModelOption, OnboardingFontOption, OnboardingHeader, OnboardingKeysSection,
-    OnboardingNav, OnboardingStep, OnboardingThemeOption,
+    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingHeader,
+    OnboardingKeysSection, OnboardingNav, OnboardingStep, OnboardingThemeOption,
 };
 use minga_wire::outbound::GuiAction;
 
@@ -414,6 +415,27 @@ pub fn set_available_fonts_action(families: &[String]) -> GuiAction {
     }
 }
 
+/// Outbound `0xAF`: retry a failed Finish (re-running only Apply when config was already saved).
+pub fn retry_failed_action() -> GuiAction {
+    GuiAction::OnboardingRetryFailed
+}
+
+/// Outbound `0xB0`: close onboarding to Home once Finish permits it.
+pub fn open_home_action() -> GuiAction {
+    GuiAction::OnboardingOpenHome
+}
+
+/// Returns the Home button label for a `FinishResult`, or `None` when Home is not allowed yet.
+pub fn finish_home_label(finish: &OnboardingFinishResult) -> Option<&'static str> {
+    if finish.can_open_home != 0 {
+        Some("Open Home")
+    } else if finish.can_continue_to_home != 0 {
+        Some("Continue to Home")
+    } else {
+        None
+    }
+}
+
 fn decode_utf8(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -743,6 +765,12 @@ struct OnboardingInner {
     // Top pinned zone
     error_banner: gtk::Box,
     error_label: gtk::Label,
+    finish_banner: gtk::Box,
+    finish_status_label: gtk::Label,
+    finish_detail_label: gtk::Label,
+    finish_restart_label: gtk::Label,
+    finish_retry_btn: gtk::Button,
+    finish_home_btn: gtk::Button,
     header_subtitle: gtk::Label,
     skip_btn: gtk::Button,
     skip_box: gtk::Box,
@@ -838,6 +866,53 @@ impl OnboardingSurface {
             .build();
         error_banner.append(&error_label);
         header_inner.append(&error_banner);
+
+        let finish_banner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(metrics::spacing::MD as i32)
+            .css_classes(["minga-onboarding-error-banner"])
+            .visible(false)
+            .build();
+        let finish_status_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-card-title"])
+            .build();
+        let finish_detail_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        let finish_restart_label = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .css_classes(["minga-onboarding-card-meta"])
+            .visible(false)
+            .build();
+        let finish_actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .build();
+        let finish_retry_btn = gtk::Button::builder()
+            .label("Retry failed")
+            .css_classes(["minga-onboarding-btn-secondary"])
+            .visible(false)
+            .build();
+        let finish_home_btn = gtk::Button::builder()
+            .label("Open Home")
+            .css_classes(["minga-onboarding-btn-primary"])
+            .visible(false)
+            .build();
+        finish_actions.append(&finish_retry_btn);
+        finish_actions.append(&finish_home_btn);
+        finish_banner.append(&finish_status_label);
+        finish_banner.append(&finish_detail_label);
+        finish_banner.append(&finish_restart_label);
+        finish_banner.append(&finish_actions);
+        header_inner.append(&finish_banner);
 
         let title_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -1198,6 +1273,12 @@ impl OnboardingSurface {
             root,
             error_banner,
             error_label,
+            finish_banner,
+            finish_status_label,
+            finish_detail_label,
+            finish_restart_label,
+            finish_retry_btn,
+            finish_home_btn,
             header_subtitle,
             skip_btn,
             skip_box,
@@ -1473,6 +1554,20 @@ impl OnboardingInner {
             }
         });
 
+        // Finish recovery buttons (0xAF / 0xB0)
+        let weak = Rc::downgrade(self);
+        self.finish_retry_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(retry_failed_action());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.finish_home_btn.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.sink.action(open_home_action());
+            }
+        });
+
         // Back button
         let weak = Rc::downgrade(self);
         self.back_btn.connect_clicked(move |_| {
@@ -1722,6 +1817,7 @@ impl OnboardingInner {
         // Snapshot payload fields and drop the RefCell borrow before invoking `sink.action`.
         let snapshot = self.last_payload.borrow().as_ref().map(|p| {
             (
+                p.finish.phase == OnboardingFinishPhase::Running,
                 p.nav.skip_label.clone(),
                 is_final_step(p),
                 p.nav.can_back != 0,
@@ -1729,9 +1825,14 @@ impl OnboardingInner {
                 p.keys.editing_model,
             )
         });
-        let Some((skip_label, final_step, can_back, step_id, editing_model)) = snapshot else {
+        let Some((finish_running, skip_label, final_step, can_back, step_id, editing_model)) =
+            snapshot
+        else {
             return Some(glib::Propagation::Stop);
         };
+        if finish_running {
+            return Some(glib::Propagation::Stop);
+        }
 
         if keyval == gdk::Key::Escape || is_ctrl_g {
             self.sink.action(dismiss_action(&skip_label));
@@ -1794,7 +1895,7 @@ impl OnboardingInner {
     }
 
     fn render(self: &Rc<Self>, onboarding: &GuiOnboarding) {
-        self.render_header(&onboarding.header, &onboarding.nav);
+        self.render_header(&onboarding.header, &onboarding.nav, &onboarding.finish);
         self.render_step_bar(&onboarding.steps, usize::from(onboarding.step_index));
 
         let step_id = active_step_id(onboarding);
@@ -1840,17 +1941,66 @@ impl OnboardingInner {
             }
         }
 
-        self.render_footer(&onboarding.nav);
+        self.render_footer(&onboarding.nav, &onboarding.finish);
     }
 
-    fn render_header(&self, header: &OnboardingHeader, nav: &OnboardingNav) {
+    fn render_header(
+        &self,
+        header: &OnboardingHeader,
+        nav: &OnboardingNav,
+        finish: &OnboardingFinishResult,
+    ) {
         let save_error = decode_utf8(&header.save_error);
-        if save_error.is_empty() {
+        let running = finish.phase == OnboardingFinishPhase::Running;
+
+        if finish.phase != OnboardingFinishPhase::Idle {
             self.error_banner.set_visible(false);
+            let status_text = {
+                let s = decode_utf8(&finish.status_text);
+                if s.is_empty() && running {
+                    "Saving setup…".to_owned()
+                } else {
+                    s
+                }
+            };
+            self.finish_status_label.set_label(&status_text);
+
+            let detail_text = {
+                let s = decode_utf8(&finish.recovery_text);
+                if s.is_empty() && finish.phase == OnboardingFinishPhase::Failed {
+                    save_error.clone()
+                } else {
+                    s
+                }
+            };
+            self.finish_detail_label.set_label(&detail_text);
+            self.finish_detail_label
+                .set_visible(!detail_text.is_empty());
+
+            let restart_text = decode_utf8(&finish.restart_summary);
+            self.finish_restart_label.set_label(&restart_text);
+            self.finish_restart_label
+                .set_visible(!restart_text.is_empty());
+
+            self.finish_retry_btn.set_visible(finish.can_retry != 0);
+            if let Some(home_label) = finish_home_label(finish) {
+                self.finish_home_btn.set_label(home_label);
+                self.finish_home_btn.set_visible(true);
+            } else {
+                self.finish_home_btn.set_visible(false);
+            }
+            self.finish_banner.set_visible(true);
         } else {
-            self.error_label.set_label(&save_error);
-            self.error_banner.set_visible(true);
+            self.finish_banner.set_visible(false);
+            if save_error.is_empty() {
+                self.error_banner.set_visible(false);
+            } else {
+                self.error_label.set_label(&save_error);
+                self.error_banner.set_visible(true);
+            }
         }
+
+        self.skip_btn.set_sensitive(!running);
 
         let subtitle = decode_utf8(&header.header_subtitle);
         self.header_subtitle.set_label(&subtitle);
@@ -2668,7 +2818,10 @@ impl OnboardingInner {
         card
     }
 
-    fn render_footer(&self, nav: &OnboardingNav) {
+    fn render_footer(&self, nav: &OnboardingNav, finish: &OnboardingFinishResult) {
+        let running = finish.phase == OnboardingFinishPhase::Running;
+        self.back_btn.set_sensitive(!running);
+        self.next_btn.set_sensitive(!running && nav.can_next != 0);
         clear_box(&self.footer_hints);
         let move_key = decode_utf8(&nav.footer_move_key);
         let move_label = decode_utf8(&nav.footer_move_label);
@@ -3120,5 +3273,20 @@ mod tests {
             format_palette_title("Docked which-key (C-S-k)"),
             "DOCKED WHICH-KEY (C-S-k)"
         );
+    }
+
+    #[test]
+    fn finish_recovery_actions_and_home_labels() {
+        assert_eq!(retry_failed_action(), GuiAction::OnboardingRetryFailed);
+        assert_eq!(open_home_action(), GuiAction::OnboardingOpenHome);
+
+        let mut finish = OnboardingFinishResult::default();
+        assert_eq!(finish_home_label(&finish), None);
+
+        finish.can_continue_to_home = 1;
+        assert_eq!(finish_home_label(&finish), Some("Continue to Home"));
+
+        finish.can_open_home = 1;
+        assert_eq!(finish_home_label(&finish), Some("Open Home"));
     }
 }

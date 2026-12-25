@@ -99,7 +99,7 @@ defmodule MingaEditor.Commands.Onboarding do
         state
       end
 
-    if Keyword.get(opts, :probe_async?, false) and :ai in onboarding.steps do
+    if Keyword.get(opts, :probe_async?, true) and :ai in onboarding.steps do
       state
       |> start_cli_probe(opts)
       |> start_apple_probe(opts)
@@ -443,15 +443,34 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
-  @doc "Signs out of ChatGPT OAuth and revokes the stored `oauth.json` credential."
+  @doc "Signs out of ChatGPT OAuth and revokes the stored `oauth.json` credential through `OAuthOwner`."
   @spec oauth_sign_out(state(), keyword()) :: state()
   def oauth_sign_out(state, opts \\ []) do
     with_onboarding(state, fn onboarding ->
       {owner, state} = ensure_oauth_owner(state, onboarding, opts)
-      _ = OAuthOwner.sign_out(owner)
       current = current_onboarding(state) || onboarding
-      put_onboarding(state, Onboarding.set_oauth_idle(current))
+
+      case safe_oauth_sign_out(owner) do
+        :ok ->
+          put_onboarding(state, Onboarding.set_oauth_idle(current))
+
+        {:error, _reason} ->
+          put_onboarding(
+            state,
+            Onboarding.set_oauth_sign_out_error(
+              current,
+              "Could not sign out of ChatGPT. Please try again."
+            )
+          )
+      end
     end)
+  end
+
+  @spec safe_oauth_sign_out(GenServer.server()) :: :ok | {:error, term()}
+  defp safe_oauth_sign_out(owner) do
+    OAuthOwner.sign_out(owner)
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   @doc "Applies an async OAuth completion result message."
@@ -475,23 +494,29 @@ defmodule MingaEditor.Commands.Onboarding do
   defp store_api_key(state, onboarding, provider_id, trimmed, opts) do
     cred_opts = Keyword.get(opts, :credential_opts, [])
 
-    if Credentials.env_var_for(provider_id) == nil do
-      state
+    if Onboarding.allowed_api_key_provider?(provider_id) do
+      save_allowed_api_key(state, onboarding, provider_id, trimmed, cred_opts)
     else
-      case Credentials.store(provider_id, trimmed, cred_opts) do
-        :ok ->
-          summaries = Credentials.saved_api_key_summaries(cred_opts)
-          put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
+      state
+    end
+  end
 
-        {:error, reason} ->
-          put_onboarding(
-            state,
-            Onboarding.set_save_error(
-              onboarding,
-              "Could not save #{provider_id} API key: #{inspect(reason)}"
-            )
+  @spec save_allowed_api_key(state(), Onboarding.t(), String.t(), String.t(), keyword()) ::
+          state()
+  defp save_allowed_api_key(state, onboarding, provider_id, trimmed, cred_opts) do
+    case Credentials.store(provider_id, trimmed, cred_opts) do
+      :ok ->
+        summaries = Credentials.saved_api_key_summaries(cred_opts)
+        put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
+
+      {:error, reason} ->
+        put_onboarding(
+          state,
+          Onboarding.set_save_error(
+            onboarding,
+            "Could not save #{provider_id} API key: #{inspect(reason)}"
           )
-      end
+        )
     end
   end
 
@@ -501,21 +526,30 @@ defmodule MingaEditor.Commands.Onboarding do
     with_onboarding(state, fn onboarding ->
       cred_opts = Keyword.get(opts, :credential_opts, [])
 
-      case Credentials.revoke(provider_id, cred_opts) do
-        :ok ->
-          summaries = Credentials.saved_api_key_summaries(cred_opts)
-          put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
-
-        {:error, reason} ->
-          put_onboarding(
-            state,
-            Onboarding.set_save_error(
-              onboarding,
-              "Could not remove #{provider_id} API key: #{inspect(reason)}"
-            )
-          )
+      if Onboarding.allowed_api_key_provider?(provider_id) do
+        delete_allowed_api_key(state, onboarding, provider_id, cred_opts)
+      else
+        state
       end
     end)
+  end
+
+  @spec delete_allowed_api_key(state(), Onboarding.t(), String.t(), keyword()) :: state()
+  defp delete_allowed_api_key(state, onboarding, provider_id, cred_opts) do
+    case Credentials.revoke(provider_id, cred_opts) do
+      :ok ->
+        summaries = Credentials.saved_api_key_summaries(cred_opts)
+        put_onboarding(state, Onboarding.set_saved_api_keys(onboarding, summaries))
+
+      {:error, reason} ->
+        put_onboarding(
+          state,
+          Onboarding.set_save_error(
+            onboarding,
+            "Could not remove #{provider_id} API key: #{inspect(reason)}"
+          )
+        )
+    end
   end
 
   # ── Step 3: Company gateway (new-name-only draft & /models verification) ──
@@ -730,6 +764,7 @@ defmodule MingaEditor.Commands.Onboarding do
   def handle_finish_result(state, ref, outcome, opts \\ []) do
     with_onboarding(state, fn onboarding ->
       if onboarding.finish_ref == ref do
+        demonitor_finish(onboarding.finish_monitor_ref)
         apply_finish_outcome(state, onboarding, outcome, opts)
       else
         state
@@ -737,10 +772,68 @@ defmodule MingaEditor.Commands.Onboarding do
     end)
   end
 
+  @doc "Handles a monitored Finish worker `:DOWN` message, returning `{:handled, state}` or `:unrelated`."
+  @spec handle_finish_down(state(), reference(), term()) :: {:handled, state()} | :unrelated
+  def handle_finish_down(
+        %EditorState{
+          shell_runtime: %Runtime{
+            state: %ShellState{
+              modal: {:onboarding, %Onboarding{finish_monitor_ref: ref} = onboarding}
+            }
+          }
+        } = state,
+        ref,
+        reason
+      )
+      when is_reference(ref) do
+    if reason == :normal do
+      {:handled, state}
+    else
+      {:handled, put_onboarding(state, Onboarding.set_finish_down(onboarding))}
+    end
+  end
+
+  def handle_finish_down(_state, _ref, _reason), do: :unrelated
+
   # ── Internal Finish helpers ───────────────────────────────────────────────
+
+  @spec demonitor_finish(reference() | nil) :: :ok
+  defp demonitor_finish(ref) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    :ok
+  end
+
+  defp demonitor_finish(_nil), do: :ok
 
   @spec run_finish(state(), Onboarding.t(), keyword()) :: state()
   defp run_finish(state, onboarding, opts) do
+    case Onboarding.gateway_finish_error(onboarding) do
+      nil ->
+        execute_finish(state, onboarding, opts)
+
+      error_message ->
+        result = %FinishResult{
+          phase: :failed,
+          apply_outcome: :pending,
+          status_text: "Invalid gateway configuration",
+          recovery_text: error_message,
+          restart_summary: "",
+          can_retry?: true,
+          can_open_home?: false,
+          can_continue_to_home?: false
+        }
+
+        put_onboarding(
+          state,
+          %{onboarding | gateway_validation_error: error_message}
+          |> Onboarding.set_finish_result(result)
+          |> Onboarding.set_save_error(error_message)
+        )
+    end
+  end
+
+  @spec execute_finish(state(), Onboarding.t(), keyword()) :: state()
+  defp execute_finish(state, onboarding, opts) do
     request = %{
       config_path: onboarding.config_path,
       gui_settings_path: onboarding.gui_settings_path,
@@ -750,17 +843,8 @@ defmodule MingaEditor.Commands.Onboarding do
       changed_extensions: Onboarding.changed_extensions(onboarding)
     }
 
-    if Keyword.get(opts, :async?, false) do
-      ref = make_ref()
-      caller = Keyword.get(opts, :notify_pid, self())
-
-      _ =
-        Task.start(fn ->
-          outcome = FinishRunner.run(request, opts)
-          send(caller, {:onboarding_finish_result, ref, outcome})
-        end)
-
-      put_onboarding(state, Onboarding.set_finish_running(onboarding, ref))
+    if Keyword.get(opts, :async?, true) do
+      spawn_finish_worker(state, onboarding, opts, fn -> FinishRunner.run(request, opts) end)
     else
       outcome = FinishRunner.run(request, opts)
       apply_finish_outcome(state, onboarding, outcome, opts)
@@ -774,33 +858,46 @@ defmodule MingaEditor.Commands.Onboarding do
       changed_extensions: Onboarding.changed_extensions(onboarding)
     }
 
-    if Keyword.get(opts, :async?, false) do
-      ref = make_ref()
-      caller = Keyword.get(opts, :notify_pid, self())
-
-      _ =
-        Task.start(fn ->
-          outcome = FinishRunner.apply_saved(request, opts)
-          send(caller, {:onboarding_finish_result, ref, outcome})
-        end)
-
-      put_onboarding(state, Onboarding.set_finish_running(onboarding, ref))
+    if Keyword.get(opts, :async?, true) do
+      spawn_finish_worker(state, onboarding, opts, fn ->
+        FinishRunner.apply_saved(request, opts)
+      end)
     else
       outcome = FinishRunner.apply_saved(request, opts)
       apply_finish_outcome(state, onboarding, outcome, opts)
     end
   end
 
+  @spec spawn_finish_worker(state(), Onboarding.t(), keyword(), (-> FinishRunner.outcome())) ::
+          state()
+  defp spawn_finish_worker(state, onboarding, opts, work_fun) do
+    ref = make_ref()
+    caller = Keyword.get(opts, :notify_pid, self())
+
+    {_pid, monitor_ref} =
+      spawn_monitor(fn ->
+        Process.flag(:sensitive, true)
+        outcome = work_fun.()
+        send(caller, {:onboarding_finish_result, ref, outcome})
+      end)
+
+    put_onboarding(state, Onboarding.set_finish_running(onboarding, ref, monitor_ref))
+  end
+
   @spec apply_finish_outcome(state(), Onboarding.t(), FinishRunner.outcome(), keyword()) ::
           state()
   defp apply_finish_outcome(state, onboarding, outcome, opts) do
     hold_result? = Keyword.get(opts, :hold_finish_result?, :ai in onboarding.steps)
+
+    reloaded? =
+      Keyword.get(opts, :reload_fun) != nil or Keyword.get(opts, :loader_server, Loader) != nil
+
     changes = Onboarding.draft_changes(onboarding)
     gateway_saved_now? = Onboarding.gateway_commit(onboarding) != nil
 
     case outcome do
       {:ok, %FinishResult{apply_outcome: :applied} = result} ->
-        state = apply_committed_draft(state, changes.options, changes.clear_options)
+        state = apply_committed_draft(state, changes.options, changes.clear_options, reloaded?)
         updated = mark_finish_saved(onboarding, result, gateway_saved_now?)
 
         if hold_result? do
@@ -816,7 +913,7 @@ defmodule MingaEditor.Commands.Onboarding do
       {:ok, %FinishResult{} = result} ->
         # Saved for next launch: keep in-memory preview options applied and hold on FinishResult.
         state
-        |> apply_committed_draft(changes.options, changes.clear_options)
+        |> apply_committed_draft(changes.options, changes.clear_options, reloaded?)
         |> put_onboarding(mark_finish_saved(onboarding, result, gateway_saved_now?))
 
       {:error, %FinishResult{apply_outcome: :pending} = result, message} ->
@@ -980,10 +1077,10 @@ defmodule MingaEditor.Commands.Onboarding do
   defp run_gateway_verify(state, onboarding, opts) do
     cred_opts = Keyword.get(opts, :credential_opts, [])
     route_registry = Keyword.get(opts, :route_registry, InferenceRouteRegistry)
-    verify_fun = Keyword.get(opts, :verify_fun, &ModelGateway.fetch_catalog/2)
+    verify_fun = Keyword.get(opts, :verify_fun)
     caller = Keyword.get(opts, :notify_pid, self())
 
-    token = onboarding.gateway_token
+    secret = onboarding.gateway_token
 
     draft = %{
       name: onboarding.gateway_name,
@@ -991,7 +1088,7 @@ defmodule MingaEditor.Commands.Onboarding do
       manual_models: onboarding.gateway_manual_models
     }
 
-    with {:ok, token} <- require_gateway_token(token),
+    with {:ok, secret} <- require_gateway_token(secret),
          {:ok, %ModelGateway{} = gateway} <-
            OnboardingWriter.build_gateway(draft,
              config_path: onboarding.config_path,
@@ -1004,7 +1101,8 @@ defmodule MingaEditor.Commands.Onboarding do
 
       _ =
         Task.start(fn ->
-          result = verify_fun.(gateway, token)
+          Process.flag(:sensitive, true)
+          result = invoke_gateway_verify(verify_fun, secret, gateway)
           send(caller, {:onboarding_gateway_verify_result, ref, fp, result})
         end)
 
@@ -1015,9 +1113,23 @@ defmodule MingaEditor.Commands.Onboarding do
     end
   end
 
-  @spec require_gateway_token(String.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
-  defp require_gateway_token(token) when is_binary(token) and token != "", do: {:ok, token}
-  defp require_gateway_token(_empty), do: {:error, "Enter a bearer token to verify /models."}
+  @spec invoke_gateway_verify(
+          (ModelGateway.t(), Secret.t() -> term()) | nil,
+          Secret.t(),
+          ModelGateway.t()
+        ) ::
+          {:ok, [String.t()]} | {:error, term()}
+  defp invoke_gateway_verify(nil, secret, gateway), do: Secret.verify_gateway(secret, gateway)
+
+  defp invoke_gateway_verify(fun, secret, gateway) when is_function(fun, 2),
+    do: fun.(gateway, secret)
+
+  @spec require_gateway_token(Secret.t() | nil) :: {:ok, Secret.t()} | {:error, String.t()}
+  defp require_gateway_token(secret) do
+    if Secret.non_empty?(secret),
+      do: {:ok, secret},
+      else: {:error, "Enter a bearer token to verify /models."}
+  end
 
   @spec oauth_signed_in?(String.t()) :: boolean()
   defp oauth_signed_in?(path) do
@@ -1161,36 +1273,36 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec apply_committed_draft(
           state(),
           OnboardingWriter.options_map(),
-          [OnboardingWriter.managed_option_key()]
+          [OnboardingWriter.managed_option_key()],
+          boolean()
         ) :: state()
-  defp apply_committed_draft(%EditorState{} = state, draft, clear_options) do
+  defp apply_committed_draft(%EditorState{} = state, draft, clear_options, reloaded?) do
     opts = state.interaction.options_server
-    safe_set(opts, :editing_model, draft.editing_model)
-    safe_set(opts, :theme, draft.theme)
-    safe_set(opts, :font_family, draft.font_family)
-    safe_set(opts, :font_size, draft.font_size)
-    safe_set(opts, :font_ligatures, draft.font_ligatures)
 
-    cond do
-      Map.has_key?(draft, :agent_model) ->
-        safe_set(opts, :agent_model, Map.fetch!(draft, :agent_model))
+    Enum.each(draft, fn {key, value} -> safe_set(opts, key, value) end)
 
-      :agent_model in clear_options ->
-        safe_set(opts, :agent_model, nil)
-
-      true ->
-        :ok
+    if :agent_model in clear_options and not Map.has_key?(draft, :agent_model) and not reloaded? do
+      safe_set(opts, :agent_model, nil)
     end
 
     state =
-      state
-      |> EditorState.set_editing_model(draft.editing_model)
-      |> put_font_size_override(nil)
+      case Map.fetch(draft, :editing_model) do
+        {:ok, model} -> EditorState.set_editing_model(state, model)
+        :error -> state
+      end
+
+    state = put_font_size_override(state, nil)
 
     state =
-      case Theme.get(draft.theme) do
-        {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
-        :error -> state
+      case Map.fetch(draft, :theme) do
+        {:ok, theme_name} ->
+          case Theme.get(theme_name) do
+            {:ok, %Theme{} = theme} -> apply_theme_live(state, theme)
+            :error -> state
+          end
+
+        :error ->
+          state
       end
 
     Startup.send_font_config(state)

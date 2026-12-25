@@ -156,6 +156,8 @@ nonisolated public enum FrontendActionComposition {
         case .setFontLigatures(let enabled): .onboardingSetFontLigatures(enabled: enabled)
         case .copyConfigPreview: .onboardingCopyConfigPreview
         case .setAvailableFonts(let families): .onboardingSetAvailableFonts(families: families)
+        case .retryFailed: .onboardingRetryFailed
+        case .openHome: .onboardingOpenHome
         }
     }
 
