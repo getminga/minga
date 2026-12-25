@@ -184,13 +184,10 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     {urgency, recency}
   end
 
-  @spec status_priority(atom()) :: non_neg_integer()
-  defp status_priority(status) when status in [:needs_you, :awaiting_approval, :waiting_for_user],
-    do: 0
-
-  defp status_priority(status) when status in [:thinking, :executing, :working], do: 1
-  defp status_priority(status) when status in [:error, :failed], do: 2
-  defp status_priority(_status), do: 3
+  @spec status_priority(Session.status()) :: non_neg_integer()
+  defp status_priority(status) when status in [:thinking, :tool_executing], do: 0
+  defp status_priority(:error), do: 1
+  defp status_priority(_status), do: 2
 
   @spec timestamp_sort_value(DateTime.t() | nil) :: integer()
   defp timestamp_sort_value(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
@@ -452,17 +449,10 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp archive_label(false, label), do: label
 
   @spec live_annotation(Session.metadata()) :: String.t() | nil
-  defp live_annotation(%{archived?: true, status: status}), do: Atom.to_string(status)
-
-  defp live_annotation(%{status: status}) when status in [:needs_you, :awaiting_approval],
-    do: "needs you"
-
-  defp live_annotation(%{status: :waiting_for_user}), do: "needs you"
-
-  defp live_annotation(%{status: status}) when status in [:thinking, :executing, :working],
+  defp live_annotation(%{status: status}) when status in [:thinking, :tool_executing],
     do: "working"
 
-  defp live_annotation(%{status: status}) when status in [:error, :failed], do: "failed"
+  defp live_annotation(%{status: :error}), do: "failed"
   defp live_annotation(_meta), do: nil
 
   @spec format_desc(Session.metadata()) :: String.t()
@@ -516,9 +506,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp opaque_model_slug?(nil), do: true
   defp opaque_model_slug?(segment), do: String.match?(segment, ~r/^ms\d*_[A-Za-z0-9_-]{8,}$/)
 
-  @spec sanitize_snippet(String.t() | nil) :: String.t() | nil
-  defp sanitize_snippet(nil), do: nil
-
+  @spec sanitize_snippet(String.t()) :: String.t() | nil
   defp sanitize_snippet(text) when is_binary(text) do
     cleaned =
       text
