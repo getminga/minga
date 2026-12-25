@@ -1362,6 +1362,79 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("Overflowing sidebar scrolls committed keyboard selection into view")
+    @MainActor func overflowingSidebarScrollsCommittedSelectionIntoView() throws {
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { _ in }
+        let sbState = StructuredListState(surface: .extensionSidebar)
+        let sbRows = (1...25).map { Wire.StructuredListRow(id: UInt64($0), flags: [.actionable], title: "Item \($0)") }
+
+        sbState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 12,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 70,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 1,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: sbRows
+        ))
+
+        let host = NSHostingView(
+            rootView: StructuredListView(state: sbState, sendAction: sendAction, availableHeight: 140)
+                .environment(\.themeColors, ThemeColors())
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 140)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        sbState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 12,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 71,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 25,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: sbRows
+        ))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(sbState.focusedKeyboardTarget == nil)
+        #expect(sbState.lastScrolledRowID == 25)
+
+        sbState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 12,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 72,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 2,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: sbRows
+        ))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(sbState.lastScrolledRowID == 2)
+    }
+
     @Test("Switching to an extension sidebar replaces the file tree body")
     @MainActor func extensionSidebarReplacesFileTreeBody() throws {
         let guiState = GUIState()

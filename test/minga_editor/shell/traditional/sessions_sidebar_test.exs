@@ -446,6 +446,40 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert SessionsSidebarWorkflow.state(peeked).peeking_key == "session:dfiles-switch-1"
     assert peeked.workspace.file_tree.project_root == original_root
 
+    # :sessions_peek keeps focus on the Sessions sidebar; :sessions_open releases focus to read-only Chat.
+    peeked_via_key =
+      SessionsSidebarWorkflow.run(state, :sessions_peek,
+        now: now,
+        saved_sessions: saved,
+        now_ms: 10_000
+      )
+
+    if SessionsSidebarWorkflow.state(peeked_via_key).selected_key == "session:dfiles-switch-1" do
+      assert SessionsSidebarWorkflow.focused?(peeked_via_key)
+    end
+
+    selected_cross =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "visit",
+        target_row.id,
+        now: now,
+        saved_sessions: saved
+      )
+
+    assert SessionsSidebarWorkflow.focused?(selected_cross)
+
+    opened_cross =
+      SessionsSidebarWorkflow.run(selected_cross, :sessions_open,
+        now: now,
+        saved_sessions: saved,
+        now_ms: 10_000
+      )
+
+    refute SessionsSidebarWorkflow.focused?(opened_cross)
+    assert SessionsSidebarWorkflow.state(opened_cross).peeking_key == "session:dfiles-switch-1"
+
     # Banner click sends row_id: 0 with action_id: "switch_project".
     switched =
       SessionsSidebarWorkflow.handle_surface_action(
@@ -2679,6 +2713,20 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       )
 
     assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(after_a)
+    assert SessionsSidebarWorkflow.focused?(after_a)
+
+    # Pressing Return (:sessions_open) on a live cross-project row releases sidebar focus
+    # so the next key goes to the read-only Chat while keeping it read-only.
+    opened_a =
+      SessionsSidebarWorkflow.run(after_a, :sessions_open,
+        now: now,
+        saved_sessions: [],
+        now_ms: 10_000
+      )
+
+    refute SessionsSidebarWorkflow.focused?(opened_a)
+    assert FocusOwner.derive(opened_a).surface == :agent
+    assert {:read_only, _} = SessionsSidebarWorkflow.read_only_peek_notice(opened_a)
 
     list1 = SessionsSidebarBuilder.build_for_editor(after_a, true, now: now, saved_sessions: [])
     row_b = Enum.find(list1.rows, &(&1.title == "Peek B"))

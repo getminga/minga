@@ -324,10 +324,18 @@ public struct StructuredListView: View {
                         state.lastScrolledRowID = target.rowID
                         proxy.scrollTo(target.rowID)
                     }
+                    .onChange(of: SidebarSelectionRevealKey(focused: list.focused, selectedID: list.selectedID)) { _, reveal in
+                        guard reveal.focused, reveal.selectedID != 0 else { return }
+                        state.lastScrolledRowID = reveal.selectedID
+                        proxy.scrollTo(reveal.selectedID)
+                    }
                     .onAppear {
                         if let target = state.focusedKeyboardTarget, target.rowID != 0 {
                             state.lastScrolledRowID = target.rowID
                             proxy.scrollTo(target.rowID)
+                        } else if list.focused, list.selectedID != 0 {
+                            state.lastScrolledRowID = list.selectedID
+                            proxy.scrollTo(list.selectedID)
                         }
                     }
                 }
@@ -1430,6 +1438,11 @@ struct OutputDrawerScroll {
         }
         return nil
     }
+}
+
+private struct SidebarSelectionRevealKey: Equatable {
+    let focused: Bool
+    let selectedID: UInt64
 }
 
 private struct OutputStructuredRows: View {

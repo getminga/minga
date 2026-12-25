@@ -95,20 +95,20 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def filter_open?(%EditorState{} = editor), do: state(editor).filter_open?
 
   @doc "Appends a printable character to the inline filter query while keeping filter editing active."
-  @spec append_filter_char(EditorState.t(), String.t()) :: EditorState.t()
-  def append_filter_char(%EditorState{} = editor, char) when is_binary(char) do
+  @spec append_filter_char(EditorState.t(), String.t(), keyword()) :: EditorState.t()
+  def append_filter_char(%EditorState{} = editor, char, opts \\ []) when is_binary(char) do
     editor
     |> update(fn sidebar ->
       sidebar
       |> SessionsSidebar.set_filter_open(true)
       |> SessionsSidebar.set_query(sidebar.query <> char)
     end)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @doc "Removes the last grapheme from the inline filter query."
-  @spec backspace_filter(EditorState.t()) :: EditorState.t()
-  def backspace_filter(%EditorState{} = editor) do
+  @spec backspace_filter(EditorState.t(), keyword()) :: EditorState.t()
+  def backspace_filter(%EditorState{} = editor, opts \\ []) do
     editor
     |> update(fn sidebar ->
       next =
@@ -119,31 +119,31 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       SessionsSidebar.set_query(sidebar, next)
     end)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @doc "Clears the inline filter text while keeping the filter input open."
-  @spec clear_filter_query(EditorState.t()) :: EditorState.t()
-  def clear_filter_query(%EditorState{} = editor) do
+  @spec clear_filter_query(EditorState.t(), keyword()) :: EditorState.t()
+  def clear_filter_query(%EditorState{} = editor, opts \\ []) do
     editor
     |> update(&SessionsSidebar.set_query(&1, ""))
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @doc "Exits inline filter editing while retaining the current filter query."
-  @spec finish_filter(EditorState.t()) :: EditorState.t()
-  def finish_filter(%EditorState{} = editor) do
+  @spec finish_filter(EditorState.t(), keyword()) :: EditorState.t()
+  def finish_filter(%EditorState{} = editor, opts \\ []) do
     editor
     |> update(&SessionsSidebar.set_filter_open(&1, false))
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @doc "Clears the inline filter query and closes the filter bar."
-  @spec clear_filter(EditorState.t()) :: EditorState.t()
-  def clear_filter(%EditorState{} = editor) do
+  @spec clear_filter(EditorState.t(), keyword()) :: EditorState.t()
+  def clear_filter(%EditorState{} = editor, opts \\ []) do
     editor
     |> update(&SessionsSidebar.clear_filter/1)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @doc "Returns the current `SessionsSidebar` state."
@@ -227,7 +227,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       |> SessionsSidebar.open(open_opts)
       |> record_offer_from_index(idx)
     end)
-    |> sync_registry()
+    |> sync_registry_only()
     |> Layout.invalidate()
   end
 
@@ -372,17 +372,17 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   def close(%EditorState{} = editor) do
     editor
     |> update(&SessionsSidebar.close/1)
-    |> sync_registry()
+    |> sync_registry_only()
     |> Layout.invalidate()
   end
 
   @doc "Releases keyboard focus from the sidebar without closing it."
-  @spec release(EditorState.t()) :: EditorState.t()
-  def release(%EditorState{} = editor) do
+  @spec release(EditorState.t(), keyword()) :: EditorState.t()
+  def release(%EditorState{} = editor, opts \\ []) do
     if focused?(editor) do
       editor
       |> update(&SessionsSidebar.release_focus/1)
-      |> sync_registry()
+      |> sync_registry(opts)
     else
       editor
     end
@@ -562,14 +562,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         _row_id,
         _aux_id,
         payload,
-        _opts \\ []
+        opts \\ []
       ) do
     sidebar = state(editor)
 
     if filter_offer_matches?(sidebar, offer) and action_id == "set_query" do
       editor
       |> update(&SessionsSidebar.set_query(&1, payload, offer))
-      |> sync_registry()
+      |> sync_registry(opts)
     else
       editor
     end
@@ -627,10 +627,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     entry = Map.get(idx.by_key, row_key) || meta_to_entry(meta, row_key)
 
     case action do
-      :open -> open_entry(editor, entry, true)
-      :peek -> open_entry(editor, entry, false)
-      :open_split -> open_entry(editor, entry, true)
-      :review -> review_entry(editor, entry)
+      :open -> open_entry(editor, entry, true, opts)
+      :peek -> open_entry(editor, entry, false, opts)
+      :open_split -> open_entry(editor, entry, true, opts)
+      :review -> review_entry(editor, entry, opts)
       :rename -> start_rename(editor, entry, opts)
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
@@ -646,46 +646,47 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_command(editor, _sidebar, :sessions_next, opts), do: move(editor, 1, opts)
   defp dispatch_command(editor, _sidebar, :sessions_prev, opts), do: move(editor, -1, opts)
 
-  defp dispatch_command(editor, _sidebar, :sessions_prev_scope, _opts),
-    do: cycle_scope(editor, -1)
+  defp dispatch_command(editor, _sidebar, :sessions_prev_scope, opts),
+    do: cycle_scope(editor, -1, opts)
 
-  defp dispatch_command(editor, _sidebar, :sessions_next_scope, _opts), do: cycle_scope(editor, 1)
+  defp dispatch_command(editor, _sidebar, :sessions_next_scope, opts),
+    do: cycle_scope(editor, 1, opts)
 
-  defp dispatch_command(editor, _sidebar, :sessions_toggle_projects, _opts) do
+  defp dispatch_command(editor, _sidebar, :sessions_toggle_projects, opts) do
     editor
     |> update(&SessionsSidebar.toggle_project_scope/1)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
-  defp dispatch_command(editor, _sidebar, :sessions_filter, _opts) do
+  defp dispatch_command(editor, _sidebar, :sessions_filter, opts) do
     editor
     |> update(&SessionsSidebar.set_filter_open(&1, true))
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   defp dispatch_command(editor, _sidebar, :sessions_new, _opts),
     do: AgentCommands.new_agent_session(editor)
 
   defp dispatch_command(editor, sidebar, :sessions_review, opts),
-    do: with_selected(editor, sidebar, opts, &review_entry/2)
+    do: with_selected(editor, sidebar, opts, &review_entry(&1, &2, opts))
 
   defp dispatch_command(editor, _sidebar, :sessions_close, _opts), do: close(editor)
 
-  defp dispatch_command(editor, sidebar, :sessions_escape, _opts) do
+  defp dispatch_command(editor, sidebar, :sessions_escape, opts) do
     if sidebar.filter_open? or sidebar.query != "" do
       editor
       |> update(&SessionsSidebar.clear_filter/1)
-      |> sync_registry()
+      |> sync_registry(opts)
     else
       close(editor)
     end
   end
 
   defp dispatch_command(editor, sidebar, :sessions_peek, opts),
-    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, false))
+    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, false, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_open, opts),
-    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, true))
+    do: with_selected(editor, sidebar, opts, &open_entry(&1, &2, true, opts))
 
   defp dispatch_command(editor, sidebar, :sessions_toggle_expand, opts),
     do: with_selected(editor, sidebar, opts, &toggle_expand(&1, &2, opts))
@@ -733,35 +734,35 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "new_session", _entry, _idx, _opts),
     do: AgentCommands.new_agent_session(editor)
 
-  defp dispatch_surface_action(editor, sidebar, "toggle_filter", _entry, _idx, _opts) do
+  defp dispatch_surface_action(editor, sidebar, "toggle_filter", _entry, _idx, opts) do
     editor
     |> update(&SessionsSidebar.set_filter_open(&1, not sidebar.filter_open?))
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
-  defp dispatch_surface_action(editor, _sidebar, "finish_filter", _entry, _idx, _opts),
-    do: finish_filter(editor)
+  defp dispatch_surface_action(editor, _sidebar, "finish_filter", _entry, _idx, opts),
+    do: finish_filter(editor, opts)
 
-  defp dispatch_surface_action(editor, _sidebar, "clear_filter", _entry, _idx, _opts) do
+  defp dispatch_surface_action(editor, _sidebar, "clear_filter", _entry, _idx, opts) do
     editor
     |> update(&SessionsSidebar.clear_filter/1)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
-  defp dispatch_surface_action(editor, _sidebar, "toggle_projects", _entry, _idx, _opts) do
+  defp dispatch_surface_action(editor, _sidebar, "toggle_projects", _entry, _idx, opts) do
     editor
     |> update(&SessionsSidebar.toggle_project_scope/1)
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
-  defp dispatch_surface_action(editor, _sidebar, "scope_all", _entry, _idx, _opts),
-    do: editor |> update(&SessionsSidebar.set_scope(&1, :all)) |> sync_registry()
+  defp dispatch_surface_action(editor, _sidebar, "scope_all", _entry, _idx, opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :all)) |> sync_registry(opts)
 
-  defp dispatch_surface_action(editor, _sidebar, "scope_active", _entry, _idx, _opts),
-    do: editor |> update(&SessionsSidebar.set_scope(&1, :active)) |> sync_registry()
+  defp dispatch_surface_action(editor, _sidebar, "scope_active", _entry, _idx, opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :active)) |> sync_registry(opts)
 
-  defp dispatch_surface_action(editor, _sidebar, "scope_archived", _entry, _idx, _opts),
-    do: editor |> update(&SessionsSidebar.set_scope(&1, :archived)) |> sync_registry()
+  defp dispatch_surface_action(editor, _sidebar, "scope_archived", _entry, _idx, opts),
+    do: editor |> update(&SessionsSidebar.set_scope(&1, :archived)) |> sync_registry(opts)
 
   defp dispatch_surface_action(editor, _sidebar, action_id, %{} = entry, _idx, opts)
        when action_id in ["toggle", "toggle_expand"],
@@ -776,7 +777,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       editor
       |> update(&SessionsSidebar.select(&1, entry.key))
-      |> open_entry(entry, focus_chat?)
+      |> open_entry(entry, focus_chat?, opts)
     end
   end
 
@@ -843,11 +844,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  @spec cycle_scope(EditorState.t(), -1 | 1) :: EditorState.t()
-  defp cycle_scope(editor, delta) do
+  @spec cycle_scope(EditorState.t(), -1 | 1, keyword()) :: EditorState.t()
+  defp cycle_scope(editor, delta, opts) do
     editor
     |> update(&SessionsSidebar.cycle_scope(&1, delta))
-    |> sync_registry()
+    |> sync_registry(opts)
   end
 
   @spec toggle_expand(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
@@ -880,24 +881,31 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp answer_approval(editor, _entry, _key), do: editor
 
-  @spec open_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean()) ::
+  @spec open_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), boolean(), keyword()) ::
           EditorState.t()
-  defp open_entry(editor, %{session_id: nil}, _focus_chat?), do: editor
+  defp open_entry(editor, %{session_id: nil}, _focus_chat?, _opts), do: editor
 
-  defp open_entry(editor, %{cross_project?: true, session_id: id} = entry, _focus_chat?) do
+  defp open_entry(editor, %{cross_project?: true, session_id: id} = entry, focus_chat?, opts) do
     # Cross-project peeks open read-only in Chat without switching the window's active project.
-    editor
-    |> update(fn sidebar ->
-      sidebar
-      |> SessionsSidebar.set_pending_review(nil)
-      |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
-    end)
-    |> AgentCommands.open_session(id)
-    |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
-    |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
+    editor =
+      editor
+      |> update(fn sidebar ->
+        sidebar
+        |> SessionsSidebar.set_pending_review(nil)
+        |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
+      end)
+      |> AgentCommands.open_session(id)
+      |> Conversations.update(id, &Conversation.set_read_only_peek(&1, entry.project || ""))
+      |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
+
+    if focus_chat? do
+      release(editor, opts)
+    else
+      update(editor, &SessionsSidebar.select(&1, entry.key))
+    end
   end
 
-  defp open_entry(editor, %{session_id: id} = entry, focus_chat?) do
+  defp open_entry(editor, %{session_id: id} = entry, focus_chat?, opts) do
     editor =
       editor
       |> update(fn sidebar ->
@@ -911,24 +919,25 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
     if focus_chat? do
       editor
-      |> release()
+      |> release(opts)
       |> maybe_focus_question(entry)
     else
       update(editor, &SessionsSidebar.select(&1, entry.key))
     end
   end
 
-  @spec review_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: EditorState.t()
-  defp review_entry(editor, %{session_id: id, cross_project?: true, project: project})
+  @spec review_entry(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
+          EditorState.t()
+  defp review_entry(editor, %{session_id: id, cross_project?: true, project: project}, _opts)
        when is_binary(id) do
     editor
     |> update(&SessionsSidebar.set_pending_review(&1, nil))
     |> NoticeWorkflow.publish("Switch to #{project} to review its changes")
   end
 
-  defp review_entry(editor, %{session_id: id, pid: pid} = entry) when is_binary(id) do
+  defp review_entry(editor, %{session_id: id, pid: pid} = entry, opts) when is_binary(id) do
     will_restore? = will_restore_session?(editor, id)
-    focused = open_entry(editor, entry, true)
+    focused = open_entry(editor, entry, true, opts)
 
     case focused.workspace.agent_ui.connection do
       %{target: %{session_id: ^id, session: session}} when is_nil(pid) or session == pid ->
@@ -947,7 +956,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  defp review_entry(editor, _entry) do
+  defp review_entry(editor, _entry, _opts) do
     editor
     |> update(&SessionsSidebar.set_pending_review(&1, nil))
     |> NoticeWorkflow.publish("That agent's review is not connected")
@@ -1076,7 +1085,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
       editor
       |> ConversationRestore.schedule_reload(id, restore_opts)
-      |> release()
+      |> release(opts)
     else
       {:error, _reason} ->
         NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
@@ -1304,7 +1313,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp update(editor, _fun), do: editor
 
   @spec sync_registry(EditorState.t(), keyword()) :: EditorState.t()
-  defp sync_registry(%EditorState{} = editor, opts \\ []) do
+  defp sync_registry(%EditorState{} = editor, opts) do
     editor =
       if state(editor).visible? do
         idx = current_index(editor, opts)
