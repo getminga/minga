@@ -13,6 +13,7 @@ defmodule MingaEditor.FileTree.Refresh do
   alias Minga.Git.Repo.StatusSnapshot
   alias Minga.Project.FileTree
   alias Minga.Project.FileTree.GitStatus
+  alias Minga.Project.Root
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
@@ -33,11 +34,16 @@ defmodule MingaEditor.FileTree.Refresh do
     :creation,
     :watcher_backend,
     :watcher_context,
+    :watch_owner,
+    :git_watch_ref,
     synchronize_watchers?: true
   ]
 
   @typedoc "Scanner module input kept as data in the scheduler request."
   @type scanner_context :: term()
+
+  @typedoc "Watch owner and generation reference for file-tree git repo discovery."
+  @type watch :: {pid(), reference()}
 
   @type t :: %__MODULE__{
           root: String.t(),
@@ -50,6 +56,8 @@ defmodule MingaEditor.FileTree.Refresh do
           creation: MingaEditor.State.FileTree.Refresh.creation() | nil,
           watcher_backend: module() | nil,
           watcher_context: term(),
+          watch_owner: pid() | nil,
+          git_watch_ref: reference() | nil,
           synchronize_watchers?: boolean()
         }
 
@@ -84,6 +92,8 @@ defmodule MingaEditor.FileTree.Refresh do
       creation: retained.creation || Keyword.get(opts, :creation),
       watcher_backend: Keyword.get(opts, :watcher_backend),
       watcher_context: Keyword.get(opts, :watcher_context),
+      watch_owner: Keyword.get(opts, :watch_owner),
+      git_watch_ref: Keyword.get(opts, :git_watch_ref),
       synchronize_watchers?: Keyword.get(opts, :synchronize_watchers?, true)
     }
 
@@ -98,7 +108,7 @@ defmodule MingaEditor.FileTree.Refresh do
         refreshed_tree =
           refreshed_tree
           |> FileTree.select_path_or_keep(effect.selection_path)
-          |> with_cached_git_status(effect.events_registry)
+          |> with_cached_git_status(effect.events_registry, refresh_watch(effect))
 
         {:ok, refreshed_tree}
 
@@ -146,25 +156,59 @@ defmodule MingaEditor.FileTree.Refresh do
   def render?(%Outcome{}), do: false
 
   @doc "Adds cached git badges without performing a synchronous git status query."
-  @spec with_cached_git_status(FileTree.t(), Minga.Events.registry()) :: FileTree.t()
-  def with_cached_git_status(%FileTree{} = tree, events_registry) do
-    case GitRepo.cached_status_for_path(tree.root) do
-      {:ok, %StatusSnapshot{entry_base_path: entry_base_path, entries: entries}} ->
-        status = GitStatus.from_entries(entries, entry_base_path, tree.root)
-        FileTree.replace_git_status(tree, status)
+  @spec with_cached_git_status(FileTree.t(), Minga.Events.registry(), watch() | nil) ::
+          FileTree.t()
+  def with_cached_git_status(%FileTree{} = tree, events_registry, watch \\ nil) do
+    case cached_status_for_tree(tree.root) do
+      {:ok,
+       %StatusSnapshot{git_root: git_root, entry_base_path: entry_base_path, entries: entries}} ->
+        scope_root = entry_base_path || git_root
+
+        if Freshness.tree_snapshot_in_scope?(tree.root, git_root, scope_root) do
+          status = GitStatus.from_entries(entries, scope_root, tree.root)
+          FileTree.replace_git_status(tree, status)
+        else
+          ensure_repo_started(tree.root, events_registry, watch)
+          tree
+        end
 
       :not_tracked ->
-        ensure_repo_started(tree.root, events_registry)
+        ensure_repo_started(tree.root, events_registry, watch)
         tree
     end
   catch
     :exit, _reason -> tree
   end
 
-  @spec ensure_repo_started(String.t(), Minga.Events.registry()) :: :ok
-  defp ensure_repo_started(root, events_registry) when is_binary(root) do
+  @spec cached_status_for_tree(String.t()) ::
+          {:ok, Minga.Git.Repo.status_snapshot()} | :not_tracked
+  defp cached_status_for_tree(root) do
+    case GitRepo.cached_status_for_path(root) do
+      {:ok, _snapshot} = ok ->
+        ok
+
+      :not_tracked ->
+        case Root.canonical_path(root) do
+          {:ok, canonical_root} when canonical_root != root ->
+            GitRepo.cached_status_for_path(canonical_root)
+
+          _other ->
+            :not_tracked
+        end
+    end
+  end
+
+  @spec refresh_watch(t()) :: watch() | nil
+  defp refresh_watch(%__MODULE__{watch_owner: owner, git_watch_ref: ref})
+       when is_pid(owner) and is_reference(ref),
+       do: {owner, ref}
+
+  defp refresh_watch(%__MODULE__{}), do: nil
+
+  @spec ensure_repo_started(String.t(), Minga.Events.registry(), watch() | nil) :: :ok
+  defp ensure_repo_started(root, events_registry, watch) when is_binary(root) do
     case Minga.Git.root_for(root) do
-      {:ok, git_root} -> start_repo(git_root, root, events_registry)
+      {:ok, git_root} -> start_repo(git_root, root, events_registry, watch)
       :not_git -> :ok
     end
   catch
@@ -181,14 +225,14 @@ defmodule MingaEditor.FileTree.Refresh do
   defp expanded_optional_root(nil), do: nil
   defp expanded_optional_root(root) when is_binary(root), do: Path.expand(root)
 
-  @spec start_repo(String.t(), String.t(), Minga.Events.registry()) :: :ok
-  defp start_repo(git_root, root, events_registry) do
+  @spec start_repo(String.t(), String.t(), Minga.Events.registry(), watch() | nil) :: :ok
+  defp start_repo(git_root, root, events_registry, watch) do
     case GitRepo.ensure_started(git_root, root, events_registry) do
       {:ok, _pid} ->
-        :ok
+        broadcast_file_tree_watch(watch, git_root, root, events_registry)
 
       {:error, {:already_started, _pid}} ->
-        :ok
+        broadcast_file_tree_watch(watch, git_root, root, events_registry)
 
       # Minimal mode runs without the git services, so there is nothing to start and nothing to report.
       {:error, :git_services_not_running} ->
@@ -201,4 +245,27 @@ defmodule MingaEditor.FileTree.Refresh do
         )
     end
   end
+
+  @spec broadcast_file_tree_watch(
+          watch() | nil,
+          String.t(),
+          String.t(),
+          Minga.Events.registry()
+        ) :: :ok
+  defp broadcast_file_tree_watch({owner, ref}, git_root, root, events_registry)
+       when is_pid(owner) and is_reference(ref) do
+    Minga.Events.broadcast(
+      :home_git_watched,
+      %Minga.Events.HomeGitWatchedEvent{
+        owner: owner,
+        source: :file_tree,
+        ref: ref,
+        mode: :add,
+        repos: [{git_root, root}]
+      },
+      events_registry
+    )
+  end
+
+  defp broadcast_file_tree_watch(nil, _git_root, _root, _events_registry), do: :ok
 end

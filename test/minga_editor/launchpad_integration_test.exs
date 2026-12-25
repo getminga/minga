@@ -1042,6 +1042,7 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     assert Minga.Git.Repo.lookup(canonical_root) == nil
 
     Minga.Events.subscribe(:git_status_changed, events_registry)
+    Minga.Events.subscribe(:home_git_watched, events_registry)
 
     home =
       Launchpad.new(
@@ -1051,6 +1052,10 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
         recents: [],
         events_registry: events_registry
       )
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Minga.Events.HomeGitWatchedEvent{mode: :add, repos: [{^canonical_root, _}]}},
+                   1_000
 
     assert_receive {:minga_event, :git_status_changed,
                     %Minga.Events.GitStatusEvent{
@@ -1070,6 +1075,93 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     :ok = Launchpad.maybe_release_git_watches(updated, nil, events_registry)
     _ = :sys.get_state(tracker)
     assert Minga.Git.Repo.lookup(canonical_root) == nil
+  end
+
+  test "Outside Home refreshes an existing recent project whose resident snapshot is incomplete",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "outside-incomplete-project")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule Inc.MixProject, do: nil\n")
+    File.write!(Path.join(root, "lib/a.ex"), "defmodule A, do: :ok\n")
+
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+
+    events_registry = :"outside_incomplete_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events_registry})
+    tracker_table = :"outside_incomplete_table_#{System.unique_integer([:positive])}"
+
+    Minga.Git.Stub.set_root(canonical_root, canonical_root)
+    Minga.Git.Stub.set_branch(canonical_root, "feature/incomplete")
+    Minga.Git.Stub.set_status_error(canonical_root, "status failed once")
+
+    {:ok, repo_pid} =
+      Minga.Git.Repo.ensure_started(canonical_root, canonical_root, events_registry)
+
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    assert %{entries_complete?: false} = Minga.Git.Repo.status_snapshot(repo_pid)
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_root) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_root)
+    end)
+
+    Minga.Git.Stub.set_status(canonical_root, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    Minga.Events.subscribe(:git_status_changed, events_registry)
+    Minga.Events.subscribe(:home_git_watched, events_registry)
+
+    home =
+      Launchpad.new(
+        place: :outside,
+        project_root: nil,
+        projects: [canonical_root],
+        recents: [],
+        events_registry: events_registry
+      )
+
+    assert home.project_git[canonical_root] == nil
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Minga.Events.HomeGitWatchedEvent{mode: :add, repos: [{^canonical_root, _}]}},
+                   1_000
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_root,
+                      branch: "feature/incomplete",
+                      entries_complete?: true,
+                      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex"}]
+                    } = event},
+                   1_000
+
+    assert map_size(:sys.get_state(tracker).home_watches) == 1
+    updated = Launchpad.accept_git(home, event)
+    assert updated.project_git[canonical_root] == %{branch: "feature/incomplete", changed: 1}
   end
 
   defp initial_state(buffer, tmp) do

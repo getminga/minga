@@ -578,6 +578,303 @@ defmodule MingaEditor.FileTree.FreshnessTest do
     assert FileTreeState.status(file_tree(failed)) == {:error, reason}
   end
 
+  test "refresh_git_status ignores unrelated repo and out-of-scope events while clearing on owning empty event",
+       %{tmp_dir: root} do
+    parent_repo = Path.join(root, "parent")
+    nested_repo = Path.join(parent_repo, "nested")
+    sub_a = Path.join(parent_repo, "apps/a")
+    sub_b = Path.join(parent_repo, "apps/b")
+    unrelated_repo = Path.join(root, "other")
+
+    Enum.each([parent_repo, nested_repo, sub_a, sub_b, unrelated_repo], &File.mkdir_p!/1)
+    File.mkdir_p!(Path.join(nested_repo, ".git"))
+
+    modified_a = Path.join(sub_a, "mod.ex")
+
+    tree_a =
+      FileTree.replace_git_status(tree(sub_a, [entry(sub_a, "mod.ex")]), %{
+        modified_a => :modified
+      })
+
+    state_a = state_with_tree(sub_a) |> put_file_tree_data(tree_a)
+
+    unrelated_clean = %Events.GitStatusEvent{
+      git_root: unrelated_repo,
+      entries: [],
+      branch: "main",
+      ahead: 0,
+      behind: 0
+    }
+
+    assert ft_tree(Freshness.refresh_git_status(state_a, unrelated_clean)).git_status == %{
+             modified_a => :modified
+           }
+
+    sibling_clean = %Events.GitStatusEvent{
+      git_root: parent_repo,
+      entry_base_path: sub_b,
+      entries: [],
+      branch: "main",
+      ahead: 0,
+      behind: 0
+    }
+
+    assert ft_tree(Freshness.refresh_git_status(state_a, sibling_clean)).git_status == %{
+             modified_a => :modified
+           }
+
+    owning_clean = %Events.GitStatusEvent{
+      git_root: parent_repo,
+      entry_base_path: parent_repo,
+      entries: [],
+      branch: "main",
+      ahead: 0,
+      behind: 0
+    }
+
+    assert ft_tree(Freshness.refresh_git_status(state_a, owning_clean)).git_status == %{}
+
+    nested_file = Path.join(nested_repo, "inside.ex")
+
+    nested_tree =
+      FileTree.replace_git_status(tree(nested_repo, [entry(nested_repo, "inside.ex")]), %{
+        nested_file => :modified
+      })
+
+    nested_state = state_with_tree(nested_repo) |> put_file_tree_data(nested_tree)
+
+    assert ft_tree(Freshness.refresh_git_status(nested_state, owning_clean)).git_status == %{
+             nested_file => :modified
+           }
+  end
+
+  test "stale async :add watch discovery is rejected across file-tree close and reopen", %{
+    tmp_dir: root
+  } do
+    repo_a = Path.join(root, "repo_a")
+    repo_b = Path.join(root, "repo_b")
+    Enum.each([repo_a, repo_b], &File.mkdir_p!/1)
+
+    events_registry = start_events_registry()
+    tracker_table = :"ft_watch_gen_table_#{System.unique_integer([:positive])}"
+    scheduler = start_scheduler()
+
+    GitStub.set_root(repo_a, repo_a)
+    GitStub.set_branch(repo_a, "main")
+    GitStub.set_root(repo_b, repo_b)
+    GitStub.set_branch(repo_b, "main")
+
+    {:ok, _} = Repo.ensure_started(repo_b, repo_b, events_registry)
+    :ok = Repo.await_refresh(Repo.lookup(repo_b))
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: repo_b,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      stop_repo(repo_a)
+      stop_repo(repo_b)
+      GitStub.clear(repo_a)
+      GitStub.clear(repo_b)
+    end)
+
+    state_a =
+      repo_a
+      |> tui_state_with_tree(scheduler)
+      |> put_events_registry(events_registry)
+      |> Freshness.open(FileTree.new(repo_a),
+        scanner: FileTreeRefreshScanner,
+        scanner_context: {self(), :open_a, {:return, tree(repo_a, [])}},
+        synchronize_watchers?: false
+      )
+
+    ref_a = FileTreeState.git_watch_ref(file_tree(state_a))
+    assert is_reference(ref_a)
+
+    closed = MingaEditor.Commands.FileTree.close(state_a)
+    assert FileTreeState.git_watch_ref(file_tree(closed)) == nil
+
+    reopened =
+      Freshness.open(closed, FileTree.new(repo_b),
+        scanner: FileTreeRefreshScanner,
+        scanner_context: {self(), :open_b, {:return, tree(repo_b, [])}},
+        synchronize_watchers?: false
+      )
+
+    ref_b = FileTreeState.git_watch_ref(file_tree(reopened))
+    assert is_reference(ref_b)
+    assert ref_b != ref_a
+
+    # Deliver a delayed :add discovery from the closed tree's generation for repo_a.
+    Events.broadcast(
+      :home_git_watched,
+      %Events.HomeGitWatchedEvent{
+        owner: self(),
+        source: :file_tree,
+        ref: ref_a,
+        mode: :add,
+        repos: [{repo_a, repo_a}]
+      },
+      events_registry
+    )
+
+    tracker_state = :sys.get_state(tracker)
+
+    assert %{ref: ^ref_b, repos: %{^repo_b => ^repo_b}} =
+             tracker_state.home_watches[{self(), :file_tree}]
+
+    assert Repo.lookup(repo_a) == nil
+  end
+
+  test "failed reroot releases the failed root git watch when watchers clean up", %{
+    tmp_dir: root
+  } do
+    repo_a = Path.join(root, "repo_a")
+    repo_b = Path.join(root, "repo_b")
+    Enum.each([repo_a, repo_b], &File.mkdir_p!/1)
+
+    events_registry = start_events_registry()
+    tracker_table = :"ft_reroot_fail_table_#{System.unique_integer([:positive])}"
+    scheduler = start_scheduler()
+
+    GitStub.set_root(repo_a, repo_a)
+    GitStub.set_branch(repo_a, "main")
+    GitStub.set_root(repo_b, repo_b)
+    GitStub.set_branch(repo_b, "main")
+
+    {:ok, _} = Repo.ensure_started(repo_a, repo_a, events_registry)
+    {:ok, _} = Repo.ensure_started(repo_b, repo_b, events_registry)
+    :ok = Repo.await_refresh(Repo.lookup(repo_a))
+    :ok = Repo.await_refresh(Repo.lookup(repo_b))
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: repo_a,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    tracker =
+      start_supervised!(
+        {Minga.Git.Tracker,
+         name: nil,
+         events_registry: events_registry,
+         registry_table: tracker_table,
+         project_server: project}
+      )
+
+    on_exit(fn ->
+      stop_repo(repo_a)
+      stop_repo(repo_b)
+      GitStub.clear(repo_a)
+      GitStub.clear(repo_b)
+    end)
+
+    state =
+      repo_a
+      |> tui_state_with_tree(scheduler)
+      |> put_events_registry(events_registry)
+      |> Freshness.sync_git_watch(repo_a)
+
+    assert %{repos: %{^repo_a => ^repo_a}} =
+             :sys.get_state(tracker).home_watches[{self(), :file_tree}]
+
+    failing =
+      Freshness.reroot(state, repo_b,
+        scanner: FileTreeRefreshScanner,
+        scanner_context: {self(), :reroot_fail, {:error, :eacces}},
+        watcher_backend: FileTreeWatcherBackend,
+        watcher_context: {self(), :reroot_cleanup, :immediate}
+      )
+
+    assert %{repos: %{^repo_b => ^repo_b}} =
+             :sys.get_state(tracker).home_watches[{self(), :file_tree}]
+
+    failed_id = refresh_request_token(file_tree(failing))
+    assert_receive {:file_tree_scan_started, :reroot_fail, _worker}
+    failed_outcome = receive_outcome(scheduler, failed_id, :failed)
+    assert :ok = EffectScheduler.claim(scheduler, failed_outcome)
+
+    assert {failed, %Outcome{value: {:failed, :eacces}} = applied} =
+             Refresh.apply(failing, failed_outcome)
+
+    EffectScheduler.finalize(scheduler, applied)
+    Process.cancel_timer(failed.render.render_correlation.timer)
+
+    assert FileTreeState.git_watch_ref(file_tree(failed)) == nil
+    assert :sys.get_state(tracker).home_watches == %{}
+    assert Repo.lookup(repo_b) == nil
+  end
+
+  test "cached parent repo does not mask nested git repo discovery in Refresh.with_cached_git_status",
+       %{tmp_dir: root} do
+    parent_repo = Path.join(root, "parent")
+    nested_repo = Path.join(parent_repo, "nested")
+    File.mkdir_p!(nested_repo)
+    File.mkdir_p!(Path.join(nested_repo, ".git"))
+
+    events_registry = start_events_registry()
+    Events.subscribe(:home_git_watched, events_registry)
+
+    GitStub.set_root(parent_repo, parent_repo)
+    GitStub.set_branch(parent_repo, "main")
+
+    GitStub.set_status(parent_repo, [
+      %StatusEntry{path: "nested/app.ex", status: :modified, staged: false}
+    ])
+
+    GitStub.set_root(nested_repo, nested_repo)
+    GitStub.set_branch(nested_repo, "topic")
+
+    {:ok, parent_pid} = Repo.ensure_started(parent_repo, parent_repo, events_registry)
+    :ok = Repo.await_refresh(parent_pid)
+
+    on_exit(fn ->
+      stop_repo(nested_repo)
+      stop_repo(parent_repo)
+      GitStub.clear(nested_repo)
+      GitStub.clear(parent_repo)
+    end)
+
+    ref = make_ref()
+
+    refreshed =
+      Refresh.with_cached_git_status(FileTree.new(nested_repo), events_registry, {self(), ref})
+
+    assert refreshed.git_status == %{}
+    assert is_pid(Repo.lookup(nested_repo))
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Events.HomeGitWatchedEvent{
+                      owner: _,
+                      source: :file_tree,
+                      ref: ^ref,
+                      mode: :add,
+                      repos: [{^nested_repo, ^nested_repo}]
+                    }},
+                   1_000
+  end
+
   defp tui_state_with_tree(root, scheduler, buffer \\ nil) do
     state = state_with_tree(root, scheduler, buffer)
     %Frontend{} = frontend = state.frontend
@@ -619,6 +916,15 @@ defmodule MingaEditor.FileTree.FreshnessTest do
     # A TUI backend schedules renders instead of rendering inside the test process.
     %Frontend{} = frontend = state.frontend
     %{state | effect_scheduler: scheduler, frontend: %Frontend{frontend | backend: :tui}}
+  end
+
+  defp put_file_tree_data(state, %FileTree{} = tree) do
+    file_tree = FileTreeState.replace_tree_metadata(file_tree(state), tree)
+    %{state | workspace: MingaEditor.Session.State.set_file_tree(state.workspace, file_tree)}
+  end
+
+  defp put_events_registry(state, registry) do
+    %{state | extension_surfaces: %{state.extension_surfaces | events_registry: registry}}
   end
 
   defp apply_current_scan(state, scheduler) do

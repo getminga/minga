@@ -75,6 +75,7 @@ defmodule MingaEditor.State.FileTree do
           clipboard_mark: clipboard_mark() | nil,
           filter_request: filter_request() | nil,
           watchers: Watchers.t(),
+          git_watch_ref: reference() | nil,
           presentation_generation: non_neg_integer(),
           empty_selected: non_neg_integer()
         }
@@ -90,6 +91,7 @@ defmodule MingaEditor.State.FileTree do
             clipboard_mark: nil,
             filter_request: nil,
             watchers: %Watchers{},
+            git_watch_ref: nil,
             presentation_generation: 0,
             empty_selected: 0
 
@@ -222,6 +224,7 @@ defmodule MingaEditor.State.FileTree do
         refresh: refresh_for_tree(ft, tree.root),
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: make_ref(),
         presentation_generation: presentation_generation
     }
   end
@@ -288,6 +291,7 @@ defmodule MingaEditor.State.FileTree do
         refresh: refresh,
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: git_watch_ref_for_root(ft, tree.root),
         presentation_generation: presentation_generation
     }
   end
@@ -346,9 +350,28 @@ defmodule MingaEditor.State.FileTree do
         filter_request: nil,
         refresh: Refresh.prepare_root_scan(ft.refresh, List.first(roots)),
         watchers: watchers,
+        git_watch_ref: make_ref(),
         presentation_generation: presentation_generation
     }
   end
+
+  @doc "Returns the current git watch generation reference for the active tree root."
+  @spec git_watch_ref(t()) :: reference() | nil
+  def git_watch_ref(%__MODULE__{git_watch_ref: ref}), do: ref
+
+  @doc "Returns the current git watch reference, minting one if unset."
+  @spec ensure_git_watch_ref(t()) :: {reference(), t()}
+  def ensure_git_watch_ref(%__MODULE__{git_watch_ref: ref} = ft) when is_reference(ref),
+    do: {ref, ft}
+
+  def ensure_git_watch_ref(%__MODULE__{} = ft) do
+    ref = make_ref()
+    {ref, %{ft | git_watch_ref: ref}}
+  end
+
+  @doc "Clears the active git watch reference."
+  @spec clear_git_watch_ref(t()) :: t()
+  def clear_git_watch_ref(%__MODULE__{} = ft), do: %{ft | git_watch_ref: nil}
 
   @doc "Returns the immutable watcher intent owned by this file tree."
   @spec watcher_intent(t()) :: Watchers.t()
@@ -559,6 +582,7 @@ defmodule MingaEditor.State.FileTree do
         clipboard_mark: nil,
         filter_request: nil,
         watchers: watchers,
+        git_watch_ref: nil,
         refresh: Refresh.invalidate(ft.refresh)
     }
   end
@@ -1029,6 +1053,17 @@ defmodule MingaEditor.State.FileTree do
   @spec next_presentation_generation(non_neg_integer()) :: pos_integer()
   defp next_presentation_generation(4_294_967_295), do: 1
   defp next_presentation_generation(generation), do: generation + 1
+
+  @spec git_watch_ref_for_root(t(), String.t()) :: reference()
+  defp git_watch_ref_for_root(
+         %__MODULE__{content: content, project_root: current_root, git_watch_ref: ref},
+         root
+       )
+       when content != :closed and is_binary(current_root) and is_reference(ref) do
+    if Path.expand(current_root) == Path.expand(root), do: ref, else: make_ref()
+  end
+
+  defp git_watch_ref_for_root(%__MODULE__{}, _root), do: make_ref()
 
   @spec format_error_reason(term()) :: String.t()
   defp format_error_reason(reason) when is_atom(reason),

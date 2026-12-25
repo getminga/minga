@@ -8,9 +8,11 @@ defmodule MingaEditor.FileTree.Freshness do
   alias Minga.Buffer
   alias Minga.Core.Plural
   alias Minga.LSP.SyncServer
+  alias Minga.Project.Detector
   alias Minga.Project.FileTree
   alias Minga.Project.FileTree.BufferSync
   alias Minga.Project.FileTree.GitStatus
+  alias Minga.Project.Root
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Request
   alias MingaEditor.EffectScheduler
@@ -303,8 +305,18 @@ defmodule MingaEditor.FileTree.Freshness do
   defp schedule_refresh(state, %FileTree{} = tree, opts) do
     file_tree = file_tree_state(state)
 
+    watch_opts = [
+      watch_owner: Keyword.get(opts, :watch_owner, self()),
+      git_watch_ref: Keyword.get(opts, :git_watch_ref, FileTreeState.git_watch_ref(file_tree))
+    ]
+
     request =
-      Refresh.request(tree, state.extension_surfaces.events_registry, opts, file_tree.refresh)
+      Refresh.request(
+        tree,
+        state.extension_surfaces.events_registry,
+        Keyword.merge(opts, watch_opts),
+        file_tree.refresh
+      )
 
     case EffectScheduler.schedule(state.effect_scheduler, request) do
       {:ok, _request_id, _disposition} ->
@@ -352,6 +364,7 @@ defmodule MingaEditor.FileTree.Freshness do
           state
           |> arm_trailing_refresh()
           |> maybe_synchronize_watchers(effect)
+          |> reconcile_git_watch()
           |> sync_buffer(FileTreeState.tree(file_tree))
           |> MingaEditor.schedule_render(16)
 
@@ -428,6 +441,7 @@ defmodule MingaEditor.FileTree.Freshness do
       |> set_file_tree(file_tree)
       |> arm_trailing_refresh()
       |> maybe_synchronize_watchers(effect)
+      |> reconcile_git_watch()
 
     case FileTreeState.tree(file_tree) do
       %FileTree{} = tree -> sync_buffer(state, tree)
@@ -454,13 +468,19 @@ defmodule MingaEditor.FileTree.Freshness do
         state
 
       %FileTree{} = tree ->
-        status = GitStatus.from_entries(entries, entry_base_path || git_root, tree.root)
-        updated_tree = FileTree.replace_git_status(tree, status)
-        file_tree = FileTreeState.replace_tree_metadata(file_tree, updated_tree)
+        scope_root = entry_base_path || git_root
 
-        state
-        |> set_file_tree(file_tree)
-        |> sync_buffer(updated_tree)
+        if tree_snapshot_in_scope?(tree.root, git_root, scope_root) do
+          status = GitStatus.from_entries(entries, scope_root, tree.root)
+          updated_tree = FileTree.replace_git_status(tree, status)
+          file_tree = FileTreeState.replace_tree_metadata(file_tree, updated_tree)
+
+          state
+          |> set_file_tree(file_tree)
+          |> sync_buffer(updated_tree)
+        else
+          state
+        end
     end
   end
 
@@ -796,44 +816,94 @@ defmodule MingaEditor.FileTree.Freshness do
   defp watcher_options(nil, context), do: [watcher_context: context]
   defp watcher_options(backend, context), do: [watcher_backend: backend, watcher_context: context]
 
+  @doc "Returns true when a repository snapshot covers the tree root without crossing a nested `.git` boundary."
+  @spec tree_snapshot_in_scope?(String.t(), String.t(), String.t()) :: boolean()
+  def tree_snapshot_in_scope?(tree_root, git_root, scope_root)
+      when is_binary(tree_root) and is_binary(git_root) and is_binary(scope_root) do
+    tree_canonical = canonical(tree_root)
+    git_canonical = canonical(git_root)
+    scope_canonical = canonical(scope_root)
+
+    path_in_scope?(tree_root, tree_canonical, scope_root, scope_canonical) and
+      not intermediate_git_boundary?(tree_root, tree_canonical, git_root, git_canonical)
+  end
+
   @doc "Ensures the git repository owning the resident file tree stays watched while the tree is open."
   @spec sync_git_watch(state(), String.t()) :: state()
   def sync_git_watch(state, root) when is_binary(root) do
     registry = state.extension_surfaces.events_registry
     owner = self()
+    {ref, file_tree} = FileTreeState.ensure_git_watch_ref(file_tree_state(state))
+    state = set_file_tree(state, file_tree)
 
     case tracked_git_root_for_tree(root) do
       nil ->
-        broadcast_file_tree_watch(owner, :replace, [], registry)
-        request_file_tree_git_watch(owner, root, registry)
+        broadcast_file_tree_watch(owner, ref, :replace, [], registry)
+        request_file_tree_git_watch(owner, ref, root, registry)
 
       git_root ->
-        broadcast_file_tree_watch(owner, :replace, [{git_root, root}], registry)
+        broadcast_file_tree_watch(owner, ref, :replace, [{git_root, root}], registry)
     end
 
     state
   end
 
-  @doc "Releases the Git repository watch held by a closed file tree."
+  @doc "Releases the Git repository watch held by a closed or failed file tree."
   @spec release_git_watch(state()) :: state()
   def release_git_watch(state) do
-    broadcast_file_tree_watch(
-      self(),
-      :release,
-      [],
-      state.extension_surfaces.events_registry
-    )
+    file_tree = file_tree_state(state)
 
-    state
+    case FileTreeState.git_watch_ref(file_tree) do
+      ref when is_reference(ref) ->
+        broadcast_file_tree_watch(
+          self(),
+          ref,
+          :release,
+          [],
+          state.extension_surfaces.events_registry
+        )
+
+        set_file_tree(state, FileTreeState.clear_git_watch_ref(file_tree))
+
+      nil ->
+        state
+    end
+  end
+
+  @spec reconcile_git_watch(state()) :: state()
+  defp reconcile_git_watch(state) do
+    file_tree = file_tree_state(state)
+
+    case {FileTreeState.tree(file_tree), file_tree.watchers.target} do
+      {%FileTree{root: root}, target} when is_binary(target) ->
+        sync_git_watch(state, root)
+
+      _closed_or_cleaned_up ->
+        release_git_watch(state)
+    end
   end
 
   @spec tracked_git_root_for_tree(String.t()) :: String.t() | nil
   defp tracked_git_root_for_tree(root) do
+    case candidate_tracked_git_root(root) do
+      nil ->
+        nil
+
+      git_root ->
+        if tree_snapshot_in_scope?(root, git_root, git_root), do: git_root, else: nil
+    end
+  end
+
+  @spec candidate_tracked_git_root(String.t()) :: String.t() | nil
+  defp candidate_tracked_git_root(root) do
     case Minga.Git.Repo.tracked_git_root_for_path(root) do
       nil ->
-        case Minga.Project.Root.canonical_path(root) do
-          {:ok, canonical} -> Minga.Git.Repo.tracked_git_root_for_path(canonical)
-          _error -> nil
+        case Root.canonical_path(root) do
+          {:ok, canonical_root} when canonical_root != root ->
+            Minga.Git.Repo.tracked_git_root_for_path(canonical_root)
+
+          _other ->
+            nil
         end
 
       git_root ->
@@ -841,25 +911,26 @@ defmodule MingaEditor.FileTree.Freshness do
     end
   end
 
-  @spec request_file_tree_git_watch(pid(), String.t(), Minga.Events.registry()) :: :ok
-  defp request_file_tree_git_watch(owner, root, registry) do
+  @spec request_file_tree_git_watch(pid(), reference(), String.t(), Minga.Events.registry()) ::
+          :ok
+  defp request_file_tree_git_watch(owner, ref, root, registry) do
     if Process.whereis(Minga.Eval.TaskSupervisor) do
       Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
-        ensure_file_tree_git_repo(owner, root, registry)
+        ensure_file_tree_git_repo(owner, ref, root, registry)
       end)
     end
 
     :ok
   end
 
-  @spec ensure_file_tree_git_repo(pid(), String.t(), Minga.Events.registry()) :: :ok
-  defp ensure_file_tree_git_repo(owner, root, registry) do
+  @spec ensure_file_tree_git_repo(pid(), reference(), String.t(), Minga.Events.registry()) :: :ok
+  defp ensure_file_tree_git_repo(owner, ref, root, registry) do
     case Minga.Git.root_for(root) do
       {:ok, git_root} ->
         result = Minga.Git.Repo.ensure_started(git_root, root, registry)
 
         if match?({:ok, _pid}, result) or match?({:error, {:already_started, _pid}}, result) do
-          broadcast_file_tree_watch(owner, :add, [{git_root, root}], registry)
+          broadcast_file_tree_watch(owner, ref, :add, [{git_root, root}], registry)
         end
 
         :ok
@@ -871,22 +942,67 @@ defmodule MingaEditor.FileTree.Freshness do
 
   @spec broadcast_file_tree_watch(
           pid(),
+          reference(),
           Minga.Events.HomeGitWatchedEvent.mode(),
           [Minga.Events.HomeGitWatchedEvent.watch_repo()],
           Minga.Events.registry()
         ) :: :ok
-  defp broadcast_file_tree_watch(owner, mode, repos, registry) do
+  defp broadcast_file_tree_watch(owner, ref, mode, repos, registry) do
     Minga.Events.broadcast(
       :home_git_watched,
       %Minga.Events.HomeGitWatchedEvent{
         owner: owner,
         source: :file_tree,
-        ref: :file_tree,
+        ref: ref,
         mode: mode,
         repos: repos
       },
       registry
     )
+  end
+
+  @spec path_in_scope?(String.t(), String.t(), String.t(), String.t()) :: boolean()
+  defp path_in_scope?(path, path_canonical, scope, scope_canonical) do
+    path_under_root?(Path.expand(path), Path.expand(scope)) or
+      path_under_root?(path_canonical, scope_canonical)
+  end
+
+  @spec intermediate_git_boundary?(String.t(), String.t(), String.t(), String.t()) :: boolean()
+  defp intermediate_git_boundary?(tree_root, tree_canonical, git_root, git_canonical) do
+    if same_root?(tree_root, tree_canonical, git_root, git_canonical) do
+      false
+    else
+      has_nested_dot_git?(Path.expand(tree_root), Path.expand(git_root)) or
+        has_nested_dot_git?(tree_canonical, git_canonical)
+    end
+  end
+
+  @spec has_nested_dot_git?(String.t(), String.t()) :: boolean()
+  defp has_nested_dot_git?(dir, stop_root) do
+    cond do
+      dir == stop_root or not path_under_root?(dir, stop_root) ->
+        false
+
+      Detector.version_controlled?(dir) ->
+        true
+
+      true ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: false, else: has_nested_dot_git?(parent, stop_root)
+    end
+  end
+
+  @spec same_root?(String.t(), String.t(), String.t(), String.t()) :: boolean()
+  defp same_root?(left, left_canonical, right, right_canonical) do
+    Path.expand(left) == Path.expand(right) or left_canonical == right_canonical
+  end
+
+  @spec canonical(String.t()) :: String.t()
+  defp canonical(path) do
+    case Root.canonical_path(path) do
+      {:ok, resolved} -> resolved
+      {:error, _reason} -> Path.expand(path)
+    end
   end
 
   @spec sync_buffer(state(), FileTree.t()) :: state()

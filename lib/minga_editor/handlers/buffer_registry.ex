@@ -1120,7 +1120,15 @@ defmodule MingaEditor.Handlers.BufferRegistry do
         |> monitor_buffer(buffer)
         |> Conversations.remember(origin)
 
-      {:ok, WindowFocus.commit_prepared_buffer_focus(prepared, accepted)}
+      committed = WindowFocus.commit_prepared_buffer_focus(prepared, accepted)
+
+      MingaEditor.State.Launchpad.maybe_release_git_watches(
+        state.workspace.launchpad,
+        committed.workspace.launchpad,
+        committed.extension_surfaces.events_registry
+      )
+
+      {:ok, committed}
     end
   end
 
@@ -1234,12 +1242,6 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       state.workspace
       |> SessionState.replace_window(source.id, window)
       |> SessionState.set_launchpad(nil)
-
-    MingaEditor.State.Launchpad.maybe_release_git_watches(
-      state.workspace.launchpad,
-      workspace.launchpad,
-      state.extension_surfaces.events_registry
-    )
 
     workspace =
       if state.workspace.windows.active == source.id,

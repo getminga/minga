@@ -2239,6 +2239,71 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.content(draft_b) == "B"
     end
 
+    test "rejected verified conversation open keeps Home git watch alive until accepted",
+         %{tmp_dir: dir} do
+      path = project_file!(dir, "source.txt", "on disk")
+      {:ok, canonical_dir} = Root.canonical_path(dir)
+      File.mkdir_p!(Path.join(canonical_dir, ".git"))
+      events_registry = :"conv_watch_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events_registry})
+      tracker_table = :"conv_watch_table_#{System.unique_integer([:positive])}"
+
+      Minga.Git.Stub.set_root(canonical_dir, canonical_dir)
+      Minga.Git.Stub.set_branch(canonical_dir, "main")
+
+      {:ok, repo_pid} =
+        Minga.Git.Repo.ensure_started(canonical_dir, canonical_dir, events_registry)
+
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      tracker =
+        start_supervised!(
+          {Minga.Git.Tracker,
+           name: nil,
+           events_registry: events_registry,
+           registry_table: tracker_table,
+           project_server: Minga.Project}
+        )
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(canonical_dir) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(canonical_dir)
+      end)
+
+      home =
+        dir
+        |> project_home()
+        |> then(fn s ->
+          %{s | extension_surfaces: %{s.extension_surfaces | events_registry: events_registry}}
+        end)
+        |> EditorState.enter_empty_state()
+
+      {conversation, b, _draft} = add_conversation(home, "Keep watch")
+      assert %MingaEditor.State.Launchpad{} = conversation.workspace.launchpad
+
+      assert %{repos: %{^canonical_dir => _}} =
+               :sys.get_state(tracker).home_watches[{self(), :home}]
+
+      assert is_pid(Minga.Git.Repo.lookup(canonical_dir))
+
+      stale_scope = {"/other/project", project_scope() |> elem(1)}
+
+      assert {:error, ^conversation, :project_changed} =
+               BufferRegistry.open_verified_source(conversation, path, stale_scope, b)
+
+      assert map_size(:sys.get_state(tracker).home_watches) == 1
+      assert is_pid(Minga.Git.Repo.lookup(canonical_dir))
+
+      assert {:ok, opened} =
+               BufferRegistry.open_verified_source(conversation, path, project_scope(), b)
+
+      on_exit(fn -> stop_added_buffers(opened, conversation) end)
+      assert :sys.get_state(tracker).home_watches == %{}
+    end
+
     for change <- [:activation, :delete] do
       test "a #{change} during final admission cannot commit the prepared source focus",
            %{tmp_dir: dir} do
