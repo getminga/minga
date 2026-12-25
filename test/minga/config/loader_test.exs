@@ -3575,6 +3575,68 @@ defmodule Minga.Config.LoaderTest do
         assert Options.get(options, :font_size) == 15
       end
     end
+
+    test "preserves string interpolation containing marker comments, replaces the real managed block, and reloads cleanly" do
+      initial = """
+      banner = \"\"\"
+      sample \#{
+      # BEGIN minga onboarding (managed by :setup)
+      "interpolated_marker_value"
+      # END minga onboarding
+      }
+      \"\"\"
+
+      Minga.Config.set(:tab_width, if(String.contains?(banner, "interpolated_marker_value"), do: 6, else: 2))
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :editing_model, :vim
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      choices = %{
+        editing_model: :cua,
+        theme: :astrodark,
+        font_size: 17
+      }
+
+      assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+      written = File.read!(config_path)
+      assert written =~ ~s|"interpolated_marker_value"|
+      refute written =~ "set :editing_model, :vim"
+      refute written =~ "set :theme, :catppuccin_frappe"
+      assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :cua
+      assert Options.get(test_options_server(), :theme) == :astrodark
+      assert Options.get(test_options_server(), :font_size) == 17
+
+      assert :ok =
+               OnboardingWriter.write(
+                 %{editing_model: :vim, theme: :catppuccin_latte, font_size: 14},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      assert :ok = Loader.reload(loader)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 14
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

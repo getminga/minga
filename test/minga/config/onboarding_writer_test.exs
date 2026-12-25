@@ -271,6 +271,41 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "keep this heredoc line intact"
       assert merged =~ "broken = ("
     end
+
+    test "ignores marker comments inside multiline string interpolation and nested blocks" do
+      existing = """
+      preview = \"\"\"
+      example: \#{
+      # BEGIN minga onboarding (managed by :setup)
+      :keep_interpolation
+      # END minga onboarding
+      }
+      \"\"\"
+
+      if false do
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :nested_ignored
+      # END minga onboarding
+      end
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :catppuccin_frappe
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ ":keep_interpolation"
+      assert merged =~ "set :theme, :nested_ignored"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

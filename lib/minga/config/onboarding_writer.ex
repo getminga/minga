@@ -185,9 +185,10 @@ defmodule Minga.Config.OnboardingWriter do
           {:ok, String.t()} | {:error, :invalid_utf8 | :invalid_syntax}
   defp merge_existing_source(existing, options) do
     if String.valid?(existing) do
-      case Code.string_to_quoted_with_comments(existing, []) do
-        {:ok, _ast, comments} ->
-          {:ok, merge_parsed_existing(existing, comments, managed_block(options))}
+      case Code.string_to_quoted_with_comments(existing, columns: true, token_metadata: true) do
+        {:ok, ast, comments} ->
+          top_comments = top_level_comments(comments, ast)
+          {:ok, merge_parsed_existing(existing, top_comments, managed_block(options))}
 
         {:error, _reason} ->
           {:error, :invalid_syntax}
@@ -195,6 +196,64 @@ defmodule Minga.Config.OnboardingWriter do
     else
       {:error, :invalid_utf8}
     end
+  end
+
+  @spec top_level_comments([map()], Macro.t()) :: [map()]
+  defp top_level_comments(comments, ast) do
+    spans =
+      ast
+      |> top_level_expressions()
+      |> Enum.map(&expression_line_span/1)
+      |> Enum.reject(&is_nil/1)
+
+    Enum.reject(comments, fn %{line: line} ->
+      Enum.any?(spans, fn {min_line, max_line} -> line >= min_line and line <= max_line end)
+    end)
+  end
+
+  @spec top_level_expressions(Macro.t()) :: [Macro.t()]
+  defp top_level_expressions({:__block__, meta, exprs}) when is_list(exprs) do
+    if Keyword.has_key?(meta, :closing) or Keyword.has_key?(meta, :parens) do
+      [{:__block__, meta, exprs}]
+    else
+      exprs
+    end
+  end
+
+  defp top_level_expressions(expr), do: [expr]
+
+  @spec expression_line_span(Macro.t()) :: {pos_integer(), pos_integer()} | nil
+  defp expression_line_span(expr) do
+    case collect_ast_lines(expr, []) do
+      [] -> nil
+      lines -> {Enum.min(lines), Enum.max(lines)}
+    end
+  end
+
+  @spec collect_ast_lines(term(), [pos_integer()]) :: [pos_integer()]
+  defp collect_ast_lines({_form, meta, args}, acc) when is_list(meta) do
+    acc = collect_meta_lines(meta, acc)
+    collect_ast_lines(args, acc)
+  end
+
+  defp collect_ast_lines({left, right}, acc) do
+    acc = collect_ast_lines(left, acc)
+    collect_ast_lines(right, acc)
+  end
+
+  defp collect_ast_lines(list, acc) when is_list(list) do
+    Enum.reduce(list, acc, &collect_ast_lines/2)
+  end
+
+  defp collect_ast_lines(_other, acc), do: acc
+
+  @spec collect_meta_lines(list(), [pos_integer()]) :: [pos_integer()]
+  defp collect_meta_lines(meta, acc) do
+    Enum.reduce(meta, acc, fn
+      {:line, line}, lines when is_integer(line) and line > 0 -> [line | lines]
+      {_key, nested}, lines when is_list(nested) -> collect_meta_lines(nested, lines)
+      _other, lines -> lines
+    end)
   end
 
   @spec merge_parsed_existing(String.t(), [map()], String.t()) :: String.t()
