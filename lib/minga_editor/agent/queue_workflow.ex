@@ -343,10 +343,18 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   end
 
   @spec edit_message(State.t(), origin(), QueuedInputSummary.identity()) :: State.t()
-  defp edit_message(state, {_, session, _} = origin, identity) when node(session) == node(),
+  defp edit_message(state, origin, identity) do
+    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(
+      state,
+      &do_edit_message(&1, origin, identity)
+    )
+  end
+
+  @spec do_edit_message(State.t(), origin(), QueuedInputSummary.identity()) :: State.t()
+  defp do_edit_message(state, {_, session, _} = origin, identity) when node(session) == node(),
     do: DraftWorkflow.recall_one(state, origin, identity)
 
-  defp edit_message(state, {_, session, _record} = origin, identity) do
+  defp do_edit_message(state, {_, session, _record} = origin, identity) do
     case authority(state, session) do
       {:ok, authority} ->
         QueuedInputEdit.open(state, origin, identity, fn
@@ -384,6 +392,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
 
   @spec change(State.t(), origin(), mutation()) :: State.t()
   defp change(state, origin, operation) do
+    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(
+      state,
+      &do_change(&1, origin, operation)
+    )
+  end
+
+  @spec do_change(State.t(), origin(), mutation()) :: State.t()
+  defp do_change(state, origin, operation) do
     case schedule(state, origin, operation) do
       :ok -> state
       {:error, reason} -> refuse(state, reason)
@@ -393,6 +409,14 @@ defmodule MingaEditor.Agent.QueueWorkflow do
   @doc "After a confirmed single-row recall, return to the originating composer if the queue still owns focus."
   @spec recalled(State.t()) :: State.t()
   def recalled(state) do
+    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(
+      state,
+      &do_recalled/1
+    )
+  end
+
+  @spec do_recalled(State.t()) :: State.t()
+  defp do_recalled(state) do
     case QueueSurface.close(state.workspace.agent_ui.queue) do
       {:closed, _return, surface} ->
         state |> install(surface) |> AgentCommands.scope_focus_input()

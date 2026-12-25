@@ -294,6 +294,21 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
+  @doc "Runs `fun` unless the active Chat is a cross-project read-only peek, in which case it notifies and skips `fun`."
+  @spec guard_read_only_peek(EditorState.t(), (EditorState.t() -> EditorState.t())) ::
+          EditorState.t()
+  def guard_read_only_peek(%EditorState{} = editor, fun) when is_function(fun, 1) do
+    case read_only_peek_notice(editor) do
+      {:read_only, message} ->
+        editor
+        |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
+        |> NoticeWorkflow.publish(message)
+
+      :writable ->
+        fun.(editor)
+    end
+  end
+
   @doc "Returns `{:read_only, notice}` when the active Chat is a cross-project read-only peek."
   @spec read_only_peek_notice(EditorState.t()) :: {:read_only, String.t()} | :writable
   def read_only_peek_notice(%EditorState{} = editor) do

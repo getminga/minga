@@ -2012,6 +2012,72 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     after_ctrl_c = MingaEditor.Commands.Agent.scope_ctrl_c(peeked_wired)
     assert after_ctrl_c.shell_runtime.state.notice.message =~ "Read-only peek"
 
+    # stop_current_session (SPC m x) and dequeue_to_editor are guarded as well.
+    after_stop_session = MingaEditor.Commands.Agent.stop_current_session(peeked_wired)
+    assert after_stop_session.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_stop_session_direct =
+      MingaEditor.Commands.AgentSession.stop_current_session(peeked_wired)
+
+    assert after_stop_session_direct.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_dequeue = MingaEditor.Commands.Agent.dequeue_to_editor(peeked_wired)
+    assert after_dequeue.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    # Queue remains inspectable/navigable during peek while all mutating queue actions are blocked.
+    q_id1 = {1, 1}
+    q_id2 = {2, 1}
+
+    q_origin = {id, live_pid, make_ref()}
+
+    q_row1 = %MingaAgent.Session.QueuedInputSummary{
+      identity: q_id1,
+      kind: :steering,
+      preview: "first queued",
+      attachment_count: 0
+    }
+
+    q_row2 = %MingaAgent.Session.QueuedInputSummary{
+      identity: q_id2,
+      kind: :follow_up,
+      preview: "second queued",
+      attachment_count: 0
+    }
+
+    queue_surface = %MingaEditor.Agent.QueueSurface{
+      origin: q_origin,
+      contents: %{pending: [q_row1, q_row2], removed: []},
+      selected_id: 1,
+      focus: {:focused, :transcript}
+    }
+
+    peeked_queue_ui =
+      MingaEditor.Agent.UIState.install_queue(peeked_wired.workspace.agent_ui, queue_surface)
+
+    peeked_queue =
+      MingaEditor.Shell.Traditional.Workflow.install_agent_ui(peeked_wired, peeked_queue_ui)
+
+    moved_queue = MingaEditor.Agent.QueueWorkflow.key(peeked_queue, :queue_next)
+    assert moved_queue.workspace.agent_ui.queue.selected_id == 2
+
+    assert moved_queue.shell_runtime.state.notice.message ==
+             peeked_queue.shell_runtime.state.notice.message
+
+    after_q_send = MingaEditor.Agent.QueueWorkflow.key(peeked_queue, :queue_send_now)
+    assert after_q_send.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_q_remove = MingaEditor.Agent.QueueWorkflow.key(peeked_queue, :queue_remove)
+    assert after_q_remove.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_q_edit = MingaEditor.Agent.QueueWorkflow.key(peeked_queue, :queue_edit)
+    assert after_q_edit.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_q_remove_disp = MingaEditor.Agent.QueueWorkflow.remove_displayed(peeked_queue, q_id1)
+    assert after_q_remove_disp.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    closed_queue = MingaEditor.Agent.QueueWorkflow.key(peeked_queue, :queue_close)
+    assert closed_queue.workspace.agent_ui.queue.focus == :unfocused
+
     # Full GUI dispatcher route for Stop button is guarded as well.
     after_gui_stop =
       MingaEditor.Handlers.GuiActionHandler.dispatch(

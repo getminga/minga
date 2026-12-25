@@ -1016,6 +1016,14 @@ defmodule MingaEditor.Commands.AgentSession do
   @doc "Stops the current agent session, routing remote sessions to their remote manager."
   @spec stop_current_session(state()) :: state()
   def stop_current_session(state) do
+    MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(
+      state,
+      &do_stop_current_session/1
+    )
+  end
+
+  @spec do_stop_current_session(state()) :: state()
+  defp do_stop_current_session(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         state

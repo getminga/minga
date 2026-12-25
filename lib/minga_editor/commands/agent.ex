@@ -244,17 +244,8 @@ defmodule MingaEditor.Commands.Agent do
   end
 
   @spec guard_read_only_peek(state(), (state() -> state())) :: state()
-  defp guard_read_only_peek(state, fun) do
-    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
-      {:read_only, message} ->
-        state
-        |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
-        |> NoticeWorkflow.publish(message)
-
-      :writable ->
-        fun.(state)
-    end
-  end
+  defp guard_read_only_peek(state, fun),
+    do: MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.guard_read_only_peek(state, fun)
 
   @spec foreground_continue_target(state()) :: {pid(), {String.t(), String.t()}} | nil
   defp foreground_continue_target(state) do
@@ -1464,7 +1455,10 @@ defmodule MingaEditor.Commands.Agent do
   Useful when you want to re-read or edit your queued messages. Does not stop streaming.
   """
   @spec dequeue_to_editor(state()) :: state()
-  def dequeue_to_editor(state) do
+  def dequeue_to_editor(state), do: guard_read_only_peek(state, &do_dequeue_to_editor/1)
+
+  @spec do_dequeue_to_editor(state()) :: state()
+  defp do_dequeue_to_editor(state) do
     case MingaEditor.State.Conversations.session(state) do
       nil ->
         state
@@ -1635,7 +1629,8 @@ defmodule MingaEditor.Commands.Agent do
 
   @doc "Stops the current agent session process."
   @spec stop_current_session(state()) :: state()
-  def stop_current_session(state), do: AgentSession.stop_current_session(state)
+  def stop_current_session(state),
+    do: guard_read_only_peek(state, &AgentSession.stop_current_session/1)
 
   @doc "Clears all saved agent sessions from disk."
   @spec clear_session_history(state()) :: state()

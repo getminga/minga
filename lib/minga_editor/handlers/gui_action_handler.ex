@@ -310,17 +310,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:agent_continue_turn, target}),
     do: AgentCommands.continue_displayed_turn(state, target)
 
-  defp dispatch_action(state, {:agent_queue_action, origin, action, row, source}) do
-    case MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.read_only_peek_notice(state) do
-      {:read_only, message} ->
-        state
-        |> MingaEditor.Handlers.Notifications.conversation_read_only(message)
-        |> NoticeWorkflow.publish(message)
-
-      :writable ->
-        MingaEditor.Agent.QueueWorkflow.click(state, origin, action, row, source)
-    end
-  end
+  defp dispatch_action(state, {:agent_queue_action, origin, action, row, source}),
+    do: MingaEditor.Agent.QueueWorkflow.click(state, origin, action, row, source)
 
   defp dispatch_action(
          state,
