@@ -119,9 +119,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
       {outcome, saved_digest}
     else
+      {:error, message, rb_errors} ->
+        result = save_failed_result(message, rb_errors)
+        {{:error, result, result.recovery_text}, nil}
+
       {:error, message} ->
-        result = save_failed_result(message)
-        {{:error, result, message}, nil}
+        result = save_failed_result(message, [])
+        {{:error, result, result.recovery_text}, nil}
     end
   end
 
@@ -244,7 +248,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           OnboardingWriter.snapshot(),
           String.t(),
           String.t()
-        ) :: {:ok, Writer.overlay_compensation() | nil} | {:error, String.t()}
+        ) :: {:ok, Writer.overlay_compensation() | nil} | {:error, String.t(), [String.t()]}
   defp clear_overlay_or_rollback(
          [],
          _writer_server,
@@ -272,7 +276,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           collect_rollback_errors([rollback_config(config_path, config_snap, written_source)])
 
         msg = OnboardingWriter.format_error(gui_settings_path, reason)
-        {:error, append_rollback_errors(msg, rb_errors)}
+        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
     end
   end
 
@@ -286,7 +290,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           String.t(),
           OnboardingWriter.snapshot(),
           String.t()
-        ) :: {:ok, String.t() | nil} | {:error, String.t()}
+        ) :: {:ok, String.t() | nil} | {:error, String.t(), [String.t()]}
   defp claim_gateway_or_rollback(
          nil,
          _cred_opts,
@@ -323,7 +327,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         msg =
           "Gateway \"#{gateway.name}\" already has a saved credential. Choose an unused name or rotate its token in /model."
 
-        {:error, append_rollback_errors(msg, rb_errors)}
+        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
 
       {:error, reason} ->
         rb_errors =
@@ -333,7 +337,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           ])
 
         msg = "Could not save gateway credential: #{inspect(reason)}"
-        {:error, append_rollback_errors(msg, rb_errors)}
+        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
     end
   end
 
@@ -345,7 +349,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           GenServer.server(),
           Writer.overlay_compensation() | nil,
           %{path: String.t(), snapshot: OnboardingWriter.snapshot(), written: String.t()}
-        ) :: :ok | {:error, String.t()}
+        ) :: :ok | {:error, String.t(), [String.t()]}
   defp run_post_save_hook_or_rollback(
          nil,
          _gateway_commit,
@@ -380,7 +384,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           ])
 
         msg = "Could not finish saving setup: #{inspect(reason)}"
-        {:error, append_rollback_errors(msg, rb_errors)}
+        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
     end
   end
 
@@ -639,8 +643,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     }
   end
 
-  @spec save_failed_result(String.t()) :: FinishResult.t()
-  defp save_failed_result(message) do
+  @spec save_failed_result(String.t(), [String.t()]) :: FinishResult.t()
+  defp save_failed_result(message, []) do
     %FinishResult{
       phase: :failed,
       apply_outcome: :pending,
@@ -649,6 +653,20 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         "#{message} Your previous config.exs and gui_settings.exs were preserved. Retry or cancel.",
       restart_summary: "",
       can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+  end
+
+  defp save_failed_result(message, _rb_errors) do
+    %FinishResult{
+      phase: :failed,
+      apply_outcome: :pending,
+      status_text: "Save failed; rollback needs review",
+      recovery_text:
+        "#{message} Review the files reported above on disk before trying setup again.",
+      restart_summary: "",
+      can_retry?: false,
       can_open_home?: false,
       can_continue_to_home?: false
     }

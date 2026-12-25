@@ -729,10 +729,15 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec finish(state(), keyword()) :: state()
   def finish(state, opts \\ []) do
     with_onboarding(state, fn onboarding ->
-      if Onboarding.finish_running?(onboarding) do
-        state
-      else
-        run_finish(state, onboarding, opts)
+      cond do
+        Onboarding.finish_running?(onboarding) ->
+          state
+
+        displaced_finish_active?(state) ->
+          reject_overlapping_finish(state, onboarding)
+
+        true ->
+          run_finish(state, onboarding, opts)
       end
     end)
   end
@@ -745,6 +750,9 @@ defmodule MingaEditor.Commands.Onboarding do
         not onboarding.finish.can_retry? or Onboarding.finish_running?(onboarding) ->
           state
 
+        displaced_finish_active?(state) ->
+          reject_overlapping_finish(state, onboarding)
+
         onboarding.config_saved? ->
           run_retry_apply(state, onboarding, opts)
 
@@ -752,6 +760,37 @@ defmodule MingaEditor.Commands.Onboarding do
           run_finish(state, onboarding, opts)
       end
     end)
+  end
+
+  @spec displaced_finish_active?(state()) :: boolean()
+  defp displaced_finish_active?(%EditorState{
+         interaction: %Interaction{pending_onboarding_finish: %{ref: ref}}
+       })
+       when is_reference(ref),
+       do: true
+
+  defp displaced_finish_active?(_state), do: false
+
+  @spec reject_overlapping_finish(state(), Onboarding.t()) :: state()
+  defp reject_overlapping_finish(state, onboarding) do
+    result = %FinishResult{
+      phase: :failed,
+      apply_outcome: :pending,
+      status_text: "Previous save still finishing",
+      recovery_text:
+        "A previous setup save is still running in the background. Wait for it to finish before saving again.",
+      restart_summary: "",
+      can_retry?: true,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+
+    put_onboarding(
+      state,
+      onboarding
+      |> Onboarding.set_finish_result(result)
+      |> Onboarding.set_save_error(result.recovery_text)
+    )
   end
 
   @doc "Closes the wizard and transitions to `*home*` when Finish permits (`can_open_home?` or `can_continue_to_home?`)."
@@ -1296,9 +1335,22 @@ defmodule MingaEditor.Commands.Onboarding do
 
   defp dispatch_oauth_flow_result({:error, reason}, owner, ref, caller, _expire_fun) do
     _ = OAuthOwner.fail(owner, ref)
-    send(caller, {:onboarding_oauth_result, ref, {:error, reason}})
+    send(caller, {:onboarding_oauth_result, ref, {:error, sanitize_oauth_error(reason)}})
     :ok
   end
+
+  @spec sanitize_oauth_error(term()) :: atom()
+  defp sanitize_oauth_error(reason)
+       when reason in [
+              :browser_launch_failed,
+              :timeout,
+              :access_denied,
+              :invalid_grant,
+              :cancelled
+            ],
+       do: reason
+
+  defp sanitize_oauth_error(_other), do: :failed
 
   @spec teardown_oauth(Onboarding.t()) :: :ok
   defp teardown_oauth(%Onboarding{} = onboarding) do

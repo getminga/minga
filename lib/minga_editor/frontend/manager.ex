@@ -187,6 +187,10 @@ defmodule MingaEditor.Frontend.Manager do
     # spawned renderer to exit before the VM does.
     Process.flag(:trap_exit, true)
 
+    # Keep raw inbound Port frames (including onboarding credentials) out of
+    # OTP crash reports and sys:get_status dumps.
+    Process.flag(:sensitive, true)
+
     # Port.Manager sends large binary render commands every frame.
     # Frequent full sweeps reclaim binary refs promptly.
     Process.flag(:fullsweep_after, 20)
@@ -683,9 +687,25 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   defp handle_decoded_event(event, state) do
-    broadcast(state.subscribers, {:minga_input, event})
+    broadcast(state.subscribers, {:minga_input, seal_onboarding_credentials(event)})
     {:noreply, state}
   end
+
+  @spec seal_onboarding_credentials(term()) :: term()
+  defp seal_onboarding_credentials({:gui_action, {:onboarding_api_key_save, provider_id, key}})
+       when is_binary(key) do
+    {:gui_action, {:onboarding_api_key_save, provider_id, MingaAgent.Credentials.Secret.new(key)}}
+  end
+
+  defp seal_onboarding_credentials(
+         {:gui_action, {:onboarding_gateway_update, {:set_token, token}}}
+       )
+       when is_binary(token) and token != "" do
+    {:gui_action,
+     {:onboarding_gateway_update, {:set_token, MingaAgent.Credentials.Secret.new(token)}}}
+  end
+
+  defp seal_onboarding_credentials(event), do: event
 
   @spec handle_ready(
           state(),

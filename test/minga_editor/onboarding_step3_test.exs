@@ -1335,6 +1335,10 @@ defmodule MingaEditor.OnboardingStep3Test do
                )
 
       assert result.phase == :failed
+      assert result.status_text == "Save failed; rollback needs review"
+      refute result.can_retry?
+      refute result.recovery_text =~ "previous config.exs and gui_settings.exs were preserved"
+      assert result.recovery_text =~ "Review the files reported above"
       assert msg =~ "changed concurrently during Finish"
       assert File.read!(config_path) =~ "set :tab_width, 6"
       assert File.read!(gui_path) =~ "set :theme, :astrodark"
@@ -1468,6 +1472,22 @@ defmodule MingaEditor.OnboardingStep3Test do
         MingaEditor.Shell.Traditional.ModalWorkflow.open(st_fin, {:conflict, conflict_payload})
 
       assert displaced_fin.interaction.pending_onboarding_finish.ref == fin_ref
+
+      # Resolving the conflict and reopening Setup before the displaced worker settles rejects a second Finish.
+      resolved_fin =
+        MingaEditor.Shell.Traditional.ModalWorkflow.resolve_conflict(
+          displaced_fin,
+          conflict_payload.buffer
+        )
+
+      reopened_fin =
+        open_step3(resolved_fin, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil)
+
+      assert current_onboarding(reopened_fin).finish.status_text ==
+               "Previous save still finishing"
+
+      assert current_onboarding(reopened_fin).finish_ref == nil
 
       completed =
         OnboardingCommands.handle_finish_result(
@@ -1703,6 +1723,63 @@ defmodule MingaEditor.OnboardingStep3Test do
         })
 
       assert normal_status.message == normal_msg
+
+      # Live Manager seals decoded credentials before broadcasting and hides raw secret bytes
+      # from both Process.info/2 (sensitive flag) and :sys.get_status/1.
+      fake_port_proc = spawn(fn -> receive do: (:stop -> :ok) end)
+
+      manager =
+        start_supervised!(
+          {MingaEditor.Frontend.Manager,
+           name: nil,
+           port_mode: :connected,
+           renderer_path: "unused",
+           port_opener: fn _spec, _opts -> fake_port_proc end,
+           port_commander: fn _port, _data, _opts -> true end}
+        )
+
+      :ok = MingaEditor.Frontend.Manager.subscribe(manager)
+      :ok = :sys.suspend(manager)
+      send(manager, {fake_port_proc, {:data, api_frame}})
+      send(manager, {fake_port_proc, {:data, gw_frame}})
+
+      # Because Manager sets Process.flag(:sensitive, true), OTP omits mailbox contents from diagnostics.
+      assert Process.info(manager, :messages) == {:messages, []}
+      refute inspect(:sys.get_status(manager)) =~ "sk-ant-secret"
+      refute inspect(:sys.get_status(manager)) =~ "gw-tok-value"
+      :ok = :sys.resume(manager)
+
+      assert_receive {:minga_input,
+                      {:gui_action, {:onboarding_api_key_save, "anthropic", api_sec}}}
+
+      assert Secret.non_empty?(api_sec)
+      refute inspect(api_sec) =~ "sk-ant-secret"
+
+      assert_receive {:minga_input,
+                      {:gui_action, {:onboarding_gateway_update, {:set_token, gw_sec}}}}
+
+      assert Secret.non_empty?(gw_sec)
+      refute inspect(gw_sec) =~ "gw-tok-value"
+
+      sys_status = :sys.get_status(manager)
+      refute inspect(sys_status) =~ "sk-ant-secret"
+      refute inspect(sys_status) =~ "gw-tok-value"
+
+      # OAuth worker sanitizes raw provider error strings to :failed before sending to Editor.
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+
+      st =
+        open_step3(state(ctx), oauth_path: oauth_path)
+        |> OnboardingCommands.oauth_start(
+          oauth_path: oauth_path,
+          oauth_flow_fun: fn _flow_opts -> {:error, "raw provider Bearer xyz"} end
+        )
+
+      oauth_ref = current_onboarding(st).oauth_ref
+      assert_receive {:onboarding_oauth_result, ^oauth_ref, {:error, :failed}}
+      send(fake_port_proc, :stop)
     end
   end
 
