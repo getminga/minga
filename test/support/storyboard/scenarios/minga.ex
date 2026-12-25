@@ -851,7 +851,8 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
         start: [conversation: QuestionProvider.conversation(:single)],
         reach: "esc esc",
         click_reach: [
-          {:gui_action, {:execute_command, "agent_tasks"}}
+          {:gui_action, {:execute_command, "agent_tasks"}},
+          {:sessions_row, QuestionProvider.prompt()}
         ],
         recognize: &question_focused?/1,
         checks: [

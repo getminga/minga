@@ -103,6 +103,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Opens and focuses the Sessions sidebar, defaulting to the first Needs you row when newly opened."
   @spec open(EditorState.t(), keyword()) :: EditorState.t()
   def open(%EditorState{} = editor, opts \\ []) do
+    editor = leave_text_entry(editor)
     current = state(editor)
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
     saved = Keyword.get(opts, :saved_sessions, [])
@@ -427,9 +428,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     if entry.kind in [:project_header, :section_header] do
       toggle_expand(editor, entry)
     else
+      focus_chat? =
+        not entry.cross_project? and entry.state == :needs_you and has_question?(editor, entry)
+
       editor
       |> update(&SessionsSidebar.select(&1, entry.key))
-      |> open_entry(entry, false)
+      |> open_entry(entry, focus_chat?)
     end
   end
 
@@ -736,6 +740,35 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     _ = BuiltinSurfaces.sync_sessions(sidebar.visible?, sidebar.focused?, badge, table)
     editor
   end
+
+  @spec has_question?(EditorState.t(), SessionsSidebarBuilder.row_entry()) :: boolean()
+  defp has_question?(editor, %{pid: pid}) when is_pid(pid) do
+    match?(%{question: {_, _}}, Map.get(editor.agent_connection.tasks.entries, pid))
+  end
+
+  defp has_question?(_editor, _entry), do: false
+
+  # The sidebar takes keys only in Normal/CUA state, so leave the composer, Insert, Replace, and Visual first.
+  @spec leave_text_entry(EditorState.t()) :: EditorState.t()
+  defp leave_text_entry(
+         %EditorState{workspace: %{agent_ui: %{panel: %{input_focused: true}}}} = state
+       ) do
+    state
+    |> MingaEditor.CompletionHandling.dismiss()
+    |> AgentCommands.scope_unfocus_input()
+  end
+
+  defp leave_text_entry(%EditorState{workspace: %{editing: %{mode: mode}}} = state)
+       when mode in [:insert, :replace, :visual] do
+    state = MingaEditor.CompletionHandling.dismiss(state)
+
+    %{
+      state
+      | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)
+    }
+  end
+
+  defp leave_text_entry(state), do: MingaEditor.CompletionHandling.dismiss(state)
 
   @spec maybe_put(keyword(), atom(), term()) :: keyword()
   defp maybe_put(opts, _key, nil), do: opts
