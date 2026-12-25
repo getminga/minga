@@ -834,6 +834,9 @@ defmodule MingaEditor.Commands.Onboarding do
         onboarding.config_saved? ->
           run_retry_apply(state, onboarding, opts)
 
+        not Onboarding.step3_finish?(onboarding, opts) ->
+          finish(state, opts)
+
         true ->
           run_finish(state, onboarding, opts)
       end

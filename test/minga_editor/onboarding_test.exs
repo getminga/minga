@@ -1242,6 +1242,47 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 19)"
       assert File.read!(gui_path) =~ "set :theme, :astrodark"
     end
+
+    test "retrying a failed two-step save routes through OnboardingSave and keeps native Quit protection active" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(gui_path, "use Minga.Config\nset :theme, :astrodark\n")
+
+      # First finish fails because the passed writer path does not match gui_path.
+      wrong_gui = Path.join(dir, "other_gui_settings.exs")
+      wrong_writer = start_supervised!({Writer, name: nil, path: wrong_gui}, id: :wrong_writer)
+
+      st_failed =
+        OnboardingCommands.open(%{Minga.Test.Call.state(ctx.editor) | effect_scheduler: nil},
+          origin: :setup,
+          steps: [:keys, :appearance],
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_font_size(19)
+        |> OnboardingCommands.finish(writer_server: wrong_writer)
+
+      assert current_onboarding(st_failed).finish.phase == :failed
+      assert current_onboarding(st_failed).finish.can_retry?
+      refute current_onboarding(st_failed).config_saved?
+
+      # Re-enable EffectScheduler and retry with a matching writer; native Quit guard stays active while saving.
+      good_writer = start_supervised!({Writer, name: nil, path: gui_path}, id: :good_writer)
+
+      sched_state = %{
+        st_failed
+        | effect_scheduler: Minga.Test.Call.state(ctx.editor).effect_scheduler
+      }
+
+      st_retrying = OnboardingCommands.retry_failed(sched_state, writer_server: good_writer)
+
+      assert MingaEditor.State.Interaction.onboarding_save?(st_retrying.interaction)
+      assert Onboarding.saving?(current_onboarding(st_retrying))
+      assert current_onboarding(st_retrying).save_request_id != nil
+    end
   end
 
   defp open_setup(st, opts \\ []) do
