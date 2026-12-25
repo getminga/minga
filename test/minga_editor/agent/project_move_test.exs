@@ -1846,6 +1846,92 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_tool_moves(final_state) == %{}
     end
 
+    test "drains a queued superseding move when the older executing move returns :session_busy after the chat already went idle",
+         %{tmp_dir: dir} do
+      for origin_a <- [:tool, :prompt] do
+        session_id = "session-superseded-busy-#{origin_a}-#{System.unique_integer([:positive])}"
+        source = Path.join(dir, "superseded-busy-source-#{origin_a}")
+        target_a = Path.join(dir, "superseded-busy-a-#{origin_a}")
+        target_b = Path.join(dir, "superseded-busy-b-#{origin_a}")
+        File.mkdir_p!(Path.join(source, ".git"))
+        File.mkdir_p!(Path.join(target_a, ".git"))
+        File.mkdir_p!(Path.join(target_b, ".git"))
+        {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+        {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+        {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+
+        session =
+          start_supervised!(
+            {Session,
+             session_id: session_id,
+             provider: Minga.Test.SessionSlowMockProvider,
+             persist?: false,
+             model_name: "anthropic/claude-sonnet-4",
+             credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+             provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
+            id: {:superseded_busy_session, origin_a, System.unique_integer([:positive])}
+          )
+
+        state_0 =
+          make_state(dir)
+          |> attach_session(session_id, session)
+          |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+
+        state_ready =
+          case origin_a do
+            :tool -> ProjectMove.handle_tool_request(state_0, session_id, canon_a, false)
+            :prompt -> ProjectMove.submit_target(state_0, canon_a)
+          end
+
+        assert_receive {:project_move_event,
+                        {:prepared, _, ^session_id, ^canon_a, ^origin_a, {:ready, _, _}} =
+                          ready_event}
+
+        # Start an active turn right before execution begins so Move A hits :session_busy inside Session.
+        :ok = Session.subscribe(session)
+        assert :ok = Session.send_prompt(session, "work")
+        provider_pid = MingaAgent.Session.ProviderLifecycle.pid(Call.state(session).provider)
+        _ = Call.state(provider_pid)
+
+        state_executing = ProjectMove.receive_event(state_ready, ready_event)
+
+        busy_state =
+          Conversations.update(
+            state_executing,
+            session_id,
+            &Conversation.set_status(&1, :thinking)
+          )
+
+        assert_receive {:project_move_event,
+                        {:moved, _attempt_a, ^session_id, ^canon_a, ^origin_a,
+                         {:error, :session_busy}} = busy_moved_event}
+
+        # While Move A's in-flight slot is still occupied, queue Move B and let the chat go idle.
+        queued_b = ProjectMove.handle_tool_request(busy_state, session_id, canon_b, false)
+        assert ProjectMove.pending_tool_moves(queued_b) == %{session_id => canon_b}
+
+        Minga.Test.SessionSlowMockProvider.proceed(provider_pid)
+        assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+        still_queued =
+          queued_b
+          |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+          |> ProjectMove.run_pending_if_idle(session, :idle)
+
+        assert ProjectMove.pending_tool_moves(still_queued) == %{session_id => canon_b}
+
+        # Delivering Move A's superseded :session_busy frees the slot and drains Move B immediately.
+        final_state =
+          still_queued
+          |> ProjectMove.receive_event(busy_moved_event)
+          |> await_move_ok(session_id)
+
+        assert Session.working_folder(session) == {:project, canon_b}
+        assert final_state.workspace.file_tree.project_root == canon_b
+        assert ProjectMove.pending_tool_moves(final_state) == %{}
+      end
+    end
+
     test "resumes a queued approved tool move when manual compaction settles without a turn status change",
          %{tmp_dir: dir} do
       options = start_supervised!({Minga.Config.Options, name: nil})
@@ -14762,6 +14848,86 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                ).items
 
       assert title =~ "scratch files were not moved and remain in Scratch"
+    end
+
+    test "delayed working_folder_changed from an earlier move does not rewind workspace after a newer move completes",
+         %{tmp_dir: dir} do
+      session_id = "session-delayed-wfc-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "delayed-wfc-source")
+      proj_a = Path.join(dir, "delayed-wfc-a")
+      proj_b = Path.join(dir, "delayed-wfc-b")
+      proj_c = Path.join(dir, "delayed-wfc-c")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      File.mkdir_p!(Path.join(proj_c, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+      {:ok, canon_c} = Minga.Project.Root.canonical_path(proj_c)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      :ok = Session.subscribe(session)
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      # Move 1 completes to proj_a; hold its {:working_folder_changed, session_id, {:project, canon_a}} event.
+      after_move_1 =
+        state_0
+        |> ProjectMove.submit_target(canon_a)
+        |> await_event()
+        |> await_event()
+
+      assert_receive {:agent_event, ^session,
+                      {:working_folder_changed, ^session_id, {:project, ^canon_a}}}
+
+      assert after_move_1.workspace.file_tree.project_root == canon_a
+
+      # Move 2 completes to proj_b.
+      after_move_2 =
+        after_move_1
+        |> ProjectMove.submit_target(canon_b)
+        |> await_event()
+        |> await_event()
+
+      assert_receive {:agent_event, ^session,
+                      {:working_folder_changed, ^session_id, {:project, ^canon_b}}}
+
+      assert after_move_2.workspace.file_tree.project_root == canon_b
+
+      assert {:ok, %Conversation{project_root: ^canon_b}} =
+               Conversations.fetch(after_move_2, session_id)
+
+      # Deliver the held Move 1 folder event: confirms against Session and never rewinds to proj_a.
+      after_delayed =
+        after_move_2
+        |> ProjectMove.working_folder_changed(session, session_id, {:project, canon_a})
+        |> await_event()
+
+      assert after_delayed.workspace.file_tree.project_root == canon_b
+
+      assert {:ok, %Conversation{project_root: ^canon_b}} =
+               Conversations.fetch(after_delayed, session_id)
+
+      # A genuinely newer external Session.change_working_folder still confirms and updates cleanly.
+      assert :ok = Session.change_working_folder(session, {:project, canon_c})
+
+      assert_receive {:agent_event, ^session,
+                      {:working_folder_changed, ^session_id, {:project, ^canon_c}}}
+
+      after_external =
+        after_delayed
+        |> ProjectMove.working_folder_changed(session, session_id, {:project, canon_c})
+        |> await_event()
+
+      assert after_external.workspace.file_tree.project_root == canon_c
+
+      assert {:ok, %Conversation{project_root: ^canon_c}} =
+               Conversations.fetch(after_external, session_id)
     end
 
     test "never deletes the destination directory when moving an empty scratch directory into itself by direct path or symlink",

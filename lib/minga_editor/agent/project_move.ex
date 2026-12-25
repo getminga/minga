@@ -168,6 +168,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:session_restarted_reconciled, String.t(), pid(), WorkingFolder.t() | nil,
              MingaEditor.State.Agent.display_status() | nil, non_neg_integer(), non_neg_integer(),
              reference()}
+          | {:folder_event_confirmed, String.t(), pid(), WorkingFolder.t(),
+             {:ok, term()} | :unavailable}
           | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -341,7 +343,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
         if conversation_busy?(state, session_id) do
-          put_pending_tool_move(state, session_id, canonical_path)
+          state
+          |> EditorState.begin_project_move(session_id, make_ref())
+          |> put_pending_tool_move(session_id, canonical_path)
         else
           start_prepare(state, session_id, session, canonical_path, :tool,
             started_while_in_flight?: true
@@ -349,7 +353,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       nil ->
-        put_pending_tool_move(state, session_id, canonical_path)
+        state
+        |> EditorState.begin_project_move(session_id, make_ref())
+        |> put_pending_tool_move(session_id, canonical_path)
     end
   end
 
@@ -1015,20 +1021,79 @@ defmodule MingaEditor.Agent.ProjectMove do
       when is_pid(session_pid) and is_binary(session_id) do
     if resolve_local_session(state, session_id) == session_pid and
          concrete_working_folder?(folder) do
-      activate? = not Map.has_key?(pending_tool_moves(state), session_id)
-
-      state
-      |> EditorState.confirm_session_folder(session_id)
-      |> EditorState.note_conversation_folder_event(session_id)
-      |> record_working_folder_changed_seq(session_id, session_pid, folder)
-      |> retire_confirmed_chat_only_watches_for_folder(session_id, folder)
-      |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
-      |> resolve_folder_with_retained_checks(session_id, folder)
-      |> MingaEditor.schedule_render(16)
+      if confirm_folder_event_async?(state, session_id, session_pid, folder) do
+        start_folder_event_confirm(state, session_id, session_pid, folder)
+      else
+        apply_confirmed_working_folder_changed(state, session_pid, session_id, folder)
+      end
     else
       state
     end
   end
+
+  @spec confirm_folder_event_async?(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t()
+        ) :: boolean()
+  defp confirm_folder_event_async?(state, session_id, session_pid, folder) do
+    committed_sequence(state, session_id, session_pid) > 0 or
+      case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
+        {_ref, ^session_pid, _mon, _src, active_target, _mf?, :executing} ->
+          committed_target_if_moved(folder, active_target) == nil
+
+        _other ->
+          false
+      end
+  end
+
+  @spec start_folder_event_confirm(EditorState.t(), String.t(), pid(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp start_folder_event_confirm(state, session_id, session_pid, event_folder) do
+    editor = self()
+
+    work = fn ->
+      snapshot = safe_working_folder_snapshot(session_pid, [], nil)
+
+      send(
+        editor,
+        {:project_move_event,
+         {:folder_event_confirmed, session_id, session_pid, event_folder, snapshot}}
+      )
+    end
+
+    case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
+      {:ok, _worker} -> state
+      {:error, _reason} -> state
+    end
+  end
+
+  @spec apply_confirmed_working_folder_changed(
+          EditorState.t(),
+          pid(),
+          String.t(),
+          WorkingFolder.t()
+        ) :: EditorState.t()
+  defp apply_confirmed_working_folder_changed(state, session_pid, session_id, folder) do
+    activate? = not Map.has_key?(pending_tool_moves(state), session_id)
+
+    state
+    |> EditorState.confirm_session_folder(session_id)
+    |> EditorState.note_conversation_folder_event(session_id)
+    |> record_working_folder_changed_seq(session_id, session_pid, folder)
+    |> retire_confirmed_chat_only_watches_for_folder(session_id, folder)
+    |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
+    |> resolve_folder_with_retained_checks(session_id, folder)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec same_working_folder?(WorkingFolder.t(), WorkingFolder.t()) :: boolean()
+  defp same_working_folder?({kind_a, path_a}, {kind_b, path_b})
+       when is_binary(path_a) and is_binary(path_b),
+       do: kind_a == kind_b and same_canonical_target?(path_a, path_b)
+
+  defp same_working_folder?(left, right), do: left == right
 
   @spec confirm_concrete_folder(EditorState.t(), String.t(), WorkingFolder.t() | nil) ::
           EditorState.t()
@@ -1409,6 +1474,13 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  def receive_event(
+        state,
+        {:folder_event_confirmed, session_id, session_pid, event_folder, snapshot}
+      ) do
+    apply_folder_event_snapshot(state, session_id, session_pid, event_folder, snapshot)
+  end
+
   def receive_event(state, {:project_created, attempt, {:ok, canonical, created?}}) do
     case resolve_create_target(state, attempt) do
       :matching_modal ->
@@ -1447,6 +1519,51 @@ defmodule MingaEditor.Agent.ProjectMove do
         report_stale_create_error(state, message)
     end
   end
+
+  @spec apply_folder_event_snapshot(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t(),
+          {:ok, term()} | :unavailable
+        ) :: EditorState.t()
+  defp apply_folder_event_snapshot(
+         state,
+         session_id,
+         session_pid,
+         event_folder,
+         {:ok, {observed_folder, commit_seq, _receipt}}
+       )
+       when is_integer(commit_seq) and commit_seq >= 0 do
+    if resolve_local_session(state, session_id) == session_pid and
+         concrete_working_folder?(observed_folder) do
+      current_seq = committed_sequence(state, session_id, session_pid)
+
+      cond do
+        commit_seq > current_seq ->
+          state
+          |> put_committed_sequence(session_id, session_pid, commit_seq)
+          |> apply_confirmed_working_folder_changed(session_pid, session_id, observed_folder)
+
+        commit_seq == current_seq and same_working_folder?(observed_folder, event_folder) ->
+          apply_confirmed_working_folder_changed(state, session_pid, session_id, observed_folder)
+
+        true ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  defp apply_folder_event_snapshot(
+         state,
+         _session_id,
+         _session_pid,
+         _event_folder,
+         _unavailable
+       ),
+       do: state
 
   @spec handle_moved_event(
           EditorState.t(),
@@ -1606,7 +1723,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       true ->
-        pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
+        state
+        |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> EditorState.prune_attempt_seq_if_unused(attempt.ref)
+        |> run_pending_for_session(session_id, attempt.session)
     end
   end
 
@@ -9144,7 +9264,7 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     cond do
       is_reference(ref) and not EditorState.current_project_move?(state, session_id, ref) ->
-        state
+        drain_superseded_busy_move(state, session_id, session, ref)
 
       conversation_busy?(state, session_id) ->
         put_pending_tool_move(state, session_id, target_path)
@@ -9174,17 +9294,39 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp handle_busy_move(
          state,
          session_id,
-         _session,
+         session,
          _target_path,
          :prompt,
          ref,
          _prep_gen,
          _attempt_epoch
        ) do
-    state
-    |> clear_request_state(session_id, ref)
-    |> sync_active_workspace_to_conversation(session_id)
-    |> NoticeWorkflow.publish(@busy_message)
+    if is_reference(ref) and not EditorState.current_project_move?(state, session_id, ref) do
+      drain_superseded_busy_move(state, session_id, session, ref)
+    else
+      state
+      |> clear_request_state(session_id, ref)
+      |> sync_active_workspace_to_conversation(session_id)
+      |> NoticeWorkflow.publish(@busy_message)
+    end
+  end
+
+  @spec drain_superseded_busy_move(EditorState.t(), String.t(), pid() | nil, reference()) ::
+          EditorState.t()
+  defp drain_superseded_busy_move(state, session_id, session, ref) do
+    live_session = resolve_local_session(state, session_id) || session
+
+    state =
+      state
+      |> EditorState.prune_attempt_seq_if_unused(ref)
+      |> settle_deferred_checks_after_error(session_id, nil)
+
+    state =
+      if is_pid(live_session),
+        do: run_pending_for_session(state, session_id, live_session),
+        else: state
+
+    MingaEditor.schedule_render(state, 16)
   end
 
   @spec retry_settled_busy_move(
