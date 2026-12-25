@@ -86,6 +86,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   def activate(%EditorState{last_conversation: id} = state, id, _arrival) do
     state
     |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resync_pending_folder(id)
     |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
 
@@ -109,7 +110,9 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
             true -> state
           end
 
-        ProjectMove.resume_pending_confirm(state, notify_if_blocked?: true)
+        state
+        |> ProjectMove.resync_pending_folder(id)
+        |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
 
       :error ->
         state

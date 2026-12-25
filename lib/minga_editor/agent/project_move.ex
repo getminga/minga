@@ -95,7 +95,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:worker_crash_reconciled, String.t(), reference(), pid(), WorkingFolder.t(),
              String.t(), term(), WorkingFolder.t() | nil}
           | {:session_restarted_reconciled, String.t(), pid(), WorkingFolder.t() | nil,
-             MingaEditor.State.Agent.display_status() | nil, non_neg_integer(), non_neg_integer()}
+             MingaEditor.State.Agent.display_status() | nil, non_neg_integer(), non_neg_integer(),
+             reference()}
           | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -126,7 +127,9 @@ defmodule MingaEditor.Agent.ProjectMove do
             NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
 
           true ->
-            PromptUI.open(state, MovePrompt, default: "")
+            state
+            |> resync_pending_folder(session_id)
+            |> PromptUI.open(MovePrompt, default: "")
         end
     end
   end
@@ -261,6 +264,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       session_id when is_binary(session_id) ->
         state
         |> EditorState.note_project_move_settled(session_id)
+        |> resync_pending_folder(session_id)
         |> run_pending_for_session(session_id, session_pid)
 
       _unknown ->
@@ -514,7 +518,30 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> EditorState.note_conversation_folder_event(session_id)
       |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
       |> maybe_report_early_exit_folder_match(session_id, folder)
+      |> maybe_resolve_pending_folder_resync(session_id, folder)
       |> MingaEditor.schedule_render(16)
+    else
+      state
+    end
+  end
+
+  @doc "Asynchronously resyncs a chat's working folder when a prior restart reconciliation could not observe it."
+  @spec resync_pending_folder(EditorState.t(), String.t(), keyword()) :: EditorState.t()
+  def resync_pending_folder(state, session_id, opts \\ [])
+      when is_binary(session_id) and is_list(opts) do
+    if EditorState.has_pending_folder_resync?(state, session_id) and
+         not EditorState.has_restart_reconcile_in_flight?(state, session_id) do
+      case resolve_local_session(state, session_id) do
+        live_session when is_pid(live_session) ->
+          task_supervisor = Keyword.get(opts, :task_supervisor, Minga.Eval.TaskSupervisor)
+
+          state
+          |> EditorState.clear_restart_reconcile_retries(session_id)
+          |> start_restart_reconcile(session_id, live_session, task_supervisor)
+
+        nil ->
+          state
+      end
     else
       state
     end
@@ -533,6 +560,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     if EditorState.has_restart_pending_project_move?(state, session_id) or
          EditorState.has_early_exit_scratch_check?(state, session_id) or
+         EditorState.has_pending_folder_resync?(state, session_id) or
          Map.has_key?(pending_tool_moves(state), session_id) do
       task_supervisor = Keyword.get(opts, :task_supervisor, Minga.Eval.TaskSupervisor)
       max_retries = Keyword.get(opts, :max_reconcile_retries, 2)
@@ -707,11 +735,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   def receive_event(
         state,
         {:session_restarted_reconciled, session_id, restarted_pid, committed, live_status,
-         captured_status_gen, captured_folder_gen}
+         captured_status_gen, captured_folder_gen, reconcile_token}
       ) do
-    if resolve_local_session(state, session_id) == restarted_pid do
-      apply_session_restarted_reconciled(
-        state,
+    if resolve_local_session(state, session_id) == restarted_pid and
+         EditorState.current_restart_reconcile?(state, session_id, reconcile_token) do
+      state
+      |> EditorState.clear_restart_reconcile_token(session_id)
+      |> apply_session_restarted_reconciled(
         session_id,
         restarted_pid,
         committed,
@@ -1464,6 +1494,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t()
   defp start_restart_reconcile(state, session_id, new_pid, task_supervisor) do
     editor = self()
+    token = make_ref()
+    state = EditorState.put_restart_reconcile_token(state, session_id, token)
 
     {captured_status_gen, captured_folder_gen} =
       EditorState.conversation_event_generations(state, session_id)
@@ -1476,7 +1508,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         editor,
         {:project_move_event,
          {:session_restarted_reconciled, session_id, new_pid, committed, live_status,
-          captured_status_gen, captured_folder_gen}}
+          captured_status_gen, captured_folder_gen, token}}
       )
     end
 
@@ -1486,8 +1518,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error, _reason} ->
         state
+        |> EditorState.clear_restart_reconcile_token(session_id)
         |> EditorState.clear_restart_reconcile_retries(session_id)
-        |> finalize_unresolved_restart_reconcile(session_id, new_pid, true)
+        |> finalize_unresolved_restart_reconcile(session_id, new_pid, nil, true)
     end
   end
 
@@ -1507,7 +1540,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          nil,
          live_status,
          captured_status_gen,
-         captured_folder_gen
+         _captured_folder_gen
        ) do
     {cur_status_gen, _cur_folder_gen} =
       EditorState.conversation_event_generations(state, session_id)
@@ -1520,9 +1553,13 @@ defmodule MingaEditor.Agent.ProjectMove do
         next_state
 
       {:exhausted, next_state} ->
-        {_, cur_folder_gen} = EditorState.conversation_event_generations(next_state, session_id)
-        folder_fresh? = cur_folder_gen == captured_folder_gen
-        finalize_unresolved_restart_reconcile(next_state, session_id, live_session, folder_fresh?)
+        finalize_unresolved_restart_reconcile(
+          next_state,
+          session_id,
+          live_session,
+          live_status,
+          status_fresh?
+        )
     end
   end
 
@@ -1541,27 +1578,62 @@ defmodule MingaEditor.Agent.ProjectMove do
     status_fresh? = cur_status_gen == captured_status_gen
     folder_fresh? = cur_folder_gen == captured_folder_gen
 
-    state =
-      state
-      |> EditorState.clear_restart_reconcile_retries(session_id)
-      |> reconcile_restarted_status(session_id, live_status, status_fresh?)
-
+    state = reconcile_restarted_status(state, session_id, live_status, status_fresh?)
+    {resync_entry, state} = EditorState.pop_pending_folder_resync(state, session_id)
     {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
 
     {state, early_reported_ref} =
       maybe_reconcile_early_exit_scratch(state, early_entry, committed)
 
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
+    effective_entry = restart_entry || resync_to_restart_entry(resync_entry)
 
-    dispatch_restart_reconcile_entry(
-      state,
-      session_id,
-      live_session,
-      restart_entry,
-      committed,
-      {folder_fresh?, early_reported_ref}
-    )
+    state =
+      dispatch_restart_reconcile_entry(
+        state,
+        session_id,
+        live_session,
+        effective_entry,
+        committed,
+        {folder_fresh?, early_reported_ref}
+      )
+
+    maybe_retry_missing_status(state, session_id, live_session, live_status, status_fresh?)
   end
+
+  @spec maybe_retry_missing_status(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          MingaEditor.State.Agent.display_status() | nil,
+          boolean()
+        ) :: EditorState.t()
+  defp maybe_retry_missing_status(state, session_id, live_session, nil, true) do
+    if Map.has_key?(pending_tool_moves(state), session_id) do
+      case EditorState.consume_restart_reconcile_retry(state, session_id) do
+        {:retry, next_state} ->
+          start_restart_reconcile(next_state, session_id, live_session, Minga.Eval.TaskSupervisor)
+
+        {:exhausted, next_state} ->
+          report_and_clear_stranded_queued_move(next_state, session_id)
+      end
+    else
+      EditorState.clear_restart_reconcile_retries(state, session_id)
+    end
+  end
+
+  defp maybe_retry_missing_status(state, session_id, _live_session, _live_status, _status_fresh?),
+    do: EditorState.clear_restart_reconcile_retries(state, session_id)
+
+  @spec resync_to_restart_entry(
+          {:retired_executing, reference(), String.t(), boolean()}
+          | :folder_only
+          | nil
+        ) :: {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()} | nil
+  defp resync_to_restart_entry({:retired_executing, ref, target_path, move_files?}),
+    do: {:retired_executing, ref, WorkingFolder.at(target_path), target_path, move_files?}
+
+  defp resync_to_restart_entry(_other), do: nil
 
   @spec maybe_retry_restart_reconcile(EditorState.t(), String.t(), pid()) ::
           {:retried | :exhausted, EditorState.t()}
@@ -1591,21 +1663,180 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid(),
+          MingaEditor.State.Agent.display_status() | nil,
           boolean()
         ) :: EditorState.t()
-  defp finalize_unresolved_restart_reconcile(state, session_id, live_session, folder_fresh?) do
-    {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
-    {state, early_reported_ref} = publish_unresolved_early_exit_notice(state, early_entry)
+  defp finalize_unresolved_restart_reconcile(
+         state,
+         session_id,
+         live_session,
+         live_status,
+         status_fresh?
+       ) do
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
+    state = record_unresolved_folder_resync(state, session_id, restart_entry)
+    resolve_unresolved_queued_move(state, session_id, live_session, live_status, status_fresh?)
+  end
 
-    dispatch_restart_reconcile_entry(
-      state,
+  @spec record_unresolved_folder_resync(
+          EditorState.t(),
+          String.t(),
+          {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
+          | {:interrupted_prepare, reference(), String.t()}
+          | nil
+        ) :: EditorState.t()
+  defp record_unresolved_folder_resync(
+         state,
+         session_id,
+         {:retired_executing, retired_ref, _source, target_path, move_files?}
+       ) do
+    state
+    |> EditorState.put_pending_folder_resync(
       session_id,
-      live_session,
-      restart_entry,
-      nil,
-      {folder_fresh?, early_reported_ref}
+      {:retired_executing, retired_ref, target_path, move_files?}
     )
+    |> publish_unresolved_retired_notice(target_path, move_files?)
+  end
+
+  defp record_unresolved_folder_resync(
+         state,
+         session_id,
+         {:interrupted_prepare, _retired_ref, target_path}
+       ) do
+    display = Project.collapse_home(target_path)
+
+    state
+    |> EditorState.put_pending_folder_resync(session_id, :folder_only)
+    |> NoticeWorkflow.publish(
+      "Move to #{display} was interrupted when the chat session restarted."
+    )
+  end
+
+  defp record_unresolved_folder_resync(state, session_id, nil) do
+    if EditorState.has_pending_folder_resync?(state, session_id) do
+      state
+    else
+      case Map.get(state.agent_connection.early_exit_scratch_checks, session_id) do
+        {_early_ref, early_target, _kind} ->
+          state
+          |> EditorState.put_pending_folder_resync(session_id, :folder_only)
+          |> publish_unresolved_retired_notice(early_target, true)
+
+        nil ->
+          maybe_mark_folder_only_resync(state, session_id)
+      end
+    end
+  end
+
+  @spec maybe_mark_folder_only_resync(EditorState.t(), String.t()) :: EditorState.t()
+  defp maybe_mark_folder_only_resync(state, session_id) do
+    if Map.has_key?(pending_tool_moves(state), session_id),
+      do: EditorState.put_pending_folder_resync(state, session_id, :folder_only),
+      else: state
+  end
+
+  @spec publish_unresolved_retired_notice(EditorState.t(), String.t(), boolean()) ::
+          EditorState.t()
+  defp publish_unresolved_retired_notice(state, target_path, true) do
+    display = Project.collapse_home(target_path)
+
+    message =
+      "Could not confirm whether chat or scratch files moved to #{display} after the chat session restarted."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_unresolved_retired_notice(state, target_path, false) do
+    display = Project.collapse_home(target_path)
+
+    message =
+      "Could not confirm whether chat moved to #{display} after the chat session restarted."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  @spec resolve_unresolved_queued_move(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          MingaEditor.State.Agent.display_status() | nil,
+          boolean()
+        ) :: EditorState.t()
+  defp resolve_unresolved_queued_move(state, session_id, live_session, live_status, status_fresh?) do
+    if Map.has_key?(pending_tool_moves(state), session_id) do
+      cond do
+        not conversation_busy?(state, session_id) ->
+          run_pending_for_session(state, session_id, live_session)
+
+        is_nil(live_status) and status_fresh? ->
+          report_and_clear_stranded_queued_move(state, session_id)
+
+        true ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  @spec report_and_clear_stranded_queued_move(EditorState.t(), String.t()) :: EditorState.t()
+  defp report_and_clear_stranded_queued_move(state, session_id) do
+    {queued_target, state} = EditorState.pop_pending_project_move(state, session_id)
+    {ref, _epoch, state} = EditorState.ensure_project_move_attempt(state, session_id)
+    state = EditorState.finish_project_move(state, session_id, ref)
+
+    if is_binary(queued_target) do
+      display = Project.collapse_home(queued_target)
+
+      message =
+        "Could not confirm chat turn status for #{display} after the chat session restarted; queued move was not run."
+
+      state
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message)
+    else
+      state
+    end
+  end
+
+  @spec maybe_resolve_pending_folder_resync(EditorState.t(), String.t(), WorkingFolder.t()) ::
+          EditorState.t()
+  defp maybe_resolve_pending_folder_resync(state, session_id, folder) do
+    case EditorState.pop_pending_folder_resync(state, session_id) do
+      {{:retired_executing, _ref, target_path, false}, next_state} ->
+        case committed_target_if_moved(folder, target_path) do
+          committed_target when is_binary(committed_target) ->
+            NoticeWorkflow.publish(
+              next_state,
+              "Moved chat to #{Project.collapse_home(committed_target)}."
+            )
+
+          nil ->
+            NoticeWorkflow.publish(
+              next_state,
+              "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+            )
+        end
+
+      {{:retired_executing, _ref, target_path, true}, next_state} ->
+        if committed_target_if_moved(folder, target_path) == nil do
+          {_early, next_state} = EditorState.pop_early_exit_scratch_check(next_state, session_id)
+
+          NoticeWorkflow.publish(
+            next_state,
+            "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
+          )
+        else
+          next_state
+        end
+
+      {_other, next_state} ->
+        next_state
+    end
   end
 
   @spec dispatch_restart_reconcile_entry(
@@ -1998,40 +2229,6 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp maybe_reconcile_early_exit_scratch(state, nil, _committed), do: {state, nil}
-
-  @spec publish_unresolved_early_exit_notice(
-          EditorState.t(),
-          {reference(), String.t(), :unmoved | :unconfirmed} | nil
-        ) :: {EditorState.t(), reference() | nil}
-  defp publish_unresolved_early_exit_notice(state, nil), do: {state, nil}
-
-  defp publish_unresolved_early_exit_notice(state, {early_ref, early_target, :unmoved}) do
-    display = Project.collapse_home(early_target)
-
-    message =
-      "Could not confirm chat folder or scratch file transfer for #{display} after the chat session restarted; scratch files were not moved."
-
-    state =
-      state
-      |> NoticeWorkflow.publish(message)
-      |> NoticeWorkflow.publish_failure(message)
-
-    {state, early_ref}
-  end
-
-  defp publish_unresolved_early_exit_notice(state, {early_ref, early_target, :unconfirmed}) do
-    display = Project.collapse_home(early_target)
-
-    message =
-      "Could not confirm chat folder or scratch file transfer for #{display} after the chat session restarted."
-
-    state =
-      state
-      |> NoticeWorkflow.publish(message)
-      |> NoticeWorkflow.publish_failure(message)
-
-    {state, early_ref}
-  end
 
   @spec maybe_publish_early_exit_unmoved_scratch(EditorState.t(), String.t() | nil) ::
           EditorState.t()

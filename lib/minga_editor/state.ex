@@ -679,6 +679,65 @@ defmodule MingaEditor.State do
     }
   end
 
+  @doc "Records the active restart-reconcile token for `session_id`."
+  @spec put_restart_reconcile_token(t(), String.t(), reference()) :: t()
+  def put_restart_reconcile_token(%__MODULE__{} = state, session_id, token) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_restart_reconcile_token(state.agent_connection, session_id, token)
+    }
+  end
+
+  @doc "Returns true when `token` matches the active restart-reconcile token for `session_id`."
+  @spec current_restart_reconcile?(t(), String.t(), reference()) :: boolean()
+  def current_restart_reconcile?(%__MODULE__{} = state, session_id, token),
+    do: AgentConnection.current_restart_reconcile?(state.agent_connection, session_id, token)
+
+  @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
+  @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
+  def has_restart_reconcile_in_flight?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_restart_reconcile_in_flight?(state.agent_connection, session_id)
+
+  @doc "Clears any active restart-reconcile token for `session_id`."
+  @spec clear_restart_reconcile_token(t(), String.t()) :: t()
+  def clear_restart_reconcile_token(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_restart_reconcile_token(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Records a pending folder resync entry for `session_id` when restart folder lookup failed."
+  @spec put_pending_folder_resync(
+          t(),
+          String.t(),
+          {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+        ) :: t()
+  def put_pending_folder_resync(%__MODULE__{} = state, session_id, entry) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.put_pending_folder_resync(state.agent_connection, session_id, entry)
+    }
+  end
+
+  @doc "Pops any pending folder resync entry recorded for `session_id`."
+  @spec pop_pending_folder_resync(t(), String.t()) ::
+          {{:retired_executing, reference(), String.t(), boolean()} | :folder_only | nil, t()}
+  def pop_pending_folder_resync(%__MODULE__{} = state, session_id) do
+    {entry, connection} =
+      AgentConnection.pop_pending_folder_resync(state.agent_connection, session_id)
+
+    {entry, %{state | agent_connection: connection}}
+  end
+
+  @doc "Returns true when `session_id` has a pending folder resync entry."
+  @spec has_pending_folder_resync?(t(), String.t()) :: boolean()
+  def has_pending_folder_resync?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_pending_folder_resync?(state.agent_connection, session_id)
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,

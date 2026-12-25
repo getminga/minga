@@ -3003,7 +3003,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_a, old_session_a, new_session_a)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_a, ^new_session_a, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_a, ^new_session_a, _, _, _, _, _}} =
                        stale_reconcile_msg
 
       # Newer turn status (:thinking) and working folder change arrive on new_session_a first.
@@ -3165,7 +3165,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Consume the restart reconcile message before delivering the stale old_pid preparation reply.
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_t, ^new_tool_pid, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_t, ^new_tool_pid, _, _, _, _, _}} =
                        tool_reconcile_msg
 
       # Unblock old_tool_pid prepare worker after simulating it returning {:error, :no_session} or stale :ready.
@@ -3245,7 +3245,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                restarted_prompt.agent_connection.restart_pending_project_moves[id_p]
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_p, ^new_prompt_pid, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_p, ^new_prompt_pid, _, _, _, _, _}} =
                        prompt_reconcile_msg
 
       # Late stale {:prepared, ...} from old_prompt_pid is ignored.
@@ -3318,7 +3318,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_d, pid_1, pid_2)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_d, ^pid_2, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_d, ^pid_2, _, _, _, _, _}} =
                        stale_reconcile_2
 
       assert {:retired_executing, _ref_d, ^scratch_d, ^target_double, false} =
@@ -3330,7 +3330,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_d, pid_2, pid_3)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_d, ^pid_3, _, _, _, _}} = reconcile_3
+                      {:session_restarted_reconciled, ^id_d, ^pid_3, _, _, _, _, _}} =
+                       reconcile_3
 
       # Stale reconcile for pid_2 is ignored and preserves restart_pending_project_moves for pid_3.
       after_stale_2 = dispatch_editor_event(after_second_restart, stale_reconcile_2)
@@ -3486,7 +3487,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_a2, old_a2, new_a2)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_a2, ^new_a2, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_a2, ^new_a2, _, _, _, _, _}} =
                        reconcile_a2_msg
 
       # Worker dies with :killed while reconcile is still in flight.
@@ -4132,7 +4133,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_w, old_w, new_w)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_w, ^new_w, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_w, ^new_w, _, _, _, _, _}} =
                        reconcile_msg
 
       # Old worker hits the proto.ex collision before reconcile arrives.
@@ -4223,7 +4224,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_n, old_n, new_n)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_n, ^new_n, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_n, ^new_n, _, _, _, _, _}} =
                        reconcile_msg
 
       # Old scratch transfer fails BEFORE reconcile arrives, then a brand-new approval arrives BEFORE reconcile!
@@ -4729,7 +4730,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_1, old_1, new_1)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_1, ^new_1, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_1, ^new_1, _, _, _, _, _}} =
                        reconcile_1
 
       # New approval arrives BEFORE reconcile_1 is delivered (clearing restart_pending_project_moves).
@@ -4801,7 +4802,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_2, old_2, new_2)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_2, ^new_2, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_2, ^new_2, _, _, _, _, _}} =
                        reconcile_2
 
       after_folder_event =
@@ -4866,7 +4867,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_3, old_3, new_3)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_3, ^new_3, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_3, ^new_3, _, _, _, _, _}} =
                        reconcile_3
 
       # User retries the SAME target_same and accepts scratch transfer before reconcile_3 arrives.
@@ -4948,7 +4949,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_4, old_4, new_4)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_4, ^new_4, _, _, _, _}} =
+                      {:session_restarted_reconciled, ^id_4, ^new_4, _, _, _, _, _}} =
                        reconcile_4
 
       # Move 2 commits canon_d2 (different target from target_d1) BEFORE reconcile_4 arrives!
@@ -5120,7 +5121,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_1, old_1, new_1)
 
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_1, ^new_1, _, _, _, _}} = reconcile_1
+                      {:session_restarted_reconciled, ^id_1, ^new_1, _, _, _, _, _}} =
+                       reconcile_1
 
       # Folder-only retry (move_files? == false) to the same target_1 runs before reconcile_1 arrives.
       preparing_retry =
@@ -5520,15 +5522,37 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> ProjectMove.session_restarted(id_e, old_e, new_e, max_reconcile_retries: 0)
         |> await_editor_move_event()
 
-      assert exhausted_e.agent_connection.early_exit_scratch_checks == %{}
+      # Unknown outcome is explicitly reported (never claiming interrupted) and retains resync state.
+      assert {_ref_e, ^target_e, :unmoved} =
+               exhausted_e.agent_connection.early_exit_scratch_checks[id_e]
+
+      assert {:retired_executing, _, ^target_e, true} =
+               exhausted_e.agent_connection.pending_folder_resyncs[id_e]
+
       assert exhausted_e.agent_connection.restart_pending_project_moves == %{}
       assert exhausted_e.agent_connection.restart_reconcile_retries == %{}
       assert [card_e] = exhausted_e.feedback.notifications.items
       assert card_e.repeat_count == 1
       assert card_e.title =~ Project.collapse_home(target_e)
-      assert card_e.title =~ "Could not confirm chat folder or scratch file transfer"
+      assert card_e.title =~ "Could not confirm whether chat or scratch files moved"
+      refute card_e.title =~ "was interrupted"
 
-      # 3. Task-start failure in start_restart_reconcile also reports unresolved outcome and clears state.
+      # Once replacement becomes responsive, switching/resyncing recovers canon_e with no folder-change event.
+      send(new_e, :recover_folder)
+
+      resynced_e =
+        exhausted_e
+        |> ProjectMove.resync_pending_folder(id_e)
+        |> await_editor_move_event()
+
+      assert resynced_e.agent_connection.pending_folder_resyncs == %{}
+      assert resynced_e.agent_connection.early_exit_scratch_checks == %{}
+      assert {:ok, %{project_root: ^canon_e}} = Conversations.fetch(resynced_e, id_e)
+      assert canon_e in Project.known_projects(resynced_e.interaction.project_server)
+      assert Project.root(resynced_e.interaction.project_server) == canon_e
+      assert resynced_e.shell_runtime.state.notice.message =~ "scratch files were not moved"
+
+      # 3. Task-start failure in start_restart_reconcile also reports unresolved outcome and retains resync state.
       {:ok, bounded_sup} = Task.Supervisor.start_link(max_children: 0)
       on_exit(fn -> if Process.alive?(bounded_sup), do: Supervisor.stop(bounded_sup) end)
 
@@ -5545,9 +5569,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       prompted_s =
         %{
-          exhausted_e
+          resynced_e
           | feedback: %{
-              exhausted_e.feedback
+              resynced_e.feedback
               | notifications: MingaEditor.UI.NotificationCenter.new()
             }
         }
@@ -5574,13 +5598,30 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> Conversations.update(id_s, &Conversation.refresh_session_pid(&1, old_s, new_s))
         |> ProjectMove.session_restarted(id_s, old_s, new_s, task_supervisor: bounded_sup)
 
-      assert after_start_err.agent_connection.early_exit_scratch_checks == %{}
+      assert {_ref_s, ^target_s, :unmoved} =
+               after_start_err.agent_connection.early_exit_scratch_checks[id_s]
+
+      assert {:retired_executing, _, ^target_s, true} =
+               after_start_err.agent_connection.pending_folder_resyncs[id_s]
+
       assert after_start_err.agent_connection.restart_pending_project_moves == %{}
       assert after_start_err.agent_connection.restart_reconcile_retries == %{}
       assert [card_s] = after_start_err.feedback.notifications.items
       assert card_s.repeat_count == 1
       assert card_s.title =~ Project.collapse_home(target_s)
-      assert card_s.title =~ "Could not confirm chat folder or scratch file transfer"
+      assert card_s.title =~ "Could not confirm whether chat or scratch files moved"
+      refute card_s.title =~ "was interrupted"
+
+      # Reopening/resyncing resolves the saved canon_s after task-start failure too.
+      resynced_s =
+        after_start_err
+        |> ConversationWorkflow.open(id_s)
+        |> await_editor_move_event()
+
+      assert resynced_s.agent_connection.pending_folder_resyncs == %{}
+      assert resynced_s.agent_connection.early_exit_scratch_checks == %{}
+      assert {:ok, %{project_root: ^canon_s}} = Conversations.fetch(resynced_s, id_s)
+      assert resynced_s.shell_runtime.state.notice.message =~ "scratch files were not moved"
     end
 
     test "failed watched scratch transfer for an earlier move is published immediately instead of deferred behind a later move's restart",
@@ -5754,7 +5795,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       # Hold reconcile_a out of band so early_exit_scratch_checks stays pending while Move B executes.
       assert_receive {:project_move_event,
-                      {:session_restarted_reconciled, ^id_m, ^mid_m, _, _, _, _}}
+                      {:session_restarted_reconciled, ^id_m, ^mid_m, _, _, _, _, _}}
 
       in_flight_b =
         restarted_a
@@ -5794,6 +5835,226 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert reconciled.shell_runtime.state.notice.message =~
                "was interrupted when the chat session restarted"
     end
+
+    test "stale restart reconcile result is ignored when the replacement session exits and records newer move recovery before the next restart",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-stale-token-exit-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+      id = "session-stale-token-exit-#{System.unique_integer([:positive])}"
+      {:scratch, dir_s} = scratch_s = WorkingFolder.scratch(id)
+      File.mkdir_p!(dir_s)
+      File.write!(Path.join(dir_s, "proto.ex"), "defmodule ProtoStaleTokenExit do end")
+      on_exit(fn -> File.rm_rf(dir_s) end)
+
+      old_1 = spawn(fn -> blocking_session_loop(parent, scratch_s, true) end)
+      target_1 = Path.join(outside_base, "stale-token-first")
+      target_2 = Path.join(outside_base, "stale-token-second")
+      File.mkdir_p!(Path.join(target_1, ".git"))
+      File.mkdir_p!(Path.join(target_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(target_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(target_2)
+
+      # 1. Move 1 exits early on old_1; mid_1 restarts and reconcile_1 is held before delivery.
+      prompted_1 =
+        base_state
+        |> attach_session(id, old_1)
+        |> ConversationWorkflow.open(id)
+        |> dispatch_editor_event(
+          {:agent_event, old_1, {:move_to_project_requested, id, target_1, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted_1.shell_runtime.state.modal
+
+      in_flight_1 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_1), ctx_1)
+      assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_1}}
+      Process.exit(old_1, :kill)
+      after_exit_1 = await_editor_move_event(in_flight_1)
+
+      mid_1 = spawn(fn -> blocking_session_loop(parent, scratch_s, true) end)
+
+      restarted_1 =
+        after_exit_1
+        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_1, mid_1))
+        |> ProjectMove.session_restarted(id, old_1, mid_1)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id, ^mid_1, _, _, _, _, _}} =
+                       held_reconcile_1
+
+      # 2. While Conversation still resolves to mid_1, Move 2 starts on mid_1 and mid_1 exits!
+      prompted_2 =
+        restarted_1
+        |> dispatch_editor_event(
+          {:agent_event, mid_1, {:move_to_project_requested, id, target_2, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_2}}} =
+               prompted_2.shell_runtime.state.modal
+
+      in_flight_2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_2), ctx_2)
+      assert_receive {:change_working_folder_blocked, _worker_2, {:project, ^canon_2}}
+      Process.exit(mid_1, :kill)
+      after_exit_2 = await_editor_move_event(in_flight_2)
+
+      assert {:retired_executing, ref_2, ^scratch_s, ^target_2, true} =
+               after_exit_2.agent_connection.restart_pending_project_moves[id]
+
+      assert {^ref_2, ^target_2, :unmoved} =
+               after_exit_2.agent_connection.early_exit_scratch_checks[id]
+
+      # 3. Held reconcile_1 arrives BEFORE new_2 restarts while session still resolves to dead mid_1.
+      after_stale = dispatch_editor_event(after_exit_2, held_reconcile_1)
+
+      # Stale reconcile_1 must NOT consume or delete Move 2's newer recovery records!
+      assert {:retired_executing, ^ref_2, ^scratch_s, ^target_2, true} =
+               after_stale.agent_connection.restart_pending_project_moves[id]
+
+      assert {^ref_2, ^target_2, :unmoved} =
+               after_stale.agent_connection.early_exit_scratch_checks[id]
+
+      # 4. new_2 restarts in canon_2 and consumes Move 2's recovery records cleanly.
+      new_2 =
+        start_session(
+          session_id: id,
+          provider_opts: [working_folder: {:project, canon_2}, project_root: canon_2]
+        )
+
+      done =
+        after_stale
+        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, mid_1, new_2))
+        |> ProjectMove.session_restarted(id, mid_1, new_2)
+        |> await_editor_move_event()
+
+      assert done.agent_connection.restart_pending_project_moves == %{}
+      assert done.agent_connection.early_exit_scratch_checks == %{}
+      assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done, id)
+      assert [card_2] = done.feedback.notifications.items
+      assert card_2.repeat_count == 1
+      assert card_2.title =~ Project.collapse_home(canon_2)
+      assert card_2.title =~ "scratch files were not moved"
+    end
+
+    test "idle background replacement with successful folder read and timed-out status read retries status and executes queued move",
+         %{tmp_dir: dir} do
+      %{
+        state: base_state,
+        session_a: old_a,
+        id_a: id_a,
+        id_b: id_b
+      } = setup_two_scratch_conversations(dir, files_a: [])
+
+      initial_root = Project.root(base_state.interaction.project_server)
+      initial_tree = base_state.workspace.file_tree.project_root
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-status-retry-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      target_a = Path.join(outside_base, "bg-status-retry-target")
+      File.mkdir_p!(Path.join(target_a, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+
+      # Switch foreground to chat B, queue move for busy background chat A.
+      queued_bg_state =
+        base_state
+        |> ConversationWorkflow.open(id_b)
+        |> Conversations.update(id_a, &Conversation.set_status(&1, :thinking))
+        |> dispatch_editor_event(
+          {:agent_event, old_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+
+      assert ProjectMove.pending_tool_moves(queued_bg_state) == %{id_a => target_a}
+
+      # 1. Idle replacement returns working folder on attempt 1, nil display_status once, then :idle.
+      parent = self()
+      {:scratch, dir_a} = WorkingFolder.scratch(id_a)
+      new_a = spawn(fn -> blocking_session_loop(parent, {:scratch, dir_a}, :status_nil_once) end)
+      on_exit(fn -> send(new_a, :stop) end)
+
+      restarted =
+        queued_bg_state
+        |> Conversations.update(id_a, &Conversation.refresh_session_pid(&1, old_a, new_a))
+        |> ProjectMove.session_restarted(id_a, old_a, new_a)
+
+      # Attempt 1 reads folder, sees live_status == nil -> retains queued move & retries status!
+      after_attempt_1 = await_editor_move_event(restarted)
+      assert ProjectMove.pending_tool_moves(after_attempt_1) == %{id_a => target_a}
+      assert after_attempt_1.agent_connection.restart_reconcile_retries[id_a] == 1
+
+      # Attempt 2 reads :idle, settles, prepares, and executes the queued move to target_a!
+      done =
+        after_attempt_1
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert ProjectMove.pending_tool_moves(done) == %{}
+      assert done.agent_connection.restart_reconcile_retries == %{}
+      assert {:ok, %{status: :idle, project_root: ^canon_a}} = Conversations.fetch(done, id_a)
+      # Active workspace and file tree do not switch to background chat A's canon_a.
+      assert Project.root(done.interaction.project_server) == initial_root
+      assert done.workspace.file_tree.project_root == initial_tree
+      assert initial_root != canon_a
+
+      # 2. If status retries exhaust (max_reconcile_retries: 0), reports failure card and clears queue.
+      target_e = Path.join(outside_base, "bg-status-exhausted-target")
+      File.mkdir_p!(Path.join(target_e, ".git"))
+      old_e = spawn(fn -> blocking_session_loop(parent, {:scratch, dir_a}, false) end)
+
+      new_e =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, dir_a}, :status_nil_always) end)
+
+      on_exit(fn ->
+        send(old_e, :stop)
+        send(new_e, :stop)
+      end)
+
+      id_e = "session-status-exhausted-#{System.unique_integer([:positive])}"
+      {:scratch, dir_e} = WorkingFolder.scratch(id_e)
+      File.mkdir_p!(dir_e)
+      on_exit(fn -> File.rm_rf(dir_e) end)
+
+      exhausted =
+        %{
+          done
+          | feedback: %{done.feedback | notifications: MingaEditor.UI.NotificationCenter.new()}
+        }
+        |> attach_session(id_e, old_e)
+        |> Conversations.update(id_e, &Conversation.set_status(&1, :thinking))
+        |> dispatch_editor_event(
+          {:agent_event, old_e, {:move_to_project_requested, id_e, target_e, true}}
+        )
+        |> Conversations.update(id_e, &Conversation.refresh_session_pid(&1, old_e, new_e))
+        |> ProjectMove.session_restarted(id_e, old_e, new_e, max_reconcile_retries: 0)
+        |> await_editor_move_event()
+
+      assert ProjectMove.pending_tool_moves(exhausted) == %{}
+      assert exhausted.agent_connection.restart_reconcile_retries == %{}
+      assert [card_e] = exhausted.feedback.notifications.items
+      assert card_e.repeat_count == 1
+      assert card_e.title =~ "Could not confirm chat turn status"
+      assert card_e.title =~ Project.collapse_home(target_e)
+    end
   end
 
   @spec blocking_session_loop(pid(), MingaAgent.WorkingFolder.t(), boolean() | atom()) :: :ok
@@ -5822,6 +6083,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, nil)
         blocking_session_loop(owner, folder, :nil_always)
 
+      :recover_folder ->
+        blocking_session_loop(owner, folder, false)
+
       {:"$gen_call", from, :working_folder} ->
         GenServer.reply(from, folder)
         blocking_session_loop(owner, folder, mode)
@@ -5830,6 +6094,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         status = if mode == :approval_waiting, do: :thinking, else: :idle
         GenServer.reply(from, status)
         blocking_session_loop(owner, folder, mode)
+
+      {:"$gen_call", from, :editor_snapshot} when mode == :status_nil_once ->
+        GenServer.reply(from, %{display_status: nil})
+        blocking_session_loop(owner, folder, false)
+
+      {:"$gen_call", from, :editor_snapshot} when mode == :status_nil_always ->
+        GenServer.reply(from, %{display_status: nil})
+        blocking_session_loop(owner, folder, :status_nil_always)
 
       {:"$gen_call", from, :editor_snapshot} ->
         display = if mode == :approval_waiting, do: :approval_waiting, else: :idle

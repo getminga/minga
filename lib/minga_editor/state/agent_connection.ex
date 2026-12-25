@@ -79,6 +79,11 @@ defmodule MingaEditor.State.AgentConnection do
           },
           unattached_restart_pids: %{optional(String.t()) => [pid()]},
           restart_reconcile_retries: %{optional(String.t()) => non_neg_integer()},
+          restart_reconcile_tokens: %{optional(String.t()) => reference()},
+          pending_folder_resyncs: %{
+            optional(String.t()) =>
+              {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+          },
           early_exit_scratch_checks: %{
             optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
           }
@@ -112,6 +117,8 @@ defmodule MingaEditor.State.AgentConnection do
             conversation_event_generations: %{},
             unattached_restart_pids: %{},
             restart_reconcile_retries: %{},
+            restart_reconcile_tokens: %{},
+            pending_folder_resyncs: %{},
             early_exit_scratch_checks: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
@@ -304,7 +311,8 @@ defmodule MingaEditor.State.AgentConnection do
           Map.delete(connection.pending_project_move_confirms, session_id),
         preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
         restart_pending_project_moves:
-          Map.delete(connection.restart_pending_project_moves, session_id)
+          Map.delete(connection.restart_pending_project_moves, session_id),
+        pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
     }
   end
 
@@ -594,6 +602,67 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
+  @doc "Records the active restart-reconcile token for `session_id`."
+  @spec put_restart_reconcile_token(t(), String.t(), reference()) :: t()
+  def put_restart_reconcile_token(%__MODULE__{} = connection, session_id, token)
+      when is_binary(session_id) and is_reference(token) do
+    %{
+      connection
+      | restart_reconcile_tokens: Map.put(connection.restart_reconcile_tokens, session_id, token)
+    }
+  end
+
+  @doc "Returns true when `token` matches the active restart-reconcile token for `session_id`."
+  @spec current_restart_reconcile?(t(), String.t(), reference()) :: boolean()
+  def current_restart_reconcile?(%__MODULE__{} = connection, session_id, token)
+      when is_binary(session_id) and is_reference(token),
+      do: Map.get(connection.restart_reconcile_tokens, session_id) == token
+
+  @doc "Returns true when `session_id` has an active restart-reconcile task in flight."
+  @spec has_restart_reconcile_in_flight?(t(), String.t()) :: boolean()
+  def has_restart_reconcile_in_flight?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(connection.restart_reconcile_tokens, session_id)
+
+  @doc "Clears any active restart-reconcile token for `session_id`."
+  @spec clear_restart_reconcile_token(t(), String.t()) :: t()
+  def clear_restart_reconcile_token(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
+    }
+  end
+
+  @doc "Records a pending folder resync entry for `session_id` when restart folder lookup failed."
+  @spec put_pending_folder_resync(
+          t(),
+          String.t(),
+          {:retired_executing, reference(), String.t(), boolean()} | :folder_only
+        ) :: t()
+  def put_pending_folder_resync(%__MODULE__{} = connection, session_id, entry)
+      when is_binary(session_id) do
+    %{
+      connection
+      | pending_folder_resyncs: Map.put(connection.pending_folder_resyncs, session_id, entry)
+    }
+  end
+
+  @doc "Pops any pending folder resync entry recorded for `session_id`."
+  @spec pop_pending_folder_resync(t(), String.t()) ::
+          {{:retired_executing, reference(), String.t(), boolean()} | :folder_only | nil, t()}
+  def pop_pending_folder_resync(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {entry, remaining} = Map.pop(connection.pending_folder_resyncs, session_id)
+    {entry, %{connection | pending_folder_resyncs: remaining}}
+  end
+
+  @doc "Returns true when `session_id` has a pending folder resync entry."
+  @spec has_pending_folder_resync?(t(), String.t()) :: boolean()
+  def has_pending_folder_resync?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id),
+      do: Map.has_key?(connection.pending_folder_resyncs, session_id)
+
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
@@ -747,7 +816,9 @@ defmodule MingaEditor.State.AgentConnection do
             session_id,
             {:retired_executing, ref, source, target_path, move_files?}
           ),
-        early_exit_scratch_checks: early_checks
+        early_exit_scratch_checks: early_checks,
+        restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id),
+        pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
     }
   end
 
@@ -938,6 +1009,8 @@ defmodule MingaEditor.State.AgentConnection do
     remaining_preparing = Map.delete(connection.preparing_project_moves, session_id)
     remaining_restart = Map.delete(connection.restart_pending_project_moves, session_id)
     remaining_retries = Map.delete(connection.restart_reconcile_retries, session_id)
+    remaining_tokens = Map.delete(connection.restart_reconcile_tokens, session_id)
+    remaining_resyncs = Map.delete(connection.pending_folder_resyncs, session_id)
 
     {{move, confirm},
      %{
@@ -948,7 +1021,9 @@ defmodule MingaEditor.State.AgentConnection do
          in_flight_project_moves: remaining_in_flight,
          preparing_project_moves: remaining_preparing,
          restart_pending_project_moves: remaining_restart,
-         restart_reconcile_retries: remaining_retries
+         restart_reconcile_retries: remaining_retries,
+         restart_reconcile_tokens: remaining_tokens,
+         pending_folder_resyncs: remaining_resyncs
      }}
   end
 
@@ -995,6 +1070,11 @@ defmodule MingaEditor.State.AgentConnection do
       reconcile_in_flight_on_restart(connection, session_id, old_pid)
 
     connection = reconcile_preparing_on_restart(connection, session_id, old_pid)
+
+    connection = %{
+      connection
+      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
+    }
 
     updated =
       case Map.fetch(connection.pending_project_move_confirms, session_id) do
@@ -1055,7 +1135,10 @@ defmodule MingaEditor.State.AgentConnection do
              project_move_requests: remaining_requests,
              restart_pending_project_moves: restart_pending,
              scratch_transfer_watches: watches,
-             early_exit_scratch_checks: early_checks
+             early_exit_scratch_checks: early_checks,
+             restart_reconcile_tokens:
+               Map.delete(connection.restart_reconcile_tokens, session_id),
+             pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
          }}
 
       _other ->
@@ -1119,7 +1202,8 @@ defmodule MingaEditor.State.AgentConnection do
           connection
           | preparing_project_moves: Map.delete(connection.preparing_project_moves, session_id),
             project_move_requests: remaining_requests,
-            restart_pending_project_moves: restart_pending
+            restart_pending_project_moves: restart_pending,
+            restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
         }
 
       _other ->
