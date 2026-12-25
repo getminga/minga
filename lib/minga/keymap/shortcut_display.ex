@@ -262,7 +262,7 @@ defmodule Minga.Keymap.ShortcutDisplay do
         false
 
       band(mods, @ctrl) != 0 ->
-        cp not in ?A..?Z and not (mods == (@ctrl ||| @super) and cp == ?f)
+        lowercase_codepoint?(cp) and not (mods == (@ctrl ||| @super) and cp == ?f)
 
       band(mods, @super) != 0 ->
         band(mods, @shift ||| @alt) == 0 and

@@ -403,6 +403,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"Review edits", "⌃⇧R"} in palette_keys(cua_gtk4_blocked)
 
       :ok = Active.bind(keymap, {:editor, :cua}, "C-S-k", :project_new, "New project")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-É", :keep_minga_change, "Keep")
 
       vim_gtk4 =
         OnboardingBuilder.build(
@@ -420,6 +421,7 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
         )
 
       assert {"Create a new project with git init", "⌃⇧K"} in preview_keys(cua_macos)
+      assert {"Keep or reject Minga's edit at cursor", "⌘↩ / ⌘⌫"} in preview_keys(cua_macos)
       assert {"New project", "⌃⇧K"} in palette_keys(cua_macos)
       assert {"new project", "⌃⇧K"} in option_hints(cua_macos, :cua)
     end

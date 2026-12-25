@@ -309,7 +309,10 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
         {?P, 0x08},
         {?R, 0x08},
         {?S, 0x08},
-        {?Z, 0x08}
+        {?Z, 0x08},
+        # Uppercase Unicode Control chords lowercased by KeyPressIdentity.controlCharacters(from:)
+        {?É, 0x03},
+        {?É, 0x02}
       ]
 
       base_displaced =
