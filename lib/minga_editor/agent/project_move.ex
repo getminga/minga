@@ -488,6 +488,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> reject_resync_watch(active_resync)
       |> reject_resync_watch(active_retired_restart)
 
+    early_entry_for_stop = drop_watched_early_entry(early_entry, pending_watches)
+
     state
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
@@ -500,7 +502,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     )
     |> publish_early_exit_stop_notice(
       session_id,
-      early_entry,
+      early_entry_for_stop,
       active_resync || active_retired_restart,
       resolved_refs
     )
@@ -517,6 +519,18 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> EditorState.clear_scratch_transferred(session_id)
     |> clear_session_attempt_state(session_id)
   end
+
+  @spec drop_watched_early_entry(
+          {reference(), String.t(), :unmoved | :unconfirmed} | nil,
+          [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}]
+        ) :: {reference(), String.t(), :unmoved | :unconfirmed} | nil
+  defp drop_watched_early_entry({early_ref, _target, _kind} = entry, pending_watches) do
+    if Enum.any?(pending_watches, fn {r, _, _, _, _} -> r == early_ref end),
+      do: nil,
+      else: entry
+  end
+
+  defp drop_watched_early_entry(nil, _pending_watches), do: nil
 
   @spec unretired_if_resolved(term(), MapSet.t(reference())) :: term()
   defp unretired_if_resolved(
@@ -619,30 +633,25 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          {early_ref, early_target, :unmoved},
-         {:retired_executing, early_ref, _target_path, _mf?},
-         _resolved_refs
+         resync_entry,
+         resolved_refs
        ) do
-    message = early_exit_stop_message(state, session_id, early_target, :retired_executing)
+    if MapSet.member?(resolved_refs, early_ref) do
+      state
+    else
+      kind =
+        case resync_entry do
+          {:retired_executing, ^early_ref, _target_path, _mf?} -> :retired_executing
+          _other -> :default
+        end
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
-  end
+      message = early_exit_stop_message(state, session_id, early_target, kind)
 
-  defp publish_early_exit_stop_notice(
-         state,
-         session_id,
-         {_ref, early_target, :unmoved},
-         _resync_entry,
-         _resolved_refs
-       ) do
-    message = early_exit_stop_message(state, session_id, early_target, :default)
-
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
+      state
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message)
+      |> MingaEditor.schedule_render(16)
+    end
   end
 
   @spec early_exit_stop_message(
@@ -1153,9 +1162,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp handle_watched_scratch_down_lookup(state, monitor_ref, reason) do
     case EditorState.fetch_scratch_transfer_watch_by_monitor(state, monitor_ref) do
       {:ok, {ref, session_id, _source, target_path}} ->
+        live_session = resolve_local_session(state, session_id)
+
+        state =
+          if is_pid(live_session) and EditorState.current_project_move?(state, session_id, ref) do
+            state
+            |> pop_matching_attempt(session_id, live_session, ref)
+            |> EditorState.finish_project_move(session_id, ref)
+            |> sync_active_workspace_to_conversation(session_id)
+          else
+            state
+          end
+
         {:handled,
-         handle_watched_scratch_result(
-           state,
+         state
+         |> clear_matching_early_exit_check(session_id, ref)
+         |> EditorState.clear_retained_entries_for_ref(session_id, ref)
+         |> handle_watched_scratch_result(
            session_id,
            ref,
            target_path,
@@ -1316,26 +1339,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     local_session = resolve_local_session(state, session_id)
     state = pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
 
-    case outcome do
-      {:committed, {:ok, canonical, _created?, _move_files?} = ok}
-      when local_session == attempt.session ->
-        apply_committed_move(state, attempt, session_id, canonical, ok)
-
-      {:committed, {:error, reason}}
-      when local_session == attempt.session and is_map_key(attempt, :committed_canonical) ->
-        apply_committed_move(
-          state,
-          attempt,
-          session_id,
-          attempt.committed_canonical,
-          {:transfer_failed, reason}
-        )
-
-      :not_committed when local_session == attempt.session ->
-        settle_uncommitted_attempt(state, attempt, session_id, local_session)
-
-      _not_committed_or_stale ->
-        state
+    if local_session == attempt.session do
+      state = pop_settled_watch(state, attempt.ref)
+      apply_live_settled_outcome(state, attempt, session_id, local_session, outcome)
+    else
+      handle_restarted_settled_outcome(state, attempt, session_id, outcome)
     end
   end
 
@@ -4608,27 +4616,49 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t() | nil
         ) :: EditorState.t()
   defp settle_timeout_pending_outcome(state, session_id, timeout_ref, target_path, mf?, folder) do
-    state =
+    if mf? and pending_watch_for_ref?(state, timeout_ref) do
+      state = clear_matching_early_exit_check(state, session_id, timeout_ref)
+
+      message =
+        case committed_target_if_moved(folder, target_path) do
+          committed_target when is_binary(committed_target) ->
+            "Moved chat to #{Project.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
+
+          nil ->
+            "Waiting for earlier move to #{Project.collapse_home(target_path)} to finish settling."
+        end
+
       state
-      |> retire_unresolved_failure(session_id, timeout_ref)
-      |> EditorState.prune_attempt_seq_if_unused(timeout_ref)
-
-    case {committed_target_if_moved(folder, target_path), mf?} do
-      {committed_target, false} when is_binary(committed_target) ->
-        NoticeWorkflow.publish(state, "Moved chat to #{Project.collapse_home(committed_target)}.")
-
-      {committed_target, true} when is_binary(committed_target) ->
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message, [],
+        id: unresolved_failure_id(session_id, timeout_ref)
+      )
+    else
+      state =
         state
+        |> retire_unresolved_failure(session_id, timeout_ref)
+        |> EditorState.prune_attempt_seq_if_unused(timeout_ref)
 
-      {nil, false} ->
-        NoticeWorkflow.publish(state, chat_only_timeout_rollback_message(target_path, folder))
+      case {committed_target_if_moved(folder, target_path), mf?} do
+        {committed_target, false} when is_binary(committed_target) ->
+          NoticeWorkflow.publish(
+            state,
+            "Moved chat to #{Project.collapse_home(committed_target)}."
+          )
 
-      {nil, true} ->
-        state
-        |> clear_matching_early_exit_check(session_id, timeout_ref)
-        |> NoticeWorkflow.publish(
-          timeout_rollback_message(state, session_id, target_path, folder)
-        )
+        {committed_target, true} when is_binary(committed_target) ->
+          state
+
+        {nil, false} ->
+          NoticeWorkflow.publish(state, chat_only_timeout_rollback_message(target_path, folder))
+
+        {nil, true} ->
+          state
+          |> clear_matching_early_exit_check(session_id, timeout_ref)
+          |> NoticeWorkflow.publish(
+            timeout_rollback_message(state, session_id, target_path, folder)
+          )
+      end
     end
   end
 
@@ -5458,15 +5488,29 @@ defmodule MingaEditor.Agent.ProjectMove do
           :unmoved | :unconfirmed
         ) :: EditorState.t()
   defp handle_matching_early_exit_folder(state, session_id, early_ref, committed_target, kind) do
-    if newer_in_flight_move_to?(state, session_id, early_ref, committed_target) do
-      state
-    else
-      {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+    cond do
+      newer_in_flight_move_to?(state, session_id, early_ref, committed_target) ->
+        state
 
-      state
-      |> retire_unresolved_failure(session_id, early_ref)
-      |> EditorState.prune_attempt_seq_if_unused(early_ref)
-      |> publish_matched_early_or_transferred_notice(session_id, committed_target, kind)
+      pending_watch_for_ref?(state, early_ref) ->
+        {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+
+        message =
+          "Moved chat to #{Project.collapse_home(committed_target)}; waiting for scratch file transfer to finish."
+
+        state
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message, [],
+          id: unresolved_failure_id(session_id, early_ref)
+        )
+
+      true ->
+        {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+
+        state
+        |> retire_unresolved_failure(session_id, early_ref)
+        |> EditorState.prune_attempt_seq_if_unused(early_ref)
+        |> publish_matched_early_or_transferred_notice(session_id, committed_target, kind)
     end
   end
 
@@ -5826,8 +5870,11 @@ defmodule MingaEditor.Agent.ProjectMove do
          committed,
          folder_fresh?
        ) do
-    case committed_target_if_moved(committed, early_target) do
-      committed_target when is_binary(committed_target) ->
+    cond do
+      pending_watch_for_ref?(state, early_ref) ->
+        {state, early_ref}
+
+      committed_target = committed_target_if_moved(committed, early_target) ->
         recorded = conversation_project_root(state, session_id)
 
         notice_state =
@@ -5847,7 +5894,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
         {notice_state, early_ref}
 
-      nil ->
+      true ->
         {state, nil}
     end
   end
@@ -6241,6 +6288,17 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
 
+    seq_source =
+      case resync_entry do
+        {:timeout_pending, timeout_ref, target_path, _mf?} ->
+          if committed_target_if_moved(committed, target_path) != nil,
+            do: {:ref, timeout_ref},
+            else: {:seq, reconcile_seq}
+
+        _other ->
+          {:seq, reconcile_seq}
+      end
+
     state =
       state
       |> reconcile_restart_folder_with_seq(
@@ -6248,7 +6306,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         committed,
         folder_fresh?,
         not pending? or conversation_busy?(state, session_id),
-        {:seq, reconcile_seq}
+        seq_source
       )
       |> resolve_awaiting_folder_outcome(session_id, resync_entry, folder_fresh?)
       |> resolve_timeout_pending_reconcile(session_id, resync_entry, committed, folder_fresh?)
@@ -6903,10 +6961,327 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
 
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
-      {:ok, _worker} -> state
-      {:error, _reason} -> pop_matching_attempt(state, session_id, session, attempt.ref)
+      {:ok, worker} ->
+        maybe_register_settle_watch(state, attempt, session_id, worker)
+
+      {:error, _reason} ->
+        pop_matching_attempt(state, session_id, session, attempt.ref)
     end
   end
+
+  @spec maybe_register_settle_watch(EditorState.t(), move_attempt(), String.t(), pid()) ::
+          EditorState.t()
+  defp maybe_register_settle_watch(
+         state,
+         %{
+           ref: ref,
+           pending_settlement: %{source: source, canonical: canonical, move_files?: move_files?}
+         },
+         session_id,
+         worker
+       ) do
+    watch_source = if move_files?, do: source, else: nil
+    monitor_ref = Process.monitor(worker)
+
+    EditorState.put_scratch_transfer_watch(
+      state,
+      ref,
+      session_id,
+      monitor_ref,
+      watch_source,
+      canonical
+    )
+  end
+
+  defp maybe_register_settle_watch(state, _attempt, _session_id, _worker), do: state
+
+  @spec apply_live_settled_outcome(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          pid() | nil,
+          {:committed, execute_result()} | :not_committed
+        ) :: EditorState.t()
+  defp apply_live_settled_outcome(
+         state,
+         attempt,
+         session_id,
+         _local_session,
+         {:committed, {:ok, canonical, _created?, _move_files?} = ok}
+       ) do
+    apply_committed_move(state, attempt, session_id, canonical, ok)
+  end
+
+  defp apply_live_settled_outcome(
+         state,
+         %{committed_canonical: canonical} = attempt,
+         session_id,
+         _local_session,
+         {:committed, {:error, reason}}
+       ) do
+    apply_committed_move(state, attempt, session_id, canonical, {:transfer_failed, reason})
+  end
+
+  defp apply_live_settled_outcome(state, attempt, session_id, local_session, :not_committed) do
+    settle_uncommitted_attempt(state, attempt, session_id, local_session)
+  end
+
+  defp apply_live_settled_outcome(state, _attempt, _session_id, _local_session, _other),
+    do: state
+
+  @spec handle_restarted_settled_outcome(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          {:committed, execute_result()} | :not_committed
+        ) :: EditorState.t()
+  defp handle_restarted_settled_outcome(state, attempt, session_id, outcome) do
+    case Conversations.fetch(state, session_id) do
+      :error ->
+        pop_settled_watch(state, attempt.ref)
+
+      {:ok, _conversation} ->
+        dispatch_restarted_settled_outcome(state, attempt, session_id, outcome)
+    end
+  end
+
+  @spec dispatch_restarted_settled_outcome(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          {:committed, execute_result()} | :not_committed
+        ) :: EditorState.t()
+  defp dispatch_restarted_settled_outcome(
+         state,
+         attempt,
+         session_id,
+         {:committed, {:ok, canonical, _created?, false} = ok}
+       ) do
+    if chat_only_already_confirmed?(state, session_id, attempt.ref, canonical) do
+      state
+      |> pop_settled_watch(attempt.ref)
+      |> retire_unresolved_failure(session_id, attempt.ref)
+      |> EditorState.prune_attempt_seq_if_unused(attempt.ref)
+    else
+      settle_post_restart_outcome(state, attempt, session_id, canonical, ok)
+    end
+  end
+
+  defp dispatch_restarted_settled_outcome(
+         state,
+         attempt,
+         session_id,
+         {:committed, {:ok, canonical, _created?, true} = ok}
+       ) do
+    settle_post_restart_outcome(state, attempt, session_id, canonical, ok)
+  end
+
+  defp dispatch_restarted_settled_outcome(
+         state,
+         %{committed_canonical: canonical} = attempt,
+         session_id,
+         {:committed, {:error, reason}}
+       ) do
+    settle_post_restart_outcome(
+      state,
+      attempt,
+      session_id,
+      canonical,
+      {:committed_with_error, canonical, reason}
+    )
+  end
+
+  defp dispatch_restarted_settled_outcome(state, attempt, session_id, :not_committed) do
+    target_path = attempt_target_path(attempt)
+
+    if attempt_move_files?(attempt) and is_binary(target_path) do
+      settle_post_restart_outcome(
+        state,
+        attempt,
+        session_id,
+        target_path,
+        {:error, :session_timeout}
+      )
+    else
+      state
+      |> pop_settled_watch(attempt.ref)
+      |> retire_unresolved_failure(session_id, attempt.ref)
+      |> EditorState.prune_attempt_seq_if_unused(attempt.ref)
+    end
+  end
+
+  defp dispatch_restarted_settled_outcome(state, attempt, session_id, _other) do
+    state
+    |> pop_settled_watch(attempt.ref)
+    |> retire_unresolved_failure(session_id, attempt.ref)
+    |> EditorState.prune_attempt_seq_if_unused(attempt.ref)
+  end
+
+  @spec settle_post_restart_outcome(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          String.t(),
+          safe_execute_result()
+        ) :: EditorState.t()
+  defp settle_post_restart_outcome(state, attempt, session_id, target_path, watch_result) do
+    ref = attempt.ref
+    {watch_entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
+    maybe_demonitor_watch(watch_entry)
+    entry_source = watch_entry_source(watch_entry) || attempt_watch_source(attempt)
+    stale_folder? = EditorState.watched_move_stale?(state, session_id, ref)
+    normalized = normalize_watched_result(watch_result, entry_source, target_path)
+
+    if EditorState.restart_pending_for_request?(state, session_id, ref) do
+      {published?, state} =
+        maybe_publish_watched_failure_early(state, session_id, ref, target_path, normalized)
+
+      state
+      |> ensure_watch_for_restart_pending(ref, session_id, entry_source, target_path)
+      |> EditorState.resolve_scratch_transfer_watch(ref, normalized, published?)
+    else
+      state
+      |> retire_unresolved_failure(session_id, ref)
+      |> clear_timeout_artifacts_for_settled_ref(
+        state_target(normalized, target_path),
+        session_id,
+        ref,
+        normalized
+      )
+      |> apply_watched_scratch_outcome(
+        session_id,
+        ref,
+        target_path,
+        entry_source,
+        stale_folder?,
+        normalized
+      )
+      |> EditorState.prune_attempt_seq_if_unused(ref)
+      |> EditorState.prune_stopped_scratch_transferred(session_id)
+    end
+  end
+
+  @spec ensure_watch_for_restart_pending(
+          EditorState.t(),
+          reference(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          String.t()
+        ) :: EditorState.t()
+  defp ensure_watch_for_restart_pending(state, ref, session_id, source, target_path) do
+    case EditorState.fetch_scratch_transfer_watch(state, ref) do
+      {:ok, _entry} ->
+        state
+
+      :error ->
+        EditorState.put_scratch_transfer_watch(
+          state,
+          ref,
+          session_id,
+          make_ref(),
+          source,
+          target_path
+        )
+    end
+  end
+
+  @spec clear_timeout_artifacts_for_settled_ref(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          reference(),
+          watched_result()
+        ) :: EditorState.t()
+  defp clear_timeout_artifacts_for_settled_ref(
+         state,
+         committed_target,
+         session_id,
+         ref,
+         {:ok, _canonical, _created?, true}
+       ) do
+    state
+    |> clear_matching_early_exit_check(session_id, ref)
+    |> EditorState.clear_retained_entries_for_ref(session_id, ref)
+    |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, committed_target, true)
+  end
+
+  defp clear_timeout_artifacts_for_settled_ref(
+         state,
+         _committed_target,
+         session_id,
+         ref,
+         _normalized
+       ) do
+    state
+    |> clear_matching_early_exit_check(session_id, ref)
+    |> EditorState.clear_retained_entries_for_ref(session_id, ref)
+  end
+
+  @spec state_target(watched_result(), String.t()) :: String.t()
+  defp state_target({:ok, canonical, _created?, _mf?}, _fallback), do: canonical
+  defp state_target({:committed_with_error, canonical, _reason}, _fallback), do: canonical
+  defp state_target({:timeout_unmoved, target}, _fallback), do: target
+  defp state_target(_other, fallback), do: fallback
+
+  @spec chat_only_already_confirmed?(EditorState.t(), String.t(), reference(), String.t()) ::
+          boolean()
+  defp chat_only_already_confirmed?(state, session_id, ref, canonical) do
+    EditorState.fetch_scratch_transfer_watch(state, ref) == :error and
+      not EditorState.folder_unconfirmed?(state, session_id) and
+      not EditorState.has_pending_folder_resync?(state, session_id) and
+      conversation_project_root(state, session_id) == canonical
+  end
+
+  @spec pending_watch_for_ref?(EditorState.t(), reference()) :: boolean()
+  defp pending_watch_for_ref?(state, ref) when is_reference(ref) do
+    match?(
+      {:ok, {_id, _mon, _src, _target, :pending}},
+      EditorState.fetch_scratch_transfer_watch(state, ref)
+    )
+  end
+
+  @spec pop_settled_watch(EditorState.t(), reference()) :: EditorState.t()
+  defp pop_settled_watch(state, ref) when is_reference(ref) do
+    {watch_entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
+    maybe_demonitor_watch(watch_entry)
+    state
+  end
+
+  @spec maybe_demonitor_watch(tuple() | nil) :: :ok
+  defp maybe_demonitor_watch({_id, monitor_ref, _src, _target, _status}),
+    do: maybe_demonitor_worker(monitor_ref)
+
+  defp maybe_demonitor_watch(_other), do: :ok
+
+  @spec attempt_move_files?(move_attempt()) :: boolean()
+  defp attempt_move_files?(%{move_files?: move_files?}) when is_boolean(move_files?),
+    do: move_files?
+
+  defp attempt_move_files?(%{pending_settlement: %{move_files?: move_files?}})
+       when is_boolean(move_files?),
+       do: move_files?
+
+  defp attempt_move_files?(_attempt), do: false
+
+  @spec attempt_target_path(move_attempt()) :: String.t() | nil
+  defp attempt_target_path(%{target_path: target_path}) when is_binary(target_path),
+    do: target_path
+
+  defp attempt_target_path(%{pending_settlement: %{canonical: canonical}})
+       when is_binary(canonical),
+       do: canonical
+
+  defp attempt_target_path(_attempt), do: nil
+
+  @spec attempt_watch_source(move_attempt()) :: WorkingFolder.t() | nil
+  defp attempt_watch_source(%{pending_settlement: %{source: source, move_files?: true}}),
+    do: source
+
+  defp attempt_watch_source(%{move_files?: true, target_path: target_path})
+       when is_binary(target_path),
+       do: {:scratch, target_path}
+
+  defp attempt_watch_source(_attempt), do: nil
 
   @spec settle_with_session(move_attempt()) ::
           {move_attempt(), {:committed, execute_result()} | :not_committed}

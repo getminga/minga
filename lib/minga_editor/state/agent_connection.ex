@@ -829,7 +829,7 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
-  @doc "Converts a matching `:retired_executing` folder resync entry for `ref` to `:folder_only` once its worker outcome is known."
+  @doc "Converts a matching `:retired_executing`, `:timeout_pending`, or `:awaiting_folder` entry for `ref` once its outcome is known."
   @spec downgrade_pending_folder_resync(t(), String.t(), reference()) :: t()
   def downgrade_pending_folder_resync(%__MODULE__{} = connection, session_id, ref)
       when is_binary(session_id) and is_reference(ref) do
@@ -841,9 +841,43 @@ defmodule MingaEditor.State.AgentConnection do
               Map.put(connection.pending_folder_resyncs, session_id, :folder_only)
         }
 
+      {:timeout_pending, ^ref, _target_path, _move_files?} ->
+        %{
+          connection
+          | pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+        }
+
+      {:awaiting_folder, ^ref, _canonical, _outcome} ->
+        %{
+          connection
+          | pending_folder_resyncs: Map.delete(connection.pending_folder_resyncs, session_id)
+        }
+
       _other ->
         connection
     end
+  end
+
+  @doc "Registers a pending scratch-transfer watch for `ref` and `session_id`."
+  @spec put_scratch_transfer_watch(
+          t(),
+          reference(),
+          String.t(),
+          reference(),
+          WorkingFolder.t() | nil,
+          String.t()
+        ) :: t()
+  def put_scratch_transfer_watch(
+        %__MODULE__{} = connection,
+        ref,
+        session_id,
+        monitor_ref,
+        source,
+        target_path
+      )
+      when is_reference(ref) and is_binary(session_id) and is_reference(monitor_ref) and
+             is_binary(target_path) do
+    put_pending_watch(connection, ref, session_id, monitor_ref, source, target_path)
   end
 
   @doc "Fetches a scratch-transfer watch entry by `ref`."
@@ -1271,6 +1305,33 @@ defmodule MingaEditor.State.AgentConnection do
         else: Map.put(retained_map, session_id, kept)
 
     {Enum.reverse(matched), updated}
+  end
+
+  @doc "Removes retained early-exit and timeout-resync entries belonging to `ref` for `session_id`."
+  @spec clear_retained_entries_for_ref(t(), String.t(), reference()) :: t()
+  def clear_retained_entries_for_ref(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    %{
+      connection
+      | retained_early_exit_scratch_checks:
+          reject_retained_ref(connection.retained_early_exit_scratch_checks, session_id, ref),
+        retained_timeout_resyncs:
+          reject_retained_ref(connection.retained_timeout_resyncs, session_id, ref)
+    }
+  end
+
+  @spec reject_retained_ref(map(), String.t(), reference()) :: map()
+  defp reject_retained_ref(retained_map, session_id, ref) do
+    case Map.get(retained_map, session_id) do
+      entries when is_list(entries) ->
+        case Enum.reject(entries, &match?({^ref, _, _}, &1)) do
+          [] -> Map.delete(retained_map, session_id)
+          kept -> Map.put(retained_map, session_id, kept)
+        end
+
+      _other ->
+        retained_map
+    end
   end
 
   @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."

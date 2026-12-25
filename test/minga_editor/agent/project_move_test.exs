@@ -14434,6 +14434,336 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.exists?(Path.join(scratch_dir, "notes.ex"))
     end
 
+    test "correlates late settle_probe scratch transfer across Session restart even when replacement reconciliation lands first",
+         %{tmp_dir: dir} do
+      session_id = "session-settle-after-restart-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule RestartSettledNotes do end\n")
+
+      target_dir = Path.join(dir, "restart-settle-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:settle_restart_blocked, self()})
+
+          receive do
+            :proceed_settle_restart -> :ok
+          end
+        end
+      end
+
+      old_session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:settle_restart_old_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, old_session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      ref = pending.request_id
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + 10_000
+          ]
+        )
+
+      assert_receive {:settle_restart_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
+
+      send(gate_pid, :proceed_settle_restart)
+
+      assert_receive {:project_move_event,
+                      {:settled, _settled_attempt, ^session_id,
+                       {:committed, {:ok, ^canon_target, false, true}}} = settled_evt}
+
+      assert File.read!(Path.join(canon_target, "notes.ex")) ==
+               "defmodule RestartSettledNotes do end\n"
+
+      refute File.exists?(scratch_dir)
+
+      # Deliver Session replacement and folder reconciliation BEFORE the completed settlement event.
+      new_session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
+        )
+
+      restarted_state =
+        during_timeout
+        |> Conversations.update(session_id, &Conversation.attach(&1, new_session))
+        |> ProjectMove.session_restarted(session_id, old_session, new_session)
+
+      reconciled_state = await_event(restarted_state)
+
+      assert reconciled_state.workspace.file_tree.project_root == canon_target
+
+      assert reconciled_state.shell_runtime.state.notice.message =~
+               "waiting for scratch file transfer"
+
+      refute reconciled_state.shell_runtime.state.notice.message =~ "remain in Scratch"
+      assert Map.has_key?(reconciled_state.agent_connection.scratch_transfer_watches, ref)
+
+      final_state = ProjectMove.receive_event(reconciled_state, settled_evt)
+
+      assert final_state.shell_runtime.state.notice.message ==
+               "Moved chat and scratch files to #{Project.collapse_home(canon_target)}."
+
+      assert final_state.workspace.file_tree.project_root == canon_target
+
+      assert {:ok, %Conversation{project_root: ^canon_target}} =
+               Conversations.fetch(final_state, session_id)
+
+      assert EditorState.scratch_transferred?(final_state, session_id)
+      assert final_state.agent_connection.scratch_transfer_watches == %{}
+      assert final_state.agent_connection.pending_folder_resyncs == %{}
+      assert final_state.agent_connection.early_exit_scratch_checks == %{}
+      assert final_state.agent_connection.retained_timeout_resyncs == %{}
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+               final_state.feedback.notifications
+             ).items == []
+    end
+
+    test "late settle_probe transfer after replacement moved elsewhere preserves live session folder, reports truthfully, and ignores closed conversations",
+         %{tmp_dir: dir} do
+      session_id = "session-settle-other-dest-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule OtherDestNotes do end\n")
+
+      proj_a = Path.join(dir, "settle-other-a")
+      proj_b = Path.join(dir, "settle-other-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:other_dest_blocked, self()})
+
+          receive do
+            :proceed_other_dest -> :ok
+          end
+        end
+      end
+
+      old_session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:settle_other_dest_old, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, old_session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_a) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + 10_000
+          ]
+        )
+
+      assert_receive {:other_dest_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_a, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
+
+      send(gate_pid, :proceed_other_dest)
+
+      assert_receive {:project_move_event,
+                      {:settled, _settled_attempt, ^session_id,
+                       {:committed, {:ok, ^canon_a, false, true}}} = settled_evt}
+
+      # Replacement session is already in proj_b.
+      new_session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_b}, project_root: canon_b]
+        )
+
+      reconciled_state =
+        during_timeout
+        |> Conversations.update(session_id, &Conversation.attach(&1, new_session))
+        |> ProjectMove.session_restarted(session_id, old_session, new_session)
+        |> await_event()
+
+      assert reconciled_state.workspace.file_tree.project_root == canon_b
+
+      final_state = ProjectMove.receive_event(reconciled_state, settled_evt)
+
+      assert final_state.workspace.file_tree.project_root == canon_b
+
+      assert {:ok, %Conversation{project_root: ^canon_b}} =
+               Conversations.fetch(final_state, session_id)
+
+      assert final_state.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_a)}; chat remains in #{Project.collapse_home(canon_b)}."
+
+      assert EditorState.scratch_transferred?(final_state, session_id)
+      assert final_state.agent_connection.scratch_transfer_watches == %{}
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+               final_state.feedback.notifications
+             ).items == []
+
+      # Delivering settlement for a closed/removed conversation is a safe no-op.
+      closed_state = Conversations.close(reconciled_state, session_id)
+
+      assert ProjectMove.receive_event(closed_state, settled_evt).agent_connection.scratch_transfer_watches ==
+               %{}
+    end
+
+    test "late settle_probe :not_committed after replacement confirmed destination reports unmoved scratch cleanly",
+         %{tmp_dir: dir} do
+      session_id =
+        "session-settle-uncommitted-after-restart-#{System.unique_integer([:positive])}"
+
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule StaysInScratch do end\n")
+
+      target_dir = Path.join(dir, "restart-uncommitted-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:uncommitted_restart_blocked, self()})
+
+          receive do
+            :proceed_uncommitted_restart -> :ok
+          end
+        end
+      end
+
+      old_session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:settle_uncommitted_old, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, old_session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [timeout: 40, probe_timeout: 40]
+        )
+
+      assert_receive {:uncommitted_restart_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
+
+      send(gate_pid, :proceed_uncommitted_restart)
+
+      assert_receive {:project_move_event,
+                      {:settled, _settled_attempt, ^session_id, :not_committed} = settled_evt}
+
+      new_session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_target}, project_root: canon_target]
+        )
+
+      reconciled_state =
+        during_timeout
+        |> Conversations.update(session_id, &Conversation.attach(&1, new_session))
+        |> ProjectMove.session_restarted(session_id, old_session, new_session)
+        |> await_event()
+
+      final_state = ProjectMove.receive_event(reconciled_state, settled_evt)
+
+      assert final_state.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_target)}, but scratch files were not moved and remain in Scratch."
+
+      refute EditorState.scratch_transferred?(final_state, session_id)
+      assert final_state.agent_connection.scratch_transfer_watches == %{}
+
+      assert [%{title: title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 final_state.feedback.notifications
+               ).items
+
+      assert title =~ "scratch files were not moved and remain in Scratch"
+    end
+
     test "never deletes the destination directory when moving an empty scratch directory into itself by direct path or symlink",
          %{tmp_dir: dir} do
       for mode <- [:direct, :symlink] do

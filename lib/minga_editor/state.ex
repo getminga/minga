@@ -858,6 +858,46 @@ defmodule MingaEditor.State do
     }
   end
 
+  @doc "Registers a pending scratch-transfer watch for `ref` and `session_id`."
+  @spec put_scratch_transfer_watch(
+          t(),
+          reference(),
+          String.t(),
+          reference(),
+          MingaAgent.WorkingFolder.t() | nil,
+          String.t()
+        ) :: t()
+  def put_scratch_transfer_watch(
+        %__MODULE__{} = state,
+        ref,
+        session_id,
+        monitor_ref,
+        source,
+        target_path
+      ) do
+    connection =
+      AgentConnection.put_scratch_transfer_watch(
+        state.agent_connection,
+        ref,
+        session_id,
+        monitor_ref,
+        source,
+        target_path
+      )
+
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Removes retained early-exit and timeout-resync entries belonging to `ref` for `session_id`."
+  @spec clear_retained_entries_for_ref(t(), String.t(), reference()) :: t()
+  def clear_retained_entries_for_ref(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_retained_entries_for_ref(state.agent_connection, session_id, ref)
+    }
+  end
+
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
   @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
           {:ok, {reference(), String.t(), MingaAgent.WorkingFolder.t() | nil, String.t()}}
