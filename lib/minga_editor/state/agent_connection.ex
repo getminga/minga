@@ -89,6 +89,7 @@ defmodule MingaEditor.State.AgentConnection do
               {:retired_executing, reference(), String.t(), boolean()}
               | {:awaiting_folder, reference(), String.t(),
                  {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+              | {:timeout_pending, reference(), String.t(), boolean()}
               | :folder_only
           },
           early_exit_scratch_checks: %{
@@ -709,6 +710,7 @@ defmodule MingaEditor.State.AgentConnection do
           {:retired_executing, reference(), String.t(), boolean()}
           | {:awaiting_folder, reference(), String.t(),
              {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+          | {:timeout_pending, reference(), String.t(), boolean()}
           | :folder_only
         ) :: t()
   def put_pending_folder_resync(%__MODULE__{} = connection, session_id, entry)
@@ -724,6 +726,7 @@ defmodule MingaEditor.State.AgentConnection do
           {{:retired_executing, reference(), String.t(), boolean()}
            | {:awaiting_folder, reference(), String.t(),
               {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+           | {:timeout_pending, reference(), String.t(), boolean()}
            | :folder_only
            | nil, t()}
   def pop_pending_folder_resync(%__MODULE__{} = connection, session_id)
@@ -1102,6 +1105,16 @@ defmodule MingaEditor.State.AgentConnection do
       | unconfirmed_folder_sessions:
           MapSet.delete(connection.unconfirmed_folder_sessions, session_id)
     }
+  end
+
+  @doc "Returns true when `session_id` has a pending scratch-transfer watch."
+  @spec has_pending_scratch_transfer_watch?(t(), String.t()) :: boolean()
+  def has_pending_scratch_transfer_watch?(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    Enum.any?(connection.scratch_transfer_watches, fn
+      {_ref, {^session_id, _mon, _src, _target, :pending}} -> true
+      _other -> false
+    end)
   end
 
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
@@ -1529,6 +1542,7 @@ defmodule MingaEditor.State.AgentConnection do
   @spec resync_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()
   defp resync_entry_uses_ref?({_id, {:retired_executing, ref, _t, _mf}}, ref), do: true
   defp resync_entry_uses_ref?({_id, {:awaiting_folder, ref, _c, _out}}, ref), do: true
+  defp resync_entry_uses_ref?({_id, {:timeout_pending, ref, _t, _mf}}, ref), do: true
   defp resync_entry_uses_ref?(_other, _ref), do: false
 
   @spec restart_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()

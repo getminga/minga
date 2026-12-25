@@ -721,6 +721,7 @@ defmodule MingaEditor.State do
           {:retired_executing, reference(), String.t(), boolean()}
           | {:awaiting_folder, reference(), String.t(),
              {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+          | {:timeout_pending, reference(), String.t(), boolean()}
           | :folder_only
         ) :: t()
   def put_pending_folder_resync(%__MODULE__{} = state, session_id, entry) do
@@ -736,6 +737,7 @@ defmodule MingaEditor.State do
           {{:retired_executing, reference(), String.t(), boolean()}
            | {:awaiting_folder, reference(), String.t(),
               {:ok, boolean(), boolean()} | {:committed_with_error, term()}}
+           | {:timeout_pending, reference(), String.t(), boolean()}
            | :folder_only
            | nil, t()}
   def pop_pending_folder_resync(%__MODULE__{} = state, session_id) do
@@ -998,6 +1000,11 @@ defmodule MingaEditor.State do
           AgentConnection.confirm_session_folder(state.agent_connection, session_id)
     }
   end
+
+  @doc "Returns true when `session_id` has a pending scratch-transfer watch."
+  @spec has_pending_scratch_transfer_watch?(t(), String.t()) :: boolean()
+  def has_pending_scratch_transfer_watch?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.has_pending_scratch_transfer_watch?(state.agent_connection, session_id)
 
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
