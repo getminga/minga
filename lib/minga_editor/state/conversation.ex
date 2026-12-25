@@ -16,6 +16,7 @@ defmodule MingaEditor.State.Conversation do
           remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           ui: UIState.t(),
           provider_id: String.t() | nil,
+          initial_model_selection: MingaAgent.ModelSelection.t() | nil,
           pending_home_draft: String.t() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
@@ -30,6 +31,7 @@ defmodule MingaEditor.State.Conversation do
     :remote_session,
     :remote_driver,
     :provider_id,
+    :initial_model_selection,
     :pending_home_draft,
     :project_root,
     opened_order: 0,
@@ -64,6 +66,11 @@ defmodule MingaEditor.State.Conversation do
   @spec set_provider_id(t(), String.t() | nil) :: t()
   def set_provider_id(%__MODULE__{} = conversation, provider_id),
     do: %{conversation | provider_id: provider_id}
+
+  @doc "Preserves the exact model selection requested when starting this conversation."
+  @spec set_initial_model_selection(t(), MingaAgent.ModelSelection.t() | nil) :: t()
+  def set_initial_model_selection(%__MODULE__{} = conversation, selection),
+    do: %{conversation | initial_model_selection: selection}
 
   @doc "Tracks or clears an unsent Home draft waiting on the conversation's initial provider outcome."
   @spec set_pending_home_draft(t(), String.t() | nil) :: t()

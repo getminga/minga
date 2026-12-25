@@ -72,6 +72,7 @@ defmodule MingaEditor.Commands.AgentSession do
       id
       |> Conversation.new(initial_background_ui(state, opts))
       |> Conversation.set_provider_id(Keyword.get(opts, :provider_id))
+      |> Conversation.set_initial_model_selection(Keyword.get(opts, :model))
 
     state =
       state
@@ -444,11 +445,21 @@ defmodule MingaEditor.Commands.AgentSession do
             remote_session: nil,
             ui: ui,
             launch_folder: selection,
-            provider_id: provider_id
+            provider_id: provider_id,
+            initial_model_selection: initial_model_selection
           }} <-
            Conversations.fetch(state, id),
          {:ok, folder} <- WorkingFolder.validate_launch(selection) do
-      start_in_folder(state, id, ui, folder, selection, request, provider_id)
+      start_in_folder(
+        state,
+        id,
+        ui,
+        folder,
+        selection,
+        request,
+        provider_id,
+        initial_model_selection
+      )
     else
       :folder_changed ->
         workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
@@ -465,10 +476,20 @@ defmodule MingaEditor.Commands.AgentSession do
           WorkingFolder.t(),
           WorkingFolder.launch_selection(),
           StartRequest.t(),
-          String.t() | nil
+          String.t() | nil,
+          ModelSelection.t() | nil
         ) ::
           state()
-  defp start_in_folder(state, id, ui, folder, selection, request, provider_id) do
+  defp start_in_folder(
+         state,
+         id,
+         ui,
+         folder,
+         selection,
+         request,
+         provider_id,
+         initial_model_selection
+       ) do
     view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
@@ -499,6 +520,7 @@ defmodule MingaEditor.Commands.AgentSession do
           request.recover?,
           effective_provider_id
         )
+        |> maybe_put_initial_model_selection(initial_model_selection)
         |> Keyword.put(:session_id, id)
         |> Keyword.put(:launch_folder, selection)
         |> put_conversation_title(request.follow_up)
@@ -509,6 +531,12 @@ defmodule MingaEditor.Commands.AgentSession do
       workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
     end
   end
+
+  @spec maybe_put_initial_model_selection(keyword(), ModelSelection.t() | nil) :: keyword()
+  defp maybe_put_initial_model_selection(opts, %ModelSelection{} = selection),
+    do: Keyword.put(opts, :initial_model_selection, selection)
+
+  defp maybe_put_initial_model_selection(opts, nil), do: opts
 
   @spec task_launch_allowed?(state(), String.t(), SessionStart.follow_up(), ProjectView.t() | nil) ::
           boolean()

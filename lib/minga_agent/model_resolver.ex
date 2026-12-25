@@ -697,9 +697,7 @@ defmodule MingaAgent.ModelResolver do
     with {:ok, model} <- RouteEntry.model(entry, model_id),
          {:ok, route} <- contributed_route(entry.spec, model),
          :ok <- contributed_declaration_unchanged(selection, route, model) do
-      if account == RouteStatus.account_label(entry.status),
-        do: :ok,
-        else: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
+      validate_contributed_account(route_id, account, entry.status)
     else
       {:error, :model_not_found} ->
         {:error,
@@ -710,6 +708,26 @@ defmodule MingaAgent.ModelResolver do
          "The #{route_id} model route or its model declaration changed. Choose it again in /model."}
     end
   end
+
+  @spec validate_contributed_account(String.t(), String.t() | nil, RouteStatus.t()) ::
+          :ok | {:error, String.t()}
+  defp validate_contributed_account(_route_id, _account, %RouteStatus{
+         availability: {:unavailable, _reason, remedy}
+       }),
+       do: {:error, remedy}
+
+  defp validate_contributed_account(_route_id, _account, %RouteStatus{availability: :unknown}),
+    do: :ok
+
+  defp validate_contributed_account(_route_id, account, %RouteStatus{
+         availability: {:ready, account}
+       }),
+       do: :ok
+
+  defp validate_contributed_account(route_id, _account, %RouteStatus{
+         availability: {:ready, _other}
+       }),
+       do: {:error, "The #{route_id} model route account changed. Choose it again in /model."}
 
   @spec route_declaration_unchanged(Route.t(), Route.t()) :: :ok | {:error, :declaration_changed}
   defp route_declaration_unchanged(expected, stored_route) do

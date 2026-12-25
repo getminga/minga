@@ -3754,10 +3754,10 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
         "Contributed startup race draft" and
         is_binary(st.shell_runtime.state.notice.message) and
-        st.shell_runtime.state.notice.message =~ "no longer available"
+        st.shell_runtime.state.notice.message =~ "Model A was removed"
     end)
 
-    refute_receive {:fixture_route_stream_request, _, _}, 100
+    refute_receive {:fixture_route_request, _, _}, 100
   end
 
   test "removing base-high while retaining base with thinking level high drops Home readiness and refuses startup",
@@ -4134,6 +4134,251 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
 
       refute_receive {:provider_only_started_with_opts, _}, 100
     end
+  end
+
+  test "contributed route same-ID declaration change between Home Submit and Session.init refuses start via preserved selection and recovers draft",
+       ctx do
+    events = :"route_decl_events_#{System.unique_integer([:positive])}"
+    registry = :"route_decl_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    original_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "same-id-model",
+        display_name: "Same ID Model",
+        context_window: 128_000,
+        reasoning_levels: ["off"]
+      )
+
+    changed_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "same-id-model",
+        display_name: "Same ID Model",
+        context_window: 32_000,
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_decl},
+          id: "route_decl",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Decl"
+        ],
+        config: [models: [original_model]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+    editor =
+      open_home(ctx,
+        events_registry: events,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: registry,
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Same ID Model"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
+    )
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+    :sys.suspend(manager_pid)
+
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep same-ID draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      wait_until(editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st))
+      end)
+
+      # Replace the route with the exact same model ID, but a different context_limit declaration.
+      {:ok, reporter_2} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_decl},
+            id: "route_decl",
+            module: MingaAgent.Test.FixtureInferenceRoute,
+            display_name: "Route Decl"
+          ],
+          config: [models: [changed_model]]
+        )
+
+      :ok =
+        MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
+    after
+      :sys.resume(manager_pid)
+    end
+
+    wait_until(editor, fn st ->
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) == "Keep same-ID draft" and
+        is_binary(st.shell_runtime.state.notice.message) and
+        st.shell_runtime.state.notice.message =~ "declaration changed"
+    end)
+
+    refute_receive {:fixture_route_request, _, _}, 100
+  end
+
+  test "brand-new Session with initial system message still validates contributed declaration and account before first user turn" do
+    events = :"route_first_turn_events_#{System.unique_integer([:positive])}"
+    registry = :"route_first_turn_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    original_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "first-turn-model",
+        display_name: "First Turn Model",
+        context_window: 128_000,
+        reasoning_levels: ["off"]
+      )
+
+    changed_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "first-turn-model",
+        display_name: "First Turn Model",
+        context_window: 16_000,
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_first_turn},
+          id: "route_first_turn",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route First Turn"
+        ],
+        config: [models: [original_model]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter, {:ready, "acct"})
+
+    {:ok, selection} =
+      MingaAgent.ModelResolver.resolve(
+        "route_first_turn:first-turn-model",
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{}, nil),
+        inference_routes: registry
+      )
+
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider: MingaAgent.Providers.Native,
+         persist?: false,
+         hooks_enabled?: false,
+         initial_model_selection: selection,
+         model_name: MingaAgent.ModelSelection.id(selection),
+         provider_opts: [
+           credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+           model_resolver_opts: [
+             inference_routes: registry,
+             models: [],
+             providers: []
+           ]
+         ]},
+        id: :first_turn_contributed_validation_session
+      )
+
+    # Confirm the brand-new session starts with its initial system message in Transcript.
+    assert [{:system, _, _}] = MingaAgent.Session.messages(session)
+
+    # Switching account before the first user turn is rejected cleanly.
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(
+        registry,
+        reporter,
+        {:ready, "other-acct"}
+      )
+
+    assert {:error, account_message} = MingaAgent.Session.send_prompt(session, "First prompt")
+    assert account_message =~ "account changed"
+    refute_receive {:fixture_route_request, _, _}, 100
+
+    # Mutate the route's declaration after Session startup, before the first user turn.
+    {:ok, reporter_2} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_first_turn},
+          id: "route_first_turn",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route First Turn"
+        ],
+        config: [models: [changed_model]]
+      )
+
+    :ok = MingaAgent.InferenceRouteRegistry.report_status(registry, reporter_2, {:ready, "acct"})
+
+    assert {:error, message} = MingaAgent.Session.send_prompt(session, "First prompt")
+    assert message =~ "declaration changed"
+    refute_receive {:fixture_route_request, _, _}, 100
+  end
+
+  test "late validate_configured_provider returns typed :provider_unavailable instead of raising" do
+    ext_id = "ext-late-missing-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    assert {:error, {:provider_unavailable, ^ext_id, :not_found}} =
+             MingaAgent.Supervisor.start_session(
+               provider: ProviderOnlyRejectsModel,
+               provider_id: ext_id,
+               provider_source: ext_source,
+               persist?: false,
+               hooks_enabled?: false,
+               provider_opts: [owner: self()]
+             )
+
+    assert {:ok, reporter} =
+             MingaAgent.ProviderRegistry.register_with_reporter(
+               id: ext_id,
+               source: ext_source,
+               module: ProviderOnlyRejectsModel,
+               display_name: "Late Disabled"
+             )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+    :ok = MingaAgent.ProviderRegistry.disable(ext_id)
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    assert {:error, {:provider_unavailable, ^ext_id, :disabled}} =
+             MingaAgent.Supervisor.start_session(
+               provider: ProviderOnlyRejectsModel,
+               provider_id: ext_id,
+               provider_source: ext_source,
+               persist?: false,
+               hooks_enabled?: false,
+               provider_opts: [owner: self()]
+             )
   end
 
   defp drain_shared_discovery_events do
