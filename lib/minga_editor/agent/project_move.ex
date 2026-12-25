@@ -1606,7 +1606,16 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:uncertain_commit, reason} ->
         adopt_claim(rollback_info)
-        reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts)
+
+        reconcile_uncertain_commit(
+          session,
+          source,
+          new_folder,
+          canonical,
+          created?,
+          reason,
+          opts
+        )
 
       {:error, {:snapshot_commit_uncertain, _reason}} = uncertain ->
         adopt_claim(rollback_info)
@@ -1629,37 +1638,79 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec reconcile_uncertain_commit(
           pid(),
           WorkingFolder.t(),
-          String.t(),
-          boolean(),
-          term(),
-          keyword()
-        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp reconcile_uncertain_commit(session, new_folder, canonical, created?, reason, opts) do
-    case safe_working_folder(session, opts) do
-      {:ok, ^new_folder} ->
-        {:ok, canonical, created?}
-
-      :unavailable ->
-        reconcile_uncertain_commit_from_store(new_folder, canonical, created?, reason, opts)
-
-      _still_not_moved ->
-        {:error, uncertain_commit_error(reason)}
-    end
-  end
-
-  @spec reconcile_uncertain_commit_from_store(
           WorkingFolder.t(),
           String.t(),
           boolean(),
           term(),
           keyword()
         ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
-  defp reconcile_uncertain_commit_from_store(new_folder, canonical, created?, reason, opts) do
+  defp reconcile_uncertain_commit(
+         session,
+         source,
+         new_folder,
+         canonical,
+         created?,
+         reason,
+         opts
+       ) do
+    if WorkingFolder.same_place?(source, new_folder) do
+      {:error, uncertain_commit_error(reason)}
+    else
+      reconcile_distinct_commit(session, source, new_folder, canonical, created?, reason, opts)
+    end
+  end
+
+  @spec reconcile_distinct_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          term(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp reconcile_distinct_commit(session, source, new_folder, canonical, created?, reason, opts) do
+    case safe_working_folder(session, opts) do
+      {:ok, observed} ->
+        if WorkingFolder.same_place?(observed, new_folder),
+          do: {:ok, canonical, created?},
+          else: {:error, uncertain_commit_error(reason)}
+
+      :unavailable ->
+        reconcile_uncertain_commit_from_store(
+          source,
+          new_folder,
+          canonical,
+          created?,
+          reason,
+          opts
+        )
+    end
+  end
+
+  @spec reconcile_uncertain_commit_from_store(
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          term(),
+          keyword()
+        ) :: {:ok, String.t(), boolean()} | {:error, move_error()}
+  defp reconcile_uncertain_commit_from_store(
+         source,
+         new_folder,
+         canonical,
+         created?,
+         reason,
+         opts
+       ) do
     session_id = Keyword.get(opts, :session_id)
     store_dir = Keyword.get(opts, :session_store_dir)
     stored_new = WorkingFolder.stored(new_folder)
+    stored_source = WorkingFolder.stored(source)
 
-    if is_binary(session_id) and (is_binary(store_dir) or is_nil(store_dir)) do
+    if stored_new != stored_source and not WorkingFolder.same_place?(source, new_folder) and
+         is_binary(session_id) and (is_binary(store_dir) or is_nil(store_dir)) do
       case SessionStore.load(session_id, store_dir) do
         {:ok, %{stored_working_folder: ^stored_new}} -> {:ok, canonical, created?}
         _unconfirmed -> {:error, uncertain_commit_error(reason)}

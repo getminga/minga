@@ -3645,6 +3645,134 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.dir?(Path.join(canon_delayed, ".git"))
     end
 
+    test "does not confirm a timed-out or uncertain move when the requested folder is already the source directory",
+         %{tmp_dir: dir} do
+      session_id = "session-same-dir-#{System.unique_integer([:positive])}"
+      real_proj = Path.join(dir, "same-dir-real")
+      symlink_proj = Path.join(dir, "same-dir-link")
+      store_dir = Path.join(dir, "same-dir-store")
+      File.mkdir_p!(Path.join(real_proj, ".git"))
+      File.ln_s!(real_proj, symlink_proj)
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(real_proj)
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: true,
+           session_store_dir: store_dir,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
+          id: {:same_dir_session, System.unique_integer([:positive])}
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      # Case 1: Timed-out move targeting the already-current folder never reports {:ok, ...}
+      # even though Session.working_folder already matches canon_source.
+      test_pid = self()
+
+      timeout_shim =
+        spawn_link(fn ->
+          timeout_shim_loop(session, test_pid)
+        end)
+
+      on_exit(fn -> Process.exit(timeout_shim, :kill) end)
+
+      assert {:error, :move_timed_out} =
+               ProjectMove.execute_move_io(
+                 timeout_shim,
+                 {:project, canon_source},
+                 {:existing, canon_source},
+                 false,
+                 session_id: session_id,
+                 session_store_dir: store_dir,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 20, probe_timeout: 500]
+               )
+
+      assert_receive {:deferred_move, _new_folder, _fence, _deadline_ms}
+
+      # Case 2: Symlink alias to the same source folder and :unavailable Session whose persisted
+      # snapshot already stores canon_source still refuse instead of treating stored == source
+      # as proof that an unconfirmed move committed.
+      unavailable_shim =
+        spawn(fn ->
+          unavailable_move_shim({:project, symlink_proj})
+        end)
+
+      on_exit(fn ->
+        if Process.alive?(unavailable_shim), do: Process.exit(unavailable_shim, :kill)
+      end)
+
+      assert {:error, {:uncertain_commit, _}} =
+               ProjectMove.execute_move_io(
+                 unavailable_shim,
+                 {:project, symlink_proj},
+                 {:existing, canon_source},
+                 false,
+                 session_id: session_id,
+                 session_store_dir: store_dir,
+                 review_context: clean_context,
+                 session_call_opts: [timeout: 200, probe_timeout: 200]
+               )
+
+      # Case 3: Clean same-directory move validates before_commit (refusing pending edits) and
+      # succeeds without persisting or emitting a duplicate working_folder_changed notice.
+      pending_file = Path.join(canon_source, "same_dir_pending.ex")
+      File.write!(pending_file, "initial\n")
+      pending_buf = start_supervised!({BufferProcess, file_path: pending_file}, id: :same_dir_buf)
+
+      :ok =
+        BufferProcess.apply_edit(
+          pending_buf,
+          0,
+          0,
+          0,
+          0,
+          "edit ",
+          EditSource.minga(session_id, "step-1")
+        )
+
+      pending_context = %{clean_context | buffers: [pending_buf]}
+
+      assert {:error, {:unreviewed_edits, "same-dir-real"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_source},
+                 false,
+                 session_id: session_id,
+                 session_store_dir: store_dir,
+                 review_context: pending_context
+               )
+
+      assert {:ok, review_target, _task, 1} = Buffer.prepare_review(pending_buf, :latest)
+      assert {:ok, _} = Buffer.decide_review(pending_buf, review_target, :reject)
+      assert :ok = Session.subscribe(session)
+
+      assert {:ok, ^canon_source, false, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_source},
+                 false,
+                 session_id: session_id,
+                 session_store_dir: store_dir,
+                 review_context: pending_context
+               )
+
+      refute_received {:agent_event, ^session, {:working_folder_changed, _, _}}
+      assert Session.working_folder(session) == {:project, canon_source}
+    end
+
     test "open and prepared handlers never call Buffer.pending_task_ids synchronously on a busy buffer",
          %{tmp_dir: dir} do
       session_id = "session-nonblocking-editor-#{System.unique_integer([:positive])}"
@@ -4822,6 +4950,17 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         :ok = before.()
         # Simulate Session committing the move slightly after the caller's call timeout expires.
         delayed_shim_loop(%{state | folder: new_folder})
+    end
+  end
+
+  defp unavailable_move_shim(folder) do
+    receive do
+      {:"$gen_call", from, :move_eligibility_fence} ->
+        GenServer.reply(from, {:ok, {folder, :shim_token}})
+        unavailable_move_shim(folder)
+
+      {:"$gen_call", _from, {:change_working_folder, _folder, _fence, _deadline, _before}} ->
+        Process.exit(self(), :shutdown)
     end
   end
 

@@ -118,6 +118,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.WorkingFolder
   alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
   alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
@@ -18424,7 +18425,13 @@ defmodule MingaAgent.Session do
          :ok <- ensure_matching_move_fence(state, expected_fence),
          :ok <- ensure_valid_move_destination(new_folder),
          :ok <- run_before_commit(before_commit) do
-      perform_working_folder_change(state, new_folder, deadline_ms, before_commit)
+      current_folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+      if WorkingFolder.same_place?(current_folder, new_folder) do
+        {:reply, :ok, state}
+      else
+        perform_working_folder_change(state, new_folder, deadline_ms, before_commit)
+      end
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -18737,16 +18744,51 @@ defmodule MingaAgent.Session do
          new_folder,
          save_reason
        ) do
-    stored_new = MingaAgent.WorkingFolder.stored(new_folder)
+    stored_new = WorkingFolder.stored(new_folder)
 
     previous_folder =
       previous.working_folder || Keyword.get(previous.provider.opts, :working_folder)
 
     stored_previous =
       if previous_folder,
-        do: MingaAgent.WorkingFolder.stored(previous_folder),
+        do: WorkingFolder.stored(previous_folder),
         else: previous.stored_working_folder
 
+    if (not is_nil(stored_previous) and stored_new == stored_previous) or
+         WorkingFolder.same_place?(previous_folder, new_folder) do
+      mark_project_destination_adopted(new_folder)
+      {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, moved_state}
+    else
+      load_and_reconcile_move_save(
+        previous,
+        moved_state,
+        previous_running?,
+        new_folder,
+        stored_new,
+        stored_previous,
+        save_reason
+      )
+    end
+  end
+
+  @spec load_and_reconcile_move_save(
+          state(),
+          state(),
+          boolean(),
+          WorkingFolder.t(),
+          WorkingFolder.stored(),
+          WorkingFolder.stored(),
+          term()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp load_and_reconcile_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         stored_new,
+         stored_previous,
+         save_reason
+       ) do
     case SessionStore.load(
            moved_state.session_id,
            moved_state.session_store_dir,
