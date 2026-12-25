@@ -18576,13 +18576,19 @@ defmodule MingaAgent.Session do
         {:reply, {:error, reason}, %{restored | last_working_folder_commit: {ref, :failed}}}
 
       :uncertain ->
-        final =
-          %{candidate | last_working_folder_commit: {ref, :uncertain}}
-          |> mark_uncertain_persistence(reason)
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, candidate.session_id, new_folder})
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
 
-        {:reply, {:error, {:snapshot_commit_uncertain, reason}}, final}
+        case persist_session_transition(restored) do
+          {:ok, persisted} ->
+            {:reply, {:error, reason}, %{persisted | last_working_folder_commit: {ref, :failed}}}
+
+          {:error, _restore_error} ->
+            final =
+              %{restored | last_working_folder_commit: {ref, :uncertain}}
+              |> mark_uncertain_persistence(reason)
+
+            {:reply, {:error, {:snapshot_commit_uncertain, reason}}, final}
+        end
     end
   end
 

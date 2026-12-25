@@ -1567,8 +1567,69 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true
                )
 
+      assert Session.working_folder(bad_session) == bad_scratch
       assert File.read!(Path.join(canon_bad_target, "proto.ex")) == "keep-both"
       assert File.read!(bad_proto) == "keep-both"
+
+      # Case 4: missing record after post-rename recovers by re-saving previous folder so retry succeeds.
+      retry_store_dir = Path.join(dir, "uncertain-retry-store")
+      File.mkdir_p!(retry_store_dir)
+      retry_id = "session-uncertain-retry-#{System.unique_integer([:positive])}"
+      {:scratch, retry_scratch_dir} = retry_scratch = WorkingFolder.scratch(retry_id)
+      on_exit(fn -> File.rm_rf(retry_scratch_dir) end)
+      retry_proto = Path.join(retry_scratch_dir, "proto.ex")
+      File.write!(retry_proto, "retry-after-recover")
+
+      retry_record_path =
+        Path.join(MingaAgent.SessionStore.sessions_dir(retry_store_dir), "#{retry_id}.json")
+
+      {:ok, fault_fired_ref} = start_supervised({Agent, fn -> false end}, id: :fault_fired_ref)
+
+      delete_once = fn ->
+        if Agent.get_and_update(fault_fired_ref, fn fired -> {not fired, true} end) do
+          File.rm!(retry_record_path)
+          {:error, :after_rename}
+        else
+          :ok
+        end
+      end
+
+      retry_session =
+        start_session(
+          session_id: retry_id,
+          persist?: true,
+          session_store_dir: retry_store_dir,
+          session_store_fault_injector: %{after_session_snapshot_rename: delete_once},
+          provider_opts: [working_folder: retry_scratch, project_root: retry_scratch_dir]
+        )
+
+      retry_target = Path.join(dir, "uncertain-retry-target")
+      File.mkdir_p!(Path.join(retry_target, ".git"))
+      {:ok, canon_retry_target} = Minga.Project.Root.canonical_path(retry_target)
+
+      assert {:error, :after_rename} =
+               ProjectMove.execute_move_io(
+                 retry_session,
+                 retry_scratch,
+                 {:existing, canon_retry_target},
+                 true
+               )
+
+      assert Session.working_folder(retry_session) == retry_scratch
+      assert File.read!(retry_proto) == "retry-after-recover"
+      refute File.exists?(Path.join(canon_retry_target, "proto.ex"))
+
+      assert {:ok, ^canon_retry_target, false, true} =
+               ProjectMove.execute_move_io(
+                 retry_session,
+                 retry_scratch,
+                 {:existing, canon_retry_target},
+                 true
+               )
+
+      assert Session.working_folder(retry_session) == {:project, canon_retry_target}
+      assert File.read!(Path.join(canon_retry_target, "proto.ex")) == "retry-after-recover"
+      refute File.exists?(retry_proto)
     end
 
     test "preserves destination and source files replaced or modified after staging", %{
@@ -2847,6 +2908,55 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Minga.Core.FileIdentity.from_stat(conflict_stat) == conflict_dir_id
       assert Bitwise.band(conflict_stat.mode, 0o777) == 0o711
       assert File.ls!(ro_conflict) == []
+
+      # Case 4: late unlink failure after one retired entry is deleted finishes move and keeps leftover.
+      id_late = "session-retire-late-unlink-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_late} = folder_late = WorkingFolder.scratch(id_late)
+      on_exit(fn -> File.rm_rf(scratch_late) end)
+      File.write!(Path.join(scratch_late, "a_deleted.txt"), "moved-a")
+      File.write!(Path.join(scratch_late, "b_stuck.txt"), "moved-b")
+
+      target_late = Path.join(dir, "retire-late-unlink-target")
+      File.mkdir_p!(Path.join(target_late, ".git"))
+      {:ok, canon_late} = Minga.Project.Root.canonical_path(target_late)
+
+      session_late =
+        start_session(
+          session_id: id_late,
+          provider_opts: [working_folder: folder_late, project_root: scratch_late]
+        )
+
+      record_retire_dir = fn
+        :before_delete_retired, retire_dir ->
+          send(test_pid, {:retire_dir_late, retire_dir})
+          :ok
+
+        _stage, _retire_dir ->
+          :ok
+      end
+
+      fail_second_rm = fn path ->
+        if Path.basename(path) == "b_stuck.txt", do: {:error, :eio}, else: File.rm(path)
+      end
+
+      assert {:ok, ^canon_late, false, true} =
+               ProjectMove.execute_move_io(
+                 session_late,
+                 folder_late,
+                 {:existing, canon_late},
+                 true,
+                 retirement_hook_fn: record_retire_dir,
+                 retire_rm_fn: fail_second_rm
+               )
+
+      assert_receive {:retire_dir_late, retire_dir_late}
+      on_exit(fn -> File.rm_rf(retire_dir_late) end)
+      assert Session.working_folder(session_late) == {:project, canon_late}
+      assert File.read!(Path.join(canon_late, "a_deleted.txt")) == "moved-a"
+      assert File.read!(Path.join(canon_late, "b_stuck.txt")) == "moved-b"
+      refute File.exists?(scratch_late)
+      assert File.read!(Path.join(retire_dir_late, "b_stuck.txt")) == "moved-b"
+      refute File.exists?(Path.join(retire_dir_late, "a_deleted.txt"))
     end
 
     test "Session pre-commit check and conditional rollback protect working folder transitions",
