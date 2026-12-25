@@ -7920,6 +7920,7 @@ defmodule MingaEditor.Agent.ProjectMove do
            {:existing, String.t(), MoveCoordinator.claim(), GenServer.server()}
            | {:created, published_git(), [created_dir()], String.t(),
               MoveCoordinator.claim() | nil, FileIdentity.t() | nil, GenServer.server()}
+           | {:with_prestage, prestage(), rollback_target()}
 
   @spec prepare_target_and_commit(
           pid(),
@@ -8637,6 +8638,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp move_coordinator(opts), do: Keyword.get(opts, :move_coordinator, MoveCoordinator)
 
   @spec adopt_claim(rollback_target()) :: :ok
+  defp adopt_claim({:with_prestage, _prestage, inner}), do: adopt_claim(inner)
+
   defp adopt_claim({:existing, canonical, claim, coord}),
     do: MoveCoordinator.mark_adopted(canonical, claim, coord)
 
@@ -8644,6 +8647,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     do: MoveCoordinator.mark_adopted(canonical, claim, coord)
 
   @spec rollback_target(rollback_target()) :: :ok
+  defp rollback_target({:with_prestage, prestage, inner}) do
+    cleanup_prestage(prestage)
+    rollback_target(inner)
+  end
+
   defp rollback_target({:existing, canonical, claim, coord}),
     do: MoveCoordinator.release_claim(canonical, claim, coord)
 
@@ -10377,7 +10385,7 @@ defmodule MingaEditor.Agent.ProjectMove do
               fence,
               canonical,
               created?,
-              rollback_info,
+              {:with_prestage, prestage, rollback_info},
               prestage,
               opts
             )

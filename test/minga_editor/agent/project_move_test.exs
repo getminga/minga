@@ -19150,5 +19150,60 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         refute File.exists?(scratch_dir)
       end
     end
+
+    test "removes newly created target directory completely when Session refuses commit after prestaging",
+         %{tmp_dir: dir} do
+      session_id = "session-prestage-rollback-create-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      draft = Path.join(scratch_dir, "draft.txt")
+      File.write!(draft, "keep-in-scratch")
+
+      new_target = Path.join(dir, "refused-after-prestage")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      test_pid = self()
+
+      refuse_after_prestage = fn ->
+        if File.dir?(new_target) do
+          has_prestage? =
+            Enum.any?(File.ls!(new_target), &String.starts_with?(&1, ".minga-stage-"))
+
+          send(test_pid, {:saw_prestage, has_prestage?})
+          %{clean_context | displayed_pending?: true}
+        else
+          clean_context
+        end
+      end
+
+      assert {:error, {:unreviewed_edits, _label}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 true,
+                 session_id: session_id,
+                 review_context: clean_context,
+                 refresh_review_context: refuse_after_prestage
+               )
+
+      assert_receive {:saw_prestage, true}
+      assert Session.working_folder(session) == scratch
+      assert File.read!(draft) == "keep-in-scratch"
+      refute File.exists?(new_target)
+    end
   end
 end
