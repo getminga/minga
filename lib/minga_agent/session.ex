@@ -2106,7 +2106,7 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @dialyzer {:no_contracts, init: 1}
   @dialyzer {:no_opaque, init: 1}
-  @spec init(keyword()) :: {:ok, state()} | {:stop, :launch_folder_changed}
+  @spec init(keyword()) :: {:ok, state()} | {:stop, term()}
   def init(opts) do
     Minga.Telemetry.span([:minga, :agent, :session_init], %{}, fn ->
       with :ok <- admit_launch_folder(Keyword.get(opts, :launch_folder)) do
@@ -2153,10 +2153,21 @@ defmodule MingaAgent.Session do
 
   defp validate_configured_provider!(_configured?, _resolution, _provider_module), do: :ok
 
-  @spec do_init(keyword()) :: {:ok, state()}
+  @spec do_init(keyword()) :: {:ok, state()} | {:stop, term()}
   defp do_init(opts) do
     Process.flag(:trap_exit, true)
 
+    case resolve_provider(opts) do
+      {:ok, resolved_provider_resolution} ->
+        do_init_with_provider(opts, resolved_provider_resolution)
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  @spec do_init_with_provider(keyword(), ProviderResolver.resolved()) :: {:ok, state()}
+  defp do_init_with_provider(opts, resolved_provider_resolution) do
     provider_opts =
       Keyword.merge(
         [subscriber: self()],
@@ -2183,7 +2194,6 @@ defmodule MingaAgent.Session do
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     :ok = CancellationGate.register_task_session(session_id)
     options_server = Keyword.get(opts, :options_server, Options)
-    resolved_provider_resolution = resolve_provider(opts)
     raw_model_name = session_model_name(opts, provider_opts, resolved_provider_resolution.module)
 
     initial_reasoning =
@@ -16078,26 +16088,29 @@ defmodule MingaAgent.Session do
     }
   end
 
-  @spec resolve_provider(keyword()) :: ProviderResolver.resolved()
+  @spec resolve_provider(keyword()) ::
+          {:ok, ProviderResolver.resolved()} | {:error, ProviderResolver.fetch_error()}
   defp resolve_provider(opts) do
     case Keyword.fetch(opts, :provider) do
       {:ok, module} when is_atom(module) and not is_nil(module) ->
-        %ProviderResolver.Resolved{
-          id: Keyword.get(opts, :provider_id) || "explicit",
-          source: Keyword.get(opts, :provider_source, :config),
-          module: module,
-          name: "explicit",
-          display_name: "explicit",
-          spec: nil
-        }
+        {:ok,
+         %ProviderResolver.Resolved{
+           id: Keyword.get(opts, :provider_id) || "explicit",
+           source: Keyword.get(opts, :provider_source, :config),
+           module: module,
+           name: "explicit",
+           display_name: "explicit",
+           spec: nil
+         }}
 
       _ ->
         case Keyword.get(opts, :provider_id) do
           provider_id when is_binary(provider_id) and provider_id != "" ->
-            ProviderResolver.resolve(provider_id)
+            registry = Keyword.get(opts, :provider_registry, ProviderRegistry)
+            ProviderResolver.fetch(provider_id, registry: registry)
 
           _other ->
-            ProviderResolver.resolve()
+            ProviderResolver.fetch()
         end
     end
   end

@@ -4064,6 +4064,78 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
            }
   end
 
+  for action <- [:removed, :disabled] do
+    test "extension provider #{action} between Home Submit and Session creation shows provider-specific StartFailure and retains draft",
+         ctx do
+      ext_id = "ext-init-#{unquote(action)}-#{System.unique_integer([:positive])}"
+      ext_source = {:extension, String.to_atom(ext_id)}
+
+      {:ok, reporter} =
+        MingaAgent.ProviderRegistry.register_with_reporter(
+          id: ext_id,
+          source: ext_source,
+          module: ProviderOnlyRejectsModel,
+          display_name: "Race Init Ext"
+        )
+
+      :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+      editor =
+        open_home(ctx,
+          events_registry: Minga.Events.default_registry(),
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [owner: self()]
+        )
+
+      Call.replace_state(editor.editor, fn st ->
+        MingaEditor.Commands.Launchpad.select_model(st, {:provider, ext_id, "Race Init Ext"})
+      end)
+
+      assert Launchpad.send_ready?(editor_state(editor))
+
+      manager_pid = GenServer.whereis(MingaAgent.SessionManager)
+      :sys.suspend(manager_pid)
+
+      try do
+        send(
+          editor.editor,
+          {:minga_input, {:gui_action, {:empty_state_composer_change, "Keep init race draft"}}}
+        )
+
+        send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+        wait_until(editor, fn st ->
+          is_binary(MingaEditor.State.Conversations.focused_id(st))
+        end)
+
+        case unquote(action) do
+          :removed -> MingaAgent.ProviderRegistry.unregister_source(ext_source)
+          :disabled -> MingaAgent.ProviderRegistry.disable(ext_id)
+        end
+      after
+        :sys.resume(manager_pid)
+      end
+
+      expected_message =
+        case unquote(action) do
+          :removed -> "Agent provider #{ext_id} is no longer available."
+          :disabled -> "Agent provider #{ext_id} is disabled."
+        end
+
+      wait_until(editor, fn st ->
+        MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+          "Keep init race draft" and
+          match?(
+            %MingaEditor.Agent.StartFailure{message: ^expected_message},
+            MingaEditor.Agent.UIState.start_failure(st.workspace.agent_ui)
+          )
+      end)
+
+      refute_receive {:provider_only_started_with_opts, _}, 100
+    end
+  end
+
   defp drain_shared_discovery_events do
     receive do
       {:minga_event, :agent_shared_model_discovery_changed, %{}} ->

@@ -44,6 +44,21 @@ defmodule MingaEditor.Agent.StartFailure do
   def session_error({:noproc, _detail}, %StartRequest{} = request), do: service_down(request)
   def session_error(:noproc, %StartRequest{} = request), do: service_down(request)
 
+  def session_error({:provider_unavailable, provider_id, :disabled}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is disabled.", request)
+
+  def session_error({:provider_unavailable, provider_id, :not_found}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is no longer available.", request)
+
+  def session_error(
+        {:provider_unavailable, provider_id, {:registry_unavailable, _detail}},
+        %StartRequest{} = request
+      ),
+      do: retry("Agent provider #{provider_id} could not be looked up.", request)
+
+  def session_error({:provider_unavailable, provider_id, _reason}, %StartRequest{} = request),
+    do: retry("Agent provider #{provider_id} is unavailable.", request)
+
   def session_error(_reason, %StartRequest{} = request),
     do: retry("The Agent session could not be created.", request)
 
