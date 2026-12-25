@@ -3430,12 +3430,13 @@ struct PickerOverlayActivationTests {
         let modelLabel = try modelBody.find(text: "Claude Opus 4")
         let modelDesc = try modelBody.find(text: "Claude Max")
         let modelChip = try modelBody.find(text: "Ready · 45%")
-        #expect(try modelLabel.attributes().font() == Typography.font(.emphasis))
+        #expect(try modelLabel.attributes().font() == Typography.font(.emphasis, weight: .medium))
         #expect(try modelDesc.attributes().font() == Typography.font(.body))
         #expect(try modelChip.attributes().font() == Typography.font(.body).monospacedDigit())
-        #expect(PickerOverlay.itemHeight == 28)
+        #expect(PickerOverlay.itemHeight == 25)
         #expect(PickerOverlay.stackedItemHeight == 48)
         #expect(PickerOverlay.sectionHeaderHeight == 28)
+        #expect(PickerOverlay.popupSectionHeaderHeight == 24)
 
         let fileState = PickerState()
         fileState.update(
@@ -3451,7 +3452,7 @@ struct PickerOverlayActivationTests {
             .inspect()
         let fileLabel = try fileBody.find(text: "editor.ex")
         let fileDesc = try fileBody.find(text: "lib/minga/editor.ex")
-        #expect(try fileLabel.attributes().font() == Typography.font(.emphasis, design: .monospaced))
+        #expect(try fileLabel.attributes().font() == Typography.font(.emphasis, weight: .medium, design: .monospaced))
         #expect(try fileDesc.attributes().font() == Typography.font(.body))
 
         let commandState = PickerState()
@@ -3466,7 +3467,7 @@ struct PickerOverlayActivationTests {
         let commandBody = try PickerOverlay(state: commandState, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
             .inspect()
-        #expect(try commandBody.find(text: "save: Save current buffer").attributes().font() == Typography.font(.emphasis))
+        #expect(try commandBody.find(text: "save: Save current buffer").attributes().font() == Typography.font(.emphasis, weight: .medium))
     }
 
     @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt plain-key hint buttons")

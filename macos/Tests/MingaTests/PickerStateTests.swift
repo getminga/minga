@@ -304,7 +304,7 @@ struct PickerSectionHeaderTests {
         let expected: [String?] = [nil, "Minga · One · working", nil, "Minga · Two · done"]
         #expect(subheaders == expected)
 
-        let height: CGFloat = 4 * PickerOverlay.itemHeight + 3 * PickerOverlay.sectionHeaderHeight
+        let height: CGFloat = 4 * PickerOverlay.itemHeight + 3 * PickerOverlay.popupSectionHeaderHeight
         #expect(PickerOverlay.listContentHeight(list) == height)
     }
 
@@ -315,7 +315,7 @@ struct PickerSectionHeaderTests {
         #expect(PickerOverlay.listContentHeight(ungrouped) == rows)
 
         let grouped = items(["A", "A", "B"])
-        let withHeaders: CGFloat = rows + 2 * PickerOverlay.sectionHeaderHeight
+        let withHeaders: CGFloat = rows + 2 * PickerOverlay.popupSectionHeaderHeight
         #expect(PickerOverlay.listContentHeight(grouped) == withHeaders)
     }
 
@@ -342,7 +342,7 @@ struct PickerSectionHeaderTests {
         #expect(PickerOverlay.visibleRowCount(grouped, listHeight: height, selectedIndex: 0) == 2)
 
         // A list exactly as tall as two headers and three rows shows the first row of group B whole.
-        let threeRows = 2 * PickerOverlay.sectionHeaderHeight + 3 * PickerOverlay.itemHeight
+        let threeRows = 2 * PickerOverlay.popupSectionHeaderHeight + 3 * PickerOverlay.itemHeight
         #expect(PickerOverlay.visibleRowCount(grouped, listHeight: threeRows, selectedIndex: 0) == 3)
     }
 

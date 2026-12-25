@@ -57,6 +57,7 @@ struct PickerQueryField: NSViewRepresentable {
     let generation: UInt32
     let acknowledgedEditSequence: UInt32
     let placeholder: String
+    var placeholderColor: Color? = nil
     let style: InlineEditFieldStyle
     let binds: (KeyPressIdentity) -> Bool
     let sendAction: ViewActionHandler<Action>?
@@ -95,7 +96,17 @@ struct PickerQueryField: NSViewRepresentable {
         context.coordinator.binds = binds
         context.coordinator.awaitingCompletion = awaitingCompletion
         field.isEditable = sendAction != nil
-        field.placeholderString = placeholder
+        if let placeholderColor {
+            field.placeholderAttributedString = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .foregroundColor: NSColor(placeholderColor),
+                    .font: NSFont.systemFont(ofSize: Typography.Step.emphasis.rawValue, weight: .regular),
+                ]
+            )
+        } else {
+            field.placeholderString = placeholder
+        }
         context.coordinator.apply(style: style, to: field)
 
         context.coordinator.reconcile(field: field, generation: generation, acknowledgedSequence: acknowledgedEditSequence, authoritativeText: authoritativeText)

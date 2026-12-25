@@ -165,10 +165,22 @@ enum PreviewRegistry {
             agentChatMarkdownLattePreview()
         case "PickerOverlay":
             pickerPreview()
+        case "PickerCommands":
+            pickerCommandsPreview()
+        case "PickerCommandsAstroDark":
+            pickerCommandsPreview(themeSlots: astroDarkSlots())
+        case "PickerCommandsLatte":
+            pickerCommandsPreview(themeSlots: catppuccinLatteSlots())
         case "PickerModelRows":
             pickerModelRowsPreview()
         case "PickerMixedScroll":
             pickerMixedScrollPreview()
+        case "ExtensionsDrawer":
+            extensionsDrawerPreview()
+        case "ExtensionsDrawerAstroDark":
+            extensionsDrawerPreview(themeSlots: astroDarkSlots())
+        case "ExtensionsDrawerLatte":
+            extensionsDrawerPreview(themeSlots: catppuccinLatteSlots())
         case "MinibufferView":
             minibufferPreview()
         case "WhichKeyOverlay":
