@@ -2735,6 +2735,164 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.sync_restored_overlay(writer_3, receipt, verified_restored?: true)
       assert %{font_size: {20, ^newer_seq}} = WriterHistory.queued_edits(ledger, scope)
     end
+
+    test "same-Writer restore of a managed edit uses recovered sequence in WriterHistory while newer local edits win" do
+      root = tmp_dir("writer-same-managed-restore")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      original = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+      scope = gui_path
+
+      {:ok, writer_1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert :ok = Writer.persist(writer_1, :theme, :astrodark)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer_1, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_receipt, ^token, receipt}
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+
+      assert :ok = Writer.restore_cleared_overlay(writer_1, receipt)
+      assert Writer.pending?(writer_1)
+      assert %{theme: {:astrodark, _seq}} = WriterHistory.queued_edits(ledger, scope)
+
+      ref_1 = Process.monitor(writer_1)
+      Process.exit(writer_1, :kill)
+      assert_receive {:DOWN, ^ref_1, :process, ^writer_1, :killed}
+
+      {:ok, writer_2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert Writer.pending?(writer_2)
+      assert :ok = Writer.flush(writer_2)
+      assert File.read!(gui_path) =~ "set :theme, :astrodark"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+
+      # If a newer explicit edit is queued after clear_options, restore preserves that newer edit and seq.
+      assert :ok = Writer.persist(writer_2, :theme, :catppuccin_latte)
+      token2 = make_ref()
+      assert :ok = Writer.clear_options(writer_2, [:theme], commit_observer: {self(), token2})
+      assert_receive {:clear_receipt, ^token2, receipt2}
+      assert :ok = Writer.persist(writer_2, :theme, :catppuccin_frappe)
+      assert :ok = Writer.restore_cleared_overlay(writer_2, receipt2)
+      assert %{theme: {:catppuccin_frappe, _seq2}} = WriterHistory.queued_edits(ledger, scope)
+
+      ref_2 = Process.monitor(writer_2)
+      Process.exit(writer_2, :kill)
+      assert_receive {:DOWN, ^ref_2, :process, ^writer_2, :killed}
+
+      {:ok, writer_3} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      on_exit(fn -> if Process.alive?(writer_3), do: GenServer.stop(writer_3, :normal, 1_000) end)
+
+      assert :ok = Writer.flush(writer_3)
+      assert File.read!(gui_path) =~ "set :theme, :catppuccin_frappe"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+    end
+
+    test "preflight_clear recovers eligible WriterHistory edits after repairing an unwritable overlay without clobbering newer local edits" do
+      root = tmp_dir("writer-repair-recover-history")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      original = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui_path, original)
+      File.chmod!(gui_path, 0o600)
+      scope = gui_path
+
+      {:ok, writer_1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert :ok = Writer.persist(writer_1, :tab_width, 8)
+      assert :ok = Writer.persist(writer_1, :wrap, true)
+      ref_1 = Process.monitor(writer_1)
+      Process.exit(writer_1, :kill)
+      assert_receive {:DOWN, ^ref_1, :process, ^writer_1, :killed}
+
+      File.chmod!(gui_path, 0o400)
+
+      {:ok, writer_2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      refute Writer.pending?(writer_2)
+      assert :ok = Writer.persist(writer_2, :wrap, false)
+
+      File.chmod!(gui_path, 0o600)
+
+      assert {:ok, preflight} = Writer.preflight_clear(writer_2, [:theme], gui_path)
+      assert Writer.pending?(writer_2)
+      assert preflight.pre_dirty_values == %{tab_width: 8, wrap: false}
+      assert preflight.expected_bytes =~ "set :tab_width, 8"
+      assert preflight.expected_bytes =~ "set :wrap, false"
+
+      assert :ok =
+               Writer.clear_options(writer_2, [:theme],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash,
+                 expected_mode: 0o600,
+                 started_seq: preflight.clear_seq,
+                 expected_writer_instance: preflight.writer_instance
+               )
+
+      ref_2 = Process.monitor(writer_2)
+      Process.exit(writer_2, :kill)
+      assert_receive {:DOWN, ^ref_2, :process, ^writer_2, :killed}
+
+      {:ok, writer_3} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      on_exit(fn -> if Process.alive?(writer_3), do: GenServer.stop(writer_3, :normal, 1_000) end)
+
+      assert :ok = Writer.flush(writer_3)
+      flushed = File.read!(gui_path)
+      assert flushed =~ "set :tab_width, 8"
+      assert flushed =~ "set :wrap, false"
+      refute flushed =~ "set :theme"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+    end
   end
 
   defp tmp_dir(prefix) do

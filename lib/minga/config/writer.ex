@@ -2564,7 +2564,7 @@ defmodule Minga.Config.Writer do
           | values: Map.merge(state.values, combined_dirty),
             dirty_values: combined_dirty,
             pending_options: combined_pending,
-            persist_versions: Map.merge(recovered_seqs, state.persist_versions)
+            persist_versions: merge_restored_persist_versions(state, recovered_seqs)
         }
 
         record_restored_edits_in_history(next_state)
@@ -2980,7 +2980,7 @@ defmodule Minga.Config.Writer do
           | values: combined_dirty,
             dirty_values: combined_dirty,
             pending_options: combined_pending,
-            persist_versions: Map.merge(recovered_seqs, state.persist_versions),
+            persist_versions: merge_restored_persist_versions(state, recovered_seqs),
             loaded_revision: :missing,
             loaded_target_path: target_path,
             loaded_identity: nil
@@ -3027,7 +3027,7 @@ defmodule Minga.Config.Writer do
               | values: Map.merge(disk_values, combined_dirty),
                 dirty_values: combined_dirty,
                 pending_options: combined_pending,
-                persist_versions: Map.merge(recovered_seqs, state.persist_versions),
+                persist_versions: merge_restored_persist_versions(state, recovered_seqs),
                 loaded_revision: revision,
                 loaded_target_path: target_path,
                 loaded_identity: disk_identity
@@ -3095,7 +3095,8 @@ defmodule Minga.Config.Writer do
       |> Map.get(:pre_pending_options, %{})
       |> filter_unreplaced_pending_options(clear_seq, :local, state)
 
-    pre_seqs = Map.new(pre_dirty, fn {key, _val} -> {key, clear_seq} end)
+    pre_seqs =
+      Map.new(pending_option_keys(pre_pending) ++ Map.keys(pre_dirty), &{&1, clear_seq})
 
     {:ok, Map.merge(pre_dirty, state.dirty_values),
      merge_pending_option_maps(pre_pending, state.pending_options), pre_seqs}
@@ -3120,10 +3121,10 @@ defmodule Minga.Config.Writer do
       |> WriterHistory.queued_edits(state.history_scope)
       |> filter_unreplaced_ledger_edits_with_seqs(state)
 
-    ledger_pending =
+    {ledger_pending, ledger_pending_seqs} =
       state.history_ledger
       |> WriterHistory.queued_pending_options(state.history_scope)
-      |> filter_unreplaced_ledger_pending_options(state)
+      |> filter_unreplaced_ledger_pending_options_with_seqs(state)
 
     combined_dirty =
       pre_dirty
@@ -3135,8 +3136,34 @@ defmodule Minga.Config.Writer do
       |> merge_pending_option_maps(ledger_pending)
       |> merge_pending_option_maps(state.pending_options)
 
-    pre_seqs = Map.new(pre_dirty, fn {key, _val} -> {key, clear_seq} end)
-    {:ok, combined_dirty, combined_pending, Map.merge(pre_seqs, ledger_seqs)}
+    pre_seqs =
+      Map.new(pending_option_keys(pre_pending) ++ Map.keys(pre_dirty), &{&1, clear_seq})
+
+    recovered_seqs =
+      pre_seqs
+      |> Map.merge(ledger_pending_seqs)
+      |> Map.merge(ledger_seqs)
+
+    {:ok, combined_dirty, combined_pending, recovered_seqs}
+  end
+
+  @spec merge_restored_persist_versions(state(), %{option_name() => pos_integer()}) ::
+          %{option_name() => pos_integer()}
+  defp merge_restored_persist_versions(state, recovered_seqs) do
+    active_keys = Map.keys(state.dirty_values) ++ pending_option_keys(state.pending_options)
+    active_local_versions = Map.take(state.persist_versions, active_keys)
+
+    state.persist_versions
+    |> Map.merge(recovered_seqs)
+    |> Map.merge(active_local_versions)
+  end
+
+  @spec pending_option_keys(%{Options.server() => %{option_name() => term()}}) ::
+          [option_name()]
+  defp pending_option_keys(pending_options) do
+    pending_options
+    |> Enum.flat_map(fn {_srv, vals} -> Map.keys(vals) end)
+    |> Enum.uniq()
   end
 
   @spec record_restored_edits_in_history(state()) :: :ok
@@ -3218,14 +3245,16 @@ defmodule Minga.Config.Writer do
     end)
   end
 
-  @spec filter_unreplaced_ledger_pending_options(
+  @spec filter_unreplaced_ledger_pending_options_with_seqs(
           %{Options.server() => %{option_name() => {term(), pos_integer()}}},
           state()
-        ) :: %{Options.server() => %{option_name() => term()}}
-  defp filter_unreplaced_ledger_pending_options(pending, state) do
-    Enum.reduce(pending, %{}, fn {server, entries}, acc ->
-      {kept, _seqs} = filter_unreplaced_ledger_edits_with_seqs(entries, state)
-      if kept == %{}, do: acc, else: Map.put(acc, server, kept)
+        ) ::
+          {%{Options.server() => %{option_name() => term()}}, %{option_name() => pos_integer()}}
+  defp filter_unreplaced_ledger_pending_options_with_seqs(pending, state) do
+    Enum.reduce(pending, {%{}, %{}}, fn {server, entries}, {acc_vals, acc_seqs} ->
+      {kept, seqs} = filter_unreplaced_ledger_edits_with_seqs(entries, state)
+      next_vals = if kept == %{}, do: acc_vals, else: Map.put(acc_vals, server, kept)
+      {next_vals, Map.merge(acc_seqs, seqs)}
     end)
   end
 
@@ -3304,22 +3333,29 @@ defmodule Minga.Config.Writer do
       stale_seqs
     )
 
-    eligible_pending = filter_unreplaced_ledger_pending_options(raw_pending, state)
+    {eligible_pending, eligible_pending_seqs} =
+      filter_unreplaced_ledger_pending_options_with_seqs(raw_pending, state)
 
     if eligible_dirty == %{} and eligible_pending == %{} do
       state
     else
+      merged_seqs = Map.merge(eligible_pending_seqs, eligible_seqs)
+      combined_dirty = Map.merge(eligible_dirty, state.dirty_values)
+      combined_pending = merge_pending_option_maps(eligible_pending, state.pending_options)
+
       next_state = %{
         state
-        | values: Map.merge(state.values, eligible_dirty),
-          dirty_values: eligible_dirty,
-          pending_options: eligible_pending,
-          key_versions: Map.merge(state.key_versions, eligible_seqs),
-          persist_versions: Map.merge(state.persist_versions, eligible_seqs),
-          dirty?: eligible_dirty != %{}
+        | values: state.values |> Map.merge(eligible_dirty) |> Map.merge(state.dirty_values),
+          dirty_values: combined_dirty,
+          pending_options: combined_pending,
+          key_versions: Map.merge(merged_seqs, state.key_versions),
+          persist_versions: Map.merge(merged_seqs, state.persist_versions),
+          dirty?: state.dirty? or combined_dirty != %{}
       }
 
-      if next_state.dirty?, do: schedule_flush(next_state), else: next_state
+      if next_state.dirty? and next_state.timer == nil,
+        do: schedule_flush(next_state),
+        else: next_state
     end
   end
 
@@ -4139,16 +4175,17 @@ defmodule Minga.Config.Writer do
         content_hash: revision_hash(revision)
       )
 
-      {:ok,
-       %{
-         state
-         | values: Map.merge(loaded, state.dirty_values),
-           load_error: nil,
-           loaded_revision: revision,
-           loaded_target_path: target_info.target_path,
-           loaded_identity: disk_identity,
-           overlay_repair_pending?: false
-       }}
+      reloaded_state = %{
+        state
+        | values: Map.merge(loaded, state.dirty_values),
+          load_error: nil,
+          loaded_revision: revision,
+          loaded_target_path: target_info.target_path,
+          loaded_identity: disk_identity,
+          overlay_repair_pending?: false
+      }
+
+      {:ok, recover_startup_queued_edits(reloaded_state)}
     else
       {:error, :write_target_changed} ->
         {:error, :write_target_changed, %{state | overlay_repair_pending?: true}}
