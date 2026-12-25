@@ -260,18 +260,23 @@ def select_gtk_transcripts(out):
     Scenarios listed in manifest["platform_dependent_scenarios"] MUST supply matching
     gtk4-*.json transcripts and never fall back to macos-*.json. Unlisted scenarios
     prefer gtk4-*.json when present and fall back to macos-*.json otherwise.
+    On a filtered `--only` run, only selected scenarios are required and returned.
     """
     transcripts_dir = out / "transcripts"
     if not transcripts_dir.is_dir():
         raise Failure(f"no transcripts under {transcripts_dir}; run `renders.py render` first")
     manifest = load_manifest(out)
+    chosen = selection.load(out)
     platform_dependent = set(manifest.get("platform_dependent_scenarios", []))
     selected = []
 
-    scenario_dirs = sorted(path for path in transcripts_dir.iterdir() if path.is_dir())
+    scenario_dirs = sorted(
+        path for path in transcripts_dir.iterdir()
+        if path.is_dir() and selection.selected(chosen, path.name)
+    )
     present_ids = {path.name for path in scenario_dirs}
     for scenario_id in sorted(platform_dependent):
-        if scenario_id in present_ids:
+        if scenario_id in present_ids or not selection.selected(chosen, scenario_id):
             continue
         if any(s["id"] == scenario_id and s.get("status") == "built" for s in manifest.get("scenarios", [])):
             raise Failure(f"platform-dependent scenario {scenario_id} is missing gtk4 transcripts")
