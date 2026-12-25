@@ -815,9 +815,6 @@ pub enum GuiAction {
         low_power: bool,
         thermal_state: u8,
     },
-    ObservatoryInspect {
-        pid: Vec<u8>,
-    },
     FontSizeAdjust {
         adjustment: FontSizeAdjustment,
     },
@@ -1063,7 +1060,6 @@ impl GuiAction {
             GuiAction::NotificationDismiss { .. } => op::GUI_ACTION_NOTIFICATION_DISMISS,
             GuiAction::NotificationAction { .. } => op::GUI_ACTION_NOTIFICATION_ACTION,
             GuiAction::PowerThermalState { .. } => op::GUI_ACTION_POWER_THERMAL_STATE,
-            GuiAction::ObservatoryInspect { .. } => op::GUI_ACTION_OBSERVATORY_INSPECT,
             GuiAction::FontSizeAdjust { .. } => op::GUI_ACTION_FONT_SIZE_ADJUST,
             GuiAction::SearchQuery { .. } => op::GUI_ACTION_SEARCH_QUERY,
             GuiAction::SearchNext => op::GUI_ACTION_SEARCH_NEXT,
@@ -1235,7 +1231,6 @@ impl GuiAction {
                 push_flag(out, *low_power);
                 out.push(*thermal_state);
             }
-            GuiAction::ObservatoryInspect { pid } => check!(write_string16(out, pid)),
             GuiAction::FontSizeAdjust { adjustment } => match adjustment {
                 FontSizeAdjustment::Decrease => out.push(0),
                 FontSizeAdjustment::Increase => out.push(1),

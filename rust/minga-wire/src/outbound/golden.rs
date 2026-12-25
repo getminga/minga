@@ -506,9 +506,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             low_power: flag(v, "LowPower"),
             thermal_state: u8_of(v, "ThermalState"),
         },
-        "observatory_inspect" => GuiAction::ObservatoryInspect {
-            pid: bytes(v, "Pid"),
-        },
         "font_size_adjust" => GuiAction::FontSizeAdjust {
             adjustment: match uint(v, "Adjustment") {
                 0 => FontSizeAdjustment::Decrease,

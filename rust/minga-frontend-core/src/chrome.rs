@@ -32,7 +32,6 @@ use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_config_state::GuiConfigState;
 use minga_wire::hand::gui_drop_result::GuiDropResult;
-use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
 use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
 use minga_wire::hand::gui_file_location_action::GuiFileLocationAction;
@@ -44,7 +43,6 @@ use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_request::GuiRequest;
-use minga_wire::hand::gui_sidebars::GuiSidebars;
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -73,8 +71,8 @@ mod sidebar;
 pub use drawers::StructuredListChrome;
 use drawers::{check_structured_list, stage_structured_list};
 use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
-pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
-use sidebar::{check_file_tree, check_observatory, check_sidebars};
+use sidebar::check_file_tree;
+pub use sidebar::{FileTreeChrome, GitStatusChrome};
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
@@ -203,13 +201,10 @@ pub struct Chrome {
     /// The `gui_file_tree_selection` the BEAM sent since the last file tree command, whether or not it landed.
     file_tree_selection: Option<Arc<GuiFileTreeSelection>>,
     git_status: Option<Arc<GitStatusChrome>>,
-    sidebars: Option<Arc<GuiSidebars>>,
-    observatory: Option<Arc<ObservatoryChrome>>,
     structured_lists: BTreeMap<(u8, u64), Arc<StructuredListChrome>>,
     popover_cards: BTreeMap<(u8, u64), Arc<PopoverCardChrome>>,
     /// The cards of the last notification list a frame sent since the last keyframe, oldest first.
     notifications: Option<Arc<[NotificationCard]>>,
-    edit_timeline: Option<Arc<GuiEditTimeline>>,
     empty_state: Option<Arc<GuiEmptyState>>,
     new_project_modal: Option<Arc<GuiNewProjectModal>>,
     onboarding: Option<Arc<GuiOnboarding>>,
@@ -401,16 +396,6 @@ impl Chrome {
         same_arc(self.git_status.as_ref(), other.git_status.as_ref())
     }
 
-    /// Whether `self` and `other` hold the very sidebar host one frame committed.
-    pub fn same_sidebars_command(&self, other: &Chrome) -> bool {
-        same_arc(self.sidebars.as_ref(), other.sidebars.as_ref())
-    }
-
-    /// Whether `self` and `other` hold the very Observatory one frame committed.
-    pub fn same_observatory_command(&self, other: &Chrome) -> bool {
-        same_arc(self.observatory.as_ref(), other.observatory.as_ref())
-    }
-
     /// Whether `self` and `other` hold the structured list command of the very frame for `(surface, 0)`.
     pub fn same_structured_list_command(
         &self,
@@ -516,16 +501,9 @@ impl Chrome {
             .count()
     }
 
-    /// Whether any sidebar other than the file tree is currently open across legacy and `StructuredList` sources.
+    /// Whether any sidebar other than the file tree is currently open across `gui_git_status` and `StructuredList` sources.
     pub fn sidebar_open(&self) -> bool {
-        let legacy_sidebars = self.sidebars.as_deref().is_some_and(|sidebars| {
-            sidebars
-                .sidebars
-                .iter()
-                .any(|s| s.flags & 0x01 != 0 && s.semantic_kind != b"file_tree")
-        });
         let legacy_git_status = self.git_status.as_deref().is_some_and(|g| g.visible());
-        let legacy_observatory = self.observatory.is_some();
         let structured_observatory = self
             .structured_list(StructuredListSurface::Observatory)
             .is_some_and(StructuredListChrome::visible);
@@ -536,12 +514,7 @@ impl Chrome {
             .structured_lists_for(StructuredListSurface::ExtensionSidebar)
             .any(StructuredListChrome::visible);
 
-        legacy_sidebars
-            || legacy_git_status
-            || legacy_observatory
-            || structured_observatory
-            || structured_git_status
-            || structured_extension
+        legacy_git_status || structured_observatory || structured_git_status || structured_extension
     }
 
     /// The last structured list command that landed for singleton `(surface, 0)`.
@@ -582,16 +555,6 @@ impl Chrome {
     /// The last git status command, which hides the panel when its `panel_id` is 0.
     pub fn git_status(&self) -> Option<&GitStatusChrome> {
         self.git_status.as_deref()
-    }
-
-    /// The last sidebar host command.
-    pub fn sidebars(&self) -> Option<&GuiSidebars> {
-        self.sidebars.as_deref()
-    }
-
-    /// The visible Observatory.
-    pub fn observatory(&self) -> Option<&ObservatoryChrome> {
-        self.observatory.as_deref()
     }
 
     /// The open completion, with the selection merged into it since its command.
@@ -1224,18 +1187,6 @@ impl Chrome {
                     let open = chrome.sidebar_open();
                     chrome.open.insert(SurfaceKind::Sidebar, open);
                 }
-                Command::GuiSidebars(sidebars) => {
-                    check_sidebars(sidebars)?;
-                    chrome.sidebars = Some(Arc::new(sidebars.clone()));
-                    let open = chrome.sidebar_open();
-                    chrome.open.insert(SurfaceKind::Sidebar, open);
-                }
-                Command::GuiObservatory(observatory) => {
-                    check_observatory(observatory)?;
-                    chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
-                    let open = chrome.sidebar_open();
-                    chrome.open.insert(SurfaceKind::Sidebar, open);
-                }
                 Command::GuiStructuredList(list) => {
                     check_structured_list(list)?;
                     let key = (list.surface_id as u8, list.instance_id);
@@ -1288,12 +1239,6 @@ impl Chrome {
                         !notifications.notifications.is_empty(),
                     );
                     chrome.notifications = Some(Arc::from(notifications.notifications.as_slice()));
-                }
-                Command::GuiEditTimeline(timeline) => {
-                    if let Some((kind, Some(open))) = SurfaceKind::of(command) {
-                        chrome.open.insert(kind, open);
-                    }
-                    chrome.edit_timeline = held(timeline);
                 }
                 Command::GuiEmptyState(state) => {
                     check_empty_state(state)?;
