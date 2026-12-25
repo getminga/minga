@@ -1141,8 +1141,14 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a rename or archive mutation."
   @spec refresh_after_session_change(EditorState.t(), keyword()) :: EditorState.t()
   def refresh_after_session_change(%EditorState{} = editor, opts \\ []) do
-    editor = update(editor, &SessionsSidebar.set_renaming(&1, nil))
+    editor
+    |> update(&SessionsSidebar.set_renaming(&1, nil))
+    |> refresh_after_conversation_change(opts)
+  end
 
+  @doc "Refreshes the visible Sessions sidebar row snapshot and offer after a conversation lifecycle change."
+  @spec refresh_after_conversation_change(EditorState.t(), keyword()) :: EditorState.t()
+  def refresh_after_conversation_change(%EditorState{} = editor, opts \\ []) do
     if state(editor).visible? do
       idx = current_index(editor, opts)
       {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)

@@ -435,6 +435,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     |> MingaEditor.Control.Sessions.on_session_stopped(id, pid, reason)
     |> MingaEditor.Agent.Arrival.retire(pid)
     |> end_conversation(id, pid, reason)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.refresh_after_conversation_change()
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
     |> MingaEditor.schedule_render(16)
   end

@@ -3039,4 +3039,93 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
              id2
   end
+
+  test "completed session stays clickable after a terminal crash adds a Failed row via EventDispatcher.dispatch",
+       ctx do
+    now = System.os_time(:millisecond)
+    id1 = "crashing-task-1"
+    id2 = "completed-task-2"
+    pid1 = spawn(fn -> Process.sleep(:infinity) end)
+    pid2 = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [pid1, pid2], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    root = base.workspace.file_tree.project_root
+
+    conv1 =
+      id1
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid1)
+      |> MingaEditor.State.Conversation.in_project(root)
+
+    conv2 =
+      id2
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(pid2)
+      |> MingaEditor.State.Conversation.in_project(root)
+
+    state0 =
+      %{base | conversations: %{id1 => conv1, id2 => conv2}}
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        pid1 => %Entry{
+          pid: pid1,
+          seq: 1,
+          task_id: id1,
+          title: "Working before crash",
+          started_at: now - 2_000,
+          changed_at: now - 100,
+          status: :thinking
+        },
+        pid2 => %Entry{
+          pid: pid2,
+          seq: 2,
+          task_id: id2,
+          title: "Completed below crash",
+          started_at: now - 5_000,
+          changed_at: now - 1_000,
+          status: :idle,
+          worked?: true
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now)
+
+    old_offer = SessionsSidebarWorkflow.state(state0).offer
+
+    event = %MingaAgent.SessionManager.SessionStoppedEvent{
+      session_id: id1,
+      pid: pid1,
+      reason: :boom
+    }
+
+    after_crash =
+      MingaEditor.Handlers.EventDispatcher.dispatch(state0, :agent_session_stopped, event, nil)
+
+    assert SessionsSidebarWorkflow.state(after_crash).offer > old_offer
+
+    list_after = SessionsSidebarBuilder.build_for_editor(after_crash, true, now: now)
+    failed_idx = Enum.find_index(list_after.rows, &(&1.glyph == :failed))
+    completed_idx = Enum.find_index(list_after.rows, &(&1.title == "Completed below crash"))
+    refute is_nil(failed_idx)
+    refute is_nil(completed_idx)
+    assert failed_idx < completed_idx
+
+    completed_row = Enum.at(list_after.rows, completed_idx)
+
+    clicked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        after_crash,
+        list_after.offer,
+        "visit",
+        completed_row.id,
+        now: now
+      )
+
+    assert SessionsSidebarWorkflow.state(clicked).selected_key == "session:#{id2}"
+
+    assert (MingaEditor.State.Conversations.focused_id(clicked) || clicked.last_conversation) ==
+             id2
+  end
 end
