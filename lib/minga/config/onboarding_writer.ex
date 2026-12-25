@@ -193,7 +193,7 @@ defmodule Minga.Config.OnboardingWriter do
 
       case Code.string_to_quoted_with_comments(existing, parser_opts) do
         {:ok, ast, comments} ->
-          top_comments = top_level_comments(comments, ast)
+          top_comments = top_level_comments(comments, ast, existing)
           {:ok, merge_parsed_existing(existing, top_comments, managed_block(options))}
 
         {:error, _reason} ->
@@ -204,12 +204,20 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec top_level_comments([map()], Macro.t()) :: [map()]
-  defp top_level_comments(comments, ast) do
+  @spec top_level_comments([map()], Macro.t(), String.t()) :: [map()]
+  defp top_level_comments(comments, ast, existing) do
+    ctx = %{
+      lines: existing |> String.split("\n") |> List.to_tuple(),
+      comment_lines:
+        comments
+        |> Enum.filter(&match?(%{column: 1}, &1))
+        |> MapSet.new(& &1.line)
+    }
+
     spans =
       ast
       |> top_level_expressions()
-      |> Enum.map(&expression_line_span/1)
+      |> Enum.map(&expression_line_span(&1, ctx))
       |> Enum.reject(&is_nil/1)
 
     Enum.reject(comments, fn %{line: line} ->
@@ -218,41 +226,168 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec top_level_expressions(Macro.t()) :: [Macro.t()]
-  defp top_level_expressions({:__block__, meta, exprs}) when is_list(exprs) do
-    if Keyword.has_key?(meta, :closing) or Keyword.has_key?(meta, :parens) do
-      [{:__block__, meta, exprs}]
-    else
-      exprs
-    end
-  end
-
+  defp top_level_expressions({:__block__, _meta, []}), do: []
+  defp top_level_expressions({:__block__, [], [_, _ | _] = exprs}), do: exprs
   defp top_level_expressions(expr), do: [expr]
 
-  @spec expression_line_span(Macro.t()) :: {pos_integer(), pos_integer()} | nil
-  defp expression_line_span(expr) do
-    case collect_ast_lines(expr, []) do
+  @spec expression_line_span(Macro.t(), map()) :: {pos_integer(), pos_integer()} | nil
+  defp expression_line_span(expr, ctx) do
+    case collect_ast_lines(expr, [], ctx) do
       [] -> nil
       lines -> {Enum.min(lines), Enum.max(lines)}
     end
   end
 
-  @spec collect_ast_lines(term(), [pos_integer()]) :: [pos_integer()]
-  defp collect_ast_lines({form, meta, args}, acc) when is_list(meta) do
+  @spec collect_ast_lines(term(), [pos_integer()], map()) :: [pos_integer()]
+  defp collect_ast_lines({:__block__, meta, [inner]}, acc, ctx) when is_list(meta) do
+    if Keyword.has_key?(meta, :closing) or Keyword.has_key?(meta, :parens) do
+      acc = collect_meta_lines(meta, acc)
+      collect_ast_lines(inner, acc, ctx)
+    else
+      expand_ambiguous_block_lines(meta, inner, acc, ctx)
+    end
+  end
+
+  defp collect_ast_lines({form, meta, args}, acc, ctx) when is_list(meta) do
     acc = collect_meta_lines(meta, acc)
-    acc = collect_ast_lines(form, acc)
-    collect_ast_lines(args, acc)
+    acc = collect_ast_lines(form, acc, ctx)
+    collect_ast_lines(args, acc, ctx)
   end
 
-  defp collect_ast_lines({left, right}, acc) do
-    acc = collect_ast_lines(left, acc)
-    collect_ast_lines(right, acc)
+  defp collect_ast_lines({left, right}, acc, ctx) do
+    acc = collect_ast_lines(left, acc, ctx)
+    collect_ast_lines(right, acc, ctx)
   end
 
-  defp collect_ast_lines(list, acc) when is_list(list) do
-    Enum.reduce(list, acc, &collect_ast_lines/2)
+  defp collect_ast_lines(list, acc, ctx) when is_list(list) do
+    Enum.reduce(list, acc, &collect_ast_lines(&1, &2, ctx))
   end
 
-  defp collect_ast_lines(_other, acc), do: acc
+  defp collect_ast_lines(_other, acc, _ctx), do: acc
+
+  @spec expand_ambiguous_block_lines(list(), Macro.t(), [pos_integer()], map()) ::
+          [pos_integer()]
+  defp expand_ambiguous_block_lines(meta, inner, acc, ctx) do
+    meta_lines = collect_meta_lines(meta, [])
+    inner_lines = collect_ast_lines(inner, [], ctx)
+
+    case inner_lines do
+      [] ->
+        meta_lines ++ acc
+
+      _non_empty ->
+        open_line = expand_open_paren_line(inner, Enum.min(inner_lines), ctx)
+        close_line = expand_close_paren_line(meta_lines, inner, Enum.max(inner_lines), ctx)
+        [open_line, close_line | meta_lines ++ inner_lines ++ acc]
+    end
+  end
+
+  @spec expand_open_paren_line(Macro.t(), pos_integer(), map()) :: pos_integer()
+  defp expand_open_paren_line(inner, min_line, ctx) do
+    min_col = min_column_on_line(inner, min_line)
+    line_text = elem(ctx.lines, min_line - 1)
+    prefix = binary_part(line_text, 0, min(max(min_col - 1, 0), byte_size(line_text)))
+
+    if prefix |> String.trim_trailing() |> String.ends_with?("(") do
+      min_line
+    else
+      find_nearest_code_line(min_line - 1, -1, ctx) || min_line
+    end
+  end
+
+  @spec expand_close_paren_line([pos_integer()], Macro.t(), pos_integer(), map()) ::
+          pos_integer()
+  defp expand_close_paren_line([_ | _] = meta_lines, _inner, _max_line, _ctx),
+    do: Enum.max(meta_lines)
+
+  defp expand_close_paren_line([], inner, max_line, ctx) do
+    if close_paren_after_inner?(inner, max_line, ctx) do
+      max_line
+    else
+      find_nearest_code_line(max_line + 1, 1, ctx) || max_line
+    end
+  end
+
+  @spec close_paren_after_inner?(Macro.t(), pos_integer(), map()) :: boolean()
+  defp close_paren_after_inner?({_form, meta, _args}, max_line, ctx) when is_list(meta) do
+    case Keyword.get(meta, :end_of_expression) do
+      eoe when is_list(eoe) ->
+        if Keyword.get(eoe, :line) == max_line do
+          col = Keyword.get(eoe, :column, byte_size(elem(ctx.lines, max_line - 1)) + 1)
+          line_text = elem(ctx.lines, max_line - 1)
+          start = min(max(col - 1, 0), byte_size(line_text))
+          suffix = binary_part(line_text, start, byte_size(line_text) - start)
+          suffix |> String.split("#", parts: 2) |> hd() |> String.contains?(")")
+        else
+          false
+        end
+
+      _other ->
+        false
+    end
+  end
+
+  defp close_paren_after_inner?(_other, _max_line, _ctx), do: false
+
+  @spec find_nearest_code_line(integer(), -1 | 1, map()) :: pos_integer() | nil
+  defp find_nearest_code_line(line, _step, _ctx) when line < 1, do: nil
+
+  defp find_nearest_code_line(line, _step, %{lines: lines}) when line > tuple_size(lines),
+    do: nil
+
+  defp find_nearest_code_line(line, step, ctx) do
+    text = elem(ctx.lines, line - 1)
+
+    if String.trim(text) == "" or MapSet.member?(ctx.comment_lines, line) do
+      find_nearest_code_line(line + step, step, ctx)
+    else
+      line
+    end
+  end
+
+  @spec min_column_on_line(term(), pos_integer()) :: pos_integer()
+  defp min_column_on_line(ast, target_line) do
+    case collect_columns_on_line(ast, target_line, []) do
+      [] -> 1
+      cols -> Enum.min(cols)
+    end
+  end
+
+  @spec collect_columns_on_line(term(), pos_integer(), [pos_integer()]) :: [pos_integer()]
+  defp collect_columns_on_line({form, meta, args}, target_line, acc) when is_list(meta) do
+    acc = collect_meta_columns_on_line(meta, target_line, acc)
+    acc = collect_columns_on_line(form, target_line, acc)
+    collect_columns_on_line(args, target_line, acc)
+  end
+
+  defp collect_columns_on_line({left, right}, target_line, acc) do
+    acc = collect_columns_on_line(left, target_line, acc)
+    collect_columns_on_line(right, target_line, acc)
+  end
+
+  defp collect_columns_on_line(list, target_line, acc) when is_list(list) do
+    Enum.reduce(list, acc, &collect_columns_on_line(&1, target_line, &2))
+  end
+
+  defp collect_columns_on_line(_other, _target_line, acc), do: acc
+
+  @spec collect_meta_columns_on_line(list(), pos_integer(), [pos_integer()]) :: [pos_integer()]
+  defp collect_meta_columns_on_line(meta, target_line, acc) do
+    acc =
+      if Keyword.get(meta, :line) == target_line and is_integer(Keyword.get(meta, :column)) do
+        [Keyword.fetch!(meta, :column) | acc]
+      else
+        acc
+      end
+
+    Enum.reduce(meta, acc, fn
+      {_key, nested}, cols when is_list(nested) ->
+        collect_meta_columns_on_line(nested, target_line, cols)
+
+      _other, cols ->
+        cols
+    end)
+  end
 
   @spec collect_meta_lines(list(), [pos_integer()]) :: [pos_integer()]
   defp collect_meta_lines(meta, acc) do

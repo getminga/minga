@@ -3683,6 +3683,50 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :theme) == :astrodark
       assert Options.get(test_options_server(), :font_size) == 16
     end
+
+    test "preserves a single parenthesized unary expression containing marker comments and reloads saved settings" do
+      for {label, initial} <- [
+            {"not",
+             "(\n# BEGIN minga onboarding\nnot\n(Minga.Config.set(:tab_width, 6) != :ok)\n# END minga onboarding\n)"},
+            {"bang",
+             "(\n# BEGIN minga onboarding\n!\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)"}
+          ] do
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        choices = %{
+          editing_model: :cua,
+          theme: :astrodark,
+          font_size: 15
+        }
+
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        written = File.read!(config_path)
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert written =~ "Elixir.Minga.Config.set(:font_size, 15)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_size) == 15
+      end
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

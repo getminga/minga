@@ -357,6 +357,24 @@ defmodule Minga.Config.OnboardingWriterTest do
         assert {:ok, _ast} = Code.string_to_quoted(merged)
       end
     end
+
+    test "ignores marker comments inside a single parenthesized unary not expression" do
+      for expr <- [
+            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)",
+            "(\n# BEGIN minga onboarding\nnot\nMinga.Config.set(:tab_width, 6)\n# END minga onboarding\n)\n"
+          ] do
+        merged =
+          OnboardingWriter.merge_existing(expr, %{
+            editing_model: :cua,
+            theme: :astrodark
+          })
+
+        assert merged =~ "Minga.Config.set(:tab_width, 6)"
+        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert {:ok, _ast} = Code.string_to_quoted(merged)
+      end
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do
