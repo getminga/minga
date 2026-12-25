@@ -251,6 +251,40 @@ fn can_grab_pending_focus(frame: &gtk::Widget) -> bool {
     frame.root().and_then(|r| r.focus()).is_none() || widget_has_focus(frame)
 }
 
+fn try_restore_pending_focus(
+    btn: &gtk::Button,
+    frame: &gtk::Widget,
+    widgets_rc: &RowWidgetMap,
+    surface: StructuredListSurface,
+    key: usize,
+    matched_offer: u64,
+    pending: &Rc<RefCell<Option<(u64, DrawerFocus)>>>,
+) -> bool {
+    let Some((offer, pending_target)) = pending.borrow().clone() else {
+        return true;
+    };
+    if offer != matched_offer {
+        return true;
+    }
+    if !can_grab_pending_focus(frame) {
+        *pending.borrow_mut() = None;
+        return true;
+    }
+    let still_matches = widgets_rc
+        .borrow()
+        .get(&key)
+        .and_then(|(rw, _)| rw.matching_focus_button(surface, &pending_target, matched_offer))
+        .is_some_and(|matched| matched == *btn);
+    if !still_matches {
+        return true;
+    }
+    if btn.is_visible() && btn.is_sensitive() && btn.is_mapped() && btn.grab_focus() {
+        *pending.borrow_mut() = None;
+        return true;
+    }
+    false
+}
+
 fn find_first_focusable_button(root: &gtk::Widget) -> Option<gtk::Button> {
     if !root.is_visible() || !root.is_sensitive() {
         return None;
@@ -1137,56 +1171,67 @@ impl StructuredListDrawer {
             } else {
                 None
             };
-            if let Some((matched_offer, btn)) = focus_match {
-                let frame = bind_frame_weak.borrow().as_ref().and_then(|w| w.upgrade());
-                if let Some(frame) = frame {
-                    if !can_grab_pending_focus(&frame) || btn.grab_focus() {
-                        *bind_pending_focus.borrow_mut() = None;
-                    } else {
-                        let btn_weak = btn.downgrade();
-                        let frame_w = frame.downgrade();
-                        let widgets_idle = Rc::downgrade(&bind_widgets);
-                        let surface = bind_actions.surface;
-                        let pending_idle = Rc::clone(&bind_pending_focus);
-                        glib::idle_add_local_once(move || {
-                            let (Some(btn), Some(frame), Some(widgets_rc)) = (
-                                btn_weak.upgrade(),
-                                frame_w.upgrade(),
-                                widgets_idle.upgrade(),
-                            ) else {
-                                return;
-                            };
-                            let Some((offer, pending_target)) = pending_idle.borrow().clone()
-                            else {
-                                return;
-                            };
-                            if offer != matched_offer {
-                                return;
-                            }
-                            if !can_grab_pending_focus(&frame) {
-                                *pending_idle.borrow_mut() = None;
-                                return;
-                            }
-                            let still_matches = widgets_rc
-                                .borrow()
-                                .get(&key)
-                                .and_then(|(rw, _)| {
-                                    rw.matching_focus_button(
-                                        surface,
-                                        &pending_target,
-                                        matched_offer,
-                                    )
-                                })
-                                .is_some_and(|matched| matched == btn);
-                            if !still_matches {
-                                return;
-                            }
-                            if btn.is_visible() && btn.is_sensitive() {
-                                let _ = btn.grab_focus();
-                            }
-                            *pending_idle.borrow_mut() = None;
-                        });
-                    }
+            if let Some((matched_offer, btn)) = focus_match
+                && let Some(frame) = bind_frame_weak.borrow().as_ref().and_then(|w| w.upgrade())
+            {
+                if !can_grab_pending_focus(&frame) || (btn.is_mapped() && btn.grab_focus()) {
+                    *bind_pending_focus.borrow_mut() = None;
+                } else {
+                    let map_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> =
+                        Rc::new(RefCell::new(None));
+                    let map_frame_w = frame.downgrade();
+                    let map_widgets = Rc::downgrade(&bind_widgets);
+                    let map_pending = Rc::clone(&bind_pending_focus);
+                    let map_handler_cb = Rc::clone(&map_handler);
+                    let surface = bind_actions.surface;
+                    let handler_id = btn.connect_map(move |mapped_btn| {
+                        let id = map_handler_cb.borrow_mut().take();
+                        if let Some(id) = id {
+                            mapped_btn.disconnect(id);
+                        }
+                        let (Some(frame), Some(widgets_rc)) =
+                            (map_frame_w.upgrade(), map_widgets.upgrade())
+                        else {
+                            return;
+                        };
+                        let _ = try_restore_pending_focus(
+                            mapped_btn,
+                            &frame,
+                            &widgets_rc,
+                            surface,
+                            key,
+                            matched_offer,
+                            &map_pending,
+                        );
+                    });
+                    *map_handler.borrow_mut() = Some(handler_id);
+
+                    let idle_btn_weak = btn.downgrade();
+                    let idle_frame_w = frame.downgrade();
+                    let idle_widgets = Rc::downgrade(&bind_widgets);
+                    let idle_pending = Rc::clone(&bind_pending_focus);
+                    let idle_map_handler = Rc::clone(&map_handler);
+                    glib::idle_add_local_once(move || {
+                        let (Some(btn), Some(frame), Some(widgets_rc)) = (
+                            idle_btn_weak.upgrade(),
+                            idle_frame_w.upgrade(),
+                            idle_widgets.upgrade(),
+                        ) else {
+                            return;
+                        };
+                        let finished = try_restore_pending_focus(
+                            &btn,
+                            &frame,
+                            &widgets_rc,
+                            surface,
+                            key,
+                            matched_offer,
+                            &idle_pending,
+                        );
+                        if finished && let Some(id) = idle_map_handler.borrow_mut().take() {
+                            btn.disconnect(id);
+                        }
+                    });
                 }
             }
         });

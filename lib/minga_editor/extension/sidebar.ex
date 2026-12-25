@@ -188,6 +188,18 @@ defmodule MingaEditor.Extension.Sidebar do
     end
   end
 
+  @doc "Closes the active extension sidebar only if its current offer matches `offer`."
+  @spec close_by_offer(pos_integer()) :: :ok | :stale
+  @spec close_by_offer(table(), pos_integer()) :: :ok | :stale
+  def close_by_offer(offer), do: close_by_offer(@table, offer)
+
+  def close_by_offer(table, offer) when is_integer(offer) and offer > 0 do
+    case call_table(table, {:close_by_offer, offer}) do
+      :ok -> :ok
+      _ -> :stale
+    end
+  end
+
   @doc "Returns all registered sidebars ordered by priority and id."
   @spec all() :: [entry()]
   @spec all(table()) :: [entry()]
@@ -362,6 +374,20 @@ defmodule MingaEditor.Extension.Sidebar do
   def handle_call({:focus_left, id}, _from, table) do
     focus_left_entries(table, id)
     {:reply, :ok, table}
+  end
+
+  def handle_call({:close_by_offer, offer}, _from, table) do
+    case active_left(table) do
+      %Entry{offer: ^offer, id: id} = entry
+      when id not in ["file_tree", @git_status_id, "observatory"] ->
+        :ets.insert(table, {id, Entry.set_visible(entry, false)})
+        maybe_rotate_activated_offer(table, id)
+        notify_changed(table)
+        {:reply, :ok, table}
+
+      _ ->
+        {:reply, :stale, table}
+    end
   end
 
   @spec do_register(table(), source(), register_attrs() | keyword()) :: :ok | {:error, term()}

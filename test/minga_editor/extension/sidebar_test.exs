@@ -502,6 +502,52 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert Sidebar.find_by_offer(table, final_a_offer).id == "ext_a"
   end
 
+  test "close_by_offer closes only the current active extension offer and rotates the promoted sidebar",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_a",
+               display_name: "Close A",
+               priority: 10,
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "A1"}])
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "close_b",
+               display_name: "Close B",
+               priority: 20,
+               visible?: true,
+               focused?: false,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "B1"}])
+             })
+
+    offer_a = Sidebar.get(table, "close_a").offer
+    offer_b = Sidebar.get(table, "close_b").offer
+
+    # Inactive sidebar offer returns :stale.
+    assert Sidebar.close_by_offer(table, offer_b) == :stale
+    assert Sidebar.get(table, "close_b").visible?
+
+    # Stale offer after A -> B -> A returns :stale and leaves A open.
+    assert :ok = Sidebar.focus_left(table, "close_b")
+    assert :ok = Sidebar.focus_left(table, "close_a")
+    assert Sidebar.close_by_offer(table, offer_a) == :stale
+    assert Sidebar.get(table, "close_a").visible?
+
+    # Current offer closes A, promotes B, and rotates B's offer.
+    current_a_offer = Sidebar.get(table, "close_a").offer
+    assert Sidebar.close_by_offer(table, current_a_offer) == :ok
+    refute Sidebar.get(table, "close_a").visible?
+    assert Sidebar.active_left(table).id == "close_b"
+    promoted_b_offer = Sidebar.get(table, "close_b").offer
+    assert promoted_b_offer != offer_b
+    assert Sidebar.find_by_offer(table, offer_b) == nil
+    assert Sidebar.find_by_offer(table, promoted_b_offer).id == "close_b"
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

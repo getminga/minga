@@ -2369,6 +2369,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           non_neg_integer(),
           map()
         ) :: state()
+  defp dispatch_extension_sidebar_action(state, offer, "close", 0, _extra) do
+    table = Sidebar.table_for(state)
+    _ = Sidebar.close_by_offer(table, offer)
+    state
+  end
+
   defp dispatch_extension_sidebar_action(state, offer, action_id, row_id, extra) do
     table = Sidebar.table_for(state)
 
@@ -2382,25 +2388,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           |> Map.put(:row_id, row_id)
           |> put_extension_sidebar_row_key(entry, row_id)
 
-        apply_extension_sidebar_action(table, state, entry, action_id, row_id, context)
+        Sidebar.dispatch_action(table, state, entry.id, action_id, context)
     end
-  end
-
-  @spec apply_extension_sidebar_action(
-          Sidebar.table(),
-          state(),
-          Sidebar.entry(),
-          binary(),
-          non_neg_integer(),
-          map()
-        ) :: state()
-  defp apply_extension_sidebar_action(table, state, entry, "close", 0, _context) do
-    _ = Sidebar.set_visible(table, entry.source, entry.id, false)
-    state
-  end
-
-  defp apply_extension_sidebar_action(table, state, entry, action_id, _row_id, context) do
-    Sidebar.dispatch_action(table, state, entry.id, action_id, context)
   end
 
   @spec put_extension_sidebar_row_key(

@@ -762,6 +762,55 @@ struct SidebarContainerViewTests {
         #expect(obsState.focusedKeyboardTarget == nil)
     }
 
+    @Test("Command completion and list-only picker owners block F6 and clear focused native panel")
+    @MainActor func overlayOwnersBlockAndClearNativePanelFocus() throws {
+        for surface in [Wire.FocusOwner.commandCompletionSurface, Wire.FocusOwner.pickerSurface] {
+            let guiState = GUIState()
+            let editor = NSView(frame: NSRect(x: 240, y: 0, width: 560, height: 400))
+            let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+
+            let obsState = StructuredListState(surface: .observatory)
+            obsState.update(Wire.StructuredList(
+                surface: .observatory,
+                placement: Wire.StructuredListPlacement.sidebar.rawValue,
+                offer: 71,
+                focused: true,
+                flags: [],
+                status: .ready,
+                selectedID: 0,
+                currentID: 0,
+                title: "BEAM Observatory",
+                hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+                controls: [],
+                empty: nil,
+                rows: []
+            ))
+            let sbHost = NSHostingView(
+                rootView: StructuredListView(state: obsState, sendAction: { _ in }, availableHeight: 400)
+                    .environment(\.themeColors, ThemeColors())
+                    .environment(\.editorFocusPolicy, policy)
+            )
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+            sbHost.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+            container.addSubview(sbHost)
+            container.addSubview(editor)
+
+            let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = container
+            window.layoutIfNeeded()
+            policy.attach(to: window)
+            policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+            #expect(policy.cycleNativePanelFocus(reverse: false))
+            #expect(obsState.focusedKeyboardTarget != nil)
+
+            policy.focusOwnerDidChange(.init(responder: 0, surface: surface, windowID: 1, generation: 2))
+            #expect(guiState.focusOwnerState.decodedOwner?.ownsBlockingOverlay == true)
+            #expect(obsState.focusedKeyboardTarget == nil)
+            #expect(!policy.cycleNativePanelFocus(reverse: false))
+        }
+    }
+
     @Test("Observatory refresh keeps focus on the same PID with new offer and rowID; exit invalidates focus")
     @MainActor func observatoryRefreshPreservesProcessFocusAndExitInvalidates() throws {
         var received: [StructuredListView.Action] = []

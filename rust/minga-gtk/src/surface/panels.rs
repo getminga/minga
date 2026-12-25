@@ -183,7 +183,15 @@ pub fn route_panel_key_press(
         gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
     ) && !state.contains(gdk::ModifierType::SHIFT_MASK);
     if is_tab || is_nav || is_activate {
-        Some(glib::Propagation::Proceed)
+        return Some(glib::Propagation::Proceed);
+    }
+    let is_text_or_edit = keyval.to_unicode().is_some()
+        || matches!(
+            keyval,
+            gdk::Key::BackSpace | gdk::Key::Delete | gdk::Key::KP_Delete
+        );
+    if is_text_or_edit {
+        Some(glib::Propagation::Stop)
     } else {
         None
     }
@@ -303,27 +311,13 @@ impl SidebarStructuredListView {
             }
         }
 
-        let focused_ext = visible_exts
-            .iter()
-            .copied()
-            .find(|list| list.drawer.focused != 0);
-        let obs_focused = obs.is_some_and(|list| list.drawer.focused != 0);
-        let legacy_git_open = model
-            .chrome
-            .git_status()
-            .is_some_and(|status| status.visible());
-
-        let show_ext = if let Some(ext) = focused_ext {
-            Some(ext)
-        } else if obs_focused {
-            None
-        } else {
-            visible_exts.first().copied()
+        let active = super::active_leading_sidebar(model.chrome);
+        let active_ext_id = match active {
+            Some(super::LeadingSidebarSlot::ExtensionSidebar(id)) => Some(id),
+            _ => None,
         };
-        let show_obs = show_ext.is_none() && obs.is_some();
-        let show_legacy_git = show_ext.is_none() && !show_obs && legacy_git_open;
-
-        let active_ext_id = show_ext.map(|list| list.drawer.instance_id);
+        let show_obs = active == Some(super::LeadingSidebarSlot::Observatory);
+        let show_legacy_git = active == Some(super::LeadingSidebarSlot::LegacyGitStatus);
         {
             let exts = self.extensions.borrow();
             for list in &visible_exts {
@@ -346,13 +340,9 @@ impl SidebarStructuredListView {
             self.observatory.present_chrome(None);
         }
 
-        if show_legacy_git {
-            self.fallback.present(model);
-        } else {
-            self.fallback.widget().set_visible(false);
-        }
+        self.fallback.set_open(show_legacy_git);
 
-        let any_visible = show_ext.is_some() || show_obs || show_legacy_git;
+        let any_visible = active_ext_id.is_some() || show_obs || show_legacy_git;
         self.root.set_can_target(any_visible);
         self.root.set_visible(any_visible);
     }

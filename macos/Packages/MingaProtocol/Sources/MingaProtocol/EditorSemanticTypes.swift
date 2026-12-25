@@ -297,9 +297,27 @@ public extension Wire.FocusOwner {
     static let pickerSurface: UInt8 = 8
     var ownsPicker: Bool { surface == Self.pickerSurface }
 
+    /// Inline completion popups own keys while open.
+    static let completionSurface: UInt8 = 9
+
+    /// Command completion popups own keys even when responderKind stays on the editor view.
+    static let commandCompletionSurface: UInt8 = 10
+
     /// The shared menu uses the editor responder, not a native query field.
     static let actMenuSurface: UInt8 = 16
     var ownsActMenu: Bool { surface == Self.actMenuSurface }
+
+    /// True when any committed modal, prompt, or overlay surface owns keyboard input.
+    var ownsBlockingOverlay: Bool {
+        if responderKind != .editorView { return true }
+        switch surface {
+        case 4, 5, 6, Self.promptSurface, Self.pickerSurface,
+             Self.completionSurface, Self.commandCompletionSurface, 11, Self.actMenuSurface:
+            return true
+        default:
+            return false
+        }
+    }
 
     /// Tasks keys use the editor responder and carry the displayed drawer offer.
     static let tasksSurface: UInt8 = 14

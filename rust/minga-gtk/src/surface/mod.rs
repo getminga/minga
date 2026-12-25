@@ -32,6 +32,7 @@ pub mod which_key;
 
 use gtk4 as gtk;
 use minga_model::Committed;
+use minga_wire::generated::enums::StructuredListSurface;
 
 pub use fallback::Fallback;
 pub use minga_frontend_core::surface::SurfaceKind;
@@ -56,6 +57,63 @@ pub trait Surface {
 
     /// Shows the published model. Called on the main loop after every published frame and theme change, never while another frame is being applied.
     fn present(&self, model: Presented<'_>);
+}
+
+/// Which surface currently owns the shared leading sidebar slot beside the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeadingSidebarSlot {
+    FileTree,
+    ExtensionSidebar(u64),
+    Observatory,
+    LegacyGitStatus,
+}
+
+/// Resolves the single visible leading sidebar using the shared priority order:
+/// focused extension sidebar, focused Observatory, focused FileTree, focused legacy Git Status,
+/// then first visible extension sidebar, Observatory, legacy Git Status, or FileTree.
+pub fn active_leading_sidebar(chrome: &Chrome) -> Option<LeadingSidebarSlot> {
+    if let Some(ext) = chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| list.visible() && list.drawer.focused != 0)
+    {
+        return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
+    }
+    if chrome
+        .structured_list(StructuredListSurface::Observatory)
+        .is_some_and(|list| list.visible() && list.drawer.focused != 0)
+    {
+        return Some(LeadingSidebarSlot::Observatory);
+    }
+    let file_tree_open = chrome.is_open(SurfaceKind::FileTree);
+    let file_tree_focused = file_tree_open
+        && (chrome.file_tree().is_some_and(|tree| tree.focused)
+            || chrome.focus().is_some_and(|f| f.surface == 1));
+    if file_tree_focused {
+        return Some(LeadingSidebarSlot::FileTree);
+    }
+    let legacy_git_open = chrome.git_status().is_some_and(|status| status.visible());
+    if legacy_git_open && chrome.focus().is_some_and(|f| f.surface == 3) {
+        return Some(LeadingSidebarSlot::LegacyGitStatus);
+    }
+    if let Some(ext) = chrome
+        .structured_lists_for(StructuredListSurface::ExtensionSidebar)
+        .find(|list| list.visible())
+    {
+        return Some(LeadingSidebarSlot::ExtensionSidebar(ext.drawer.instance_id));
+    }
+    if chrome
+        .structured_list(StructuredListSurface::Observatory)
+        .is_some_and(|list| list.visible())
+    {
+        return Some(LeadingSidebarSlot::Observatory);
+    }
+    if legacy_git_open {
+        return Some(LeadingSidebarSlot::LegacyGitStatus);
+    }
+    if file_tree_open {
+        return Some(LeadingSidebarSlot::FileTree);
+    }
+    None
 }
 
 /// Where the shell puts a surface's widget.

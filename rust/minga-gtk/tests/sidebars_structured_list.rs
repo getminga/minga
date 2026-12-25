@@ -32,7 +32,8 @@ use minga_wire::generated::enums::{
     StructuredListSurface, StructuredListTone,
 };
 use minga_wire::generated::messages::{
-    GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
+    GuiFocusOwner, GuiGitStatus, GuiStructuredList, StructuredListControl, StructuredListHint,
+    StructuredListRow,
 };
 use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
 use minga_wire::outbound::{GuiAction, Outbound};
@@ -588,6 +589,42 @@ fn exercise_surfaces() {
     );
     flush();
     assert!(sidebar.focus_inside(), "F6 enters the visible sidebar");
+    // Item 3: Unmatched printable/edit keys are swallowed inside a focused sidebar, while Ctrl/Alt shortcuts pass through.
+    for keyval in [gdk::Key::a, gdk::Key::x, gdk::Key::BackSpace] {
+        assert_eq!(
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                Some(&timeline),
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Stop),
+            "focused sidebar should swallow unmatched key {keyval:?}"
+        );
+    }
+    for (keyval, mods) in [
+        (gdk::Key::w, gdk::ModifierType::CONTROL_MASK),
+        (gdk::Key::x, gdk::ModifierType::ALT_MASK),
+    ] {
+        assert_eq!(
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                Some(&timeline),
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                mods,
+                true,
+            ),
+            None,
+            "modified shortcut {keyval:?} should pass through from focused sidebar"
+        );
+    }
     assert_eq!(
         panels::route_panel_key_press(
             Some(&sidebar),
@@ -746,6 +783,23 @@ fn exercise_surfaces() {
             "timeline should consume {keyval:?}"
         );
     }
+    // Item 3: Unmatched printable/edit keys are swallowed inside a focused Edit Timeline.
+    for keyval in [gdk::Key::a, gdk::Key::x, gdk::Key::BackSpace] {
+        assert_eq!(
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                Some(&timeline),
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                gdk::ModifierType::empty(),
+                true,
+            ),
+            Some(glib::Propagation::Stop),
+            "focused timeline should swallow unmatched key {keyval:?}"
+        );
+    }
 
     assert_eq!(
         panels::route_panel_key_press(
@@ -888,10 +942,12 @@ fn exercise_surfaces() {
         ..Default::default()
     };
     session.apply(obs_refreshed, &sidebar, &timeline);
-    flush();
+    settle(&window);
     assert!(
         sidebar.focus_inside(),
-        "Observatory refresh keeps focus inside the sidebar"
+        "Observatory refresh keeps focus inside the sidebar; focus={:?}, has_pending_focus={}",
+        window.root().and_then(|r| r.focus()),
+        sidebar.has_pending_focus()
     );
     let refocused = window
         .root()
@@ -1376,4 +1432,110 @@ fn exercise_surfaces() {
     flush();
     assert!(file_tree.widget().is_visible());
     assert!(!sidebar.widget().is_visible());
+
+    // Item 2: Shared leading slot switches cleanly between focused legacy Git Status and focused FileTree.
+    session.apply_cmd(
+        Command::GuiGitStatus(GuiGitStatus {
+            panel_id: 1,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 3,
+            window_id: 1,
+            generation: 1,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiFileTree(GuiFileTree {
+            tree_flags: 0x01,
+            tree_state: TreeState::Empty,
+            generation: 2,
+            selected_id: Vec::new(),
+            root: b"/proj".to_vec(),
+            tree_width: 240,
+            error_reason: Vec::new(),
+            rows: Vec::new(),
+            empty_list: None,
+            close_hint: None,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    flush();
+    assert!(sidebar.widget().is_visible());
+    assert!(!file_tree.widget().is_visible());
+
+    session.apply_cmd(
+        Command::GuiFileTree(GuiFileTree {
+            tree_flags: 0x03,
+            tree_state: TreeState::Empty,
+            generation: 3,
+            selected_id: Vec::new(),
+            root: b"/proj".to_vec(),
+            tree_width: 240,
+            error_reason: Vec::new(),
+            rows: Vec::new(),
+            empty_list: None,
+            close_hint: None,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 1,
+            window_id: 1,
+            generation: 2,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    flush();
+    assert!(file_tree.widget().is_visible());
+    assert!(!sidebar.widget().is_visible());
+
+    session.apply_cmd(
+        Command::GuiFileTree(GuiFileTree {
+            tree_flags: 0x01,
+            tree_state: TreeState::Empty,
+            generation: 4,
+            selected_id: Vec::new(),
+            root: b"/proj".to_vec(),
+            tree_width: 240,
+            error_reason: Vec::new(),
+            rows: Vec::new(),
+            empty_list: None,
+            close_hint: None,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 3,
+            window_id: 1,
+            generation: 3,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    flush();
+    assert!(sidebar.widget().is_visible());
+    assert!(!file_tree.widget().is_visible());
 }
