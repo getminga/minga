@@ -253,6 +253,7 @@ graph TD
     INDEP --> CLIP["Clipboard<br/><i>ordered local system clipboard I/O</i>"]
     INDEP --> CMDREG["Command.Registry"]
     INDEP --> DIAG["Diagnostics"]
+    INDEP --> MOVECOORD["Project.MoveCoordinator<br/><i>per-destination claims and adoption</i>"]
     INDEP --> RIXSUP["Session.ReviewIndex.Supervisor<br/><i>DynamicSupervisor</i>"]
     RIXSUP --> RIX["Session.ReviewIndex<br/><i>one per project: files with unreviewed Minga changes</i>"]
     SVC --> EXTREG["Extension.Registry<br/><i>declaration/status projection</i>"]

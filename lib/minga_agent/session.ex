@@ -118,6 +118,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec, as: ToolSpec
+  alias MingaAgent.WorkingFolder
   alias MingaAgent.Session.ChildLedger.Record, as: ChildRecord
   alias MingaAgent.Session.Children
   alias MingaAgent.Session.JobLedger
@@ -235,6 +236,15 @@ defmodule MingaAgent.Session do
           recorded_folder: MingaAgent.WorkingFolder.t() | :undecided | :here,
           working_folder: MingaAgent.WorkingFolder.t() | nil,
           stored_working_folder: term(),
+          move_commit_seq: non_neg_integer(),
+          move_commit_receipts: %{optional(term()) => move_commit_receipt()},
+          move_commit_receipt_order: [term()],
+          pending_volatile_recalls: %{
+            optional(reference()) => {reference(), {pid(), binary()}, [TurnExecution.content()]}
+          },
+          pending_volatile_recall_order: [reference()],
+          settled_volatile_recalls: %{optional(reference()) => reference()},
+          settled_volatile_recall_order: [reference()],
           tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
@@ -617,10 +627,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :enter_plan)
   end
 
+  @doc "Requests entering plan mode without waiting on the session."
+  @spec request_enter_plan(GenServer.server()) :: :ok
+  def request_enter_plan(session) do
+    GenServer.cast(session, :enter_plan)
+  end
+
   @doc "Leaves plan mode and returns the session to execution mode."
   @spec enter_exec(GenServer.server()) :: :ok
   def enter_exec(session) do
     GenServer.call(session, :enter_exec)
+  end
+
+  @doc "Requests leaving plan mode without waiting on the session."
+  @spec request_enter_exec(GenServer.server()) :: :ok
+  def request_enter_exec(session) do
+    GenServer.cast(session, :enter_exec)
   end
 
   @doc "Returns the provider context that should be inherited by a subagent."
@@ -665,6 +687,12 @@ defmodule MingaAgent.Session do
   @spec toggle_pin(GenServer.server(), pos_integer()) :: :ok
   def toggle_pin(session, message_id) when is_integer(message_id) do
     GenServer.call(session, {:toggle_pin, message_id})
+  end
+
+  @doc "Requests toggling a message pin without waiting on the session."
+  @spec request_toggle_pin(GenServer.server(), pos_integer()) :: :ok
+  def request_toggle_pin(session, message_id) when is_integer(message_id) do
+    GenServer.cast(session, {:toggle_pin, message_id})
   end
 
   @doc "Returns accumulated token usage."
@@ -1353,9 +1381,49 @@ defmodule MingaAgent.Session do
   @spec pending_question(GenServer.server()) :: {QuestionTarget.t(), Question.t()} | nil
   def pending_question(session), do: GenServer.call(session, :pending_question)
 
+  @typedoc "Authoritative eligibility snapshot captured before preparing or committing a project move."
+  @type move_fence :: {MingaAgent.WorkingFolder.t(), term()}
+
+  @typedoc "Commit outcome returned when `:commit_receipt?` is passed to `change_working_folder/4`."
+  @type move_commit_receipt :: {:committed, pos_integer()} | {:unchanged, non_neg_integer()}
+
+  @typedoc "Options for `change_working_folder/4`."
+  @type change_working_folder_opt ::
+          {:timeout, timeout()}
+          | {:deadline_ms, integer()}
+          | {:before_commit, (-> :ok | {:error, term()})}
+          | {:commit_receipt?, boolean()}
+          | {:commit_token, term()}
+
   @doc "Returns the conversation's current working folder, or nil when none is tracked."
-  @spec working_folder(GenServer.server()) :: MingaAgent.WorkingFolder.t() | nil
-  def working_folder(session), do: GenServer.call(session, :working_folder)
+  @spec working_folder(GenServer.server(), timeout()) :: MingaAgent.WorkingFolder.t() | nil
+  def working_folder(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder, timeout)
+
+  @doc "Returns the monotonic count of committed working-folder changes on this session."
+  @spec move_commit_seq(GenServer.server(), timeout()) :: non_neg_integer()
+  def move_commit_seq(session, timeout \\ 5_000),
+    do: GenServer.call(session, :move_commit_seq, timeout)
+
+  @doc "Returns `{working_folder, move_commit_seq}` from a single Session call."
+  @spec working_folder_snapshot(GenServer.server(), timeout()) ::
+          {MingaAgent.WorkingFolder.t() | nil, non_neg_integer()}
+  def working_folder_snapshot(session, timeout \\ 5_000),
+    do: GenServer.call(session, :working_folder_snapshot, timeout)
+
+  @doc "Returns `{working_folder, move_commit_seq, commit_receipt}` for `commit_token` from a single Session call."
+  @spec working_folder_snapshot(GenServer.server(), timeout(), term()) ::
+          {MingaAgent.WorkingFolder.t() | nil, non_neg_integer(),
+           move_commit_receipt() | :not_committed}
+  def working_folder_snapshot(session, timeout, commit_token),
+    do: GenServer.call(session, {:working_folder_snapshot, commit_token}, timeout)
+
+  @doc "Returns the current working folder and move revision token when idle and writable."
+  @spec move_eligibility_fence(GenServer.server()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  def move_eligibility_fence(session) do
+    GenServer.call(session, :move_eligibility_fence)
+  end
 
   @doc """
   Moves an idle, writable conversation to a new working folder in place.
@@ -1365,7 +1433,47 @@ defmodule MingaAgent.Session do
   @spec change_working_folder(GenServer.server(), MingaAgent.WorkingFolder.t()) ::
           :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}
   def change_working_folder(session, folder) do
-    GenServer.call(session, {:change_working_folder, folder}, 30_000)
+    GenServer.call(session, {:change_working_folder, folder, nil}, 30_000)
+  end
+
+  @doc """
+  Moves an idle, writable conversation to a new working folder only when `expected_fence` still matches.
+
+  Options:
+  - `:timeout`: call timeout in milliseconds (default `30_000`)
+  - `:deadline_ms`: monotonic deadline in milliseconds after which the session refuses the call
+  - `:before_commit`: zero-arity validation callback executed inside the session before mutating, persisting, or broadcasting `folder` (must not call back into `Session`)
+  """
+  @spec change_working_folder(
+          GenServer.server(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil,
+          [change_working_folder_opt()]
+        ) ::
+          :ok
+          | {:ok, move_commit_receipt()}
+          | {:error,
+             :session_busy | :read_only | :invalid_folder | :stale_move | :move_timed_out | term()}
+  def change_working_folder(session, folder, expected_fence, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, 30_000)
+    deadline_ms = Keyword.get(opts, :deadline_ms, System.monotonic_time(:millisecond) + timeout)
+    before_commit = Keyword.get(opts, :before_commit)
+    commit_token = Keyword.get(opts, :commit_token)
+
+    request =
+      cond do
+        not is_nil(commit_token) ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit,
+           {:receipt, commit_token}}
+
+        Keyword.get(opts, :commit_receipt?, false) ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit, :receipt}
+
+        true ->
+          {:change_working_folder, folder, expected_fence, deadline_ms, before_commit}
+      end
+
+    GenServer.call(session, request, timeout)
   end
 
   @doc "Answers or cancels the displayed question as the attached driver."
@@ -1450,6 +1558,12 @@ defmodule MingaAgent.Session do
   @spec context_usage(GenServer.server()) :: context_usage()
   def context_usage(session), do: GenServer.call(session, :context_usage)
 
+  @doc "Requests a context usage report asynchronously, sending `:context_usage_report` to `reply_to`."
+  @spec request_context_usage(GenServer.server(), pid() | nil) :: :ok
+  def request_context_usage(session, reply_to \\ self()) do
+    GenServer.cast(session, {:context_usage, reply_to})
+  end
+
   @doc """
   Compacts the conversation now and answers when the compacted history is saved.
 
@@ -1467,6 +1581,15 @@ defmodule MingaAgent.Session do
     if Keyword.get(opts, :await, true),
       do: GenServer.call(session, {:compact, Keyword.get(opts, :focus)}, :infinity),
       else: GenServer.call(session, {:compact, Keyword.get(opts, :focus), :start}, 30_000)
+  end
+
+  @doc "Requests manual compaction asynchronously without waiting on the session."
+  @spec request_compact(GenServer.server(), keyword()) :: :ok
+  def request_compact(session, opts \\ []) when is_list(opts) do
+    GenServer.cast(
+      session,
+      {:compact, Keyword.get(opts, :focus), Keyword.get(opts, :reply_to)}
+    )
   end
 
   @doc "Continues from an interrupted stream response."
@@ -1614,11 +1737,23 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:set_thinking_level, level})
   end
 
+  @doc "Requests setting the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_set_thinking_level(GenServer.server(), String.t(), pid() | nil) :: :ok
+  def request_set_thinking_level(session, level, reply_to \\ self()) when is_binary(level) do
+    GenServer.cast(session, {:set_thinking_level, level, reply_to})
+  end
+
   @doc "Cycles to the next thinking level; `{:queued, _}` while a turn runs, as `set_thinking_level/2`."
   @spec cycle_thinking_level(GenServer.server()) ::
           {:ok, term()} | {:queued, term()} | {:error, term()}
   def cycle_thinking_level(session) do
     GenServer.call(session, :cycle_thinking_level, 10_000)
+  end
+
+  @doc "Requests cycling the thinking level asynchronously, sending `:thinking_level_result` to `reply_to`."
+  @spec request_cycle_thinking_level(GenServer.server(), pid() | nil) :: :ok
+  def request_cycle_thinking_level(session, reply_to \\ self()) do
+    GenServer.cast(session, {:cycle_thinking_level, reply_to})
   end
 
   @doc "Cycles to the next model in the configured rotation."
@@ -1751,10 +1886,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:toggle_tool_collapse, message_id})
   end
 
+  @doc "Requests toggling a tool or thinking message collapse state without waiting on the session."
+  @spec request_toggle_tool_collapse(GenServer.server(), non_neg_integer()) :: :ok
+  def request_toggle_tool_collapse(session, message_id) do
+    GenServer.cast(session, {:toggle_tool_collapse, message_id})
+  end
+
   @doc "Toggles all tool call messages between collapsed and expanded."
   @spec toggle_all_tool_collapses(GenServer.server()) :: :ok
   def toggle_all_tool_collapses(session) do
     GenServer.call(session, :toggle_all_tool_collapses)
+  end
+
+  @doc "Requests toggling all tool call messages without waiting on the session."
+  @spec request_toggle_all_tool_collapses(GenServer.server()) :: :ok
+  def request_toggle_all_tool_collapses(session) do
+    GenServer.cast(session, :toggle_all_tool_collapses)
   end
 
   @typedoc "A move to another branch: back to a turn (`/branch`) or to a saved branch (`/switch`)."
@@ -2014,11 +2161,44 @@ defmodule MingaAgent.Session do
   end
 
   @doc "Recalls volatile queued input asynchronously for an exact local conversation."
-  @spec request_volatile_queue_recall(pid(), reference(), String.t()) :: :ok
-  def request_volatile_queue_recall(session, conversation, owner)
-      when node(session) == node() and is_reference(conversation) and is_binary(owner) do
-    GenServer.cast(session, {:recall_volatile_queue, self(), conversation, owner})
+  @spec request_volatile_queue_recall(pid(), reference(), String.t(), keyword()) :: :ok
+  def request_volatile_queue_recall(session, conversation, owner, opts \\ [])
+      when node(session) == node() and is_reference(conversation) and is_binary(owner) and
+             is_list(opts) do
+    message =
+      if opts == [],
+        do: {:recall_volatile_queue, self(), conversation, owner},
+        else: {:recall_volatile_queue, self(), conversation, owner, opts}
+
+    GenServer.cast(session, message)
   end
+
+  @doc "Recalls volatile queued input idempotently for the exact broker driver receipt."
+  @spec recall_volatile_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:recall_volatile_as, authority, conversation, recall_ref},
+          10_000
+        )
+
+  @doc "Acknowledges that the exact remote driver installed a volatile recall receipt."
+  @spec ack_volatile_recall_as(GenServer.server(), {pid(), binary()}, reference(), reference()) ::
+          :ok | {:error, term()}
+  def ack_volatile_recall_as(session, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(driver) and is_binary(receipt) and is_reference(conversation) and
+             is_reference(recall_ref),
+      do:
+        GenServer.call(
+          session,
+          {:ack_volatile_recall_as, authority, conversation, recall_ref},
+          10_000
+        )
 
   @doc "Clears both queues without returning their contents."
   @spec clear_queues(GenServer.server()) :: :ok | {:error, term()}
@@ -2337,6 +2517,13 @@ defmodule MingaAgent.Session do
       recorded_folder: :here,
       working_folder: nil,
       stored_working_folder: nil,
+      move_commit_seq: 0,
+      move_commit_receipts: %{},
+      move_commit_receipt_order: [],
+      pending_volatile_recalls: %{},
+      pending_volatile_recall_order: [],
+      settled_volatile_recalls: %{},
+      settled_volatile_recall_order: [],
       tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
@@ -2918,6 +3105,59 @@ defmodule MingaAgent.Session do
     end
   end
 
+  defp session_call(
+         {:recall_volatile_as, {_driver, _receipt} = authority, conversation, recall_ref},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      Persistence.enabled?(state.persistence) ->
+        {:reply, {:error, :saved_draft_required}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        do_recall_volatile_as(state, authority, conversation, recall_ref)
+    end
+  end
+
+  defp session_call(
+         {:recall_volatile_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
+
+  defp session_call(
+         {:ack_volatile_recall_as, {_driver, _receipt} = authority, conversation, recall_ref},
+         {caller, _tag},
+         state
+       )
+       when node(caller) == node() and is_reference(conversation) and is_reference(recall_ref) do
+    cond do
+      not SubscriberLifecycle.question_driver?(state.subscriber_lifecycle, authority) ->
+        {:reply, {:error, :not_driver}, state}
+
+      state.connection.conversation != conversation ->
+        {:reply, {:error, :stale_target}, state}
+
+      true ->
+        {:reply, :ok, settle_volatile_recall(state, recall_ref, conversation)}
+    end
+  end
+
+  defp session_call(
+         {:ack_volatile_recall_as, _authority, _conversation, _recall_ref},
+         _from,
+         state
+       ),
+       do: {:reply, {:error, :not_driver}, state}
+
   defp session_call(:clear_queues, _from, state) do
     candidate = %{state | turn_execution: TurnExecution.clear_queues(state.turn_execution)}
 
@@ -3119,10 +3359,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(:enter_exec, _from, state) do
-    case TurnExecution.enter_exec(state.turn_execution) do
-      {:changed, execution} -> {:reply, :ok, enter_exec_mode(state, execution)}
-      :unchanged -> {:reply, :ok, state}
-    end
+    {:reply, :ok, maybe_enter_exec_mode(state)}
   end
 
   defp session_call({:load_session, _id, origin_id}, _from, state)
@@ -3268,10 +3505,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:toggle_pin, message_id}, _from, state) do
-    transcript = Transcript.toggle_pin(state.transcript, message_id)
-    state = %{state | transcript: transcript}
-    broadcast(state, :messages_changed)
-    {:reply, :ok, schedule_save(state)}
+    {:reply, :ok, do_toggle_pin(state, message_id)}
   end
 
   defp session_call(:get_provider, _from, state) do
@@ -3409,8 +3643,93 @@ defmodule MingaAgent.Session do
     {:reply, folder, state}
   end
 
+  defp session_call(:move_eligibility_fence, _from, state) do
+    {:reply, current_move_fence(state), state}
+  end
+
+  defp session_call(:move_commit_seq, _from, state) do
+    {:reply, state.move_commit_seq, state}
+  end
+
+  defp session_call(:working_folder_snapshot, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    {:reply, {folder, state.move_commit_seq}, state}
+  end
+
+  defp session_call({:working_folder_snapshot, commit_token}, _from, state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+    token_receipt = Map.get(state.move_commit_receipts, commit_token, :not_committed)
+    {:reply, {folder, state.move_commit_seq, token_receipt}, state}
+  end
+
   defp session_call({:change_working_folder, new_folder}, _from, state) do
-    change_working_folder_workflow(state, new_folder)
+    change_working_folder_workflow(state, new_folder, nil, nil, nil, {false, nil})
+  end
+
+  defp session_call({:change_working_folder, new_folder, expected_fence}, _from, state) do
+    change_working_folder_workflow(state, new_folder, expected_fence, nil, nil, {false, nil})
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      nil,
+      {false, nil}
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {false, nil}
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit,
+          :receipt},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {true, nil}
+    )
+  end
+
+  defp session_call(
+         {:change_working_folder, new_folder, expected_fence, deadline_ms, before_commit,
+          {:receipt, commit_token}},
+         _from,
+         state
+       ) do
+    change_working_folder_workflow(
+      state,
+      new_folder,
+      expected_fence,
+      deadline_ms,
+      before_commit,
+      {true, commit_token}
+    )
   end
 
   defp session_call({:respond_to_approval_as, client_pid, target, decision}, _from, state) do
@@ -3706,17 +4025,11 @@ defmodule MingaAgent.Session do
     {:reply, result, state}
   end
 
-  defp session_call({:set_thinking_level, level}, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_set_thinking_level(state, level)
-  end
+  defp session_call({:set_thinking_level, level}, _from, state),
+    do: handle_set_thinking_level_request(state, level)
 
-  defp session_call(:cycle_thinking_level, _from, state) do
-    if blocked_effect_state?(state),
-      do: {:reply, {:error, :effect_reconciliation_required}, state},
-      else: apply_cycle_thinking_level(state)
-  end
+  defp session_call(:cycle_thinking_level, _from, state),
+    do: handle_cycle_thinking_level_request(state)
 
   defp session_call(
          :cycle_model,
@@ -3812,46 +4125,11 @@ defmodule MingaAgent.Session do
     do: {:reply, {:error, :stale_target}, state}
 
   defp session_call({:toggle_tool_collapse, message_id}, _from, state) do
-    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
-
-    if transcript == state.transcript do
-      {:reply, :ok, state}
-    else
-      state =
-        state
-        |> Map.put(:transcript, transcript)
-        |> notify_messages_changed()
-
-      {:reply, :ok, state}
-    end
+    {:reply, :ok, do_toggle_tool_collapse(state, message_id)}
   end
 
   defp session_call(:toggle_all_tool_collapses, _from, state) do
-    # If any tool call is collapsed, expand all; otherwise collapse all.
-    any_collapsed =
-      Enum.any?(Transcript.messages(state.transcript), fn
-        {:tool_call, %ToolCall{collapsed: true}} -> true
-        {:thinking, _, true, _} -> true
-        _ -> false
-      end)
-
-    target = !any_collapsed
-
-    transcript =
-      Transcript.transform_messages(state.transcript, fn
-        {:tool_call, %ToolCall{} = tool_call} ->
-          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
-
-        {:thinking, text, _collapsed, duration_ms} ->
-          {:thinking, text, target, duration_ms}
-
-        other ->
-          other
-      end)
-
-    state = %{state | transcript: transcript}
-    state = notify_messages_changed(state)
-    {:reply, :ok, state}
+    {:reply, :ok, do_toggle_all_tool_collapses(state)}
   end
 
   defp session_call({:branch_at, turn_index, opts}, _from, state),
@@ -6542,6 +6820,10 @@ defmodule MingaAgent.Session do
         working_folder: state.place,
         stored_working_folder: nil,
         tool_worktree: nil,
+        pending_volatile_recalls: %{},
+        pending_volatile_recall_order: [],
+        settled_volatile_recalls: %{},
+        settled_volatile_recall_order: [],
         created_at: now
     }
 
@@ -6723,19 +7005,11 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast({:recall_volatile_queue, caller, conversation, owner}, state) do
-    if state.connection.conversation == conversation and
-         not Persistence.enabled?(state.persistence) do
-      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    handle_volatile_queue_recall(state, caller, conversation, owner, [])
+  end
 
-      send(
-        caller,
-        {:volatile_queue_recalled, self(), conversation, owner, steering ++ follow_up}
-      )
-
-      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
-    else
-      {:noreply, state}
-    end
+  def handle_cast({:recall_volatile_queue, caller, conversation, owner, opts}, state) do
+    handle_volatile_queue_recall(state, caller, conversation, owner, opts)
   end
 
   def handle_cast({:request_connection_worker, target, ref, worker, caller}, state) do
@@ -6886,6 +7160,66 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:add_system_message_for_id, _expected_session_id, _text, _level}, state) do
     {:noreply, state}
+  end
+
+  def handle_cast({:set_thinking_level, level, reply_to}, state) do
+    {:reply, result, updated} = handle_set_thinking_level_request(state, level)
+
+    updated =
+      deliver_command_event(updated, reply_to, {:thinking_level_result, {:set, level, result}})
+
+    {:noreply, updated}
+  end
+
+  def handle_cast({:cycle_thinking_level, reply_to}, state) do
+    {:reply, result, updated} = handle_cycle_thinking_level_request(state)
+    updated = deliver_command_event(updated, reply_to, {:thinking_level_result, {:cycle, result}})
+    {:noreply, updated}
+  end
+
+  def handle_cast({:toggle_pin, message_id}, state) do
+    {:noreply, do_toggle_pin(state, message_id)}
+  end
+
+  def handle_cast(:enter_plan, state) do
+    {:noreply, enter_plan_mode(state)}
+  end
+
+  def handle_cast(:enter_exec, state) do
+    {:noreply, maybe_enter_exec_mode(state)}
+  end
+
+  def handle_cast({:context_usage, reply_to}, state) do
+    updated =
+      deliver_command_event(
+        state,
+        reply_to,
+        {:context_usage_report, context_usage_report(state)}
+      )
+
+    {:noreply, updated}
+  end
+
+  def handle_cast({:compact, focus, reply_to}, state) do
+    case request_compaction(state, focus, nil) do
+      {:reply, :ok, started} ->
+        {:noreply, started}
+
+      {:reply, {:error, {:conversation_read_only, _line}}, updated} ->
+        {:noreply, updated}
+
+      {:reply, {:error, reason}, unchanged} ->
+        updated = deliver_command_event(unchanged, reply_to, {:compact_error, reason})
+        {:noreply, updated}
+    end
+  end
+
+  def handle_cast({:toggle_tool_collapse, message_id}, state) do
+    {:noreply, do_toggle_tool_collapse(state, message_id)}
+  end
+
+  def handle_cast(:toggle_all_tool_collapses, state) do
+    {:noreply, do_toggle_all_tool_collapses(state)}
   end
 
   def handle_cast(:refresh_credentials, state) do
@@ -7595,6 +7929,14 @@ defmodule MingaAgent.Session do
       |> maybe_schedule_idle_gc(execution)
 
     revise_tool_policy(state, execution)
+  end
+
+  @spec maybe_enter_exec_mode(state()) :: state()
+  defp maybe_enter_exec_mode(state) do
+    case TurnExecution.enter_exec(state.turn_execution) do
+      {:changed, execution} -> enter_exec_mode(state, execution)
+      :unchanged -> state
+    end
   end
 
   @spec enter_exec_mode(state(), TurnExecution.t()) :: state()
@@ -8478,12 +8820,12 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec persist_session_transition(state()) :: {:ok, state()} | {:error, term()}
-  defp persist_session_transition(state) do
+  @spec persist_session_transition(state(), keyword()) :: {:ok, state()} | {:error, term()}
+  defp persist_session_transition(state, save_opts \\ []) do
     if Persistence.enabled?(state.persistence) do
       candidate = durable_save_candidate(state)
 
-      case save_to_disk(candidate) do
+      case save_to_disk(candidate, :preserve, save_opts) do
         :ok -> {:ok, finish_synchronous_save(candidate)}
         {:error, reason} -> {:error, reason}
       end
@@ -16900,7 +17242,7 @@ defmodule MingaAgent.Session do
 
   @spec save_to_disk(state(), snapshot_write_mode()) :: :ok | {:error, term()}
 
-  defp save_to_disk(state, draft_revision \\ :preserve) do
+  defp save_to_disk(state, draft_revision \\ :preserve, save_opts \\ []) do
     # A session that can only show a conversation does not write its record.
     # What it adds to the transcript, the line that says where the conversation belongs and a refused prompt,
     # is said here and not kept.
@@ -16951,7 +17293,11 @@ defmodule MingaAgent.Session do
 
         case draft_revision do
           :preserve ->
-            SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
+            SessionStore.save(
+              data,
+              state.session_store_dir,
+              save_opts ++ artifact_store_opts(state)
+            )
 
           :queue_transition ->
             opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
@@ -18652,6 +18998,10 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec format_status(map()) :: map()
+  def format_status(%{message: {:"$gen_call", _from, inner}} = status) do
+    status |> Map.replace(:message, inner) |> format_status()
+  end
+
   def format_status(%{message: {operation, _, _, _}} = status)
       when operation in [:start_attached_task, :admit_attached_task] do
     status
@@ -18695,8 +19045,9 @@ defmodule MingaAgent.Session do
       %{message: {:place_queued_input, _, _, _}} ->
         status |> Map.replace(:message, :place_queued_input) |> Map.replace(:reason, :redacted)
 
-      %{message: {:remote_composer, _, _, _}} ->
-        status |> Map.replace(:message, :remote_composer) |> Map.replace(:reason, :redacted)
+      %{message: {operation, _, _, _}}
+      when operation in [:remote_composer, :recall_volatile_as, :ack_volatile_recall_as] ->
+        status |> Map.replace(:message, operation) |> Map.replace(:reason, :redacted)
 
       _other ->
         status
@@ -18796,21 +19147,134 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.read_only?(folder), do: {:error, :read_only}, else: :ok
   end
 
-  @spec change_working_folder_workflow(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, :session_busy | :read_only | :invalid_folder | term()}, state()}
-  defp change_working_folder_workflow(state, new_folder) do
+  @spec current_move_fence(state()) ::
+          {:ok, move_fence()} | {:error, :session_busy | :read_only | :no_session}
+  defp current_move_fence(state) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
     with :ok <- ensure_session_idle_for_move(state),
+         :ok <- ensure_movable_folder(folder) do
+      if is_nil(folder),
+        do: {:error, :no_session},
+        else: {:ok, {folder, move_revision_token(state)}}
+    end
+  end
+
+  @spec move_revision_token(state()) :: term()
+  defp move_revision_token(state) do
+    {
+      state.session_id,
+      state.transcript.generation,
+      state.transcript.revision,
+      state.transcript.next_id,
+      state.continuation.revision,
+      length(state.file_changes),
+      state.stopped_request_id,
+      TurnExecution.mode(state.turn_execution)
+    }
+  end
+
+  @max_move_commit_receipts 64
+  @max_pending_volatile_recalls 64
+
+  @spec change_working_folder_workflow(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          move_fence() | nil,
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          {boolean(), term()}
+        ) ::
+          {:reply,
+           :ok
+           | {:ok, move_commit_receipt()}
+           | {:error,
+              :session_busy
+              | :read_only
+              | :invalid_folder
+              | :stale_move
+              | :move_timed_out
+              | term()}, state()}
+  defp change_working_folder_workflow(
+         state,
+         new_folder,
+         expected_fence,
+         deadline_ms,
+         before_commit,
+         {receipt?, commit_token} = receipt_spec
+       ) do
+    with :ok <- ensure_move_deadline(deadline_ms),
+         :ok <- ensure_session_idle_for_move(state),
          :ok <- ensure_movable_folder(state.working_folder),
-         :ok <- ensure_valid_move_destination(new_folder) do
-      perform_working_folder_change(state, new_folder)
+         :ok <- ensure_matching_move_fence(state, expected_fence),
+         :ok <- ensure_valid_move_destination(new_folder),
+         :ok <- run_before_commit(before_commit) do
+      current_folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+      if WorkingFolder.same_place?(current_folder, new_folder) do
+        receipt = {:unchanged, state.move_commit_seq}
+        updated = record_move_commit_receipt(state, commit_token, receipt)
+        {:reply, unchanged_move_reply(receipt, receipt?), updated}
+      else
+        perform_working_folder_change(
+          state,
+          new_folder,
+          deadline_ms,
+          before_commit,
+          receipt_spec
+        )
+      end
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
+  @spec unchanged_move_reply(move_commit_receipt(), boolean()) ::
+          :ok | {:ok, move_commit_receipt()}
+  defp unchanged_move_reply(receipt, true), do: {:ok, receipt}
+  defp unchanged_move_reply(_receipt, false), do: :ok
+
+  @spec run_before_commit((-> :ok | {:error, term()}) | nil) :: :ok | {:error, term()}
+  defp run_before_commit(nil), do: :ok
+
+  defp run_before_commit(before_commit) when is_function(before_commit, 0) do
+    case before_commit.() do
+      :ok -> :ok
+      {:error, _reason} = error -> error
+      other -> {:error, {:before_commit_failed, other}}
+    end
+  rescue
+    exception -> {:error, {:before_commit_failed, Exception.message(exception)}}
+  catch
+    kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
+  end
+
+  @spec ensure_move_deadline(integer() | nil) :: :ok | {:error, :move_timed_out}
+  defp ensure_move_deadline(nil), do: :ok
+
+  defp ensure_move_deadline(deadline_ms) do
+    if System.monotonic_time(:millisecond) <= deadline_ms,
+      do: :ok,
+      else: {:error, :move_timed_out}
+  end
+
+  @spec ensure_matching_move_fence(state(), move_fence() | nil) :: :ok | {:error, :stale_move}
+  defp ensure_matching_move_fence(_state, nil), do: :ok
+
+  defp ensure_matching_move_fence(state, expected_fence) do
+    folder = state.working_folder || Keyword.get(state.provider.opts, :working_folder)
+
+    if {folder, move_revision_token(state)} == expected_fence,
+      do: :ok,
+      else: {:error, :stale_move}
+  end
+
   @spec ensure_session_idle_for_move(state()) :: :ok | {:error, :session_busy}
   defp ensure_session_idle_for_move(state) do
-    if TurnExecution.active?(state.turn_execution), do: {:error, :session_busy}, else: :ok
+    if TurnExecution.active?(state.turn_execution) or not is_nil(state.admission) or
+         not is_nil(state.compaction),
+       do: {:error, :session_busy},
+       else: :ok
   end
 
   @spec ensure_valid_move_destination(MingaAgent.WorkingFolder.t()) ::
@@ -18819,9 +19283,44 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder) do
+  @spec perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil,
+          {boolean(), term()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp perform_working_folder_change(
+         state,
+         new_folder,
+         deadline_ms,
+         before_commit,
+         receipt_spec
+       ) do
+    case destination_identity(new_folder) do
+      :error ->
+        {:reply, {:error, :invalid_folder}, state}
+
+      dest_identity ->
+        do_perform_working_folder_change(
+          state,
+          new_folder,
+          {deadline_ms, before_commit, dest_identity, receipt_spec}
+        )
+    end
+  end
+
+  @spec do_perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp do_perform_working_folder_change(
+         state,
+         new_folder,
+         commit_guard
+       ) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
@@ -18854,7 +19353,8 @@ defmodule MingaAgent.Session do
           restarted,
           previous_provider_running?,
           new_folder,
-          new_root
+          new_root,
+          commit_guard
         )
 
       {failed, {:error, reason}} ->
@@ -18868,24 +19368,462 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
-        ) :: {:reply, :ok | {:error, term()}, state()}
-  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
+          String.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         commit_guard
+       ) do
     notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-    candidate = append_system_message(restarted, notice, :info)
+    moved_state = append_system_message(restarted, notice, :info)
 
-    case persist_session_transition(candidate) do
-      {:ok, persisted} ->
-        final =
-          persisted
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+    case CancellationGate.begin_task_halt(restarted.session_id) do
+      {:ok, halt} ->
+        try do
+          run_fenced_working_folder_commit(
+            previous,
+            restarted,
+            moved_state,
+            previous_running?,
+            new_folder,
+            commit_guard,
+            halt
+          )
+        after
+          CancellationGate.end_task_halt(halt)
+        end
 
-        {:reply, :ok, final}
+      {:error, :busy} ->
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        {:reply, {:error, :stale_move}, restored}
+    end
+  end
+
+  @spec run_fenced_working_folder_commit(
+          state(),
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          {integer() | nil, (-> :ok | {:error, term()}) | nil,
+           {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil, {boolean(), term()}},
+          CancellationGate.task_halt() | nil
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp run_fenced_working_folder_commit(
+         previous,
+         restarted,
+         moved_state,
+         previous_running?,
+         new_folder,
+         {deadline_ms, before_commit, dest_identity, receipt_spec},
+         halt
+       ) do
+    validate = fn ->
+      with :ok <- ensure_move_deadline(deadline_ms),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder),
+           :ok <- run_before_commit(before_commit),
+           :ok <- ensure_destination_identity(new_folder, dest_identity),
+           :ok <- ensure_no_pending_file_commit(halt, new_folder) do
+        ensure_move_deadline(deadline_ms)
+      end
+    end
+
+    with :ok <- validate.(),
+         {:ok, persisted} <-
+           persist_session_transition(moved_state, before_rename: validate) do
+      finish_moved_session(persisted, new_folder, receipt_spec)
+    else
+      {:error, {:snapshot_commit_uncertain, save_reason}} ->
+        reconcile_uncertain_move_save(
+          previous,
+          moved_state,
+          previous_running?,
+          new_folder,
+          save_reason,
+          receipt_spec
+        )
 
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
+    end
+  end
+
+  @spec destination_identity(MingaAgent.WorkingFolder.t()) ::
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil | :error
+  defp destination_identity(folder) do
+    case MingaAgent.WorkingFolder.root(folder) do
+      root when is_binary(root) -> MingaAgent.WorkingFolder.directory_identity(root)
+      nil -> nil
+    end
+  end
+
+  @spec ensure_destination_identity(
+          MingaAgent.WorkingFolder.t(),
+          {:ok, String.t(), Minga.Core.FileIdentity.t()} | nil
+        ) :: :ok | {:error, {:destination_changed, String.t()}}
+  defp ensure_destination_identity(_folder, nil), do: :ok
+
+  defp ensure_destination_identity(folder, {:ok, _path, _id} = expected) do
+    root = MingaAgent.WorkingFolder.root(folder)
+
+    if is_binary(root) and MingaAgent.WorkingFolder.directory_identity(root) == expected,
+      do: :ok,
+      else: {:error, {:destination_changed, root || ""}}
+  end
+
+  @spec ensure_no_pending_file_commit(
+          CancellationGate.task_halt() | nil,
+          MingaAgent.WorkingFolder.t()
+        ) ::
+          :ok | {:error, :stale_move}
+  defp ensure_no_pending_file_commit(halt, _new_folder) do
+    if CancellationGate.file_commit_pending?(halt), do: {:error, :stale_move}, else: :ok
+  end
+
+  @spec handle_set_thinking_level_request(state(), String.t()) :: {:reply, term(), state()}
+  defp handle_set_thinking_level_request(state, level) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_set_thinking_level(state, level)
+  end
+
+  @spec handle_cycle_thinking_level_request(state()) :: {:reply, term(), state()}
+  defp handle_cycle_thinking_level_request(state) do
+    if blocked_effect_state?(state),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: apply_cycle_thinking_level(state)
+  end
+
+  @spec deliver_command_event(state(), pid() | nil, term()) :: state()
+  defp deliver_command_event(state, reply_to, event) do
+    state = broadcast(state, event)
+
+    if SubscriberLifecycle.subscribers(state.subscriber_lifecycle) == [] and
+         is_pid(reply_to) and node(reply_to) == node() do
+      send(reply_to, {:agent_event, self(), event})
+    end
+
+    state
+  end
+
+  @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t(), {boolean(), term()}) ::
+          {:reply, :ok | {:ok, move_commit_receipt()}, state()}
+  defp finish_moved_session(persisted, new_folder, {receipt?, commit_token}) do
+    mark_project_destination_adopted(new_folder)
+    commit_seq = persisted.move_commit_seq + 1
+    receipt = {:committed, commit_seq}
+
+    final =
+      %{persisted | move_commit_seq: commit_seq}
+      |> record_move_commit_receipt(commit_token, receipt)
+      |> notify_messages_changed()
+      |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
+
+    reply = if receipt?, do: {:ok, receipt}, else: :ok
+    {:reply, reply, final}
+  end
+
+  @spec handle_volatile_queue_recall(state(), pid(), reference(), String.t(), keyword()) ::
+          {:noreply, state()}
+  defp handle_volatile_queue_recall(state, caller, conversation, owner, opts) do
+    if state.connection.conversation == conversation and
+         not Persistence.enabled?(state.persistence) do
+      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+      recalled = steering ++ follow_up
+
+      reply =
+        if opts == [],
+          do: {:volatile_queue_recalled, self(), conversation, owner, recalled},
+          else: {:volatile_queue_recalled, self(), conversation, owner, recalled, opts}
+
+      send(caller, reply)
+      {:noreply, broadcast(%{state | turn_execution: execution}, :queues_recalled)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @spec do_recall_volatile_as(state(), {pid(), binary()}, reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp do_recall_volatile_as(state, authority, conversation, recall_ref) do
+    with nil <- Map.get(state.pending_volatile_recalls, recall_ref),
+         nil <- Map.get(state.settled_volatile_recalls, recall_ref) do
+      recall_fresh_volatile_queues(
+        state,
+        volatile_recall_owner(authority),
+        conversation,
+        recall_ref
+      )
+    else
+      {^conversation, _owner, entries} ->
+        {:reply, {:ok, recall_ref, entries}, state}
+
+      ^conversation ->
+        {:reply, {:ok, recall_ref, []}, state}
+
+      _other_conversation ->
+        {:reply, {:error, :stale_target}, state}
+    end
+  end
+
+  @spec recall_fresh_volatile_queues(state(), {pid(), binary()}, reference(), reference()) ::
+          {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
+  defp recall_fresh_volatile_queues(state, owner, conversation, recall_ref) do
+    {orphaned, state} = claim_unacked_volatile_recalls(state, conversation, owner)
+    {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+    fresh = steering ++ follow_up
+    combined = orphaned ++ fresh
+    state = %{state | turn_execution: execution}
+
+    if combined == [] do
+      {:reply, {:ok, recall_ref, []},
+       record_settled_volatile_recall(state, recall_ref, conversation)}
+    else
+      state = record_pending_volatile_recall(state, recall_ref, conversation, owner, combined)
+      next = if fresh != [], do: broadcast(state, :queues_recalled), else: state
+      {:reply, {:ok, recall_ref, combined}, next}
+    end
+  end
+
+  @spec claim_unacked_volatile_recalls(state(), reference(), {pid(), binary()}) ::
+          {[TurnExecution.content()], state()}
+  defp claim_unacked_volatile_recalls(state, conversation, owner) do
+    state.pending_volatile_recall_order
+    |> Enum.reverse()
+    |> Enum.reduce({[], state}, fn old_ref, {acc, acc_state} ->
+      case Map.get(acc_state.pending_volatile_recalls, old_ref) do
+        {^conversation, entry_owner, entries} when entry_owner != owner ->
+          next_state = settle_volatile_recall(acc_state, old_ref, conversation)
+          {acc ++ entries, next_state}
+
+        _other ->
+          {acc, acc_state}
+      end
+    end)
+  end
+
+  @spec volatile_recall_owner({pid(), binary()}) :: {pid(), binary()}
+  defp volatile_recall_owner({driver, receipt}), do: {driver, :crypto.hash(:sha256, receipt)}
+
+  @spec record_pending_volatile_recall(
+          state(),
+          reference(),
+          reference(),
+          {pid(), binary()},
+          [TurnExecution.content()]
+        ) :: state()
+  defp record_pending_volatile_recall(state, recall_ref, conversation, owner, entries) do
+    recalls =
+      Map.put(state.pending_volatile_recalls, recall_ref, {conversation, owner, entries})
+
+    order = [recall_ref | state.pending_volatile_recall_order]
+    {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+    %{
+      state
+      | pending_volatile_recalls: Map.drop(recalls, evicted),
+        pending_volatile_recall_order: kept_order
+    }
+  end
+
+  @spec settle_volatile_recall(state(), reference(), reference()) :: state()
+  defp settle_volatile_recall(state, recall_ref, conversation) do
+    state
+    |> drop_pending_volatile_recall(recall_ref, conversation)
+    |> record_settled_volatile_recall(recall_ref, conversation)
+  end
+
+  @spec drop_pending_volatile_recall(state(), reference(), reference()) :: state()
+  defp drop_pending_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.pending_volatile_recalls, recall_ref) do
+      {^conversation, _owner, _entries} ->
+        %{
+          state
+          | pending_volatile_recalls: Map.delete(state.pending_volatile_recalls, recall_ref),
+            pending_volatile_recall_order:
+              List.delete(state.pending_volatile_recall_order, recall_ref)
+        }
+
+      _other ->
+        state
+    end
+  end
+
+  @spec record_settled_volatile_recall(state(), reference(), reference()) :: state()
+  defp record_settled_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.settled_volatile_recalls, recall_ref) do
+      ^conversation ->
+        state
+
+      _other ->
+        settled = Map.put(state.settled_volatile_recalls, recall_ref, conversation)
+        order = [recall_ref | state.settled_volatile_recall_order]
+        {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+        %{
+          state
+          | settled_volatile_recalls: Map.drop(settled, evicted),
+            settled_volatile_recall_order: kept_order
+        }
+    end
+  end
+
+  @spec record_move_commit_receipt(state(), term(), move_commit_receipt()) :: state()
+  defp record_move_commit_receipt(state, nil, _receipt), do: state
+
+  defp record_move_commit_receipt(state, commit_token, receipt) do
+    receipts = Map.put(state.move_commit_receipts, commit_token, receipt)
+
+    {kept_order, evicted} =
+      Enum.split([commit_token | state.move_commit_receipt_order], @max_move_commit_receipts)
+
+    %{
+      state
+      | move_commit_receipts: Map.drop(receipts, evicted),
+        move_commit_receipt_order: kept_order
+    }
+  end
+
+  @spec mark_project_destination_adopted(MingaAgent.WorkingFolder.t()) :: :ok
+  defp mark_project_destination_adopted({:project, root}) when is_binary(root) do
+    Minga.Project.MoveCoordinator.mark_adopted(root)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp mark_project_destination_adopted(_other), do: :ok
+
+  @spec do_toggle_pin(state(), pos_integer()) :: state()
+  defp do_toggle_pin(state, message_id) do
+    transcript = Transcript.toggle_pin(state.transcript, message_id)
+    state = %{state | transcript: transcript}
+    broadcast(state, :messages_changed)
+    schedule_save(state)
+  end
+
+  @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
+  defp do_toggle_tool_collapse(state, message_id) do
+    transcript = Transcript.toggle_message_collapse(state.transcript, message_id)
+
+    if transcript == state.transcript do
+      state
+    else
+      state
+      |> Map.put(:transcript, transcript)
+      |> notify_messages_changed()
+    end
+  end
+
+  @spec do_toggle_all_tool_collapses(state()) :: state()
+  defp do_toggle_all_tool_collapses(state) do
+    any_collapsed =
+      Enum.any?(Transcript.messages(state.transcript), fn
+        {:tool_call, %ToolCall{collapsed: true}} -> true
+        {:thinking, _, true, _} -> true
+        _ -> false
+      end)
+
+    target = !any_collapsed
+
+    transcript =
+      Transcript.transform_messages(state.transcript, fn
+        {:tool_call, %ToolCall{} = tool_call} ->
+          {:tool_call, ToolCall.set_collapsed(tool_call, target)}
+
+        {:thinking, text, _collapsed, duration_ms} ->
+          {:thinking, text, target, duration_ms}
+
+        other ->
+          other
+      end)
+
+    state
+    |> Map.put(:transcript, transcript)
+    |> notify_messages_changed()
+  end
+
+  @spec reconcile_uncertain_move_save(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          term(),
+          {boolean(), term()}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp reconcile_uncertain_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         save_reason,
+         receipt_spec
+       ) do
+    stored_new = WorkingFolder.stored(new_folder)
+
+    previous_folder =
+      previous.working_folder || Keyword.get(previous.provider.opts, :working_folder)
+
+    stored_previous =
+      if previous_folder,
+        do: WorkingFolder.stored(previous_folder),
+        else: previous.stored_working_folder
+
+    if (not is_nil(stored_previous) and stored_new == stored_previous) or
+         WorkingFolder.same_place?(previous_folder, new_folder) do
+      mark_project_destination_adopted(new_folder)
+      {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, moved_state}
+    else
+      load_and_reconcile_move_save(
+        previous,
+        moved_state,
+        previous_running?,
+        new_folder,
+        {stored_new, stored_previous, save_reason, receipt_spec}
+      )
+    end
+  end
+
+  @spec load_and_reconcile_move_save(
+          state(),
+          state(),
+          boolean(),
+          WorkingFolder.t(),
+          {WorkingFolder.stored(), WorkingFolder.stored(), term(), {boolean(), term()}}
+        ) :: {:reply, :ok | {:ok, move_commit_receipt()} | {:error, term()}, state()}
+  defp load_and_reconcile_move_save(
+         previous,
+         moved_state,
+         previous_running?,
+         new_folder,
+         {stored_new, stored_previous, save_reason, receipt_spec}
+       ) do
+    case SessionStore.load(
+           moved_state.session_id,
+           moved_state.session_store_dir,
+           artifact_store_opts(moved_state)
+         ) do
+      {:ok, %{stored_working_folder: ^stored_new}} ->
+        persisted =
+          if Persistence.saving?(moved_state.persistence),
+            do: moved_state,
+            else: finish_synchronous_save(durable_save_candidate(moved_state))
+
+        finish_moved_session(persisted, new_folder, receipt_spec)
+
+      {:ok, %{stored_working_folder: ^stored_previous}} ->
+        restored = rollback_working_folder_change(moved_state, previous, previous_running?)
+        {:reply, {:error, {:snapshot_commit_reverted, save_reason}}, restored}
+
+      _unreadable_or_other ->
+        mark_project_destination_adopted(new_folder)
+        {:reply, {:error, {:snapshot_commit_uncertain, save_reason}}, moved_state}
     end
   end
 
@@ -19541,7 +20479,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> finish_branch_switch(run, target, result)
     |> wake_for_job_notices()
-    |> replay_deferred_calls(Enum.reverse(run.deferred))
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -19566,7 +20504,9 @@ defmodule MingaAgent.Session do
           state
       end
 
-    state |> wake_for_job_notices() |> replay_deferred_calls(Enum.reverse(run.deferred))
+    state
+    |> wake_for_job_notices()
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
@@ -19738,6 +20678,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> fail_branch_switch(run, "The move to another branch was cancelled.")
     |> notify_messages_changed()
+    |> maybe_notify_compaction_settled()
   end
 
   defp cancel_compaction(%{compaction: run} = state) do
@@ -19754,6 +20695,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> settle_compaction(%{run | then: :none}, {:error, "Compaction was cancelled."})
     |> stop_held_turn(run.then)
+    |> maybe_notify_compaction_settled()
   end
 
   # A turn that stopped between tool rounds for this compaction does not resume, so whoever
@@ -19767,6 +20709,24 @@ defmodule MingaAgent.Session do
   end
 
   defp stop_held_turn(state, _then), do: state
+
+  @spec replay_compaction_deferred(state(), [{term(), GenServer.from()}]) ::
+          {:noreply, state()} | {:stop, term(), state()}
+  defp replay_compaction_deferred(state, calls) do
+    case replay_deferred_calls(state, calls) do
+      {:noreply, next} -> {:noreply, maybe_notify_compaction_settled(next)}
+      {:stop, reason, next} -> {:stop, reason, next}
+    end
+  end
+
+  @spec maybe_notify_compaction_settled(state()) :: state()
+  defp maybe_notify_compaction_settled(state) do
+    if ensure_session_idle_for_move(state) == :ok do
+      broadcast(state, :compaction_settled)
+    else
+      state
+    end
+  end
 
   # Calls deferred behind a compaction run in arrival order, as if they had just arrived.
   @spec replay_deferred_calls(state(), [{term(), GenServer.from()}]) ::

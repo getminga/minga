@@ -514,12 +514,14 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       :ok = Session.send_prompt(session, "First turn")
 
+      snapshot = Session.editor_snapshot(session)
       conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
 
       queued_state =
         state
         |> Conversations.open(conv)
         |> Conversations.open_in_split(id)
+        |> MingaEditor.Agent.SessionEventWorkflow.connection_changed(session, snapshot.connection)
         |> MingaEditor.Agent.SessionFollowUp.run(id, session, {:home_prompt, "Queued draft"})
         |> settle_through_editor()
 
@@ -527,6 +529,11 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
       {:noreply, errored} =
         MingaEditor.handle_info({:agent_event, session, {:error, "Turn 1 failed"}}, queued_state)
+
+      assert_receive {:volatile_queue_recalled, ^session, _conversation, _owner, ["Queued draft"]} =
+                       recall
+
+      {:noreply, errored} = MingaEditor.handle_info(recall, errored)
 
       assert PromptBuffer.prompt_text(errored.workspace.agent_ui) == "Queued draft"
     end

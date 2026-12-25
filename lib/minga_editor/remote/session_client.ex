@@ -130,12 +130,9 @@ defmodule MingaEditor.Remote.SessionClient do
   defp prepare(%Attachment{pid: endpoint, id: id, session: session} = driver, token, _request) do
     case erpc(node(session), :prepare_editor_attachment, [{id, session}, token, endpoint], 5_000) do
       {:ok, reservation} -> {:ok, Attachment.prepared(driver, reservation)}
+      {:error, :unsupported} -> {:ok, driver}
       {:error, _reason} = error -> error
     end
-  catch
-    :error,
-    {:exception, :undef, [{RemoteAPI, :prepare_editor_attachment, _arity, _location} | _stack]} ->
-      {:ok, driver}
   end
 
   @spec stage(
@@ -326,6 +323,43 @@ defmodule MingaEditor.Remote.SessionClient do
 
     with {:ok, token} <- session_token(remote_node, id) do
       erpc(remote_node, :continue_stopped, [session, token, authority, target], 10_000)
+    end
+  end
+
+  @doc "Recalls volatile queued input idempotently through the broker using the captured driver receipt."
+  @spec recall_volatile({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+          {:ok, reference(), [String.t() | [ReqLLM.Message.ContentPart.t()]]}
+          | {:error, term()}
+  def recall_volatile({session, id}, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
+             is_reference(conversation) and is_reference(recall_ref) do
+    remote_node = node(session)
+
+    with {:ok, token} <- session_token(remote_node, id) do
+      erpc(
+        remote_node,
+        :recall_volatile,
+        [session, token, authority, id, conversation, recall_ref],
+        10_000
+      )
+    end
+  end
+
+  @doc "Acknowledges a remote volatile recall receipt through the broker after installation."
+  @spec ack_volatile_recall({pid(), String.t()}, {pid(), binary()}, reference(), reference()) ::
+          :ok | {:error, term()}
+  def ack_volatile_recall({session, id}, {driver, receipt} = authority, conversation, recall_ref)
+      when is_pid(session) and is_binary(id) and is_pid(driver) and is_binary(receipt) and
+             is_reference(conversation) and is_reference(recall_ref) do
+    remote_node = node(session)
+
+    with {:ok, token} <- session_token(remote_node, id) do
+      erpc(
+        remote_node,
+        :ack_volatile_recall,
+        [session, token, authority, id, conversation, recall_ref],
+        10_000
+      )
     end
   end
 
@@ -567,9 +601,41 @@ defmodule MingaEditor.Remote.SessionClient do
     :erpc.call(remote_node, RemoteAPI, function, args, timeout)
   catch
     :exit, reason ->
-      {:error, {:remote_unavailable, reason}}
+      {:error, {:remote_unavailable, sanitize_exit_reason(reason)}}
 
     :error, {:erpc, reason} when reason in [:timeout, :noconnection] ->
       {:error, {:remote_unavailable, reason}}
+
+    :error, {:erpc, _reason} ->
+      {:error, {:remote_unavailable, :erpc_error}}
+
+    :error, {:exception, :undef, [{RemoteAPI, ^function, _arity_or_args, _loc} | _rest]} ->
+      {:error, :unsupported}
+
+    :error, :undef ->
+      {:error, :unsupported}
+
+    :error, {:exception, _reason, _stack} ->
+      {:error, {:remote_unavailable, :remote_exception}}
+
+    :error, _reason ->
+      {:error, {:remote_unavailable, :remote_error}}
+
+    :throw, _reason ->
+      {:error, {:remote_unavailable, :remote_throw}}
   end
+
+  @spec sanitize_exit_reason(term()) :: atom()
+  defp sanitize_exit_reason(:timeout), do: :timeout
+  defp sanitize_exit_reason({:timeout, _mfa}), do: :timeout
+  defp sanitize_exit_reason(:noconnection), do: :noconnection
+  defp sanitize_exit_reason({:noconnection, _mfa}), do: :noconnection
+  defp sanitize_exit_reason(:noproc), do: :noproc
+  defp sanitize_exit_reason({:noproc, _mfa}), do: :noproc
+  defp sanitize_exit_reason(:killed), do: :killed
+  defp sanitize_exit_reason({:killed, _mfa}), do: :killed
+  defp sanitize_exit_reason({:normal, _mfa}), do: :noproc
+  defp sanitize_exit_reason({:shutdown, _mfa}), do: :noproc
+  defp sanitize_exit_reason({{:shutdown, _}, _mfa}), do: :noproc
+  defp sanitize_exit_reason(_other), do: :remote_error
 end
