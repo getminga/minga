@@ -2725,6 +2725,29 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert Session.working_folder(session_a) == scratch_a
 
+      # Real active :prompt attempt on session_a followed by switching to session_b must clear
+      # @active_attempt_key when the stale :prepared arrives, so switching back leaves session_a unblocked.
+      started_on_a =
+        make_state(dir)
+        |> attach_session(id_a, session_a)
+        |> ProjectMove.submit_target(canon_dest)
+
+      assert ProjectMove.moving_session?(started_on_a, session_a)
+
+      assert_receive {:project_move_event,
+                      {:prepared, _active_attempt, ^id_a, ^canon_dest, :prompt, _result} =
+                        active_prepared_event}
+
+      switched_while_preparing = attach_session(started_on_a, id_b, session_b)
+
+      after_stale_prepared =
+        ProjectMove.receive_event(switched_while_preparing, active_prepared_event)
+
+      refute ProjectMove.moving_session?(after_stale_prepared, session_a)
+      switched_back = attach_session(after_stale_prepared, id_a, session_a)
+      refute ProjectMove.moving_session?(switched_back, session_a)
+      assert Session.working_folder(session_a) == scratch_a
+
       # 2. Replaced session pid: stale :open_checked and :prepared (:tool and :prompt) with old pid.
       replacement =
         start_session(

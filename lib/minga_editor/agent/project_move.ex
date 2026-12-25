@@ -281,7 +281,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         attempt.idle_gen
       )
     else
-      state
+      pop_matching_attempt(state, session_id, attempt.ref)
     end
   end
 
