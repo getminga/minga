@@ -3727,6 +3727,63 @@ defmodule Minga.Config.LoaderTest do
         assert Options.get(options, :font_size) == 15
       end
     end
+
+    test "preserves indented standalone comments around parenthesized unary expressions, replaces trailing block, and loads cleanly" do
+      for {label, unary_op, expr} <- [
+            {"not", "not", "(Minga.Config.set(:tab_width, 6) != :ok)"},
+            {"bang", "!", "Minga.Config.set(:tab_width, 6)"}
+          ] do
+        initial = """
+        (
+        # BEGIN minga onboarding
+          # café indented note on opening side
+        #{unary_op}
+        #{expr}
+          # indented note on closing side
+        # END minga onboarding
+        )
+
+        # BEGIN minga onboarding (managed by :setup)
+        set :editing_model, :vim
+        set :theme, :catppuccin_frappe
+        # END minga onboarding
+        """
+
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
+
+        choices = %{editing_model: :cua, theme: :astrodark, font_size: 17}
+        assert :ok = OnboardingWriter.write(choices, path: config_path, mode: :managed)
+
+        written = File.read!(config_path)
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        assert written =~ "# café indented note on opening side"
+        assert written =~ "# indented note on closing side"
+        refute written =~ "set :editing_model, :vim"
+        refute written =~ "set :theme, :catppuccin_frappe"
+        assert written =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+        assert written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert written =~ "Elixir.Minga.Config.set(:font_size, 17)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, label})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, label})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, label}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :cua
+        assert Options.get(options, :theme) == :astrodark
+        assert Options.get(options, :font_size) == 17
+      end
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────

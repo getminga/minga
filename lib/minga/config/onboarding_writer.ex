@@ -206,13 +206,17 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec top_level_comments([map()], Macro.t(), String.t()) :: [map()]
   defp top_level_comments(comments, ast, existing) do
-    ctx = %{
-      lines: existing |> String.split("\n") |> List.to_tuple(),
-      comment_lines:
-        comments
-        |> Enum.filter(&match?(%{column: 1}, &1))
-        |> MapSet.new(& &1.line)
-    }
+    lines = existing |> String.split("\n") |> List.to_tuple()
+
+    comment_lines =
+      comments
+      |> Enum.filter(fn %{line: line, column: col} ->
+        line_text = elem(lines, line - 1)
+        String.trim(String.slice(line_text, 0, max(col - 1, 0))) == ""
+      end)
+      |> MapSet.new(& &1.line)
+
+    ctx = %{lines: lines, comment_lines: comment_lines}
 
     spans =
       ast
@@ -286,7 +290,7 @@ defmodule Minga.Config.OnboardingWriter do
   defp expand_open_paren_line(inner, min_line, ctx) do
     min_col = min_column_on_line(inner, min_line)
     line_text = elem(ctx.lines, min_line - 1)
-    prefix = binary_part(line_text, 0, min(max(min_col - 1, 0), byte_size(line_text)))
+    prefix = String.slice(line_text, 0, max(min_col - 1, 0))
 
     if prefix |> String.trim_trailing() |> String.ends_with?("(") do
       min_line
@@ -313,10 +317,10 @@ defmodule Minga.Config.OnboardingWriter do
     case Keyword.get(meta, :end_of_expression) do
       eoe when is_list(eoe) ->
         if Keyword.get(eoe, :line) == max_line do
-          col = Keyword.get(eoe, :column, byte_size(elem(ctx.lines, max_line - 1)) + 1)
           line_text = elem(ctx.lines, max_line - 1)
-          start = min(max(col - 1, 0), byte_size(line_text))
-          suffix = binary_part(line_text, start, byte_size(line_text) - start)
+          col = Keyword.get(eoe, :column, String.length(line_text) + 1)
+          start = max(col - 1, 0)
+          suffix = String.slice(line_text, start, String.length(line_text))
           suffix |> String.split("#", parts: 2) |> hd() |> String.contains?(")")
         else
           false

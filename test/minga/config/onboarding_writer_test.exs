@@ -375,6 +375,36 @@ defmodule Minga.Config.OnboardingWriterTest do
         assert {:ok, _ast} = Code.string_to_quoted(merged)
       end
     end
+
+    test "ignores markers separated by indented standalone and UTF-8 comments inside parenthesized unary expressions" do
+      existing = """
+      (
+      # BEGIN minga onboarding
+        # café indented comment before inner expression
+      not
+      (Minga.Config.set(:tab_width, 6) != :ok) # café inline comment
+        # indented comment before closer
+      # END minga onboarding
+      )
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old_theme
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "Minga.Config.set(:tab_width, 6)"
+      assert merged =~ "café indented comment before inner expression"
+      refute merged =~ "set :theme, :old_theme"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do
