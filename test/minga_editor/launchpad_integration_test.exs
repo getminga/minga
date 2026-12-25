@@ -963,10 +963,6 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
         rendering: :disabled
       )
 
-    # Open an outside file so a buffer is available behind Home without holding canonical_root.
-    :ok = MingaEditor.open_file(ctx.editor, canonical_outside)
-    Call.replace_state(ctx.editor, &MingaEditor.TabWorkflow.leave_to_home/1)
-
     assert_receive {:minga_event, :home_git_watched,
                     %Minga.Events.HomeGitWatchedEvent{
                       mode: :add,
@@ -974,10 +970,28 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
                     }},
                    1_000
 
+    init_repo = Minga.Git.Repo.lookup(canonical_root)
+    assert is_pid(init_repo)
+    init_ref = Process.monitor(init_repo)
+
+    # Open an outside file so a buffer is available behind Home without holding canonical_root.
+    :ok = MingaEditor.open_file(ctx.editor, canonical_outside)
+    assert_receive {:DOWN, ^init_ref, :process, ^init_repo, _reason}, 1_000
+
+    Call.replace_state(ctx.editor, &MingaEditor.TabWorkflow.leave_to_home/1)
+    state = editor_state(ctx)
+    assert %Launchpad{snapshot_ref: home_ref} = state.workspace.launchpad
+
+    assert_receive {:minga_event, :home_git_watched,
+                    %Minga.Events.HomeGitWatchedEvent{
+                      ref: ^home_ref,
+                      mode: :add,
+                      repos: [{^canonical_root, _}]
+                    }},
+                   1_000
+
     _ = :sys.get_state(tracker)
 
-    state = editor_state(ctx)
-    assert %Launchpad{} = state.workspace.launchpad
     repo_pid = Minga.Git.Repo.lookup(canonical_root)
     assert is_pid(repo_pid)
     repo_ref = Process.monitor(repo_pid)
