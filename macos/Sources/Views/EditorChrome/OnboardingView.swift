@@ -56,6 +56,34 @@ public struct OnboardingView: View {
         self.sendAction = sendAction
     }
 
+    /// Builds a VoiceOver summary containing the Setup step count and all active persistent
+    /// status segments (`needs_you`, `problem`, `mcp`) regardless of whether they fit or overflow.
+    public static func accessibleStatusSummary(header: OnboardingHeader, statusBarState: StatusBarState?) -> String {
+        var parts: [String] = []
+        let step = header.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !step.isEmpty {
+            parts.append("Step \(step)")
+        } else if let pos = statusBarState?.modelineRightSegments.first(where: { $0.kind == "position" }),
+                  !pos.text.isEmpty {
+            parts.append("Step \(pos.text)")
+        }
+        if let left = statusBarState?.modelineLeftSegments {
+            for segment in left where segment.kind == "needs_you" || segment.kind == "problem" || segment.kind == "mcp" {
+                let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = segment.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty || !label.isEmpty else { continue }
+                if label.isEmpty || label == text {
+                    parts.append(text)
+                } else if text.isEmpty {
+                    parts.append(label)
+                } else {
+                    parts.append("\(text): \(label)")
+                }
+            }
+        }
+        return parts.joined(separator: ". ")
+    }
+
     /// Discovers installed monospace font families on macOS using `NSFontManager`, sorted case-insensitively.
     public static func discoverMonospaceFonts() -> [String] {
         let manager = NSFontManager.shared
@@ -108,13 +136,13 @@ public struct OnboardingView: View {
                         showOverflowWarnings.toggle()
                     }
 
+                    let statusSummary = Self.accessibleStatusSummary(header: header, statusBarState: statusBarState)
+
                     VStack(spacing: 0) {
                         OnboardingHeaderZone(
                             state: state,
                             header: header,
                             nav: nav,
-                            overflowWarnings: overflowWarnings,
-                            showOverflowWarnings: $showOverflowWarnings,
                             contentWidth: contentWidth,
                             isNarrow: isNarrow,
                             keyboard: keyboard,
@@ -129,7 +157,15 @@ public struct OnboardingView: View {
                                 }
                             }
                             ScrollView(.vertical) {
-                                Group {
+                                VStack(alignment: .leading, spacing: Spacing.lg) {
+                                    if !overflowWarnings.isEmpty {
+                                        OnboardingOverflowWarningsBanner(
+                                            overflowWarnings: overflowWarnings,
+                                            showOverflowWarnings: $showOverflowWarnings,
+                                            keyboard: keyboard
+                                        )
+                                    }
+
                                     if activeStepID == "appearance" {
                                         OnboardingAppearanceStepView(
                                             appearance: appearance,
@@ -183,12 +219,18 @@ public struct OnboardingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(theme.roleColor(.surface))
                     .background {
-                        OnboardingAccessibilityAnchor(
-                            box: accessibilityAnchorBox,
-                            label: "\(Voice.welcome) setup"
-                        ) { view in
-                            if state.visible {
-                                keyboard.register(on: focusPolicy, accessibilityTarget: view)
+                        ZStack {
+                            OnboardingAccessibilityAnchor(
+                                box: accessibilityAnchorBox,
+                                label: "\(Voice.welcome) setup"
+                            ) { view in
+                                if state.visible {
+                                    keyboard.register(on: focusPolicy, accessibilityTarget: view)
+                                }
+                            }
+                            if !statusSummary.isEmpty {
+                                OnboardingStatusAccessibilityElement(label: statusSummary)
+                                    .frame(width: 1, height: 1)
                             }
                         }
                         .allowsHitTesting(false)
@@ -280,9 +322,9 @@ final class OnboardingKeyboardController {
             switch self {
             case .editingModel, .theme, .ligatures, .fontPicker,
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
-                 .customFontField, .copyConfigPreview:
+                 .customFontField, .copyConfigPreview, .statusWarnings:
                 return true
-            case .back, .next, .step, .skip, .statusWarnings:
+            case .back, .next, .step, .skip:
                 return false
             }
         }
@@ -654,6 +696,25 @@ private struct OnboardingAccessibilityAnchor: NSViewRepresentable {
     }
 }
 
+/// Non-visual VoiceOver element exposing the wizard step count and all active persistent
+/// modeline warnings at every window width, even when the shell behind Setup is hidden.
+private struct OnboardingStatusAccessibilityElement: NSViewRepresentable {
+    let label: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.staticText)
+        view.setAccessibilityIdentifier("onboarding.statusSummary")
+        view.setAccessibilityLabel(label)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.setAccessibilityLabel(label)
+    }
+}
+
 private extension View {
     func onboardingFocusRing(active: Bool, cornerRadius: CGFloat, color: Color) -> some View {
         overlay(
@@ -671,8 +732,6 @@ private struct OnboardingHeaderZone: View {
     let state: OnboardingState
     let header: OnboardingHeader
     let nav: OnboardingNav
-    let overflowWarnings: [Wire.StatusBarSegment]
-    @Binding var showOverflowWarnings: Bool
     let contentWidth: CGFloat
     let isNarrow: Bool
     let keyboard: OnboardingKeyboardController
@@ -685,9 +744,6 @@ private struct OnboardingHeaderZone: View {
             titleRow
             if !header.saveError.isEmpty {
                 saveErrorBanner
-            }
-            if !overflowWarnings.isEmpty {
-                overflowWarningsBanner
             }
             if !state.steps.isEmpty {
                 OnboardingStepperView(
@@ -805,14 +861,28 @@ private struct OnboardingHeaderZone: View {
         .anatomyPart("onboarding.saveError", text: header.saveError, font: .body)
     }
 
-    private var overflowWarningsBanner: some View {
+    private func serifItalicFont(size: CGFloat) -> Font {
+        WordmarkFont.isAvailable
+            ? Font.custom(WordmarkFont.postScriptName, fixedSize: size)
+            : Font.system(size: size, design: .serif).italic()
+    }
+}
+
+private struct OnboardingOverflowWarningsBanner: View {
+    let overflowWarnings: [Wire.StatusBarSegment]
+    @Binding var showOverflowWarnings: Bool
+    let keyboard: OnboardingKeyboardController
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
         let count = overflowWarnings.count
         let summary = count == 1
             ? "1 status item hidden by window width"
             : "\(count) status items hidden by window width"
         let actionText = showOverflowWarnings ? "Hide" : "Show ›"
 
-        return VStack(alignment: .leading, spacing: Spacing.sm) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             Button {
                 showOverflowWarnings.toggle()
             } label: {
@@ -834,6 +904,7 @@ private struct OnboardingHeaderZone: View {
             }
             .buttonStyle(.plain)
             .pointingHandCursor(isEnabled: true)
+            .id(OnboardingKeyboardController.Control.statusWarnings)
             .accessibilityIdentifier("onboarding.statusWarningsToggle")
             .accessibilityLabel("\(summary). \(showOverflowWarnings ? "Hide details" : "Show details")")
             .onboardingFocusRing(active: keyboard.focusedControl == .statusWarnings, cornerRadius: Radius.md, color: theme.roleColor(.focus))
@@ -868,12 +939,6 @@ private struct OnboardingHeaderZone: View {
             RoundedRectangle(cornerRadius: Radius.lg)
                 .stroke(theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
         )
-    }
-
-    private func serifItalicFont(size: CGFloat) -> Font {
-        WordmarkFont.isAvailable
-            ? Font.custom(WordmarkFont.postScriptName, fixedSize: size)
-            : Font.system(size: size, design: .serif).italic()
     }
 }
 

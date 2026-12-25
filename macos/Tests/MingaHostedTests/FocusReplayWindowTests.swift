@@ -2448,7 +2448,7 @@ struct FocusReplayWindowTests {
         }
     }
 
-    @Test("Narrow onboarding window reserves step count, hides covered More, and exposes overflow warnings inside Setup")
+    @Test("Wide and narrow short onboarding windows expose persistent status to VoiceOver and keep controls reachable")
     func onboardingNarrowWindowExposesOverflowWarnings() async throws {
         let application = try await FocusTestApplicationScope("onboarding_narrow_overflow_warnings")
         defer { application.close() }
@@ -2461,8 +2461,8 @@ struct FocusReplayWindowTests {
         let editor = context.editor
         let host = context.host
         let window = context.window
-        window.setContentSize(NSSize(width: 420, height: 700))
-        host.frame = NSRect(origin: .zero, size: NSSize(width: 420, height: 700))
+        window.setContentSize(NSSize(width: 1200, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 1200, height: 700))
         try await context.waitUntilAttached()
 
         let recorder = AnatomyPartRecorder()
@@ -2506,6 +2506,37 @@ struct FocusReplayWindowTests {
             recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
         }
 
+        func findAccessibilityView(in view: NSView, identifier: String) -> NSView? {
+            if view.accessibilityIdentifier() == identifier { return view }
+            for sub in view.subviews {
+                if let found = findAccessibilityView(in: sub, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        // 1. Wide window: all warnings fit in the modeline, yet VoiceOver still reads step count + every warning on the wizard side.
+        #expect(StatusBarView.onboardingOverflowSegments(for: gui.statusBarState, width: 1200).isEmpty)
+        try await waitUntil("wide onboarding exposes status summary to VoiceOver") {
+            guard let summaryView = findAccessibilityView(in: host, identifier: "onboarding.statusSummary"),
+                  let label = summaryView.accessibilityLabel() else { return false }
+            return label.contains("Step 1 of 2")
+                && label.contains("1 needs you")
+                && label.contains("config: defaults")
+                && label.contains("elixir-ls failed")
+                && label.contains("Parser failed")
+                && label.contains("dev-gpu: upgrade required")
+        }
+
+        // 2. Narrow, short window with extra failing hosts: step count stays visible, More stays hidden,
+        // overflow warnings expand inside the scrollable body, and the pinned footer stays inside window bounds.
+        gui.statusBarState.modelineLeftSegments.append(contentsOf: [
+            seg(8, "gpu-east-1: upgrade required", kind: "problem", state: .failed, label: "gpu-east-1: upgrade required", icon: "problem"),
+            seg(9, "gpu-west-2: upgrade required", kind: "problem", state: .failed, label: "gpu-west-2: upgrade required", icon: "problem"),
+            seg(10, "gpu-central-3: upgrade required", kind: "problem", state: .failed, label: "gpu-central-3: upgrade required", icon: "problem")
+        ])
+        window.setContentSize(NSSize(width: 420, height: 460))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 420, height: 460))
+
         try await waitUntil("step count kept, More hidden, and Setup warning toggle mounted (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
             hasPart("modeline.segment", text: "position: 1 of 2")
                 && hasPart("onboarding.statusWarningsToggle", text: "Show ›")
@@ -2534,9 +2565,14 @@ struct FocusReplayWindowTests {
         ))
         #expect(editor.focusPolicy.handleModalKeyDown(spaceEvent))
 
-        try await waitUntil("overflow warnings expanded inside Setup (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
-            hasPart("onboarding.statusWarningsToggle", text: "Hide")
-                && expectedOverflow.allSatisfy { hasPart("onboarding.statusWarning", text: $0.text) }
+        try await waitUntil("overflow warnings expanded inside scrollable body while footer and body stay reachable (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            guard hasPart("onboarding.statusWarningsToggle", text: "Hide"),
+                  expectedOverflow.allSatisfy({ hasPart("onboarding.statusWarning", text: $0.text) }),
+                  let footer = recorder.frames.first(where: { $0.name == "onboarding.footer" }),
+                  let body = recorder.frames.first(where: { $0.name == "onboarding.body" }) else {
+                return false
+            }
+            return footer.frame.height > 0 && footer.frame.maxY <= 460 && body.frame.height > 0
         }
     }
 

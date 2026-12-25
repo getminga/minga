@@ -316,6 +316,40 @@ struct OnboardingViewTests {
         }
     }
 
+    @Test("accessibleStatusSummary includes step count and all persistent warnings even when nothing overflows")
+    func accessibleStatusSummaryIncludesPersistentWarnings() {
+        let header = OnboardingHeader(
+            headerSubtitle: "",
+            configPathDisplay: "",
+            saveError: "",
+            statusLabel: "1 of 2"
+        )
+        let statusBar = StatusBarState()
+        statusBar.modelineLeftSegments = [
+            Wire.StatusBarSegment(id: 0, kind: "mode", text: "NORMAL", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "Normal mode", icon: "", detail: ""),
+            Wire.StatusBarSegment(id: 1, kind: "needs_you", text: "1 needs you", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: "1", state: .needsYou, key: "", label: "1 agent needs you", icon: "", detail: ""),
+            Wire.StatusBarSegment(id: 2, kind: "filename", text: "Welcome", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "Welcome", icon: "", detail: ""),
+            Wire.StatusBarSegment(id: 3, kind: "problem", text: "config: defaults", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "Syntax error", icon: "problem", detail: ""),
+            Wire.StatusBarSegment(id: 4, kind: "problem", text: "Parser failed", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "Parser failed", icon: "problem", detail: ""),
+            Wire.StatusBarSegment(id: 5, kind: "mcp", text: "MCP control", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "External tool active", icon: "mcp", detail: "")
+        ]
+        statusBar.modelineRightSegments = [
+            Wire.StatusBarSegment(id: 6, kind: "position", text: "1 of 2", fgColor: 0, bgColor: 0, attrs: 0, command: "", drop: 0, compact: nil, state: nil, key: "", label: "Step 1 of 2", icon: "", detail: "")
+        ]
+
+        let summary = OnboardingView.accessibleStatusSummary(header: header, statusBarState: statusBar)
+        #expect(summary.contains("Step 1 of 2"))
+        #expect(summary.contains("1 needs you"))
+        #expect(summary.contains("config: defaults"))
+        #expect(summary.contains("Parser failed"))
+        #expect(summary.contains("MCP control"))
+        #expect(!summary.contains("NORMAL"))
+        #expect(!summary.contains("Welcome"))
+
+        let quiet = OnboardingView.accessibleStatusSummary(header: header, statusBarState: nil)
+        #expect(quiet == "Step 1 of 2")
+    }
+
     @Test("EditorFocusPolicy keeps active local field lease, supports explicit refocus, and consumes j/k on non-cycling Appearance controls")
     func localLeaseRefocusAndArrowConsumption() throws {
         // 1. Passing wantsFocus: false for an unrelated field must not clobber the active local field lease.
