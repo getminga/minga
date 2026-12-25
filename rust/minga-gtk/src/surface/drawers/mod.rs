@@ -232,6 +232,28 @@ impl RowViewState {
     }
 }
 
+#[derive(Clone)]
+enum DrawerFocus {
+    Hint(Vec<u8>),
+    Control(Vec<u8>),
+    RowChevron(String),
+    RowPrimary(String),
+    RowAction(String, Vec<u8>),
+}
+
+fn widget_has_focus(root: &gtk::Widget) -> bool {
+    root.root()
+        .and_then(|r| r.focus())
+        .is_some_and(|w| w == *root || w.is_ancestor(root))
+}
+
+fn row_stable_key(surface: StructuredListSurface, row: &StructuredListRow) -> String {
+    match surface {
+        StructuredListSurface::Observatory => safe_text(&row.subtitle).into_owned(),
+        _ => format!("{}\0{}", safe_text(&row.title), safe_text(&row.subtitle)),
+    }
+}
+
 struct RowWidgets {
     outer: gtk::Box,
     main_row: gtk::Box,
@@ -247,6 +269,7 @@ struct RowWidgets {
     meta: gtk::Label,
     visit_button: gtk::Button,
     actions_box: gtk::Box,
+    action_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     last_row_actions: RefCell<Vec<StructuredListControl>>,
     trace_button: gtk::Button,
     trace_label: gtk::Label,
@@ -444,6 +467,7 @@ impl RowWidgets {
             meta,
             visit_button,
             actions_box,
+            action_buttons: RefCell::new(Vec::new()),
             last_row_actions: RefCell::new(Vec::new()),
             trace_button,
             trace_label,
@@ -568,6 +592,7 @@ impl RowWidgets {
 
         let actions_changed = *self.last_row_actions.borrow() != row.actions;
         if actions_changed {
+            self.action_buttons.borrow_mut().clear();
             while let Some(child) = self.actions_box.first_child() {
                 self.actions_box.remove(&child);
             }
@@ -603,6 +628,9 @@ impl RowWidgets {
                     move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
                     move |offer, row_id| a.send_for_offer(offer, action_id.clone(), row_id),
                 );
+                self.action_buttons
+                    .borrow_mut()
+                    .push((control.action_id.clone(), btn.clone()));
                 self.actions_box.append(&btn);
             }
             *self.last_row_actions.borrow_mut() = row.actions.clone();
@@ -709,6 +737,32 @@ impl RowWidgets {
 
     fn unbind(&self) {
         *self.bound.borrow_mut() = None;
+    }
+
+    fn matching_focus_button(
+        &self,
+        surface: StructuredListSurface,
+        focus: &DrawerFocus,
+        expected_offer: u64,
+    ) -> Option<gtk::Button> {
+        let row_key = self
+            .bound
+            .borrow()
+            .as_ref()
+            .filter(|entry| entry.offer == expected_offer)
+            .map(|entry| row_stable_key(surface, &entry.row))?;
+        let candidate = match focus {
+            DrawerFocus::RowChevron(key) if *key == row_key => Some(self.chevron.clone()),
+            DrawerFocus::RowPrimary(key) if *key == row_key => Some(self.button.clone()),
+            DrawerFocus::RowAction(key, action_id) if *key == row_key => self
+                .action_buttons
+                .borrow()
+                .iter()
+                .find(|(id, btn)| *id == *action_id && btn.is_sensitive())
+                .map(|(_, btn)| btn.clone()),
+            _ => None,
+        };
+        candidate.filter(|btn| btn.is_visible() && btn.is_sensitive())
     }
 
     fn apply_dynamic_state(&self, state: RowViewState) {
@@ -872,8 +926,11 @@ pub struct StructuredListDrawer {
     view_state: Rc<Cell<RowViewState>>,
     actions: Rc<Actions>,
     current: Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
-    last_hints: RefCell<Option<(u64, bool, Vec<StructuredListHint>)>>,
-    last_controls: RefCell<Option<(u64, bool, Vec<StructuredListControl>)>>,
+    last_hints: RefCell<Option<(bool, Vec<StructuredListHint>)>>,
+    last_controls: RefCell<Option<(bool, Vec<StructuredListControl>)>>,
+    hint_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    control_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    pending_focus: Rc<RefCell<Option<DrawerFocus>>>,
     viewport: Option<Rc<Viewport>>,
     revealed: Cell<u64>,
 }
@@ -968,6 +1025,7 @@ impl StructuredListDrawer {
         let realized: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
         let realized_widgets = RealizedWidgets::default();
         let view_state = Rc::new(Cell::new(RowViewState::default()));
+        let pending_focus: Rc<RefCell<Option<DrawerFocus>>> = Rc::new(RefCell::new(None));
 
         let factory = gtk::SignalListItemFactory::new();
 
@@ -994,6 +1052,7 @@ impl StructuredListDrawer {
         let bind_realized_widgets = Rc::clone(&realized_widgets);
         let bind_state = Rc::clone(&view_state);
         let bind_actions = Rc::clone(&actions);
+        let bind_pending_focus = Rc::clone(&pending_focus);
         factory.connect_bind(move |_, object| {
             let item = object
                 .downcast_ref::<gtk::ListItem>()
@@ -1004,7 +1063,7 @@ impl StructuredListDrawer {
             };
             let entry = boxed.borrow::<ListRow>();
             let row_id = entry.row.id;
-            if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
+            let focus_btn = if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
                 *slot.borrow_mut() = Some(entry.clone());
                 row_widgets.bind(&entry, bind_state.get(), &bind_actions, slot);
                 bind_realized.borrow_mut().insert(row_id, key);
@@ -1012,6 +1071,19 @@ impl StructuredListDrawer {
                 bind_realized_widgets
                     .borrow_mut()
                     .insert(row_id, widget.downgrade());
+                let pending = bind_pending_focus.borrow().clone();
+                pending.and_then(|target| {
+                    row_widgets
+                        .matching_focus_button(bind_actions.surface, &target, entry.offer)
+                        .inspect(|_| {
+                            *bind_pending_focus.borrow_mut() = None;
+                        })
+                })
+            } else {
+                None
+            };
+            if let Some(btn) = focus_btn {
+                let _ = btn.grab_focus();
             }
         });
 
@@ -1067,6 +1139,7 @@ impl StructuredListDrawer {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .overlay_scrolling(false)
+            .focusable(false)
             .vexpand(true)
             .hexpand(true)
             .child(&list_view)
@@ -1080,6 +1153,7 @@ impl StructuredListDrawer {
         let empty_scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .focusable(false)
             .vexpand(true)
             .hexpand(true)
             .visible(false)
@@ -1217,6 +1291,9 @@ impl StructuredListDrawer {
             current,
             last_hints: RefCell::new(None),
             last_controls: RefCell::new(None),
+            hint_buttons: RefCell::new(Vec::new()),
+            control_buttons: RefCell::new(Vec::new()),
+            pending_focus,
             viewport,
             revealed: Cell::new(0),
         }
@@ -1239,9 +1316,65 @@ impl StructuredListDrawer {
         self.present_drawer(next);
     }
 
+    /// Returns true while a refreshed row is waiting for `ListView` bind to restore keyboard focus.
+    pub fn has_pending_focus(&self) -> bool {
+        self.pending_focus.borrow().is_some()
+    }
+
     /// Returns the underlying root widget.
     pub fn root_widget(&self) -> gtk::Widget {
         self.frame.clone().upcast()
+    }
+
+    fn capture_focus(&self) -> Option<DrawerFocus> {
+        if !widget_has_focus(self.frame.upcast_ref()) {
+            return None;
+        }
+        for (action_id, btn) in self.hint_buttons.borrow().iter() {
+            if btn.has_focus() {
+                return Some(DrawerFocus::Hint(action_id.clone()));
+            }
+        }
+        for (action_id, btn) in self.control_buttons.borrow().iter() {
+            if btn.has_focus() {
+                return Some(DrawerFocus::Control(action_id.clone()));
+            }
+        }
+        for (row_widgets, _slot) in self.widgets.borrow().values() {
+            let row_key = row_widgets
+                .bound
+                .borrow()
+                .as_ref()
+                .map(|entry| row_stable_key(self.surface, &entry.row));
+            let Some(key) = row_key else { continue };
+            if row_widgets.chevron.has_focus() {
+                return Some(DrawerFocus::RowChevron(key));
+            }
+            if row_widgets.button.has_focus() {
+                return Some(DrawerFocus::RowPrimary(key));
+            }
+            for (action_id, btn) in row_widgets.action_buttons.borrow().iter() {
+                if btn.has_focus() {
+                    return Some(DrawerFocus::RowAction(key, action_id.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    fn find_realized_focus_button(
+        &self,
+        focus: &DrawerFocus,
+        expected_offer: u64,
+    ) -> Option<gtk::Button> {
+        for (row_widgets, _slot) in self.widgets.borrow().values() {
+            if let Some(btn) =
+                row_widgets.matching_focus_button(self.surface, focus, expected_offer)
+            {
+                return Some(btn);
+            }
+        }
+        None
     }
 
     fn present_drawer(&self, next: Option<&StructuredListChrome>) {
@@ -1249,6 +1382,7 @@ impl StructuredListDrawer {
             *self.current.borrow_mut() = None;
             *self.last_hints.borrow_mut() = None;
             *self.last_controls.borrow_mut() = None;
+            *self.pending_focus.borrow_mut() = None;
             self.actions.offer.set(0);
             self.actions.allows_hits.set(false);
             self.actions.resizable.set(false);
@@ -1279,6 +1413,28 @@ impl StructuredListDrawer {
         };
         if same_cmd {
             return;
+        }
+
+        let saved_focus = self
+            .capture_focus()
+            .or_else(|| self.pending_focus.borrow().clone());
+        *self.pending_focus.borrow_mut() = None;
+
+        let pending_row_focus = saved_focus.as_ref().and_then(|focus| match focus {
+            DrawerFocus::RowChevron(key)
+            | DrawerFocus::RowPrimary(key)
+            | DrawerFocus::RowAction(key, _) => {
+                let matches = next
+                    .rows
+                    .iter()
+                    .filter(|r| row_stable_key(self.surface, r) == *key)
+                    .count();
+                (matches == 1).then(|| focus.clone())
+            }
+            DrawerFocus::Hint(_) | DrawerFocus::Control(_) => None,
+        });
+        if pending_row_focus.is_some() {
+            *self.pending_focus.borrow_mut() = pending_row_focus.clone();
         }
 
         let prev_state = self.view_state.get();
@@ -1355,6 +1511,38 @@ impl StructuredListDrawer {
         }
 
         self.frame.set_visible(true);
+
+        if let Some(focus) = saved_focus {
+            let header_btn = match &focus {
+                DrawerFocus::Hint(action_id) => self
+                    .hint_buttons
+                    .borrow()
+                    .iter()
+                    .find(|(id, btn)| *id == *action_id && btn.is_sensitive())
+                    .map(|(_, btn)| btn.clone()),
+                DrawerFocus::Control(action_id) => self
+                    .control_buttons
+                    .borrow()
+                    .iter()
+                    .find(|(id, btn)| *id == *action_id && btn.is_sensitive())
+                    .map(|(_, btn)| btn.clone()),
+                DrawerFocus::RowChevron(_)
+                | DrawerFocus::RowPrimary(_)
+                | DrawerFocus::RowAction(_, _) => None,
+            };
+            if let Some(btn) = header_btn {
+                *self.pending_focus.borrow_mut() = None;
+                let _ = btn.grab_focus();
+            } else if let Some(row_focus) = pending_row_focus
+                && self.pending_focus.borrow().is_some()
+            {
+                let maybe_btn = self.find_realized_focus_button(&row_focus, drawer.offer);
+                if let Some(btn) = maybe_btn {
+                    *self.pending_focus.borrow_mut() = None;
+                    let _ = btn.grab_focus();
+                }
+            }
+        }
     }
 
     fn sync_store(
@@ -1496,19 +1684,22 @@ impl StructuredListDrawer {
             self.status_label.set_visible(true);
         }
 
-        let hints_unchanged =
-            self.last_hints
-                .borrow()
-                .as_ref()
-                .is_some_and(|(offer, prev_hits, hints)| {
-                    *offer == drawer.offer && *prev_hits == allows_hits && *hints == drawer.hints
-                });
+        let hints_unchanged = self
+            .last_hints
+            .borrow()
+            .as_ref()
+            .is_some_and(|(prev_hits, hints)| *prev_hits == allows_hits && *hints == drawer.hints);
         if !hints_unchanged {
-            *self.last_hints.borrow_mut() = Some((drawer.offer, allows_hits, drawer.hints.clone()));
+            *self.last_hints.borrow_mut() = Some((allows_hits, drawer.hints.clone()));
             self.clear_hints();
             for hint in &drawer.hints {
-                self.hints_box
-                    .append(&build_hint_widget(hint, &self.actions, allows_hits));
+                let (widget, maybe_btn) = build_hint_widget(hint, &self.actions, allows_hits);
+                if let Some(btn) = maybe_btn {
+                    self.hint_buttons
+                        .borrow_mut()
+                        .push((hint.action_id.clone(), btn));
+                }
+                self.hints_box.append(&widget);
             }
         }
 
@@ -1516,30 +1707,36 @@ impl StructuredListDrawer {
             self.last_controls
                 .borrow()
                 .as_ref()
-                .is_some_and(|(offer, prev_hits, controls)| {
-                    *offer == drawer.offer
-                        && *prev_hits == allows_hits
-                        && *controls == drawer.controls
+                .is_some_and(|(prev_hits, controls)| {
+                    *prev_hits == allows_hits && *controls == drawer.controls
                 });
         if !controls_unchanged {
-            *self.last_controls.borrow_mut() =
-                Some((drawer.offer, allows_hits, drawer.controls.clone()));
+            *self.last_controls.borrow_mut() = Some((allows_hits, drawer.controls.clone()));
             self.clear_controls();
             let mut pills = Vec::new();
             for control in &drawer.controls {
                 match control.kind {
                     StructuredListControlKind::Filter => {
                         let pill = build_control_pill(control, &self.actions, allows_hits);
+                        self.control_buttons
+                            .borrow_mut()
+                            .push((control.action_id.clone(), pill.button.clone()));
                         self.filters_box.append(&pill.button);
                         pills.push(pill);
                     }
                     StructuredListControlKind::Toolbar => {
                         let pill = build_control_pill(control, &self.actions, allows_hits);
+                        self.control_buttons
+                            .borrow_mut()
+                            .push((control.action_id.clone(), pill.button.clone()));
                         self.toolbar_box.append(&pill.button);
                         pills.push(pill);
                     }
                     StructuredListControlKind::Footer => {
                         let btn = build_footer_control(control, &self.actions, allows_hits);
+                        self.control_buttons
+                            .borrow_mut()
+                            .push((control.action_id.clone(), btn.clone()));
                         self.footer_controls.append(&btn);
                     }
                     StructuredListControlKind::RowAction => {}
@@ -1654,12 +1851,14 @@ impl StructuredListDrawer {
     }
 
     fn clear_hints(&self) {
+        self.hint_buttons.borrow_mut().clear();
         while let Some(child) = self.hints_box.first_child() {
             self.hints_box.remove(&child);
         }
     }
 
     fn clear_controls(&self) {
+        self.control_buttons.borrow_mut().clear();
         while let Some(child) = self.filters_box.first_child() {
             self.filters_box.remove(&child);
         }
@@ -1773,7 +1972,7 @@ fn build_hint_widget(
     hint: &StructuredListHint,
     actions: &Rc<Actions>,
     allows_hits: bool,
-) -> gtk::Widget {
+) -> (gtk::Widget, Option<gtk::Button>) {
     let key_text = safe_text(&hint.key);
     let label_text = safe_text(&hint.label);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
@@ -1795,7 +1994,7 @@ fn build_hint_widget(
             .css_classes(["minga-structured-list-pill"])
             .build();
         pill.append(&content);
-        pill.upcast()
+        (pill.upcast(), None)
     } else {
         let a11y = if hint.accessibility_label.is_empty() {
             label_text.into_owned()
@@ -1817,7 +2016,8 @@ fn build_hint_widget(
         let action_id = hint.action_id.clone();
         let actions = Rc::clone(actions);
         button.connect_clicked(move |_| actions.send_current(action_id.clone(), 0));
-        button.upcast()
+        let tracked = button.clone();
+        (button.upcast(), Some(tracked))
     }
 }
 

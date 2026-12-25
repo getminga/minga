@@ -187,12 +187,20 @@ private struct StructuredListSidebarHeader: View {
             ForEach(list.hints, id: \.key) { hint in
                 if !hint.actionID.isEmpty {
                     let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
+                    let isFocused = state.focusedKeyboardTarget?.stableID == "hint:\(hint.actionID)"
                     Button {
                         sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
                     } label: {
                         Text(hint.key)
                             .font(Typography.font(.small, weight: .semibold, design: .monospaced))
                             .foregroundStyle(theme.accent)
+                            .padding(.horizontal, Spacing.xs)
+                            .padding(.vertical, Spacing.pixel)
+                            .overlay {
+                                if isFocused {
+                                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                }
+                            }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(a11y)

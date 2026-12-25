@@ -10,6 +10,21 @@ nonisolated public protocol StructuredListRowBacking: Sendable {
     func row(at index: Int) -> Wire.StructuredListRow
 }
 
+/// One keyboard-focusable control inside a sidebar or strip `StructuredListView`.
+public struct StructuredListKeyboardTarget: Equatable, Hashable, Sendable {
+    public let stableID: String
+    public let actionID: String
+    public let rowID: UInt64
+    public let accessibilityLabel: String
+
+    public init(stableID: String, actionID: String, rowID: UInt64, accessibilityLabel: String) {
+        self.stableID = stableID
+        self.actionID = actionID
+        self.rowID = rowID
+        self.accessibilityLabel = accessibilityLabel
+    }
+}
+
 /// The BEAM's committed structured list offer, with its rows kept separate so append and metadata-only frames avoid copying unchanged rows.
 @Observable
 public final class StructuredListState {
@@ -112,6 +127,8 @@ public final class StructuredListState {
     public let surface: Wire.StructuredListSurface
     public private(set) var list: Wire.StructuredList
     public private(set) var rows: Rows
+    public var focusedKeyboardTarget: StructuredListKeyboardTarget?
+    public var lastScrolledRowID: UInt64?
     @ObservationIgnored let viewport = ListDrawerViewport()
 
     public init(surface: Wire.StructuredListSurface) {
@@ -138,6 +155,8 @@ public final class StructuredListState {
         viewport.reset()
         list = .hidden(surface: surface)
         rows = .empty
+        focusedKeyboardTarget = nil
+        lastScrolledRowID = nil
     }
 
     public func contains(id: UInt64) -> Bool { rows.contains(id: id) }

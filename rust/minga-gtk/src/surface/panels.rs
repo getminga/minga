@@ -142,11 +142,22 @@ pub fn route_panel_key_press(
         return Some(glib::Propagation::Stop);
     }
     let is_tab = matches!(keyval, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
+    let is_nav = matches!(
+        keyval,
+        gdk::Key::Up
+            | gdk::Key::Down
+            | gdk::Key::Left
+            | gdk::Key::Right
+            | gdk::Key::Home
+            | gdk::Key::End
+            | gdk::Key::Page_Up
+            | gdk::Key::Page_Down
+    );
     let is_activate = matches!(
         keyval,
         gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
     ) && !state.contains(gdk::ModifierType::SHIFT_MASK);
-    if is_tab || is_activate {
+    if is_tab || is_nav || is_activate {
         Some(glib::Propagation::Proceed)
     } else {
         None
@@ -198,6 +209,15 @@ impl SidebarStructuredListView {
 
     fn focus_inside(&self) -> bool {
         self.root.is_visible() && widget_has_focus(self.root.upcast_ref())
+    }
+
+    fn has_pending_focus(&self) -> bool {
+        self.observatory.has_pending_focus()
+            || self
+                .extensions
+                .borrow()
+                .values()
+                .any(|drawer| drawer.has_pending_focus())
     }
 
     fn present(&self, model: Presented<'_>) {
@@ -340,6 +360,7 @@ impl EditTimelineStripView {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
+            .focusable(false)
             .hexpand(true)
             .visible(false)
             .child(&pills_box)
@@ -667,6 +688,17 @@ impl Panel {
             return false;
         }
         find_first_focusable_control(&self.widget()).is_some_and(|w| w.grab_focus())
+    }
+
+    /// Returns true while this panel is visible and waiting for an async row bind to restore keyboard focus.
+    pub fn has_pending_focus(&self) -> bool {
+        match &self.inner {
+            PanelInner::Sidebar(view) => view.has_pending_focus(),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => false,
+        }
     }
 
     /// Returns true while this panel is visible and holds GTK keyboard focus.

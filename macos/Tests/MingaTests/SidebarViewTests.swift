@@ -456,7 +456,7 @@ struct SidebarContainerViewTests {
         ])
     }
 
-    @Test("StructuredListKeyboardResponder invalidates focus on list reorder or offer bump and preserves metadata-only updates")
+    @Test("StructuredListKeyboardResponder tracks unique stableID across updates and invalidates on removal or ambiguity")
     @MainActor func keyboardFocusTracksIdentityAcrossUpdates() throws {
         var received: [StructuredListView.Action] = []
         let state = StructuredListState(surface: .editTimeline)
@@ -483,7 +483,7 @@ struct SidebarContainerViewTests {
             received.append(action)
         }
         let responder = StructuredListKeyboardResponder()
-        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
 
         func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
             try #require(NSEvent.keyEvent(
@@ -510,23 +510,23 @@ struct SidebarContainerViewTests {
             controls: [],
             empty: nil
         ), rows: nil)
-        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
         responder.keyDown(with: try key(36, chars: "\r"))
         #expect(received == [
             .trigger(surface: .editTimeline, offer: 40, actionID: "review_file", rowID: 1),
         ])
 
-        // Reorder rows with same offer shifts row content: focus must invalidate so Return emits nothing.
+        // Reorder where lib/a.ex uniquely shifts to rowID 2 tracks lib/a.ex instead of firing lib/b.ex.
         received.removeAll()
         state.update(Wire.StructuredList(
             surface: .editTimeline,
             placement: Wire.StructuredListPlacement.strip.rawValue,
-            offer: 40,
+            offer: 41,
             focused: false,
             flags: [],
             status: .ready,
             selectedID: 0,
-            currentID: 1,
+            currentID: 2,
             title: "Edit Timeline",
             hints: [],
             controls: [],
@@ -536,23 +536,18 @@ struct SidebarContainerViewTests {
                 Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review"),
             ]
         ))
-        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
-        responder.keyDown(with: try key(36, chars: "\r"))
-        #expect(received.isEmpty)
-
-        // After invalidation, Tab cleanly focuses the first control on the updated list.
-        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
         responder.keyDown(with: try key(36, chars: "\r"))
         #expect(received == [
-            .trigger(surface: .editTimeline, offer: 40, actionID: "review_file", rowID: 1),
+            .trigger(surface: .editTimeline, offer: 41, actionID: "review_file", rowID: 2),
         ])
 
-        // Bumping offer also invalidates focus until Tab re-selects.
+        // Removal of lib/a.ex invalidates focus so Space emits nothing until Tab selects a new target.
         received.removeAll()
         state.update(Wire.StructuredList(
             surface: .editTimeline,
             placement: Wire.StructuredListPlacement.strip.rawValue,
-            offer: 41,
+            offer: 42,
             focused: false,
             flags: [],
             status: .ready,
@@ -567,13 +562,281 @@ struct SidebarContainerViewTests {
                 Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
             ]
         ))
-        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
         responder.keyDown(with: try key(49, chars: " "))
         #expect(received.isEmpty)
         responder.keyDown(with: try key(48, chars: "\t"))
         responder.keyDown(with: try key(49, chars: " "))
         #expect(received == [
-            .trigger(surface: .editTimeline, offer: 41, actionID: "review_file", rowID: 1),
+            .trigger(surface: .editTimeline, offer: 42, actionID: "review_file", rowID: 1),
+        ])
+
+        // Ambiguous duplicate stableID invalidates focus so Return emits nothing.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 43,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received.isEmpty)
+    }
+
+    @Test("Observatory refresh keeps focus on the same PID with new offer and rowID; exit invalidates focus")
+    @MainActor func observatoryRefreshPreservesProcessFocusAndExitInvalidates() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .observatory)
+        let inspect = Wire.StructuredListControl(kind: .rowAction, label: "info.circle", actionID: "inspect", accessibilityLabel: "Inspect")
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 100,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerA", subtitle: "Worker #PID<0.20.0>", badge: "2 KB", actions: [inspect]),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        // Focus WorkerA's inspect button (RootSup visit, RootSup inspect, WorkerA visit, WorkerA inspect).
+        responder.enterPanelFocus(fromEnd: true)
+        #expect(state.focusedKeyboardTarget?.stableID == "row:inspect:Worker #PID<0.20.0>")
+
+        // Sample refresh adds WorkerNew and shifts WorkerA to rowID 3 with updated badge.
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 101,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerNew", subtitle: "Worker #PID<0.30.0>", badge: "512 B", actions: [inspect]),
+                Wire.StructuredListRow(id: 3, flags: [.actionable], title: "WorkerA", subtitle: "Worker #PID<0.20.0>", badge: "4 KB", actions: [inspect]),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .observatory, offer: 101, actionID: "inspect", rowID: 3),
+        ])
+
+        // WorkerA exits on next refresh: focus invalidates and Return emits nothing.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 102,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "RootSup", subtitle: "Supervisor #PID<0.10.0>", badge: "1 KB", actions: [inspect]),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "WorkerNew", subtitle: "Worker #PID<0.30.0>", badge: "512 B", actions: [inspect]),
+            ]
+        ))
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        #expect(state.focusedKeyboardTarget == nil)
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received.isEmpty)
+    }
+
+    @Test("Loading Observatory accepts F6, focuses Close hint, and handles Return and q shortcuts")
+    @MainActor func loadingObservatoryAcceptsF6AndCloseShortcuts() throws {
+        var received: [StructuredListView.Action] = []
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 240, y: 0, width: 560, height: 400))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+
+        let obsState = StructuredListState(surface: .observatory)
+        obsState.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 50,
+            focused: true,
+            flags: [],
+            status: .loading,
+            statusLabel: "Collecting processes...",
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+        let hostView = NSHostingView(
+            rootView: StructuredListView(state: obsState, sendAction: sendAction, availableHeight: 400)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        hostView.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        #expect(obsState.focusedKeyboardTarget?.stableID == "hint:close")
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        let q = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12
+        ))
+
+        responder.keyDown(with: ret)
+        responder.keyDown(with: q)
+        #expect(received == [
+            .trigger(surface: .observatory, offer: 50, actionID: "close", rowID: 0),
+            .trigger(surface: .observatory, offer: 50, actionID: "close", rowID: 0),
+        ])
+    }
+
+    @Test("Overflowing sidebar and Edit Timeline scroll focused row into view and activate it")
+    @MainActor func overflowingSidebarAndTimelineScrollFocusedRowIntoView() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in received.append(action) }
+
+        let sbState = StructuredListState(surface: .extensionSidebar)
+        let sbRows = (1...25).map { Wire.StructuredListRow(id: UInt64($0), flags: [.actionable], title: "Item \($0)") }
+        sbState.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 11,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 60,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Long List",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: sbRows
+        ))
+
+        let tlState = StructuredListState(surface: .editTimeline)
+        let tlRows = (1...10).map { Wire.StructuredListRow(id: UInt64($0), tone: .muted, flags: [.actionable], title: "src/file_\($0).ex", subtitle: "Review") }
+        tlState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 61,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: tlRows
+        ))
+
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 0, y: 164, width: 300, height: 16))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        let sbHost = NSHostingView(rootView: StructuredListView(state: sbState, sendAction: sendAction, availableHeight: 140).environment(\.themeColors, ThemeColors()).environment(\.editorFocusPolicy, policy))
+        let tlHost = NSHostingView(rootView: StructuredListView(state: tlState, sendAction: sendAction, availableHeight: 24).environment(\.themeColors, ThemeColors()).environment(\.editorFocusPolicy, policy))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 180))
+        sbHost.frame = NSRect(x: 0, y: 24, width: 300, height: 140)
+        tlHost.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        container.addSubview(sbHost)
+        container.addSubview(tlHost)
+        container.addSubview(editor)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        // Shift+F6 enters Edit Timeline at its last (offscreen) card; Return activates row 10.
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let tlResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(tlState.focusedKeyboardTarget?.rowID == 10)
+        #expect(tlState.lastScrolledRowID == 10)
+        tlResponder.keyDown(with: ret)
+
+        // Shift+F6 moves to Sidebar at its last (offscreen) row; Return activates row 25.
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let sbResponder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(sbState.focusedKeyboardTarget?.rowID == 25)
+        #expect(sbState.lastScrolledRowID == 25)
+        sbResponder.keyDown(with: ret)
+
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 61, actionID: "review_file", rowID: 10),
+            .trigger(surface: .extensionSidebar, offer: 60, actionID: "visit", rowID: 25),
         ])
     }
 

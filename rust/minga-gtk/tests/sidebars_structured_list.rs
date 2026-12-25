@@ -678,6 +678,32 @@ fn exercise_surfaces() {
         2
     )));
 
+    // Arrow navigation keys route to focused panels and stay None in the editor.
+    for keyval in [
+        gdk::Key::Up,
+        gdk::Key::Down,
+        gdk::Key::Left,
+        gdk::Key::Right,
+        gdk::Key::Home,
+        gdk::Key::End,
+        gdk::Key::Page_Up,
+        gdk::Key::Page_Down,
+    ] {
+        assert_eq!(
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                Some(&timeline),
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                gdk::ModifierType::empty(),
+            ),
+            Some(glib::Propagation::Proceed),
+            "timeline should consume {keyval:?}"
+        );
+    }
+
     assert_eq!(
         panels::route_panel_key_press(
             Some(&sidebar),
@@ -692,4 +718,146 @@ fn exercise_surfaces() {
     );
     flush();
     assert!(editor.has_focus(), "Escape returns focus to the editor");
+    for keyval in [
+        gdk::Key::Up,
+        gdk::Key::Down,
+        gdk::Key::Left,
+        gdk::Key::Right,
+    ] {
+        assert_eq!(
+            panels::route_panel_key_press(
+                Some(&sidebar),
+                Some(&timeline),
+                || {
+                    editor.grab_focus();
+                },
+                keyval,
+                gdk::ModifierType::empty(),
+            ),
+            None,
+            "editor should route {keyval:?} to the BEAM"
+        );
+    }
+
+    // Observatory refresh (new offer, shifted row order) preserves focus on the same PID and emits the new offer and row_id.
+    sent.borrow_mut().clear();
+    let hide_ext = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 42,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 0,
+        ..Default::default()
+    };
+    session.apply(hide_ext, &sidebar, &timeline);
+    let inspect_action = || {
+        vec![StructuredListControl {
+            kind: StructuredListControlKind::RowAction,
+            key: Vec::new(),
+            label: b"info.circle".to_vec(),
+            value: Vec::new(),
+            action_id: b"inspect".to_vec(),
+            accessibility_label: b"Inspect process".to_vec(),
+            tone: StructuredListTone::None,
+            flags: 0,
+        }]
+    };
+    let obs_initial = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 100,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                flags: ROW_ACTIONABLE,
+                title: b"RootSup".to_vec(),
+                subtitle: b"Supervisor #PID<0.10.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 2,
+                flags: ROW_ACTIONABLE,
+                title: b"WorkerA".to_vec(),
+                subtitle: b"Worker #PID<0.20.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    session.apply(obs_initial, &sidebar, &timeline);
+    flush();
+    let obs_buttons = buttons_under(&sidebar.widget());
+    let worker_a_inspect = obs_buttons
+        .iter()
+        .filter(|b| b.tooltip_text().as_deref() == Some("Inspect process"))
+        .nth(1)
+        .expect("WorkerA inspect button");
+    assert!(worker_a_inspect.grab_focus());
+    flush();
+    assert!(sidebar.focus_inside());
+
+    let obs_refreshed = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 101,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                flags: ROW_ACTIONABLE,
+                title: b"RootSup".to_vec(),
+                subtitle: b"Supervisor #PID<0.10.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 2,
+                flags: ROW_ACTIONABLE,
+                title: b"WorkerNew".to_vec(),
+                subtitle: b"Worker #PID<0.30.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 3,
+                flags: ROW_ACTIONABLE,
+                title: b"WorkerA".to_vec(),
+                subtitle: b"Worker #PID<0.20.0>".to_vec(),
+                badge: b"2 KB".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    session.apply(obs_refreshed, &sidebar, &timeline);
+    flush();
+    assert!(
+        sidebar.focus_inside(),
+        "Observatory refresh keeps focus inside the sidebar"
+    );
+    let refocused = window
+        .root()
+        .and_then(|r| r.focus())
+        .and_then(|w| w.downcast::<gtk::Button>().ok())
+        .expect("refocused Observatory inspect button");
+    refocused.emit_clicked();
+    assert!(sent.borrow().contains(&(
+        StructuredListSurface::Observatory as u8,
+        101,
+        b"inspect".to_vec(),
+        3
+    )));
 }

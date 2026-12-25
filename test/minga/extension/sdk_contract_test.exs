@@ -125,6 +125,7 @@ defmodule Minga.Extension.SdkContractTest do
       {:new, 0} => :host_construction,
       {:new, 1} => :host_construction,
       {:control, 1} => :host_construction,
+      {:same_structure?, 2} => :render_read,
       {:selection_only_change?, 2} => :render_read
     },
     MingaAgent.InferenceRoute => %{{:callbacks, 0} => :host_construction},

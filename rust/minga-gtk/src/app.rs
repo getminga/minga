@@ -893,6 +893,10 @@ impl Shell {
         if panel_had_focus
             && !picker_owns_focus
             && !self.resync.retry_has_focus()
+            && !self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::has_pending_focus)
             && self
                 .window
                 .widget()

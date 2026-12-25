@@ -97,7 +97,7 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
   @spec publish_snapshot(t(), Snapshot.t()) :: t()
   def publish_snapshot(%__MODULE__{} = entry, %Snapshot{} = snapshot) do
     offer =
-      if entry.snapshot.structural_fingerprint == snapshot.structural_fingerprint do
+      if Snapshot.same_structure?(entry.snapshot, snapshot) do
         entry.offer
       else
         System.unique_integer([:monotonic, :positive])

@@ -387,6 +387,34 @@ defmodule MingaEditor.Extension.SidebarTest do
     refute_receive {:reorder_action, _, _}
   end
 
+  test "Entry.publish_snapshot bumps offer when normalized structure differs despite matching structural_fingerprint" do
+    alias MingaEditor.Extension.Sidebar.Entry
+
+    snap_a = %Snapshot{
+      rows: [%{id: "a", text: "Alpha"}],
+      structural_fingerprint: 42,
+      selection_fingerprint: 1
+    }
+
+    snap_b = %Snapshot{
+      rows: [%{id: "b", text: "Beta"}],
+      structural_fingerprint: 42,
+      selection_fingerprint: 1
+    }
+
+    initial = %Entry{
+      source: :config,
+      id: "collision_test",
+      display_name: "Collision",
+      semantic_kind: "collision",
+      offer: 10,
+      snapshot: snap_a
+    }
+
+    updated = Entry.publish_snapshot(initial, snap_b)
+    assert updated.offer != initial.offer
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

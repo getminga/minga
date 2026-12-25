@@ -80,11 +80,20 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
     }
   end
 
+  @doc "Returns true when two snapshots have identical normalized structure (guards against fingerprint collisions)."
+  @spec same_structure?(t(), t()) :: boolean()
+  def same_structure?(%__MODULE__{} = a, %__MODULE__{} = b) do
+    a.structural_fingerprint == b.structural_fingerprint and
+      a.status == b.status and
+      a.message == b.message and
+      a.controls == b.controls and
+      Enum.map(a.rows, &structural_row/1) == Enum.map(b.rows, &structural_row/1)
+  end
+
   @doc "Returns true when two snapshots differ only by selection/focus state."
   @spec selection_only_change?(t(), t()) :: boolean()
   def selection_only_change?(%__MODULE__{} = old, %__MODULE__{} = new) do
-    old.structural_fingerprint == new.structural_fingerprint and
-      old.selection_fingerprint != new.selection_fingerprint
+    same_structure?(old, new) and old.selection_fingerprint != new.selection_fingerprint
   end
 
   @spec structural_fingerprint([row()], status(), String.t() | nil, [Control.t()]) ::
