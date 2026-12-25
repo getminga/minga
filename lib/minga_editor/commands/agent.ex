@@ -1745,7 +1745,7 @@ defmodule MingaEditor.Commands.Agent do
   @spec apply_thinking_level(state(), pid(), String.t()) :: state()
   defp apply_thinking_level(state, session, level) do
     state = update_agent_ui(state, &UIState.set_thinking_level(&1, level))
-    Session.add_system_message(session, "Thinking: #{level}")
+    MingaEditor.Agent.SlashCommand.deliver_system_message(state, session, "Thinking: #{level}")
     NoticeWorkflow.publish(state, "Thinking: #{level}")
   end
 

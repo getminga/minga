@@ -545,6 +545,51 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     refute Enum.any?(failures, &String.contains?(&1, "callback-sentinel"))
   end
 
+  test "remote parent session delivers /context and /compact error events through the attachment driver",
+       %{server: server} do
+    {:ok, %{session_id: id, token: token, pid: session}} =
+      SessionClient.start_session(server, provider: @stub)
+
+    driver = attach_editor(id, session, token)
+    endpoint = driver.pid
+
+    state =
+      id
+      |> state_with_remote(session, UIState.new(), driver)
+      |> Conversations.remember(id)
+      |> Conversations.open_in_split(id)
+      |> Map.put(:last_conversation, id)
+
+    assert {:ok, ^state} = SlashCommand.execute(state, "/context")
+
+    assert_receive {:remote_agent_event, ^endpoint, ^session,
+                    {:context_usage_report, usage} = report_payload}
+
+    {:noreply, after_context} =
+      MingaEditor.handle_info({:remote_agent_event, endpoint, session, report_payload}, state)
+
+    assert after_context.shell_runtime.state.notice.message =~ "Context:"
+    assert_receive {:remote_agent_event, ^endpoint, ^session, :messages_changed}
+
+    assert Enum.any?(Session.messages(session), fn
+             {:system, text, :info} -> String.contains?(text, "Context: #{usage.tokens}")
+             _other -> false
+           end)
+
+    assert {:ok, ^after_context} = SlashCommand.execute(after_context, "/compact")
+
+    assert_receive {:remote_agent_event, ^endpoint, ^session,
+                    {:compact_error, reason} = compact_payload}
+
+    {:noreply, after_compact} =
+      MingaEditor.handle_info(
+        {:remote_agent_event, endpoint, session, compact_payload},
+        after_context
+      )
+
+    assert after_compact.shell_runtime.state.notice.message == reason
+  end
+
   test "a viewer cannot use an endpoint PID in place of editor-local authority", %{server: server} do
     assert {:ok, %{session_id: id, pid: session, token: token}} =
              SessionClient.start_session(server, provider: @stub)

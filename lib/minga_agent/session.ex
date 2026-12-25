@@ -6880,13 +6880,16 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:set_thinking_level, level, reply_to}, state) do
     {:reply, result, updated} = handle_set_thinking_level_request(state, level)
-    maybe_send_thinking_result(reply_to, {:set, level, result})
+
+    updated =
+      deliver_command_event(updated, reply_to, {:thinking_level_result, {:set, level, result}})
+
     {:noreply, updated}
   end
 
   def handle_cast({:cycle_thinking_level, reply_to}, state) do
     {:reply, result, updated} = handle_cycle_thinking_level_request(state)
-    maybe_send_thinking_result(reply_to, {:cycle, result})
+    updated = deliver_command_event(updated, reply_to, {:thinking_level_result, {:cycle, result}})
     {:noreply, updated}
   end
 
@@ -6903,14 +6906,14 @@ defmodule MingaAgent.Session do
   end
 
   def handle_cast({:context_usage, reply_to}, state) do
-    if is_pid(reply_to) do
-      send(
+    updated =
+      deliver_command_event(
+        state,
         reply_to,
-        {:agent_event, self(), {:context_usage_report, context_usage_report(state)}}
+        {:context_usage_report, context_usage_report(state)}
       )
-    end
 
-    {:noreply, state}
+    {:noreply, updated}
   end
 
   def handle_cast({:compact, focus, reply_to}, state) do
@@ -6922,8 +6925,8 @@ defmodule MingaAgent.Session do
         {:noreply, updated}
 
       {:reply, {:error, reason}, unchanged} ->
-        maybe_send_compact_error(reply_to, reason)
-        {:noreply, unchanged}
+        updated = deliver_command_event(unchanged, reply_to, {:compact_error, reason})
+        {:noreply, updated}
     end
   end
 
@@ -18766,21 +18769,17 @@ defmodule MingaAgent.Session do
       else: apply_cycle_thinking_level(state)
   end
 
-  @spec maybe_send_thinking_result(pid() | nil, term()) :: :ok
-  defp maybe_send_thinking_result(reply_to, payload) when is_pid(reply_to) do
-    send(reply_to, {:agent_event, self(), {:thinking_level_result, payload}})
-    :ok
+  @spec deliver_command_event(state(), pid() | nil, term()) :: state()
+  defp deliver_command_event(state, reply_to, event) do
+    state = broadcast(state, event)
+
+    if SubscriberLifecycle.subscribers(state.subscriber_lifecycle) == [] and
+         is_pid(reply_to) and node(reply_to) == node() do
+      send(reply_to, {:agent_event, self(), event})
+    end
+
+    state
   end
-
-  defp maybe_send_thinking_result(_reply_to, _payload), do: :ok
-
-  @spec maybe_send_compact_error(pid() | nil, term()) :: :ok
-  defp maybe_send_compact_error(reply_to, reason) when is_pid(reply_to) do
-    send(reply_to, {:agent_event, self(), {:compact_error, reason}})
-    :ok
-  end
-
-  defp maybe_send_compact_error(_reply_to, _reason), do: :ok
 
   @spec finish_moved_session(state(), MingaAgent.WorkingFolder.t()) :: {:reply, :ok, state()}
   defp finish_moved_session(persisted, new_folder) do

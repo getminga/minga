@@ -2860,6 +2860,60 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute ProjectMove.moving_session?(after_late_1, session)
     end
 
+    test "still activates and announces Move 1 when Move 2 starts after Move 1 commits and Move 2 fails",
+         %{tmp_dir: dir} do
+      session_id = "session-late-moved-fail2-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule Proto do end\n")
+
+      proj_a = Path.join(dir, "late-fail2-proj-a")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      blocked_target = "/"
+
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      # Move 1 commits Session to proj_a and produces late_moved_1 before Move 2 fails.
+      state_1 = state_0 |> ProjectMove.submit_target(canon_a) |> await_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context_1}}} =
+               state_1.shell_runtime.state.modal
+
+      moving_1_state = MoveToProjectConfirm.on_submit("y", state_1, context_1)
+
+      assert_receive {:project_move_event,
+                      {:moved, _attempt_1, ^session_id, ^canon_a, :prompt,
+                       {:ok, ^canon_a, false, true}} = late_moved_1}
+
+      assert Session.working_folder(session) == {:project, canon_a}
+
+      # Move 2 starts (overwriting @active_attempt_key) and fails without committing.
+      after_move_2_failed =
+        moving_1_state
+        |> ProjectMove.submit_target(blocked_target)
+        |> await_event()
+
+      assert after_move_2_failed.workspace.file_tree.project_root != canon_a
+
+      # Move 1's committed {:moved, ...} still activates proj_a and announces it.
+      after_late_1 = ProjectMove.receive_event(after_move_2_failed, late_moved_1)
+
+      assert after_late_1.workspace.file_tree.project_root == canon_a
+
+      assert after_late_1.shell_runtime.state.notice.message ==
+               "Moved chat and scratch files to #{Project.collapse_home(canon_a)}."
+
+      assert Session.working_folder(session) == {:project, canon_a}
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"

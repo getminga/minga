@@ -1248,6 +1248,64 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert updated_compact.shell_runtime.state.notice.message == reason
     end
 
+    test "routed /context, /compact, and /thinking results go to a backgrounded local conversation without polluting the newly active chat",
+         %{tmp_dir: dir} do
+      session_a = start_session(dir)
+      session_b = start_session(dir)
+      id_a = "bg-slash-a-#{System.unique_integer([:positive])}"
+      id_b = "fg-slash-b-#{System.unique_integer([:positive])}"
+
+      state_a = mock_state(session: session_a, id: id_a)
+
+      assert {:ok, ^state_a} = SlashCommand.execute(state_a, "/context")
+      assert_receive {:agent_event, ^session_a, {:context_usage_report, usage} = context_payload}
+
+      assert {:ok, ^state_a} = SlashCommand.execute(state_a, "/compact")
+
+      assert_receive {:agent_event, ^session_a,
+                      {:compact_error, compact_reason} = compact_payload}
+
+      entry_b =
+        MingaEditor.State.Conversation.new(id_b, state_a.workspace.agent_ui)
+        |> MingaEditor.State.Conversation.attach(session_b)
+
+      switched_state =
+        state_a
+        |> MingaEditor.State.Conversations.open(entry_b)
+        |> MingaEditor.State.Conversations.open_in_split(id_b)
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Active in Chat B")
+
+      initial_messages_b = Session.messages(session_b)
+
+      {:noreply, after_context} =
+        MingaEditor.handle_info({:agent_event, session_a, context_payload}, switched_state)
+
+      {:noreply, after_compact} =
+        MingaEditor.handle_info({:agent_event, session_a, compact_payload}, after_context)
+
+      {:noreply, after_thinking_err} =
+        MingaEditor.handle_info(
+          {:agent_event, session_a,
+           {:thinking_level_result, {:set, "high", {:error, :unsupported}}}},
+          after_compact
+        )
+
+      # Active Chat B notice and transcript remain untouched by Chat A's background results.
+      assert after_thinking_err.shell_runtime.state.notice.message == "Active in Chat B"
+      assert Session.messages(session_b) == initial_messages_b
+
+      # Chat A's originating session transcript receives all three results.
+      messages_a = Session.messages(session_a)
+
+      assert Enum.any?(messages_a, fn
+               {:system, text, :info} -> String.contains?(text, "Context: #{usage.tokens}")
+               _other -> false
+             end)
+
+      assert Enum.any?(messages_a, &(&1 == {:system, compact_reason, :error}))
+      assert Enum.any?(messages_a, &(&1 == {:system, "Error: :unsupported", :error}))
+    end
+
     test "synchronous Session-backed slash commands and /model completions refuse without calling Session during an active move" do
       test_pid = self()
 

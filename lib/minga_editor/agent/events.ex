@@ -236,7 +236,7 @@ defmodule MingaEditor.Agent.Events do
       when is_map(usage) do
     if session_pid == MingaEditor.State.Conversations.session(state) do
       state
-      |> MingaEditor.Agent.SlashCommand.apply_context_usage(usage)
+      |> MingaEditor.Agent.SlashCommand.apply_context_usage(session_pid, usage)
       |> MingaEditor.schedule_render(16)
     else
       state

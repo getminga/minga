@@ -38,6 +38,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @pending_key :pending_project_moves
   @idle_gen_key :project_move_idle_gen
   @active_attempt_key :project_move_active_attempt
+  @committed_seq_key :project_move_committed_seq
   @before_commit_timeout_ms 10_000
 
   @typedoc "Where a move request originated."
@@ -112,6 +113,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           required(:ref) => reference(),
           required(:session) => pid(),
           required(:idle_gen) => non_neg_integer(),
+          optional(:seq) => pos_integer(),
           optional(:source_canon_prefixes) => [String.t()]
         }
 
@@ -304,13 +306,19 @@ defmodule MingaEditor.Agent.ProjectMove do
     current_attempt? = matching_active_attempt?(state, session_id, attempt.ref)
 
     case result do
-      {:ok, canonical, created?, move_files?}
-      when current_attempt? and local_session == attempt.session ->
-        state
-        |> pop_matching_attempt(session_id, attempt.ref)
-        |> register_and_activate_project(canonical)
-        |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
-        |> MingaEditor.schedule_render(16)
+      {:ok, canonical, created?, move_files?} when local_session == attempt.session ->
+        attempt_seq = Map.get(attempt, :seq, 0)
+
+        if attempt_seq >= committed_sequence(state, session_id) do
+          state
+          |> pop_matching_attempt(session_id, attempt.ref)
+          |> put_committed_sequence(session_id, attempt_seq)
+          |> register_and_activate_project(canonical)
+          |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
+          |> MingaEditor.schedule_render(16)
+        else
+          pop_matching_attempt(state, session_id, attempt.ref)
+        end
 
       {:error, :session_busy} when current_attempt? and local_session == attempt.session ->
         state
@@ -2744,8 +2752,26 @@ defmodule MingaEditor.Agent.ProjectMove do
     %{
       ref: make_ref(),
       session: session,
-      idle_gen: idle_generation(state, session_id)
+      idle_gen: idle_generation(state, session_id),
+      seq: System.unique_integer([:monotonic, :positive])
     }
+  end
+
+  @spec committed_sequence(EditorState.t(), String.t()) :: non_neg_integer()
+  defp committed_sequence(state, session_id) do
+    state
+    |> feature_map(@committed_seq_key)
+    |> Map.get(session_id, 0)
+  end
+
+  @spec put_committed_sequence(EditorState.t(), String.t(), non_neg_integer()) :: EditorState.t()
+  defp put_committed_sequence(state, session_id, seq) do
+    updated =
+      state
+      |> feature_map(@committed_seq_key)
+      |> Map.update(session_id, seq, &max(&1, seq))
+
+    put_feature_map(state, @committed_seq_key, updated)
   end
 
   @spec put_active_attempt(EditorState.t(), String.t(), reference()) :: EditorState.t()

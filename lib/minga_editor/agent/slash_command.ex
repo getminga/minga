@@ -1628,10 +1628,30 @@ defmodule MingaEditor.Agent.SlashCommand do
     end
   end
 
-  @doc "Publishes a context usage report received asynchronously from the active session."
-  @spec apply_context_usage(state(), Session.context_usage()) :: state()
-  def apply_context_usage(state, usage) do
-    emit_system_message(state, context_report(usage))
+  @doc "Publishes a context usage report received asynchronously from `session`."
+  @spec apply_context_usage(state(), pid(), Session.context_usage()) :: state()
+  def apply_context_usage(state, session, usage) when is_pid(session) do
+    message = context_report(usage)
+    deliver_system_message(state, session, message, :info)
+    publish_first_line(state, message)
+  end
+
+  @doc "Appends a system message to `session` through its remote driver when attached remotely or via local cast."
+  @spec deliver_system_message(state(), pid(), String.t(), :info | :error) :: :ok
+  def deliver_system_message(state, session, message, level \\ :info)
+      when is_pid(session) and is_binary(message) and level in [:info, :error] do
+    case SessionClient.driver(state, session) do
+      %SessionClient.Attachment{} = driver ->
+        _ =
+          Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+            _ = SessionClient.drive(driver, {:system_message, message, level})
+          end)
+
+        :ok
+
+      nil ->
+        Session.add_system_message(session, message, level)
+    end
   end
 
   @doc "Formats what `/context` prints: the total against the window, its reported and estimated parts, and the compaction threshold."
@@ -1847,13 +1867,15 @@ defmodule MingaEditor.Agent.SlashCommand do
 
   @spec emit_system_message(state(), String.t()) :: state()
   defp emit_system_message(state, message) do
-    if MingaEditor.State.Conversations.session(state) do
-      Session.add_system_message(
-        MingaEditor.State.Conversations.session(state),
-        message
-      )
+    if session = MingaEditor.State.Conversations.session(state) do
+      deliver_system_message(state, session, message, :info)
     end
 
+    publish_first_line(state, message)
+  end
+
+  @spec publish_first_line(state(), String.t()) :: state()
+  defp publish_first_line(state, message) do
     # Take only the first line for the single-line minibuffer status bar.
     # The full message is visible in the semantic agent transcript via add_system_message.
     first_line = message |> String.split("\n", parts: 2) |> hd() |> String.trim()

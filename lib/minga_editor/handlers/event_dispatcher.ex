@@ -514,22 +514,33 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     drain_background_pending_move(state, id, :idle)
   end
 
-  def background_conversation_event(state, id, {:thinking_level_result, {:set, level, :ok}})
-      when is_binary(level) do
-    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
-      Conversation.set_ui(entry, UIState.set_thinking_level(ui, level))
-    end)
+  def background_conversation_event(state, id, {:thinking_level_result, payload}) do
+    apply_background_thinking_result(state, id, payload)
   end
 
-  def background_conversation_event(
+  def background_conversation_event(state, id, {:context_usage_report, usage})
+      when is_map(usage) do
+    with {:ok, %Conversation{session: session}} when is_pid(session) <-
+           Conversations.fetch(state, id) do
+      MingaEditor.Agent.SlashCommand.deliver_system_message(
         state,
-        id,
-        {:thinking_level_result, {:cycle, {:ok, %{"level" => level}}}}
+        session,
+        MingaEditor.Agent.SlashCommand.context_report(usage),
+        :info
       )
-      when is_binary(level) do
-    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
-      Conversation.set_ui(entry, UIState.set_thinking_level(ui, level))
-    end)
+    end
+
+    state
+  end
+
+  def background_conversation_event(state, id, {:compact_error, reason}) do
+    with {:ok, %Conversation{session: session}} when is_pid(session) <-
+           Conversations.fetch(state, id) do
+      message = if is_binary(reason), do: reason, else: inspect(reason)
+      MingaEditor.Agent.SlashCommand.deliver_system_message(state, session, message, :error)
+    end
+
+    state
   end
 
   def background_conversation_event(
@@ -579,6 +590,72 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   defp drain_background_pending_move(state, _id, _status), do: state
+
+  @spec apply_background_thinking_result(EditorState.t(), String.t(), term()) :: EditorState.t()
+  defp apply_background_thinking_result(state, id, {:set, level, :ok}) when is_binary(level),
+    do: apply_background_thinking_level(state, id, level)
+
+  defp apply_background_thinking_result(state, id, {:cycle, {:ok, %{"level" => level}}})
+       when is_binary(level),
+       do: apply_background_thinking_level(state, id, level)
+
+  defp apply_background_thinking_result(state, id, {:set, level, :queued}) when is_binary(level),
+    do:
+      deliver_background_system_message(
+        state,
+        id,
+        "Thinking: #{level} at the next model request",
+        :info
+      )
+
+  defp apply_background_thinking_result(state, id, {:cycle, {:queued, %{"level" => level}}})
+       when is_binary(level),
+       do:
+         deliver_background_system_message(
+           state,
+           id,
+           "Thinking: #{level} at the next model request",
+           :info
+         )
+
+  defp apply_background_thinking_result(state, id, {:cycle, {:ok, nil}}),
+    do:
+      deliver_background_system_message(
+        state,
+        id,
+        "Model does not support thinking levels",
+        :info
+      )
+
+  defp apply_background_thinking_result(state, id, {:set, _level, {:error, reason}}),
+    do: deliver_background_system_message(state, id, "Error: #{inspect(reason)}", :error)
+
+  defp apply_background_thinking_result(state, id, {:cycle, {:error, reason}}),
+    do: deliver_background_system_message(state, id, "Error: #{inspect(reason)}", :error)
+
+  defp apply_background_thinking_result(state, _id, _other), do: state
+
+  @spec apply_background_thinking_level(EditorState.t(), String.t(), String.t()) ::
+          EditorState.t()
+  defp apply_background_thinking_level(state, id, level) do
+    updated =
+      Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+        Conversation.set_ui(entry, UIState.set_thinking_level(ui, level))
+      end)
+
+    deliver_background_system_message(updated, id, "Thinking: #{level}", :info)
+  end
+
+  @spec deliver_background_system_message(EditorState.t(), String.t(), String.t(), :info | :error) ::
+          EditorState.t()
+  defp deliver_background_system_message(state, id, message, level) do
+    with {:ok, %Conversation{session: session}} when is_pid(session) <-
+           Conversations.fetch(state, id) do
+      MingaEditor.Agent.SlashCommand.deliver_system_message(state, session, message, level)
+    end
+
+    state
+  end
 
   @spec end_conversation(EditorState.t(), String.t(), pid(), term()) :: EditorState.t()
   defp end_conversation(state, id, pid, reason) do
