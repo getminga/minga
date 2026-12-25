@@ -490,14 +490,33 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, id, {:display_status_changed, status}),
-    do: Conversations.update(state, id, &Conversation.set_status(&1, status))
+  def background_conversation_event(state, id, {:display_status_changed, status}) do
+    state
+    |> Conversations.update(id, &Conversation.set_status(&1, status))
+    |> drain_background_pending_move(id, status)
+  end
 
   def background_conversation_event(state, id, {:status_changed, status}) do
-    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
-      activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
-      Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
-    end)
+    state =
+      Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+        activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
+        Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
+      end)
+
+    drain_background_pending_move(state, id, status)
+  end
+
+  def background_conversation_event(state, id, {:stop_target_changed, nil}) do
+    drain_background_pending_move(state, id, :idle)
+  end
+
+  def background_conversation_event(
+        state,
+        _id,
+        {:move_to_project_requested, session_id, canonical_path, create?}
+      )
+      when is_binary(session_id) and is_binary(canonical_path) and is_boolean(create?) do
+    MingaEditor.Agent.ProjectMove.handle_tool_request(state, session_id, canonical_path, create?)
   end
 
   def background_conversation_event(
@@ -524,6 +543,20 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   def background_conversation_event(state, _id, _event), do: state
+
+  @spec drain_background_pending_move(EditorState.t(), String.t(), atom()) :: EditorState.t()
+  defp drain_background_pending_move(state, id, status)
+       when status in [:idle, :stopped, :error] do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: session}} when is_pid(session) ->
+        MingaEditor.Agent.ProjectMove.run_pending_if_idle(state, session, status)
+
+      _other ->
+        state
+    end
+  end
+
+  defp drain_background_pending_move(state, _id, _status), do: state
 
   @spec end_conversation(EditorState.t(), String.t(), pid(), term()) :: EditorState.t()
   defp end_conversation(state, id, pid, reason) do

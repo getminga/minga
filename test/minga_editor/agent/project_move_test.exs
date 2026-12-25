@@ -1931,8 +1931,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert refused == {:error, {:unreviewed_edits, "unavail-proj"}}
 
       # A cleanly exited (:noproc) buffer does not block when no persisted review exists.
-      gone_buf = spawn(fn -> :ok end)
-      mon = Process.monitor(gone_buf)
+      {gone_buf, mon} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^mon, :process, ^gone_buf, :normal}
 
       assert {:ok, {:project, ^canon_proj}} =

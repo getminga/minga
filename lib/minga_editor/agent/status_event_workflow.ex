@@ -42,6 +42,7 @@ defmodule MingaEditor.Agent.StatusEventWorkflow do
 
     state
     |> apply_spinner_status(status)
+    |> MingaEditor.Agent.ProjectMove.run_pending_if_idle(session, status)
     |> MingaEditor.schedule_render(16)
   end
 

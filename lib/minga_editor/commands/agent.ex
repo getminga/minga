@@ -2030,12 +2030,10 @@ defmodule MingaEditor.Commands.Agent do
     with session when is_pid(session) <- MingaEditor.State.Conversations.session(state),
          {id, msg} <- pinnable_message(state),
          false <- synthetic_display_message?(msg) do
-      Session.toggle_pin(session, id)
+      Session.request_toggle_pin(session, id)
     end
 
     state
-  catch
-    :exit, _ -> state
   end
 
   @spec pinnable_message(state()) :: {pos_integer(), term()} | nil

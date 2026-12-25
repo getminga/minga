@@ -6,9 +6,15 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
   alias Minga.Test.SessionCase
   alias Minga.Test.SessionSlowMockProvider
   alias MingaAgent.Event
+  alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaEditor.Agent.ProjectMove
+  alias MingaEditor.Agent.UIState
+  alias MingaEditor.AgentLifecycle
+  alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.Workflow
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
 
@@ -46,7 +52,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
   @moduletag :tmp_dir
 
-  test "editor keeps processing input including tool-row toggle while review validation scan is held open",
+  test "editor keeps processing input including tool-row toggle and g p pin while review validation scan is held open",
        %{tmp_dir: dir} = ctx do
     source_proj = Path.join(dir, "live-source")
     target_proj = Path.join(dir, "live-target")
@@ -95,7 +101,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
         id: {:live_session, System.unique_integer([:positive])}
       )
 
-    # Record a collapsed tool call in the session before moving so toggling flips its state.
+    # Record a collapsed tool call in the session before moving so toggling and pinning mutate it.
     assert :ok = Session.send_prompt(session, "run tool")
 
     SessionCase.send_provider_event(
@@ -140,6 +146,16 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
         state
         |> Conversations.open(entry)
         |> Conversations.open_in_split(session_id)
+        |> AgentLifecycle.sync_transcript()
+
+      ui =
+        configured.workspace.agent_ui
+        |> UIState.focus_transcript_item({tool_id, nil})
+
+      configured =
+        configured
+        |> Workflow.install_agent_ui(ui)
+        |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
 
       ProjectMove.submit_target(configured, canon_target)
     end)
@@ -150,24 +166,31 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert_receive {:validation_scan_held, ^shim_buf}
 
-    # While Session is blocked waiting on the held validation scan, editor input must not stall.
+    # While Session is blocked waiting on the held validation scan, tool-row toggle, g p pin,
+    # and subsequent editor input must all run without stalling MingaEditor.
     :erlang.trace(session, true, [:receive])
+
+    initial_tree_visibility = Call.state(editor).workspace.file_tree.visibility
 
     try do
       send(editor, {:minga_input, {:gui_action, {:agent_tool_toggle, tool_id}}})
 
       assert_receive {:trace, ^session, :receive,
                       {:"$gen_cast", {:toggle_tool_collapse, ^tool_id}}}
+
+      _ = send_keys_sync(ctx, "gp")
+
+      assert_receive {:trace, ^session, :receive, {:"$gen_cast", {:toggle_pin, pinned_id}}}
+      assert is_integer(pinned_id) and pinned_id > 0
     after
       :erlang.trace(session, false, [:receive])
     end
 
-    # Prove the editor GenServer still processes subsequent input while validation remains open.
-    initial_tree_visibility = Call.state(editor).workspace.file_tree.visibility
-    send(editor, {:minga_input, {:gui_action, {:toggle_panel, 0}}})
+    # Prove the editor GenServer still processes another input after g p while validation stays held.
+    send_gui_action_sync(ctx, {:toggle_panel, 0})
     assert Call.state(editor).workspace.file_tree.visibility != initial_tree_visibility
 
-    # Release the held validation scan and verify the move and queued tool toggle both complete.
+    # Release the held validation scan and verify move, toggle collapse, and pin all complete.
     :erlang.trace(editor, true, [:receive])
 
     try do
@@ -190,9 +213,120 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       |> Enum.find(&match?({:tool_call, _}, &1))
 
     assert tc_after.collapsed == false
+    assert MapSet.size(Session.pinned_ids(session)) == 1
 
     expected_notice = "Moved chat to #{Project.collapse_home(canon_target)}."
     assert editor_state.shell_runtime.state.notice.message == expected_notice
+  end
+
+  test "drains a queued tool-requested move through EventDispatcher when a background conversation finishes",
+       %{tmp_dir: dir} = ctx do
+    swap_dir = Path.join(dir, "bg-drain-swap")
+    File.mkdir_p!(swap_dir)
+    ctx = start_editor(ctx, empty: true, swap_dir: swap_dir)
+    editor = ctx.editor
+
+    id_bg = "bg-move-session-#{System.unique_integer([:positive])}"
+    id_fg = "fg-active-session-#{System.unique_integer([:positive])}"
+    target_bg_idle = Path.join(dir, "bg-idle-target")
+    target_bg_plan = Path.join(dir, "bg-plan-target")
+
+    scratch_bg_dir = Path.join(dir, "scratch-bg")
+    scratch_fg_dir = Path.join(dir, "scratch-fg")
+    File.mkdir_p!(scratch_bg_dir)
+    File.mkdir_p!(scratch_fg_dir)
+    {:ok, canon_bg} = Minga.Project.Root.canonical_path(scratch_bg_dir)
+    {:ok, canon_fg} = Minga.Project.Root.canonical_path(scratch_fg_dir)
+    scratch_bg = {:scratch, canon_bg}
+    scratch_fg = {:scratch, canon_fg}
+
+    session_bg =
+      start_supervised!(
+        {Session,
+         session_id: id_bg,
+         provider: Native,
+         persist?: false,
+         model_name: "anthropic/claude-sonnet-4",
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+         provider_opts: [working_folder: scratch_bg, project_root: elem(scratch_bg, 1)]},
+        id: {:bg_session, System.unique_integer([:positive])}
+      )
+
+    session_fg =
+      start_supervised!(
+        {Session,
+         session_id: id_fg,
+         provider: Native,
+         persist?: false,
+         model_name: "anthropic/claude-sonnet-4",
+         credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+         provider_opts: [working_folder: scratch_fg, project_root: elem(scratch_fg, 1)]},
+        id: {:fg_session, System.unique_integer([:positive])}
+      )
+
+    :sys.replace_state(editor, fn state ->
+      entry_bg =
+        Conversation.new(id_bg, state.workspace.agent_ui)
+        |> Conversation.attach(session_bg)
+        |> Conversation.set_status(:thinking)
+
+      entry_fg =
+        Conversation.new(id_fg, state.workspace.agent_ui)
+        |> Conversation.attach(session_fg)
+        |> Conversation.set_status(:idle)
+
+      state
+      |> Conversations.open(entry_bg)
+      |> Conversations.open(entry_fg)
+      |> Conversations.open_in_split(id_fg)
+      |> ProjectMove.handle_tool_request(id_bg, target_bg_idle, true)
+    end)
+
+    pre_state = Call.state(editor)
+
+    assert EventDispatcher.conversation_event_owner(pre_state, session_bg) ==
+             {:conversation, id_bg}
+
+    assert ProjectMove.pending_tool_moves(pre_state) == %{id_bg => target_bg_idle}
+
+    # Background session goes :idle via the real MingaEditor -> EventDispatcher background route.
+    :erlang.trace(editor, true, [:receive])
+
+    try do
+      send(editor, {:agent_event, session_bg, {:status_changed, :idle}})
+      send(editor, {:agent_event, session_bg, {:display_status_changed, :idle}})
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event, {:moved, ^id_bg, _, :tool, {:ok, _, true, false}}}}
+    after
+      :erlang.trace(editor, false, [:receive])
+    end
+
+    {:ok, canon_idle} = Minga.Project.Root.canonical_path(target_bg_idle)
+    assert Session.working_folder(session_bg) == {:project, canon_idle}
+    assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
+
+    # Queue another move while the background session is in Plan Mode and finishes via {:stop_target_changed, nil}.
+    :sys.replace_state(editor, fn state ->
+      state
+      |> Conversations.update(id_bg, &Conversation.set_status(&1, :plan))
+      |> ProjectMove.handle_tool_request(id_bg, target_bg_plan, true)
+    end)
+
+    :erlang.trace(editor, true, [:receive])
+
+    try do
+      send(editor, {:agent_event, session_bg, {:stop_target_changed, nil}})
+
+      assert_receive {:trace, ^editor, :receive,
+                      {:project_move_event, {:moved, ^id_bg, _, :tool, {:ok, _, true, false}}}}
+    after
+      :erlang.trace(editor, false, [:receive])
+    end
+
+    {:ok, canon_plan} = Minga.Project.Root.canonical_path(target_bg_plan)
+    assert Session.working_folder(session_bg) == {:project, canon_plan}
+    assert ProjectMove.pending_tool_moves(Call.state(editor)) == %{}
   end
 
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do

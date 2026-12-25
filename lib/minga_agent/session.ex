@@ -664,6 +664,12 @@ defmodule MingaAgent.Session do
     GenServer.call(session, {:toggle_pin, message_id})
   end
 
+  @doc "Requests toggling a message pin without waiting on the session."
+  @spec request_toggle_pin(GenServer.server(), pos_integer()) :: :ok
+  def request_toggle_pin(session, message_id) when is_integer(message_id) do
+    GenServer.cast(session, {:toggle_pin, message_id})
+  end
+
   @doc "Returns accumulated token usage."
   @spec usage(GenServer.server()) :: Event.token_usage()
   def usage(session) do
@@ -3237,10 +3243,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:toggle_pin, message_id}, _from, state) do
-    transcript = Transcript.toggle_pin(state.transcript, message_id)
-    state = %{state | transcript: transcript}
-    broadcast(state, :messages_changed)
-    {:reply, :ok, schedule_save(state)}
+    {:reply, :ok, do_toggle_pin(state, message_id)}
   end
 
   defp session_call(:get_provider, _from, state) do
@@ -6842,6 +6845,10 @@ defmodule MingaAgent.Session do
 
   def handle_cast({:add_system_message_for_id, _expected_session_id, _text, _level}, state) do
     {:noreply, state}
+  end
+
+  def handle_cast({:toggle_pin, message_id}, state) do
+    {:noreply, do_toggle_pin(state, message_id)}
   end
 
   def handle_cast({:toggle_tool_collapse, message_id}, state) do
@@ -18570,6 +18577,14 @@ defmodule MingaAgent.Session do
   end
 
   defp mark_project_destination_adopted(_other), do: :ok
+
+  @spec do_toggle_pin(state(), pos_integer()) :: state()
+  defp do_toggle_pin(state, message_id) do
+    transcript = Transcript.toggle_pin(state.transcript, message_id)
+    state = %{state | transcript: transcript}
+    broadcast(state, :messages_changed)
+    schedule_save(state)
+  end
 
   @spec do_toggle_tool_collapse(state(), non_neg_integer()) :: state()
   defp do_toggle_tool_collapse(state, message_id) do

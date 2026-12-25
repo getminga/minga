@@ -102,4 +102,57 @@ defmodule Minga.Project.MoveCoordinatorTest do
     GenServer.cast(server, {:cancel_lock, canonical, lock_ref})
     assert :acquired_second == Task.await(second)
   end
+
+  test "coordinator restart fails closed as :retained even if another claim ran after restart",
+       %{tmp_dir: dir} do
+    target = Path.join(dir, "restart-retained-target")
+    File.mkdir_p!(target)
+    {:ok, %File.Stat{} = stat} = File.lstat(target)
+    identity = FileIdentity.from_stat(stat)
+    test_pid = self()
+
+    server_1 = start_supervised!({MoveCoordinator, name: nil}, id: :coord_1)
+
+    claim_a =
+      MoveCoordinator.with_lock(
+        target,
+        fn -> MoveCoordinator.record_created_claim(target, identity, self(), server_1) end,
+        server_1
+      )
+
+    :ok = GenServer.stop(server_1)
+    server_2 = start_supervised!({MoveCoordinator, name: nil}, id: :coord_2)
+
+    # Fresh restarted coordinator has no entry for target -> fails closed as :retained.
+    assert :retained ==
+             MoveCoordinator.rollback_if_unadopted(
+               target,
+               claim_a,
+               identity,
+               fn ->
+                 send(test_pid, :rollback_ran)
+                 :ok
+               end,
+               server_2
+             )
+
+    # Even if another chat creates an entry on the restarted coordinator, old claim_a is not present -> :retained.
+    claim_b = MoveCoordinator.claim_existing(target, self(), server_2)
+    :ok = MoveCoordinator.release_claim(target, claim_b, server_2)
+
+    assert :retained ==
+             MoveCoordinator.rollback_if_unadopted(
+               target,
+               claim_a,
+               identity,
+               fn ->
+                 send(test_pid, :rollback_ran)
+                 :ok
+               end,
+               server_2
+             )
+
+    refute_received :rollback_ran
+    assert File.dir?(target)
+  end
 end

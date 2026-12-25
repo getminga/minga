@@ -286,13 +286,15 @@ defmodule Minga.Project.MoveCoordinator do
         {:reply, :retain, state}
 
       entry ->
+        has_claim? = is_reference(claim_ref) and MapSet.member?(entry.claims, claim_ref)
+
         {updated_claims, monitors} =
           drop_claim(entry.claims, state.monitors, canonical, claim_ref)
 
         updated = %{entry | claims: updated_claims}
 
         can_rollback? =
-          MapSet.size(updated_claims) == 0 and not updated.adopted? and
+          has_claim? and MapSet.size(updated_claims) == 0 and not updated.adopted? and
             is_tuple(expected_identity) and current_identity == expected_identity
 
         next_entry =

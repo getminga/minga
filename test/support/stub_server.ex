@@ -71,9 +71,7 @@ defmodule Minga.Test.StubServer do
   def handle_call({:subscribe, _pid, _opts}, _from, state), do: {:reply, :ok, state}
 
   def handle_call({:toggle_pin, id}, _from, state) do
-    pinned_ids = Map.get(state, :pinned_ids, MapSet.new())
-    pinned_ids = toggle_pinned_id(pinned_ids, id)
-    {:reply, :ok, Map.put(state, :pinned_ids, pinned_ids)}
+    {:reply, :ok, do_toggle_pin(state, id)}
   end
 
   def handle_call(:usage, _from, state),
@@ -174,6 +172,12 @@ defmodule Minga.Test.StubServer do
     |> Map.merge(Map.take(state, [:checklist, :pending_question, :stop_target]))
   end
 
+  @spec do_toggle_pin(map(), pos_integer()) :: map()
+  defp do_toggle_pin(state, id) do
+    pinned_ids = Map.get(state, :pinned_ids, MapSet.new())
+    Map.put(state, :pinned_ids, toggle_pinned_id(pinned_ids, id))
+  end
+
   @spec toggle_pinned_id(MapSet.t(pos_integer()), pos_integer()) :: MapSet.t(pos_integer())
   defp toggle_pinned_id(pinned_ids, id) do
     if MapSet.member?(pinned_ids, id) do
@@ -198,6 +202,10 @@ defmodule Minga.Test.StubServer do
     end
 
     {:noreply, state}
+  end
+
+  def handle_cast({:toggle_pin, id}, state) do
+    {:noreply, do_toggle_pin(state, id)}
   end
 
   def handle_cast(_msg, state), do: {:noreply, state}
