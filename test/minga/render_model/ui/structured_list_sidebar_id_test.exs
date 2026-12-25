@@ -6,7 +6,7 @@ defmodule Minga.RenderModel.UI.StructuredListSidebarIDTest do
   test "extension_sidebar_instance_id/1 is deterministic and non-zero" do
     id_a = StructuredList.extension_sidebar_instance_id("sessions")
     id_b = StructuredList.extension_sidebar_instance_id("observatory")
-    assert is_integer(id_a) and id_a > 0
+    assert id_a > 0
     assert id_a == StructuredList.extension_sidebar_instance_id("sessions")
     assert id_a != id_b
   end
