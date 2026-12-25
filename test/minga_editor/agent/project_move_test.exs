@@ -7975,14 +7975,201 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(after_late_1, id_1)
       assert after_late_1.agent_connection.scratch_transfer_watches == %{}
-      assert after_late_1.agent_connection.scratch_watch_folder_generations == %{}
-      refute Map.has_key?(after_late_1.agent_connection.scratch_watch_folder_generations, ref_1)
+      refute Map.has_key?(after_late_1.agent_connection.project_move_attempt_seqs, ref_1)
 
       assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
                after_late_1.feedback.notifications
              ).items == []
 
-      assert after_late_1.shell_runtime.state.notice.message =~ Project.collapse_home(canon_1)
+      assert after_late_1.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_1)}; chat remains in #{Project.collapse_home(canon_2)}."
+
+      refute after_late_1.shell_runtime.state.notice.message =~ "Moved chat"
+    end
+
+    test "orders two outstanding watched moves across restarts at terminal stop in both arrival orders and reports stale chat-only outcomes accurately",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-two-watches-order-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+
+      # Helper setup: two outstanding moves A (on old_pid) and B (on mid_pid) when stop_pid stops.
+      run_two_watches_case = fn tag, move_a_files?, move_b_files?, finish_order ->
+        id = "session-two-watches-#{tag}-#{System.unique_integer([:positive])}"
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(id)
+        File.mkdir_p!(scratch_dir)
+        File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule ProtoTwoWatches do end")
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        old_pid = spawn(fn -> blocking_session_loop(parent, scratch, :block_cwf_success) end)
+        on_exit(fn -> send(old_pid, :stop) end)
+
+        target_a = Path.join(outside_base, "#{tag}-a")
+        target_b = Path.join(outside_base, "#{tag}-b")
+        File.mkdir_p!(Path.join(target_a, ".git"))
+        File.mkdir_p!(Path.join(target_b, ".git"))
+        {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+        {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+
+        prompted_a =
+          %{
+            base_state
+            | feedback: %{
+                base_state.feedback
+                | notifications: MingaEditor.UI.NotificationCenter.new()
+              }
+          }
+          |> attach_session(id, old_pid)
+          |> ConversationWorkflow.open(id)
+          |> dispatch_editor_event(
+            {:agent_event, old_pid, {:move_to_project_requested, id, target_a, false}}
+          )
+          |> await_editor_move_event()
+
+        assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
+                 prompted_a.shell_runtime.state.modal
+
+        ans_a = if move_a_files?, do: "y", else: "n"
+
+        in_flight_a =
+          MoveToProjectConfirm.on_submit(ans_a, ModalWorkflow.close(prompted_a), ctx_a)
+
+        assert_receive {:change_working_folder_blocked, _worker_a, {:project, ^canon_a}}
+
+        # old_pid restarts to mid_pid (still in Scratch); watch_a remains pending.
+        mid_pid = spawn(fn -> blocking_session_loop(parent, scratch, :block_cwf_success) end)
+        on_exit(fn -> send(mid_pid, :stop) end)
+
+        reconciled_a =
+          in_flight_a
+          |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_pid, mid_pid))
+          |> ProjectMove.session_restarted(id, old_pid, mid_pid)
+          |> await_editor_move_event()
+
+        assert [{ref_a, _}] =
+                 Map.to_list(reconciled_a.agent_connection.scratch_transfer_watches)
+
+        # Move B starts on mid_pid and also blocks inside change_working_folder.
+        prompted_b =
+          reconciled_a
+          |> dispatch_editor_event(
+            {:agent_event, mid_pid, {:move_to_project_requested, id, target_b, false}}
+          )
+          |> await_editor_move_event()
+
+        assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
+                 prompted_b.shell_runtime.state.modal
+
+        ans_b = if move_b_files?, do: "y", else: "n"
+
+        in_flight_b =
+          MoveToProjectConfirm.on_submit(ans_b, ModalWorkflow.close(prompted_b), ctx_b)
+
+        assert_receive {:change_working_folder_blocked, _worker_b, {:project, ^canon_b}}
+
+        # mid_pid restarts to end_pid (still in Scratch), then end_pid stops while BOTH watches are pending.
+        end_pid =
+          start_session(
+            session_id: id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
+
+        reconciled_b =
+          in_flight_b
+          |> Conversations.update(id, &Conversation.refresh_session_pid(&1, mid_pid, end_pid))
+          |> ProjectMove.session_restarted(id, mid_pid, end_pid)
+          |> await_editor_move_event()
+
+        assert map_size(reconciled_b.agent_connection.scratch_transfer_watches) == 2
+
+        stopped =
+          dispatch_editor_event(
+            reconciled_b,
+            {:minga_event, :agent_session_stopped,
+             %SessionManager.SessionStoppedEvent{session_id: id, pid: end_pid, reason: :normal}}
+          )
+
+        stop_cards =
+          MingaEditor.RenderModel.UI.NotificationsBuilder.build(stopped.feedback.notifications).items
+
+        assert [_, _] = stop_cards
+
+        {first_done, second_done} =
+          case finish_order do
+            :a_then_b ->
+              send(old_pid, :unblock_cwf)
+              after_a = await_editor_move_event(stopped)
+              assert {:ok, %{project_root: ^canon_a}} = Conversations.fetch(after_a, id)
+
+              send(mid_pid, :unblock_cwf)
+              after_b = await_editor_move_event(after_a)
+              {after_a, after_b}
+
+            :b_then_a ->
+              send(mid_pid, :unblock_cwf)
+              after_b = await_editor_move_event(stopped)
+              assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(after_b, id)
+
+              send(old_pid, :unblock_cwf)
+              after_a = await_editor_move_event(after_b)
+              {after_b, after_a}
+          end
+
+        assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(second_done, id)
+        assert second_done.agent_connection.scratch_transfer_watches == %{}
+        refute Map.has_key?(second_done.agent_connection.project_move_attempt_seqs, ref_a)
+
+        assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 second_done.feedback.notifications
+               ).items == []
+
+        {canon_a, canon_b, first_done, second_done}
+      end
+
+      # Order 1: A arrives first (commits A), then B arrives second (MUST still commit B!).
+      {canon_1a, canon_1b, first_1, second_1} =
+        run_two_watches_case.("order1", true, false, :a_then_b)
+
+      assert first_1.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+      assert first_1.shell_runtime.state.notice.message =~ Project.collapse_home(canon_1a)
+
+      assert second_1.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_1b)}."
+
+      # Order 2a: B arrives first (commits B), then A (move_files?: true) arrives stale.
+      {canon_2a, canon_2b, first_2a, second_2a} =
+        run_two_watches_case.("order2-scratch", true, false, :b_then_a)
+
+      assert first_2a.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_2b)}."
+
+      assert second_2a.shell_runtime.state.notice.message ==
+               "Moved scratch files to #{Project.collapse_home(canon_2a)}; chat remains in #{Project.collapse_home(canon_2b)}."
+
+      refute second_2a.shell_runtime.state.notice.message =~ "Moved chat"
+
+      # Order 2b: B arrives first (commits B), then A (move_files?: false, chat-only) arrives stale.
+      {canon_3a, canon_3b, first_2b, second_2b} =
+        run_two_watches_case.("order2-chatonly", false, true, :b_then_a)
+
+      assert first_2b.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+      assert first_2b.shell_runtime.state.notice.message =~ Project.collapse_home(canon_3b)
+
+      assert second_2b.shell_runtime.state.notice.message ==
+               "Earlier move to #{Project.collapse_home(canon_3a)} finished after a newer move; chat remains in #{Project.collapse_home(canon_3b)}."
+
+      refute second_2b.shell_runtime.state.notice.message =~ "Moved chat"
+      refute String.downcase(second_2b.shell_runtime.state.notice.message) =~ "scratch"
     end
   end
 

@@ -74,7 +74,10 @@ defmodule MingaEditor.State.AgentConnection do
               {String.t(), reference() | nil, WorkingFolder.t() | nil, String.t(),
                :pending | {:resolved, term(), boolean()}}
           },
-          scratch_watch_folder_generations: %{optional(reference()) => non_neg_integer()},
+          project_move_attempt_seqs: %{optional(reference()) => pos_integer()},
+          next_project_move_seq: pos_integer(),
+          confirmed_folder_seqs: %{optional(String.t()) => pos_integer()},
+          restart_reconcile_seqs: %{optional(String.t()) => pos_integer()},
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
           },
@@ -115,7 +118,10 @@ defmodule MingaEditor.State.AgentConnection do
             preparing_project_moves: %{},
             restart_pending_project_moves: %{},
             scratch_transfer_watches: %{},
-            scratch_watch_folder_generations: %{},
+            project_move_attempt_seqs: %{},
+            next_project_move_seq: 1,
+            confirmed_folder_seqs: %{},
+            restart_reconcile_seqs: %{},
             conversation_event_generations: %{},
             unattached_restart_pids: %{},
             restart_reconcile_retries: %{},
@@ -305,9 +311,13 @@ defmodule MingaEditor.State.AgentConnection do
   @spec begin_project_move(t(), String.t(), reference()) :: t()
   def begin_project_move(%__MODULE__{} = connection, session_id, ref)
       when is_binary(session_id) and is_reference(ref) do
+    prev_ref = active_request_ref(connection.project_move_requests, session_id)
+    {seq, connection} = take_attempt_seq(connection)
+
     %{
       connection
       | project_move_requests: Map.put(connection.project_move_requests, session_id, {ref, 0}),
+        project_move_attempt_seqs: Map.put(connection.project_move_attempt_seqs, ref, seq),
         pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
         pending_project_move_confirms:
           Map.delete(connection.pending_project_move_confirms, session_id),
@@ -315,6 +325,7 @@ defmodule MingaEditor.State.AgentConnection do
         restart_pending_project_moves:
           Map.delete(connection.restart_pending_project_moves, session_id)
     }
+    |> prune_attempt_seq_if_unused(prev_ref)
   end
 
   @doc "Returns true when `ref` is still the current move request identity for `session_id`."
@@ -337,7 +348,14 @@ defmodule MingaEditor.State.AgentConnection do
 
       nil ->
         ref = make_ref()
-        {ref, 0, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 0})}}
+        {seq, connection} = take_attempt_seq(connection)
+
+        {ref, 0,
+         %{
+           connection
+           | project_move_requests: Map.put(requests, session_id, {ref, 0}),
+             project_move_attempt_seqs: Map.put(connection.project_move_attempt_seqs, ref, seq)
+         }}
     end
   end
 
@@ -441,6 +459,8 @@ defmodule MingaEditor.State.AgentConnection do
       )
       when is_binary(session_id) and is_reference(ref) and is_pid(session_pid) and
              is_reference(monitor_ref) and is_binary(target_path) and is_boolean(move_files?) do
+    {connection, attempt_seqs} = assign_in_flight_seq(connection, ref, phase)
+
     %{
       connection
       | in_flight_project_moves:
@@ -448,8 +468,19 @@ defmodule MingaEditor.State.AgentConnection do
             connection.in_flight_project_moves,
             session_id,
             {ref, session_pid, monitor_ref, source, target_path, move_files?, phase}
-          )
+          ),
+        project_move_attempt_seqs: attempt_seqs
     }
+  end
+
+  @spec assign_in_flight_seq(t(), reference(), term()) :: {t(), map()}
+  defp assign_in_flight_seq(connection, ref, :executing) do
+    {seq, next_conn} = take_attempt_seq(connection)
+    {next_conn, Map.put(next_conn.project_move_attempt_seqs, ref, seq)}
+  end
+
+  defp assign_in_flight_seq(connection, ref, _phase) do
+    ensure_ref_attempt_seq(connection, ref)
   end
 
   @doc "Returns true when `session_id` has a move execution worker currently running."
@@ -607,9 +638,12 @@ defmodule MingaEditor.State.AgentConnection do
   @spec put_restart_reconcile_token(t(), String.t(), reference()) :: t()
   def put_restart_reconcile_token(%__MODULE__{} = connection, session_id, token)
       when is_binary(session_id) and is_reference(token) do
+    {seq, connection} = take_attempt_seq(connection)
+
     %{
       connection
-      | restart_reconcile_tokens: Map.put(connection.restart_reconcile_tokens, session_id, token)
+      | restart_reconcile_tokens: Map.put(connection.restart_reconcile_tokens, session_id, token),
+        restart_reconcile_seqs: Map.put(connection.restart_reconcile_seqs, session_id, seq)
     }
   end
 
@@ -625,13 +659,27 @@ defmodule MingaEditor.State.AgentConnection do
       when is_binary(session_id),
       do: Map.has_key?(connection.restart_reconcile_tokens, session_id)
 
+  @doc "Pops and returns the captured sequence for `session_id`'s restart reconcile, allocating one if absent."
+  @spec pop_restart_reconcile_seq(t(), String.t()) :: {pos_integer(), t()}
+  def pop_restart_reconcile_seq(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    case Map.pop(connection.restart_reconcile_seqs, session_id) do
+      {seq, remaining} when is_integer(seq) ->
+        {seq, %{connection | restart_reconcile_seqs: remaining}}
+
+      {nil, remaining} ->
+        take_attempt_seq(%{connection | restart_reconcile_seqs: remaining})
+    end
+  end
+
   @doc "Clears any active restart-reconcile token for `session_id`."
   @spec clear_restart_reconcile_token(t(), String.t()) :: t()
   def clear_restart_reconcile_token(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     %{
       connection
-      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
+      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id),
+        restart_reconcile_seqs: Map.delete(connection.restart_reconcile_seqs, session_id)
     }
   end
 
@@ -707,27 +755,51 @@ defmodule MingaEditor.State.AgentConnection do
            | nil, t()}
   def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
     {entry, remaining} = Map.pop(connection.scratch_transfer_watches, ref)
-
-    {entry,
-     %{
-       connection
-       | scratch_transfer_watches: remaining,
-         scratch_watch_folder_generations:
-           Map.delete(connection.scratch_watch_folder_generations, ref)
-     }}
+    {entry, %{connection | scratch_transfer_watches: remaining}}
   end
 
-  @doc "Returns true when `session_id` recorded a newer folder confirmation after the watch for `ref` was recorded."
-  @spec folder_changed_since_watch?(t(), String.t(), reference()) :: boolean()
-  def folder_changed_since_watch?(%__MODULE__{} = connection, session_id, ref)
+  @doc "Returns true when `session_id` confirmed a newer folder change from a move ordered after `ref`."
+  @spec watched_move_stale?(t(), String.t(), reference()) :: boolean()
+  def watched_move_stale?(%__MODULE__{} = connection, session_id, ref)
       when is_binary(session_id) and is_reference(ref) do
-    {_status_gen, current_folder_gen} =
-      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+    confirmed_seq = Map.get(connection.confirmed_folder_seqs, session_id, 0)
 
-    case Map.fetch(connection.scratch_watch_folder_generations, ref) do
-      {:ok, captured_folder_gen} -> current_folder_gen != captured_folder_gen
+    case Map.fetch(connection.project_move_attempt_seqs, ref) do
+      {:ok, attempt_seq} -> attempt_seq < confirmed_seq
       :error -> false
     end
+  end
+
+  @doc "Records `seq` as the newest confirmed folder sequence for `session_id` when it is strictly newer."
+  @spec record_confirmed_folder_seq(t(), String.t(), pos_integer()) :: t()
+  def record_confirmed_folder_seq(%__MODULE__{} = connection, session_id, seq)
+      when is_binary(session_id) and is_integer(seq) and seq > 0 do
+    current = Map.get(connection.confirmed_folder_seqs, session_id, 0)
+
+    if seq > current do
+      %{
+        connection
+        | confirmed_folder_seqs: Map.put(connection.confirmed_folder_seqs, session_id, seq)
+      }
+    else
+      connection
+    end
+  end
+
+  @doc "Records the attempt sequence of `ref` as the newest confirmed folder sequence for `session_id`."
+  @spec record_confirmed_folder_seq_for_ref(t(), String.t(), reference()) :: t()
+  def record_confirmed_folder_seq_for_ref(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    {connection, seq} = resolve_or_take_attempt_seq(connection, ref)
+    record_confirmed_folder_seq(connection, session_id, seq)
+  end
+
+  @doc "Allocates and records a fresh monotonic confirmed folder sequence for `session_id`."
+  @spec record_next_confirmed_folder_seq(t(), String.t()) :: t()
+  def record_next_confirmed_folder_seq(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    {seq, connection} = take_attempt_seq(connection)
+    record_confirmed_folder_seq(connection, session_id, seq)
   end
 
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
@@ -775,11 +847,11 @@ defmodule MingaEditor.State.AgentConnection do
     end
   end
 
-  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
+  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, sorted newest attempt first."
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, WorkingFolder.t() | nil, String.t(), term(),
-              boolean(), boolean()}
+              boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
@@ -790,23 +862,16 @@ defmodule MingaEditor.State.AgentConnection do
       end)
 
     entries =
-      Enum.map(
-        matching,
-        fn {ref, {_id, mon, source, target_path, {:resolved, result, published?}}} ->
-          {ref, mon, source, target_path, result, published?,
-           folder_changed_since_watch?(connection, session_id, ref)}
-        end
+      matching
+      |> Enum.sort_by(
+        fn {ref, _entry} -> Map.get(connection.project_move_attempt_seqs, ref, 0) end,
+        :desc
       )
+      |> Enum.map(fn {ref, {_id, mon, source, target_path, {:resolved, result, published?}}} ->
+        {ref, mon, source, target_path, result, published?}
+      end)
 
-    popped_refs = Enum.map(matching, &elem(&1, 0))
-
-    {entries,
-     %{
-       connection
-       | scratch_transfer_watches: Map.new(remaining),
-         scratch_watch_folder_generations:
-           Map.drop(connection.scratch_watch_folder_generations, popped_refs)
-     }}
+    {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
   end
 
   @doc "Retires an in-flight move when `session_id` stops: watches executing workers or returns reconcile monitor for demonitoring."
@@ -959,13 +1024,14 @@ defmodule MingaEditor.State.AgentConnection do
 
     popped_refs = Enum.map(matching, &elem(&1, 0))
 
-    {entries,
-     %{
-       connection
-       | scratch_transfer_watches: Map.new(remaining),
-         scratch_watch_folder_generations:
-           Map.drop(connection.scratch_watch_folder_generations, popped_refs)
-     }}
+    next_connection =
+      Enum.reduce(
+        popped_refs,
+        %{connection | scratch_transfer_watches: Map.new(remaining)},
+        &prune_attempt_seq_if_unused(&2, &1)
+      )
+
+    {entries, next_connection}
   end
 
   @doc "Advances the monotonic status event generation for `session_id`."
@@ -1030,8 +1096,9 @@ defmodule MingaEditor.State.AgentConnection do
           restart_pending_project_moves:
             Map.delete(connection.restart_pending_project_moves, session_id)
       }
+      |> prune_attempt_seq_if_unused(ref)
     else
-      connection
+      prune_attempt_seq_if_unused(connection, ref)
     end
   end
 
@@ -1068,6 +1135,7 @@ defmodule MingaEditor.State.AgentConnection do
   @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
+    cleared_refs = refs_for_session(connection, session_id)
     {move, remaining_moves} = Map.pop(connection.pending_project_moves, session_id)
     {confirm, remaining_confirms} = Map.pop(connection.pending_project_move_confirms, session_id)
     remaining_requests = Map.delete(connection.project_move_requests, session_id)
@@ -1076,19 +1144,27 @@ defmodule MingaEditor.State.AgentConnection do
     remaining_restart = Map.delete(connection.restart_pending_project_moves, session_id)
     remaining_retries = Map.delete(connection.restart_reconcile_retries, session_id)
     remaining_tokens = Map.delete(connection.restart_reconcile_tokens, session_id)
+    remaining_reconcile_seqs = Map.delete(connection.restart_reconcile_seqs, session_id)
 
-    {{move, confirm},
-     %{
-       connection
-       | pending_project_moves: remaining_moves,
-         pending_project_move_confirms: remaining_confirms,
-         project_move_requests: remaining_requests,
-         in_flight_project_moves: remaining_in_flight,
-         preparing_project_moves: remaining_preparing,
-         restart_pending_project_moves: remaining_restart,
-         restart_reconcile_retries: remaining_retries,
-         restart_reconcile_tokens: remaining_tokens
-     }}
+    next_connection =
+      Enum.reduce(
+        cleared_refs,
+        %{
+          connection
+          | pending_project_moves: remaining_moves,
+            pending_project_move_confirms: remaining_confirms,
+            project_move_requests: remaining_requests,
+            in_flight_project_moves: remaining_in_flight,
+            preparing_project_moves: remaining_preparing,
+            restart_pending_project_moves: remaining_restart,
+            restart_reconcile_retries: remaining_retries,
+            restart_reconcile_tokens: remaining_tokens,
+            restart_reconcile_seqs: remaining_reconcile_seqs
+        },
+        &prune_attempt_seq_if_unused(&2, &1)
+      )
+
+    {{move, confirm}, next_connection}
   end
 
   @doc "Records a dropped replacement pid for `session_id` when no live replacement could be attached."
@@ -1137,7 +1213,8 @@ defmodule MingaEditor.State.AgentConnection do
 
     connection = %{
       connection
-      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id)
+      | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id),
+        restart_reconcile_seqs: Map.delete(connection.restart_reconcile_seqs, session_id)
     }
 
     updated =
@@ -1251,8 +1328,7 @@ defmodule MingaEditor.State.AgentConnection do
           String.t()
         ) :: t()
   defp put_pending_watch(connection, ref, session_id, monitor_ref, source, target_path) do
-    {_status_gen, folder_gen} =
-      Map.get(connection.conversation_event_generations, session_id, {0, 0})
+    {connection, attempt_seqs} = ensure_ref_attempt_seq(connection, ref)
 
     %{
       connection
@@ -1262,10 +1338,93 @@ defmodule MingaEditor.State.AgentConnection do
             ref,
             {session_id, monitor_ref, source, target_path, :pending}
           ),
-        scratch_watch_folder_generations:
-          Map.put(connection.scratch_watch_folder_generations, ref, folder_gen)
+        project_move_attempt_seqs: attempt_seqs
     }
   end
+
+  @doc "Removes `ref` from `project_move_attempt_seqs` when no active or watched move record retains it."
+  @spec prune_attempt_seq_if_unused(t(), reference() | nil) :: t()
+  def prune_attempt_seq_if_unused(%__MODULE__{} = connection, ref) when is_reference(ref) do
+    if ref_in_use?(connection, ref) do
+      connection
+    else
+      %{
+        connection
+        | project_move_attempt_seqs: Map.delete(connection.project_move_attempt_seqs, ref)
+      }
+    end
+  end
+
+  def prune_attempt_seq_if_unused(%__MODULE__{} = connection, _ref), do: connection
+
+  @spec take_attempt_seq(t()) :: {pos_integer(), t()}
+  defp take_attempt_seq(%__MODULE__{next_project_move_seq: seq} = connection),
+    do: {seq, %{connection | next_project_move_seq: seq + 1}}
+
+  @spec ensure_ref_attempt_seq(t(), reference()) :: {t(), map()}
+  defp ensure_ref_attempt_seq(connection, ref) do
+    if Map.has_key?(connection.project_move_attempt_seqs, ref) do
+      {connection, connection.project_move_attempt_seqs}
+    else
+      {seq, next_conn} = take_attempt_seq(connection)
+      {next_conn, Map.put(next_conn.project_move_attempt_seqs, ref, seq)}
+    end
+  end
+
+  @spec resolve_or_take_attempt_seq(t(), reference()) :: {t(), pos_integer()}
+  defp resolve_or_take_attempt_seq(connection, ref) do
+    case Map.fetch(connection.project_move_attempt_seqs, ref) do
+      {:ok, seq} -> {connection, seq}
+      :error -> take_attempt_seq(connection) |> then(fn {seq, conn} -> {conn, seq} end)
+    end
+  end
+
+  @spec active_request_ref(map(), String.t()) :: reference() | nil
+  defp active_request_ref(requests, session_id) do
+    case Map.get(requests, session_id) do
+      {ref, _epoch} when is_reference(ref) -> ref
+      _other -> nil
+    end
+  end
+
+  @spec refs_for_session(t(), String.t()) :: [reference()]
+  defp refs_for_session(connection, session_id) do
+    [
+      active_request_ref(connection.project_move_requests, session_id),
+      extract_ref(Map.get(connection.in_flight_project_moves, session_id)),
+      extract_ref(Map.get(connection.preparing_project_moves, session_id)),
+      extract_ref(Map.get(connection.restart_pending_project_moves, session_id))
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  @spec extract_ref(term()) :: reference() | nil
+  defp extract_ref({ref, _, _, _, _, _, _}) when is_reference(ref), do: ref
+  defp extract_ref({ref, _, _, _}) when is_reference(ref), do: ref
+  defp extract_ref({:retired_executing, ref, _, _, _}) when is_reference(ref), do: ref
+  defp extract_ref({:interrupted_prepare, ref, _}) when is_reference(ref), do: ref
+  defp extract_ref(_other), do: nil
+
+  @spec ref_in_use?(t(), reference()) :: boolean()
+  defp ref_in_use?(connection, ref) do
+    Map.has_key?(connection.scratch_transfer_watches, ref) or
+      Enum.any?(connection.project_move_requests, &match?({_, {^ref, _}}, &1)) or
+      Enum.any?(
+        connection.in_flight_project_moves,
+        &match?({_, {^ref, _, _, _, _, _, _}}, &1)
+      ) or
+      Enum.any?(connection.preparing_project_moves, &match?({_, {^ref, _, _, _}}, &1)) or
+      Enum.any?(connection.restart_pending_project_moves, &restart_entry_uses_ref?(&1, ref)) or
+      Enum.any?(
+        connection.pending_folder_resyncs,
+        &match?({_, {:retired_executing, ^ref, _, _}}, &1)
+      )
+  end
+
+  @spec restart_entry_uses_ref?({String.t(), term()}, reference()) :: boolean()
+  defp restart_entry_uses_ref?({_id, {:retired_executing, ref, _s, _t, _mf}}, ref), do: true
+  defp restart_entry_uses_ref?({_id, {:interrupted_prepare, ref, _t}}, ref), do: true
+  defp restart_entry_uses_ref?(_other, _ref), do: false
 
   @spec delete_matching_request(map(), String.t(), reference()) :: map()
   defp delete_matching_request(requests, session_id, ref) do

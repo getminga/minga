@@ -699,6 +699,15 @@ defmodule MingaEditor.State do
   def has_restart_reconcile_in_flight?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_restart_reconcile_in_flight?(state.agent_connection, session_id)
 
+  @doc "Pops and returns the captured sequence for `session_id`'s restart reconcile, defaulting to a fresh monotonic sequence."
+  @spec pop_restart_reconcile_seq(t(), String.t()) :: {pos_integer(), t()}
+  def pop_restart_reconcile_seq(%__MODULE__{} = state, session_id) do
+    {seq, connection} =
+      AgentConnection.pop_restart_reconcile_seq(state.agent_connection, session_id)
+
+    {seq, %{state | agent_connection: connection}}
+  end
+
   @doc "Clears any active restart-reconcile token for `session_id`."
   @spec clear_restart_reconcile_token(t(), String.t()) :: t()
   def clear_restart_reconcile_token(%__MODULE__{} = state, session_id) do
@@ -777,10 +786,53 @@ defmodule MingaEditor.State do
     {entry, %{state | agent_connection: connection}}
   end
 
-  @doc "Returns true when `session_id` confirmed a newer folder after the watch for `ref` started."
-  @spec folder_changed_since_watch?(t(), String.t(), reference()) :: boolean()
-  def folder_changed_since_watch?(%__MODULE__{} = state, session_id, ref),
-    do: AgentConnection.folder_changed_since_watch?(state.agent_connection, session_id, ref)
+  @doc "Returns true when `session_id` confirmed a newer folder change from a move ordered after `ref`."
+  @spec watched_move_stale?(t(), String.t(), reference()) :: boolean()
+  def watched_move_stale?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.watched_move_stale?(state.agent_connection, session_id, ref)
+
+  @doc "Records `seq` as the newest confirmed folder sequence for `session_id` when strictly newer."
+  @spec record_confirmed_folder_seq(t(), String.t(), pos_integer()) :: t()
+  def record_confirmed_folder_seq(%__MODULE__{} = state, session_id, seq) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_confirmed_folder_seq(state.agent_connection, session_id, seq)
+    }
+  end
+
+  @doc "Records the attempt sequence of `ref` as the newest confirmed folder sequence for `session_id`."
+  @spec record_confirmed_folder_seq_for_ref(t(), String.t(), reference()) :: t()
+  def record_confirmed_folder_seq_for_ref(%__MODULE__{} = state, session_id, ref) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_confirmed_folder_seq_for_ref(
+            state.agent_connection,
+            session_id,
+            ref
+          )
+    }
+  end
+
+  @doc "Allocates and records a fresh monotonic confirmed folder sequence for `session_id`."
+  @spec record_next_confirmed_folder_seq(t(), String.t()) :: t()
+  def record_next_confirmed_folder_seq(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.record_next_confirmed_folder_seq(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Removes `ref` from `project_move_attempt_seqs` when no active or watched move record retains it."
+  @spec prune_attempt_seq_if_unused(t(), reference() | nil) :: t()
+  def prune_attempt_seq_if_unused(%__MODULE__{} = state, ref) do
+    %{
+      state
+      | agent_connection: AgentConnection.prune_attempt_seq_if_unused(state.agent_connection, ref)
+    }
+  end
 
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
   @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
@@ -807,11 +859,11 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
-  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
+  @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, sorted newest attempt first."
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, MingaAgent.WorkingFolder.t() | nil, String.t(),
-              term(), boolean(), boolean()}
+              term(), boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
     {entries, connection} =

@@ -372,6 +372,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     state
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
+    |> prune_stopped_refs(resync_entry, restart_entry)
     |> publish_early_exit_stop_notice(
       early_entry,
       active_resync || active_retired_restart,
@@ -566,12 +567,34 @@ defmodule MingaEditor.Agent.ProjectMove do
           {reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}
         ]
   defp pending_watches_for_session(state, session_id) do
-    Enum.flat_map(state.agent_connection.scratch_transfer_watches, fn
+    seqs = state.agent_connection.project_move_attempt_seqs
+
+    state.agent_connection.scratch_transfer_watches
+    |> Enum.flat_map(fn
       {ref, {^session_id, mon, source, target_path, :pending}} ->
         [{ref, mon, source, target_path, :pending}]
 
       _other ->
         []
+    end)
+    |> Enum.sort_by(fn {ref, _mon, _src, _target, _st} -> Map.get(seqs, ref, 0) end)
+  end
+
+  @spec prune_stopped_refs(EditorState.t(), term(), term()) :: EditorState.t()
+  defp prune_stopped_refs(state, resync_entry, restart_entry) do
+    [resync_entry, restart_entry]
+    |> Enum.reduce(state, fn
+      {:retired_executing, ref, _t, _mf}, acc ->
+        EditorState.prune_attempt_seq_if_unused(acc, ref)
+
+      {:retired_executing, ref, _s, _t, _mf}, acc ->
+        EditorState.prune_attempt_seq_if_unused(acc, ref)
+
+      {:interrupted_prepare, ref, _t}, acc ->
+        EditorState.prune_attempt_seq_if_unused(acc, ref)
+
+      _other, acc ->
+        acc
     end)
   end
 
@@ -673,23 +696,29 @@ defmodule MingaEditor.Agent.ProjectMove do
          nil,
          nil,
          nil,
-         [{watch_ref, _mon, watch_source, target_path, :pending} | _]
+         [_ | _] = pending_watches
        ) do
-    display = Project.collapse_home(target_path)
+    state =
+      Enum.reduce(pending_watches, state, fn {watch_ref, _mon, watch_source, target_path,
+                                              :pending},
+                                             acc ->
+        display = Project.collapse_home(target_path)
 
-    message =
-      if match?({:scratch, _}, watch_source) do
-        "Could not confirm scratch file transfer for #{display}: the chat session ended."
-      else
-        "Could not confirm move to #{display}: the chat session ended."
-      end
+        message =
+          if match?({:scratch, _}, watch_source) do
+            "Could not confirm scratch file transfer for #{display}: the chat session ended."
+          else
+            "Could not confirm move to #{display}: the chat session ended."
+          end
 
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message, [],
-      id: unresolved_failure_id(session_id, watch_ref)
-    )
-    |> MingaEditor.schedule_render(16)
+        acc
+        |> NoticeWorkflow.publish(message)
+        |> NoticeWorkflow.publish_failure(message, [],
+          id: unresolved_failure_id(session_id, watch_ref)
+        )
+      end)
+
+    MingaEditor.schedule_render(state, 16)
   end
 
   defp publish_stopped_notice(state, _session_id, nil, nil, nil, nil, _watches), do: state
@@ -704,12 +733,33 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       state
       |> EditorState.note_conversation_folder_event(session_id)
+      |> record_working_folder_changed_seq(session_id, session_pid, folder)
       |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
       |> maybe_report_early_exit_folder_match(session_id, folder)
       |> maybe_resolve_pending_folder_resync(session_id, folder)
       |> MingaEditor.schedule_render(16)
     else
       state
+    end
+  end
+
+  @spec record_working_folder_changed_seq(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t()
+        ) :: EditorState.t()
+  defp record_working_folder_changed_seq(state, session_id, session_pid, folder) do
+    case Map.get(state.agent_connection.in_flight_project_moves, session_id) do
+      {active_ref, ^session_pid, _mon, _src, active_target, _mf?, :executing} ->
+        if committed_target_if_moved(folder, active_target) != nil do
+          EditorState.record_confirmed_folder_seq_for_ref(state, session_id, active_ref)
+        else
+          EditorState.record_next_confirmed_folder_seq(state, session_id)
+        end
+
+      _other ->
+        EditorState.record_next_confirmed_folder_seq(state, session_id)
     end
   end
 
@@ -883,7 +933,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         )
 
       was_in_flight? ->
-        apply_superseded_in_flight_result(state, session_id, live_session, result)
+        apply_superseded_in_flight_result(state, session_id, live_session, ref, result)
 
       true ->
         state
@@ -1239,6 +1289,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     case result do
       {:ok, canonical, created?, move_files?} ->
         state
+        |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
         |> clear_resync_and_retire_unresolved(session_id)
@@ -1251,6 +1302,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:committed_with_error, canonical, reason} ->
         state
+        |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
         |> clear_resync_and_retire_unresolved(session_id)
@@ -1263,6 +1315,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error_with_folder, committed, reason} ->
         state
+        |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, committed, activate_if_active?: true)
@@ -1311,15 +1364,22 @@ defmodule MingaEditor.Agent.ProjectMove do
       {published?, state} = maybe_publish_watched_failure_early(state, target_path, result)
       EditorState.resolve_scratch_transfer_watch(state, ref, result, published?)
     else
-      stale_folder? = EditorState.folder_changed_since_watch?(state, session_id, ref)
+      stale_folder? = EditorState.watched_move_stale?(state, session_id, ref)
       {entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
       entry_source = watch_entry_source(entry)
 
       state
       |> retire_unresolved_failure(session_id, ref)
       |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-      |> reconcile_stopped_watch_commit(session_id, stale_folder?, result)
-      |> publish_watched_scratch_outcome(target_path, entry_source, result)
+      |> reconcile_stopped_watch_commit(session_id, ref, stale_folder?, result)
+      |> publish_watched_scratch_outcome(
+        session_id,
+        target_path,
+        entry_source,
+        stale_folder?,
+        result
+      )
+      |> EditorState.prune_attempt_seq_if_unused(ref)
     end
   end
 
@@ -1330,19 +1390,30 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     {resolved_refs, state} =
       Enum.reduce(entries, {MapSet.new(), state}, fn {ref, _mon, source, target_path, result,
-                                                      published?, stale_folder?},
+                                                      published?},
                                                      {refs, acc} ->
+        stale_folder? = EditorState.watched_move_stale?(acc, session_id, ref)
+
         acc =
           acc
           |> retire_unresolved_failure(session_id, ref)
           |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-          |> reconcile_stopped_watch_commit(session_id, stale_folder?, result)
+          |> reconcile_stopped_watch_commit(session_id, ref, stale_folder?, result)
 
         acc =
           if published?,
             do: acc,
-            else: publish_watched_scratch_outcome(acc, target_path, source, result)
+            else:
+              publish_watched_scratch_outcome(
+                acc,
+                session_id,
+                target_path,
+                source,
+                stale_folder?,
+                result
+              )
 
+        acc = EditorState.prune_attempt_seq_if_unused(acc, ref)
         {MapSet.put(refs, ref), acc}
       end)
 
@@ -1380,19 +1451,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec reconcile_stopped_watch_commit(
           EditorState.t(),
           String.t(),
+          reference(),
           boolean(),
           safe_execute_result()
         ) :: EditorState.t()
-  defp reconcile_stopped_watch_commit(state, _session_id, true, _result), do: state
+  defp reconcile_stopped_watch_commit(state, _session_id, _ref, true, _result), do: state
 
   defp reconcile_stopped_watch_commit(
          state,
          session_id,
+         ref,
          false,
          {:ok, canonical, _created?, _mf?}
        ) do
     if resolve_local_session(state, session_id) == nil do
-      reconcile_committed_folder(state, session_id, WorkingFolder.at(canonical),
+      state
+      |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+      |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
         activate_if_active?: false
       )
     else
@@ -1403,11 +1478,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp reconcile_stopped_watch_commit(
          state,
          session_id,
+         ref,
          false,
          {:committed_with_error, canonical, _reason}
        ) do
     if resolve_local_session(state, session_id) == nil do
-      reconcile_committed_folder(state, session_id, WorkingFolder.at(canonical),
+      state
+      |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+      |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
         activate_if_active?: false
       )
     else
@@ -1418,47 +1496,60 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp reconcile_stopped_watch_commit(
          state,
          session_id,
+         ref,
          false,
          {:error_with_folder, committed, _reason}
        ) do
     if resolve_local_session(state, session_id) == nil do
-      reconcile_committed_folder(state, session_id, committed, activate_if_active?: false)
+      state
+      |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+      |> reconcile_committed_folder(session_id, committed, activate_if_active?: false)
     else
       state
     end
   end
 
-  defp reconcile_stopped_watch_commit(state, _session_id, _stale?, _other), do: state
+  defp reconcile_stopped_watch_commit(state, _session_id, _ref, _stale?, _other), do: state
 
   @spec publish_watched_scratch_outcome(
           EditorState.t(),
           String.t(),
+          String.t(),
           WorkingFolder.t() | nil,
+          boolean(),
           safe_execute_result()
         ) :: EditorState.t()
   defp publish_watched_scratch_outcome(
          state,
+         session_id,
          _target_path,
          _src,
-         {:ok, canonical, created?, true}
+         stale_folder?,
+         {:ok, canonical, created?, move_files?}
        ) do
+    recorded = conversation_project_root(state, session_id)
+
+    message =
+      if not stale_folder? and
+           (recorded == canonical or EditorState.has_pending_folder_resync?(state, session_id)) do
+        success_message(canonical, created?, move_files?)
+      else
+        stale_watch_success_message(canonical, recorded, move_files?)
+      end
+
     state
-    |> NoticeWorkflow.publish(success_message(canonical, created?, true))
+    |> NoticeWorkflow.publish(message)
     |> MingaEditor.schedule_render(16)
   end
 
   defp publish_watched_scratch_outcome(
          state,
-         _target_path,
-         _src,
-         {:ok, canonical, created?, false}
+         _session_id,
+         target_path,
+         source,
+         _stale_folder?,
+         result
        ) do
-    state
-    |> NoticeWorkflow.publish(success_message(canonical, created?, false))
-    |> MingaEditor.schedule_render(16)
-  end
-
-  defp publish_watched_scratch_outcome(state, target_path, source, result) do
     message = watched_failure_message(target_path, source, result)
 
     state
@@ -1466,6 +1557,24 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> NoticeWorkflow.publish_failure(message)
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec stale_watch_success_message(String.t(), String.t() | nil, boolean()) :: String.t()
+  defp stale_watch_success_message(canonical, recorded, true) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+    "Moved scratch files to #{display}; chat remains in #{recorded_display}."
+  end
+
+  defp stale_watch_success_message(canonical, recorded, false) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+
+    "Earlier move to #{display} finished after a newer move; chat remains in #{recorded_display}."
+  end
+
+  @spec recorded_location_display(String.t() | nil) :: String.t()
+  defp recorded_location_display(path) when is_binary(path), do: Project.collapse_home(path)
+  defp recorded_location_display(_other), do: "Scratch"
 
   @spec watched_failure_message(
           String.t(),
@@ -1499,15 +1608,19 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           pid(),
+          reference(),
           safe_execute_result()
         ) :: EditorState.t()
   defp apply_superseded_in_flight_result(
          state,
          session_id,
          live_session,
+         ref,
          {:ok, canonical, _created?, move_files?}
        ) do
     state
+    |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+    |> EditorState.prune_attempt_seq_if_unused(ref)
     |> clear_resync_and_retire_unresolved(session_id)
     |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
     |> EditorState.note_conversation_folder_event(session_id)
@@ -1521,11 +1634,14 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
+         ref,
          {:committed_with_error, canonical, reason}
        ) do
     message = format_post_commit_error(canonical, reason)
 
     state
+    |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+    |> EditorState.prune_attempt_seq_if_unused(ref)
     |> clear_resync_and_retire_unresolved(session_id)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
@@ -1541,11 +1657,14 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
+         ref,
          {:error_with_folder, committed, reason}
        ) do
     message = format_superseded_folder_error(committed, reason)
 
     state
+    |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
+    |> EditorState.prune_attempt_seq_if_unused(ref)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, committed, activate_if_active?: false)
     |> NoticeWorkflow.publish(message)
@@ -1554,8 +1673,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp apply_superseded_in_flight_result(state, session_id, live_session, {:error, _reason}) do
+  defp apply_superseded_in_flight_result(state, session_id, live_session, ref, {:error, _reason}) do
     state
+    |> EditorState.prune_attempt_seq_if_unused(ref)
     |> run_pending_for_session(session_id, live_session)
     |> MingaEditor.schedule_render(16)
   end
@@ -1716,7 +1836,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     if EditorState.current_project_move?(state, session_id, ref) do
       apply_current_moved_result(state, session_id, target_path, :tool, ref, 0, crash_result)
     else
-      apply_superseded_in_flight_result(state, session_id, live_session, crash_result)
+      apply_superseded_in_flight_result(state, session_id, live_session, ref, crash_result)
     end
   end
 
@@ -1820,6 +1940,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     {state, early_reported_ref} =
       maybe_reconcile_early_exit_scratch(state, early_entry, committed)
 
+    {reconcile_seq, state} = EditorState.pop_restart_reconcile_seq(state, session_id)
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     effective_entry = restart_entry || resync_to_restart_entry(resync_entry)
     state = retire_unresolved_restart_failure(state, session_id, effective_entry)
@@ -1831,7 +1952,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         live_session,
         effective_entry,
         committed,
-        {folder_fresh?, early_reported_ref}
+        {folder_fresh?, early_reported_ref, reconcile_seq}
       )
 
     maybe_retry_missing_status(state, session_id, live_session, live_status, status_fresh?)
@@ -1932,15 +2053,26 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     state = clear_resync_and_retire_unresolved(state, session_id)
     watch_source = if move_files?, do: source, else: nil
+    stale_folder? = EditorState.watched_move_stale?(state, session_id, retired_ref)
 
     case pop_resolved_watch(state, retired_ref) do
       {{:resolved, watch_result, published?}, state} ->
+        state = EditorState.put_pending_folder_resync(state, session_id, :folder_only)
+
         state =
           if published?,
             do: state,
-            else: publish_watched_scratch_outcome(state, target_path, watch_source, watch_result)
+            else:
+              publish_watched_scratch_outcome(
+                state,
+                session_id,
+                target_path,
+                watch_source,
+                stale_folder?,
+                watch_result
+              )
 
-        EditorState.put_pending_folder_resync(state, session_id, :folder_only)
+        EditorState.prune_attempt_seq_if_unused(state, retired_ref)
 
       {_none_or_pending, state} ->
         state
@@ -2109,7 +2241,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp maybe_resolve_pending_folder_resync(state, session_id, folder) do
     case EditorState.pop_pending_folder_resync(state, session_id) do
       {{:retired_executing, retired_ref, target_path, false}, next_state} ->
-        next_state = retire_unresolved_failure(next_state, session_id, retired_ref)
+        next_state =
+          next_state
+          |> retire_unresolved_failure(session_id, retired_ref)
+          |> EditorState.prune_attempt_seq_if_unused(retired_ref)
 
         case committed_target_if_moved(folder, target_path) do
           committed_target when is_binary(committed_target) ->
@@ -2133,11 +2268,12 @@ defmodule MingaEditor.Agent.ProjectMove do
           next_state
           |> retire_unresolved_failure(session_id, retired_ref)
           |> retire_unresolved_early_failure(session_id, early_entry)
+          |> EditorState.prune_attempt_seq_if_unused(retired_ref)
           |> NoticeWorkflow.publish(
             "Move to #{Project.collapse_home(target_path)} was interrupted when the chat session restarted."
           )
         else
-          next_state
+          EditorState.prune_attempt_seq_if_unused(next_state, retired_ref)
         end
 
       {_other, next_state} ->
@@ -2153,7 +2289,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:interrupted_prepare, reference(), String.t()}
           | nil,
           WorkingFolder.t() | nil,
-          {boolean(), reference() | nil}
+          {boolean(), reference() | nil, pos_integer()}
         ) :: EditorState.t()
   defp dispatch_restart_reconcile_entry(
          state,
@@ -2161,7 +2297,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {:retired_executing, retired_ref, _source, target_path, move_files?},
          committed,
-         {folder_fresh?, early_reported_ref}
+         {folder_fresh?, early_reported_ref, reconcile_seq}
        ) do
     reconcile_restarted_with_retired(
       state,
@@ -2169,7 +2305,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       live_session,
       {retired_ref, target_path, move_files?},
       committed,
-      {folder_fresh?, is_reference(early_reported_ref) and early_reported_ref == retired_ref}
+      {folder_fresh?, is_reference(early_reported_ref) and early_reported_ref == retired_ref,
+       reconcile_seq}
     )
   end
 
@@ -2177,18 +2314,19 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
-         {:interrupted_prepare, _retired_ref, target_path},
+         {:interrupted_prepare, retired_ref, target_path},
          committed,
-         {folder_fresh?, _early_reported_ref}
+         {folder_fresh?, _early_reported_ref, reconcile_seq}
        ) do
-    reconcile_restarted_interrupted_prepare(
-      state,
+    state
+    |> reconcile_restarted_interrupted_prepare(
       session_id,
       live_session,
       target_path,
       committed,
-      folder_fresh?
+      {folder_fresh?, reconcile_seq}
     )
+    |> EditorState.prune_attempt_seq_if_unused(retired_ref)
   end
 
   defp dispatch_restart_reconcile_entry(
@@ -2197,9 +2335,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          nil,
          committed,
-         {folder_fresh?, _early_reported_ref}
+         {folder_fresh?, _early_reported_ref, reconcile_seq}
        ) do
-    reconcile_restarted_queued(state, session_id, live_session, committed, folder_fresh?)
+    reconcile_restarted_queued(
+      state,
+      session_id,
+      live_session,
+      committed,
+      {folder_fresh?, reconcile_seq}
+    )
   end
 
   @spec reconcile_restarted_status(
@@ -2226,7 +2370,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           {reference(), String.t(), boolean()},
           WorkingFolder.t() | nil,
-          {boolean(), boolean()}
+          {boolean(), boolean(), pos_integer()}
         ) :: EditorState.t()
   defp reconcile_restarted_with_retired(
          state,
@@ -2234,19 +2378,22 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {retired_ref, target_path, move_files?},
          committed,
-         {folder_fresh?, early_reported?}
+         {folder_fresh?, early_reported?, reconcile_seq}
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
     committed_target = committed_target_if_moved(committed, target_path)
 
     state =
-      if folder_fresh?,
-        do:
-          reconcile_committed_folder(state, session_id, committed,
-            activate_if_active?: not pending?
-          ),
-        else: state
+      reconcile_restart_folder_with_seq(
+        state,
+        session_id,
+        committed,
+        folder_fresh?,
+        not pending?,
+        if(committed_target != nil, do: {:ref, retired_ref}, else: {:seq, reconcile_seq})
+      )
 
+    stale_folder? = EditorState.watched_move_stale?(state, session_id, retired_ref)
     {watch_status, state} = pop_resolved_watch(state, retired_ref)
 
     state =
@@ -2255,11 +2402,60 @@ defmodule MingaEditor.Agent.ProjectMove do
         session_id,
         live_session,
         {target_path, committed_target, move_files?},
-        {pending?, folder_fresh?, early_reported?},
+        {pending?, folder_fresh?, early_reported?, stale_folder?},
         watch_status
       )
 
-    MingaEditor.schedule_render(state, 16)
+    state
+    |> EditorState.prune_attempt_seq_if_unused(retired_ref)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec reconcile_restart_folder_with_seq(
+          EditorState.t(),
+          String.t(),
+          WorkingFolder.t() | nil,
+          boolean(),
+          boolean(),
+          {:ref, reference()} | {:seq, pos_integer()}
+        ) :: EditorState.t()
+  defp reconcile_restart_folder_with_seq(
+         state,
+         _session_id,
+         _committed,
+         false,
+         _activate?,
+         _seq_source
+       ),
+       do: state
+
+  defp reconcile_restart_folder_with_seq(
+         state,
+         session_id,
+         committed,
+         true,
+         activate?,
+         seq_source
+       ) do
+    previous_root = conversation_project_root(state, session_id)
+    committed_path = committed_project_path(committed)
+
+    state =
+      reconcile_committed_folder(state, session_id, committed, activate_if_active?: activate?)
+
+    cond do
+      match?({:ref, _}, seq_source) and
+          (previous_root != committed_path or committed_path != nil) ->
+        {:ref, ref} = seq_source
+        EditorState.record_confirmed_folder_seq_for_ref(state, session_id, ref)
+
+      not is_nil(committed) and previous_root != committed_path ->
+        {:seq, seq} = seq_source
+        EditorState.record_confirmed_folder_seq(state, session_id, seq)
+
+      true ->
+        state
+    end
   end
 
   @spec pop_resolved_watch(EditorState.t(), reference()) ::
@@ -2283,7 +2479,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           pid(),
           {String.t(), String.t() | nil, boolean()},
-          {boolean(), boolean(), boolean()},
+          {boolean(), boolean(), boolean(), boolean()},
           :none | :pending | {:resolved, safe_execute_result(), boolean()}
         ) :: EditorState.t()
   defp apply_retired_restart_outcome(
@@ -2291,14 +2487,15 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          {target_path, committed_target, _move_files?},
-         {true, folder_fresh?, _early_reported?},
+         {true, folder_fresh?, _early_reported?, stale_folder?},
          {:resolved, watch_result, published?}
        ) do
     state
     |> maybe_publish_resolved_watch(
+      session_id,
       target_path,
       committed_target,
-      folder_fresh?,
+      {folder_fresh?, stale_folder?},
       watch_result,
       published?
     )
@@ -2310,7 +2507,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          {_target_path, committed_target, true},
-         {true, true, false},
+         {true, true, false, _stale?},
          :none
        ) do
     state
@@ -2323,7 +2520,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          live_session,
          _targets,
-         {true, _folder_fresh?, _early_reported?},
+         {true, _folder_fresh?, _early_reported?, _stale?},
          _watch_status
        ) do
     run_pending_for_session(state, session_id, live_session)
@@ -2334,7 +2531,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, false, _early_reported?},
+         {false, false, _early_reported?, _stale?},
          {:resolved, _watch_result, true}
        ) do
     state
@@ -2342,13 +2539,20 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp apply_retired_restart_outcome(
          state,
-         _session_id,
+         session_id,
          _live_session,
          {target_path, _committed_target, _move_files?},
-         {false, false, _early_reported?},
+         {false, false, _early_reported?, stale_folder?},
          {:resolved, watch_result, false}
        ) do
-    publish_watched_scratch_outcome(state, target_path, nil, watch_result)
+    publish_watched_scratch_outcome(
+      state,
+      session_id,
+      target_path,
+      nil,
+      stale_folder?,
+      watch_result
+    )
   end
 
   defp apply_retired_restart_outcome(
@@ -2356,7 +2560,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, false, _early_reported?},
+         {false, false, _early_reported?, _stale?},
          _watch_status
        ) do
     state
@@ -2367,7 +2571,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          _targets,
-         {false, true, _early_reported?},
+         {false, true, _early_reported?, _stale?},
          {:resolved, _watch_result, true}
        ) do
     state
@@ -2378,7 +2582,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, _move_files?},
-         {false, true, _early_reported?},
+         {false, true, _early_reported?, _stale?},
          {:resolved, watch_result, false}
        ) do
     publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
@@ -2389,7 +2593,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, true},
-         {false, true, _early_reported?},
+         {false, true, _early_reported?, _stale?},
          :pending
        ) do
     if is_binary(committed_target) do
@@ -2410,7 +2614,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {_target_path, _committed_target, _move_files?},
-         {false, true, true},
+         {false, true, true, _stale?},
          :none
        ) do
     state
@@ -2421,7 +2625,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, true},
-         {false, true, false},
+         {false, true, false, _stale?},
          :none
        ) do
     if is_binary(committed_target) do
@@ -2439,7 +2643,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          _session_id,
          _live_session,
          {target_path, committed_target, _move_files?},
-         {false, true, _early_reported?},
+         {false, true, _early_reported?, _stale?},
          _watch_status
        ) do
     if is_binary(committed_target) do
@@ -2663,19 +2867,29 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec maybe_publish_resolved_watch(
           EditorState.t(),
           String.t(),
+          String.t(),
           String.t() | nil,
-          boolean(),
+          {boolean(), boolean()},
           safe_execute_result(),
           boolean()
         ) :: EditorState.t()
-  defp maybe_publish_resolved_watch(state, _target, _committed, _fresh?, _watch_result, true),
-    do: state
+  defp maybe_publish_resolved_watch(
+         state,
+         _session_id,
+         _target,
+         _committed,
+         _flags,
+         _watch_result,
+         true
+       ),
+       do: state
 
   defp maybe_publish_resolved_watch(
          state,
+         _session_id,
          target_path,
          committed_target,
-         true,
+         {true, _stale_folder?},
          watch_result,
          false
        ),
@@ -2684,13 +2898,22 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp maybe_publish_resolved_watch(
          state,
+         session_id,
          target_path,
          _committed_target,
-         false,
+         {false, stale_folder?},
          watch_result,
          false
        ),
-       do: publish_watched_scratch_outcome(state, target_path, nil, watch_result)
+       do:
+         publish_watched_scratch_outcome(
+           state,
+           session_id,
+           target_path,
+           nil,
+           stale_folder?,
+           watch_result
+         )
 
   @spec reconcile_restarted_interrupted_prepare(
           EditorState.t(),
@@ -2698,7 +2921,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           String.t(),
           WorkingFolder.t() | nil,
-          boolean()
+          {boolean(), pos_integer()}
         ) :: EditorState.t()
   defp reconcile_restarted_interrupted_prepare(
          state,
@@ -2706,17 +2929,19 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          target_path,
          committed,
-         folder_fresh?
+         {folder_fresh?, reconcile_seq}
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
 
     state =
-      if folder_fresh?,
-        do:
-          reconcile_committed_folder(state, session_id, committed,
-            activate_if_active?: not pending?
-          ),
-        else: state
+      reconcile_restart_folder_with_seq(
+        state,
+        session_id,
+        committed,
+        folder_fresh?,
+        not pending?,
+        {:seq, reconcile_seq}
+      )
 
     if pending? do
       state
@@ -2736,19 +2961,26 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           pid(),
           WorkingFolder.t() | nil,
-          boolean()
+          {boolean(), pos_integer()}
         ) :: EditorState.t()
-  defp reconcile_restarted_queued(state, session_id, live_session, committed, folder_fresh?) do
+  defp reconcile_restarted_queued(
+         state,
+         session_id,
+         live_session,
+         committed,
+         {folder_fresh?, reconcile_seq}
+       ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
 
     state =
-      if folder_fresh? do
-        reconcile_committed_folder(state, session_id, committed,
-          activate_if_active?: not pending? or conversation_busy?(state, session_id)
-        )
-      else
-        state
-      end
+      reconcile_restart_folder_with_seq(
+        state,
+        session_id,
+        committed,
+        folder_fresh?,
+        not pending? or conversation_busy?(state, session_id),
+        {:seq, reconcile_seq}
+      )
 
     state
     |> run_pending_for_session(session_id, live_session)
