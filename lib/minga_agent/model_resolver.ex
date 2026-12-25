@@ -739,8 +739,14 @@ defmodule MingaAgent.ModelResolver do
        }),
        do: {:error, remedy}
 
-  defp validate_contributed_account(_route_id, _account, %RouteStatus{availability: :unknown}),
+  defp validate_contributed_account(_route_id, nil, %RouteStatus{availability: :unknown}),
     do: :ok
+
+  defp validate_contributed_account(route_id, account, %RouteStatus{availability: :unknown})
+       when is_binary(account),
+       do:
+         {:error,
+          "The #{route_id} model route has not confirmed its account yet. Choose it again in /model."}
 
   defp validate_contributed_account(_route_id, account, %RouteStatus{
          availability: {:ready, account}

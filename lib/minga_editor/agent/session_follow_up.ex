@@ -600,8 +600,10 @@ defmodule MingaEditor.Agent.SessionFollowUp do
 
   defp exited(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up) do
     state
-    |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(follow_up.session)
-    |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
+    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
+      follow_up.conversation,
+      draft
+    )
     |> NoticeWorkflow.publish(exited_message(follow_up.work))
   end
 
@@ -642,8 +644,10 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     message = "Could not send prompt: #{prompt_error(reason)}"
 
     state
-    |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(follow_up.session)
-    |> MingaEditor.Commands.AgentSession.restore_home_draft(follow_up.conversation, draft)
+    |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
+      follow_up.conversation,
+      draft
+    )
     |> NoticeWorkflow.publish(message)
   end
 

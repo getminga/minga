@@ -503,6 +503,75 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert PromptBuffer.prompt_text(errored.workspace.agent_ui) == "Queued draft"
     end
 
+    test "a late {:error, reason} reply or exit after a session error event does not prepend the old draft onto edited composer text",
+         %{state: state} do
+      test_pid = self()
+
+      for settlement <- [:error_reply, :exit_down] do
+        id = unique_id("single-settle-#{settlement}")
+
+        stand_in =
+          start_supervised!(
+            {Task,
+             fn ->
+               receive do
+                 {:"$gen_call", from, {:composer_send, :prompt, _text, _authored}} ->
+                   send(test_pid, {:called_single_settle, settlement, from})
+
+                   receive do
+                     :stop -> :ok
+                   end
+               end
+             end},
+            id: :"single_settle_#{settlement}_#{System.unique_integer([:positive])}"
+          )
+
+        conv = Conversation.attach(Conversation.new(id, UIState.new()), stand_in)
+
+        armed =
+          state
+          |> Conversations.open(conv)
+          |> Conversations.open_in_split(id)
+          |> MingaEditor.Agent.SessionFollowUp.run(
+            id,
+            stand_in,
+            {:home_prompt, "Initial Home draft"}
+          )
+
+        assert_receive {:called_single_settle, ^settlement, call_from}
+
+        {:noreply, after_error_event} =
+          MingaEditor.handle_info(
+            {:agent_event, stand_in, {:error, "Provider failed early"}},
+            armed
+          )
+
+        assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(after_error_event, id)
+
+        assert PromptBuffer.prompt_text(after_error_event.workspace.agent_ui) ==
+                 "Initial Home draft"
+
+        buf = after_error_event.workspace.agent_ui.panel.prompt_buffer
+        :ok = Minga.Buffer.replace_content(buf, "User edited replacement")
+
+        final =
+          case settlement do
+            :error_reply ->
+              GenServer.reply(call_from, {:error, :provider_not_ready})
+              settle_through_editor(after_error_event)
+
+            :exit_down ->
+              Process.exit(stand_in, :kill)
+              assert_receive {:DOWN, _req_ref, :process, ^stand_in, :killed} = down
+              {:noreply, reported} = MingaEditor.handle_info(down, after_error_event)
+              reported
+          end
+
+        assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(final, id)
+        assert PromptBuffer.prompt_text(final.workspace.agent_ui) == "User edited replacement"
+      end
+    end
+
     test "background_conversation_event clears pending_home_draft on tool_executing, approval_pending, and question_requested",
          %{state: state} do
       alias MingaAgent.Question

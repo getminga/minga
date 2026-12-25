@@ -369,6 +369,27 @@ defmodule MingaEditor.Commands.AgentSession do
 
   def restore_pending_home_draft(state, _session), do: state
 
+  @doc """
+  Restores and clears `draft` into conversation `id` only while `pending_home_draft` still matches `draft`.
+
+  Prevents a late follow-up error or exit settlement from re-inserting the original draft after a session error event already restored it and the user began editing.
+  """
+  @spec restore_pending_home_draft_for(state(), String.t(), String.t()) :: state()
+  def restore_pending_home_draft_for(state, id, draft)
+      when is_binary(id) and is_binary(draft) and draft != "" do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{pending_home_draft: ^draft}} ->
+        state
+        |> Conversations.update(id, &Conversation.set_pending_home_draft(&1, nil))
+        |> restore_home_draft(id, draft)
+
+      _already_settled ->
+        state
+    end
+  end
+
+  def restore_pending_home_draft_for(state, _id, _draft), do: state
+
   @doc "Clears a pending Home draft once the initial provider turn settles or emits work."
   @spec clear_pending_home_draft(state(), pid() | nil) :: state()
   def clear_pending_home_draft(state, session) when is_pid(session) do

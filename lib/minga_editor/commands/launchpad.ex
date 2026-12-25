@@ -194,11 +194,21 @@ defmodule MingaEditor.Commands.Launchpad do
 
       true ->
         draft = home.composer_text
-        start_opts = [{:follow_up, {:home_prompt, draft}} | selected_model_opts(state)]
+        model_opts = selected_model_opts(state)
 
-        state
-        |> put_home(Launchpad.clear_composer(home))
-        |> AgentSession.start_conversation(start_opts)
+        if model_opts == [] and Launchpad.requires_resolved_choice?(state) do
+          reason = "Choose a model in /model before sending."
+
+          state
+          |> NoticeWorkflow.publish(reason)
+          |> open_unavailable_picker(home, reason)
+        else
+          start_opts = [{:follow_up, {:home_prompt, draft}} | model_opts]
+
+          state
+          |> put_home(Launchpad.clear_composer(home))
+          |> AgentSession.start_conversation(start_opts)
+        end
     end
   end
 

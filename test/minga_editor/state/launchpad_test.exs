@@ -490,5 +490,213 @@ defmodule MingaEditor.State.LaunchpadTest do
       assert {:none, "", ""} = Launchpad.home_summary(state, state.workspace.launchpad)
       refute Launchpad.any_provider_ready?(state)
     end
+
+    test "mismatched extension_lookup ID and inconsistent discovery/route snapshots cannot produce send_ready?: true with empty selected_model_opts" do
+      defmodule InconsistentRouteFixture do
+        @behaviour MingaAgent.InferenceRoute
+
+        @impl true
+        def models(config), do: Keyword.get(config, :models, [])
+
+        @impl true
+        def discover(_config, _cred), do: {:unknown, []}
+
+        @impl true
+        def stream(_req), do: {:error, :unused}
+
+        @impl true
+        def classify_error(_err), do: {:provider_error, "unused"}
+      end
+
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      other_id = "other-ext-#{System.unique_integer([:positive])}"
+      other_source = {:extension, String.to_atom(other_id)}
+
+      assert {:ok, reporter} =
+               MingaAgent.ProviderRegistry.register_with_reporter(
+                 id: other_id,
+                 source: other_source,
+                 module: Minga.Test.StubProvider,
+                 display_name: "Other Ext"
+               )
+
+      on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(other_source) end)
+      :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+      {:ok, other_entry} = MingaAgent.ProviderRegistry.cached_lookup(other_id)
+
+      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, "missing-ext")
+
+      mismatched_state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: []
+              }
+          }
+        end)
+        |> MingaEditor.State.enter_empty_state()
+        |> then(fn st ->
+          cache = %{
+            st.workspace.launchpad.readiness_cache
+            | provider_id: "missing-ext",
+              extension_lookup: {:ok, other_entry},
+              extension_ready?: true,
+              send_ready?: true,
+              resolved_choice: {:provider, "missing-ext", "Other Ext"}
+          }
+
+          home = %{st.workspace.launchpad | readiness_cache: cache}
+          %{st | workspace: MingaEditor.Session.State.set_launchpad(st.workspace, home)}
+        end)
+
+      refute Launchpad.send_ready?(mismatched_state)
+      assert Launchpad.resolved_model_choice(mismatched_state) == nil
+      assert MingaEditor.Commands.Launchpad.selected_model_opts(mismatched_state) == []
+
+      assert Launchpad.unavailable_reason(mismatched_state) ==
+               "missing-ext is no longer available."
+
+      {:ok, _} = Minga.Config.Options.set(options, :agent_provider, :auto)
+
+      inconsistent_native_cache =
+        mismatched_state
+        |> Launchpad.refresh_readiness()
+        |> then(fn st ->
+          cache = %{
+            st.workspace.launchpad.readiness_cache
+            | native?: true,
+              send_ready?: true,
+              resolved_choice: nil,
+              provider_id: nil,
+              extension_lookup: nil
+          }
+
+          home =
+            %{st.workspace.launchpad | readiness_cache: cache}
+            |> Launchpad.set_composer_text("Keep inconsistent draft")
+
+          %{st | workspace: MingaEditor.Session.State.set_launchpad(st.workspace, home)}
+        end)
+
+      refute Launchpad.send_ready?(inconsistent_native_cache)
+      assert Launchpad.resolved_model_choice(inconsistent_native_cache) == nil
+      assert MingaEditor.Commands.Launchpad.selected_model_opts(inconsistent_native_cache) == []
+
+      after_submit = MingaEditor.Commands.Launchpad.submit_composer(inconsistent_native_cache)
+      assert after_submit.workspace.launchpad.composer_text == "Keep inconsistent draft"
+      assert after_submit.conversations == %{}
+
+      # Discovery returning a contributed candidate whose route status is :unknown must not become send_ready?.
+      registry = :"inconsistent_routes_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry})
+
+      {:ok, _route_reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          source: {:extension, :inconsistent_route},
+          id: "inconsistent_route",
+          module: InconsistentRouteFixture,
+          display_name: "Inconsistent Route"
+        )
+
+      contributed_candidate =
+        MingaAgent.ModelCandidate.new(
+          MingaAgent.Test.ModelSelectionFixture.selection(
+            request_provider: :contributed,
+            origin: {:contributed, "inconsistent_route", "m1"},
+            route_id: "inconsistent_route/m1",
+            model_id: "m1",
+            model_provider: "inconsistent_route",
+            provider_label: "Inconsistent Route",
+            display_name: "Route Model",
+            credential:
+              MingaAgent.ModelSelection.Credential.RouteOwned.new("inconsistent_route", "acct")
+          ),
+          [],
+          nil
+        )
+
+      unready_route_state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: [
+                    shared_discovery_fn: fn -> {:ok, [contributed_candidate], nil, nil} end,
+                    model_resolver_opts: [
+                      inference_routes: registry,
+                      models: [],
+                      providers: []
+                    ]
+                  ]
+              }
+          }
+        end)
+        |> MingaEditor.State.enter_empty_state()
+        |> Launchpad.refresh_readiness()
+
+      refute Launchpad.send_ready?(unready_route_state)
+      assert Launchpad.resolved_model_choice(unready_route_state) == nil
+      assert MingaEditor.Commands.Launchpad.selected_model_opts(unready_route_state) == []
+
+      # Refreshing readiness captures shared_discovery once so a changing fn cannot split send_ready? from opts.
+      openai_candidate =
+        MingaAgent.ModelCandidate.new(
+          MingaAgent.Test.ModelSelectionFixture.selection(
+            request_provider: :openai,
+            model_id: "gpt-once",
+            model_provider: "openai",
+            display_name: "GPT Once"
+          ),
+          [],
+          nil
+        )
+
+      counter = start_supervised!({Agent, fn -> 0 end}, id: :single_snapshot_counter)
+
+      single_snapshot_state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(rendering: :disabled)
+        |> then(fn st ->
+          %{
+            st
+            | interaction: %{st.interaction | options_server: options},
+              agent_connection: %{
+                st.agent_connection
+                | agent_provider_module: MingaAgent.Providers.Native,
+                  agent_provider_opts: [
+                    shared_discovery_fn: fn ->
+                      n = Agent.get_and_update(counter, &{&1 + 1, &1 + 1})
+
+                      if n == 1,
+                        do: {:ok, [openai_candidate], nil, nil},
+                        else: {:ok, [], nil, nil}
+                    end,
+                    model_resolver_opts: [
+                      inference_routes: registry,
+                      models: [],
+                      providers: []
+                    ]
+                  ]
+              }
+          }
+        end)
+        |> MingaEditor.State.enter_empty_state()
+
+      assert Agent.get(counter, & &1) == 1
+      assert Launchpad.send_ready?(single_snapshot_state) == true
+      assert %MingaAgent.ModelSelection{} = Launchpad.resolved_model_choice(single_snapshot_state)
+
+      assert [model: %MingaAgent.ModelSelection{}, provider_id: "native"] =
+               MingaEditor.Commands.Launchpad.selected_model_opts(single_snapshot_state)
+    end
   end
 end

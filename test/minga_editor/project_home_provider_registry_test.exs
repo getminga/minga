@@ -4518,6 +4518,148 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute_receive {:fixture_route_request, _, _}, 100
   end
 
+  test "stream-boundary contributed validation rejects a same-declaration :unknown route replacement during prompt preparation",
+       ctx do
+    defmodule UnknownReplacementRoute do
+      @behaviour MingaAgent.InferenceRoute
+
+      @impl true
+      def models(config), do: Keyword.get(config, :models, [])
+
+      @impl true
+      def availability(_route_id, _cred) do
+        receive do
+          :never -> {:ready, "never"}
+        end
+      end
+
+      @impl true
+      def stream(_req), do: {:error, :unexpected_stream}
+
+      @impl true
+      def classify_error(_err), do: {:provider_error, "unused"}
+    end
+
+    events = :"route_stream_unknown_events_#{System.unique_integer([:positive])}"
+    registry = :"route_stream_unknown_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({MingaAgent.InferenceRouteRegistry, name: registry, events: events})
+
+    original_model =
+      MingaAgent.Test.FixtureInferenceRoute.model(
+        id: "stream-unknown-model",
+        display_name: "Stream Unknown Model",
+        context_window: 128_000,
+        reasoning_levels: ["off"]
+      )
+
+    {:ok, reporter} =
+      MingaAgent.InferenceRouteRegistry.register(
+        registry,
+        [
+          source: {:extension, :route_stream_unknown},
+          id: "route_stream_unknown",
+          module: MingaAgent.Test.FixtureInferenceRoute,
+          display_name: "Route Stream Unknown"
+        ],
+        config: [models: [original_model]]
+      )
+
+    :ok =
+      MingaAgent.InferenceRouteRegistry.report_status(
+        registry,
+        reporter,
+        {:ready, "fixture@example.com"}
+      )
+
+    editor =
+      open_home(ctx,
+        events_registry: events,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [
+          credential_opts: [env: %{}, credentials_reader: fn _path -> {:ok, %{}} end],
+          model_resolver_opts: [
+            inference_routes: registry,
+            models: [],
+            providers: []
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Stream Unknown Model"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:picker_item_activate, pui.activation_offer.generation, idx}}}
+    )
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unknown replacement draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert_receive {:"$gen_call", from, {:start_session, session_opts}}
+
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         session_opts
+         |> Keyword.delete(:start_token)
+         |> Keyword.merge(persist?: false, hooks_enabled?: false)},
+        id: :stream_boundary_unknown_session
+      )
+
+    provider = MingaAgent.Session.get_provider(session)
+    assert is_pid(provider)
+    :ok = :sys.suspend(provider)
+    :erlang.trace(session, true, [:send])
+
+    try do
+      GenServer.reply(from, {:ok, Keyword.fetch!(session_opts, :session_id), session})
+
+      assert_receive {:trace, ^session, :send, {:"$gen_call", _, {:preview_prefix, _, _}},
+                      ^provider}
+
+      # Re-register the same declaration with availability staying :unknown.
+      {:ok, _reporter_2} =
+        MingaAgent.InferenceRouteRegistry.register(
+          registry,
+          [
+            source: {:extension, :route_stream_unknown},
+            id: "route_stream_unknown",
+            module: UnknownReplacementRoute,
+            display_name: "Route Stream Unknown"
+          ],
+          config: [models: [original_model]]
+        )
+    after
+      :erlang.trace(session, false, [:send])
+      :ok = :sys.resume(provider)
+    end
+
+    wait_until(editor, fn st ->
+      agent_error = st.shell_runtime.state.agent_surfaces.presentation.error
+
+      MingaEditor.Agent.PromptBuffer.prompt_text(st.workspace.agent_ui) ==
+        "Unknown replacement draft" and
+        is_binary(agent_error) and
+        agent_error =~ "has not confirmed its account yet"
+    end)
+
+    refute_receive {:fixture_route_request, _, _}, 100
+  end
+
   test "cold Home with agent_catalog_preload: false and stored Native credentials triggers discovery on demand from selector and Send",
        ctx do
     assert Application.get_env(:minga, :agent_catalog_preload, true) == false
