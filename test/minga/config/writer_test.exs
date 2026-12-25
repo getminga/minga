@@ -710,6 +710,43 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(gui_path) == after_second
     end
 
+    test "flush on one Writer retires only its persisted sequence and keeps newer queued edit from another Writer" do
+      root = tmp_dir("writer-two-instances-history")
+      gui_path = Path.join(root, "gui_settings.exs")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 2\n"
+      )
+
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      writer1 =
+        start_supervised!(
+          {Writer, name: nil, path: gui_path, debounce_ms: 10_000, history_ledger: ledger},
+          id: :w_seq1
+        )
+
+      writer2 =
+        start_supervised!(
+          {Writer, name: nil, path: gui_path, debounce_ms: 10_000, history_ledger: ledger},
+          id: :w_seq2
+        )
+
+      assert :ok = Writer.persist(writer1, :tab_width, 4)
+      assert :ok = Writer.persist(writer2, :tab_width, 8)
+      assert :ok = Writer.flush(writer1)
+
+      assert File.read!(gui_path) =~ "set :tab_width, 4"
+      scope = :sys.get_state(writer1).history_scope
+      assert %{tab_width: {8, _seq}} = WriterHistory.queued_edits(ledger, scope)
+
+      assert :ok = Writer.flush(writer2)
+      assert File.read!(gui_path) =~ "set :tab_width, 8"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+    end
+
     test "rebase declines hand-written, invalid, or syntax-error external overlay edits without overwriting" do
       root = tmp_dir("writer-strict-rebase")
 

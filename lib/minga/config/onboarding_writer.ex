@@ -1977,6 +1977,18 @@ defmodule Minga.Config.OnboardingWriter do
           term(),
           [Writer.option_name()]
         ) :: String.t()
+  def append_lost_pending_edits_note(message, gui_settings_path, :history_unavailable, [])
+      when is_binary(message) and is_binary(gui_settings_path) do
+    gui_display = bounded_display_path(gui_settings_path)
+
+    note =
+      " Could not verify whether pending Settings changes in #{gui_display} were lost during writer restart (#{error_detail(:history_unavailable)}); inspect #{gui_display} and re-apply any recent Settings changes."
+
+    available = max(@max_save_error_bytes - byte_size(note), 128)
+    bounded_base = Encoding.utf8_prefix_bytes(message, available)
+    cap_wire_error(bounded_base <> note)
+  end
+
   def append_lost_pending_edits_note(message, gui_settings_path, reason, lost_keys)
       when is_binary(message) and is_binary(gui_settings_path) and is_list(lost_keys) do
     if lost_keys == [] do

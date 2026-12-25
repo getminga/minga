@@ -184,10 +184,29 @@ defmodule Minga.Config.WriterHistory do
   @doc "Retires accepted queued edit entries for `keys` in `scope` whose sequence is `<= seq`."
   @spec retire_queued_edits(ledger(), scope(), [option_name()], pos_integer()) :: :ok
   def retire_queued_edits(ledger, scope, keys, seq) when is_list(keys) and is_integer(seq) do
-    if table_alive?(ledger) do
+    if table_alive?(ledger) and keys != [] do
       try do
         Enum.each(keys, fn key ->
-          retire_queued_key(ledger, {:queued_edit, scope, key}, seq)
+          :ets.select_delete(ledger, [
+            {{{:queued_edit, scope, key}, :_, :"$1"}, [{:"=<", :"$1", seq}], [true]}
+          ])
+        end)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  @doc "Atomically retires accepted queued edit entries for each `{key, max_seq}` where `entry_seq <= max_seq`."
+  @spec retire_queued_edit_versions(ledger(), scope(), %{option_name() => non_neg_integer()}) ::
+          :ok
+  def retire_queued_edit_versions(ledger, scope, key_seqs) when is_map(key_seqs) do
+    if table_alive?(ledger) and map_size(key_seqs) > 0 do
+      try do
+        Enum.each(key_seqs, fn {key, max_seq} ->
+          retire_single_queued_version(ledger, scope, key, max_seq)
         end)
       rescue
         ArgumentError -> :ok
@@ -242,13 +261,11 @@ defmodule Minga.Config.WriterHistory do
   def retire_queued_pending_options(ledger, scope, keys, seq)
       when is_list(keys) and is_integer(seq) do
     if table_alive?(ledger) and keys != [] do
-      key_set = MapSet.new(keys)
-
       try do
-        ledger
-        |> :ets.match_object({{:queued_pending, scope, :_, :_}, :_, :_})
-        |> Enum.each(fn {{:queued_pending, ^scope, _srv, key} = ets_key, _val, entry_seq} ->
-          if MapSet.member?(key_set, key) and entry_seq <= seq, do: :ets.delete(ledger, ets_key)
+        Enum.each(keys, fn key ->
+          :ets.select_delete(ledger, [
+            {{{:queued_pending, scope, :_, key}, :_, :"$1"}, [{:"=<", :"$1", seq}], [true]}
+          ])
         end)
       rescue
         ArgumentError -> :ok
@@ -675,18 +692,17 @@ defmodule Minga.Config.WriterHistory do
     :ok
   end
 
-  @spec retire_queued_key(atom() | :ets.tid(), tuple(), pos_integer()) :: :ok
-  defp retire_queued_key(ledger, ets_key, seq) do
-    case :ets.lookup(ledger, ets_key) do
-      [{^ets_key, _val, entry_seq}] when is_integer(entry_seq) and entry_seq <= seq ->
-        :ets.delete(ledger, ets_key)
-
-      _other ->
-        :ok
-    end
+  @spec retire_single_queued_version(atom() | :ets.tid(), scope(), option_name(), term()) :: :ok
+  defp retire_single_queued_version(ledger, scope, key, max_seq)
+       when is_integer(max_seq) and max_seq > 0 do
+    :ets.select_delete(ledger, [
+      {{{:queued_edit, scope, key}, :_, :"$1"}, [{:"=<", :"$1", max_seq}], [true]}
+    ])
 
     :ok
   end
+
+  defp retire_single_queued_version(_ledger, _scope, _key, _max_seq), do: :ok
 
   @spec lookup_version(atom() | :ets.tid(), scope(), option_name()) :: non_neg_integer()
   defp lookup_version(ledger, scope, key) do

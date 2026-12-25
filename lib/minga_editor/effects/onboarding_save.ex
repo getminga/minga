@@ -338,7 +338,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
       {:error, reason} ->
         drain_commit_observer(config_token)
-        {:error, {:save_error, OnboardingWriter.format_error(config_path, reason)}}
+        fail_before_clear(ctx, reason)
     end
   end
 
@@ -411,11 +411,11 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   defp resolve_config_participant_status(:aborted, reason, ctx, _intended) do
-    {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
+    fail_before_clear(ctx, reason)
   end
 
   defp resolve_config_participant_status({:refused, refusal_reason}, _reason, ctx, _intended) do
-    {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, refusal_reason)}}
+    fail_before_clear(ctx, refusal_reason)
   end
 
   defp resolve_config_participant_status(
@@ -444,11 +444,20 @@ defmodule MingaEditor.Effects.OnboardingSave do
         clear_settings_or_rollback(ctx, receipt)
 
       :not_committed ->
-        {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
+        fail_before_clear(ctx, reason)
 
       :ambiguous ->
         reconcile_ambiguous_config_write(reason, ctx, intended)
     end
+  end
+
+  @spec fail_before_clear(save_context(), term()) :: {:error, {:save_error, String.t()}}
+  defp fail_before_clear(ctx, reason) do
+    captured_edits = preflight_edits_snapshot(ctx.gui_preflight)
+    edits_recovery = recover_uncommitted_clear_edits(ctx, nil, captured_edits)
+
+    {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
+    |> maybe_append_lost_edits_note(ctx.gui_settings_path, edits_recovery)
   end
 
   @spec reconcile_ambiguous_config_write(
@@ -1608,10 +1617,14 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp replay_captured_edits(ctx, writer_server, clear_intent, blocked_paths, shared?) do
     ledger = Keyword.get(ctx.config_write_opts, :history_ledger, WriterHistory.default_ledger())
     keys = Writer.uncommitted_edit_keys(clear_intent, ledger)
+    ledger_ok? = history_ledger_matches_intent?(clear_intent, ledger)
 
     cond do
-      keys == [] ->
+      keys == [] and ledger_ok? ->
         :ok
+
+      keys == [] ->
+        check_empty_edits_against_writer(writer_server, clear_intent, blocked_paths)
 
       shared? ->
         {:lost, :shared_config_target, keys}
@@ -1621,6 +1634,28 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
       true ->
         do_recover_uncommitted_edits(writer_server, clear_intent, blocked_paths, keys)
+    end
+  end
+
+  @spec history_ledger_matches_intent?(map(), WriterHistory.ledger()) :: boolean()
+  defp history_ledger_matches_intent?(%{history_epoch: epoch}, ledger) when is_integer(epoch) do
+    WriterHistory.current_epoch(ledger) == {:ok, epoch}
+  end
+
+  defp history_ledger_matches_intent?(_clear_intent, _ledger), do: true
+
+  @spec check_empty_edits_against_writer(
+          GenServer.server() | nil,
+          map(),
+          [String.t()]
+        ) :: :ok | {:lost, term(), [Writer.option_name()]}
+  defp check_empty_edits_against_writer(nil, _clear_intent, _blocked_paths),
+    do: {:lost, :history_unavailable, []}
+
+  defp check_empty_edits_against_writer(writer_server, clear_intent, blocked_paths) do
+    case do_recover_uncommitted_edits(writer_server, clear_intent, blocked_paths, []) do
+      :ok -> :ok
+      {:lost, _reason, _keys} -> {:lost, :history_unavailable, []}
     end
   end
 
