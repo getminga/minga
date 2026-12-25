@@ -10996,6 +10996,231 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute after_reconcile.shell_runtime.state.notice.message =~ "remain in Scratch"
     end
 
+    test "plain chat-only move timeout reconciles cleanly across both folder-event and timeout delivery orders",
+         %{tmp_dir: dir} do
+      parent = self()
+      proj_x = Path.join(dir, "chatonly-src-#{System.unique_integer([:positive])}")
+      proj_y = Path.join(dir, "chatonly-dst-y-#{System.unique_integer([:positive])}")
+      proj_z = Path.join(dir, "chatonly-dst-z-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_x, ".git"))
+      File.mkdir_p!(Path.join(proj_y, ".git"))
+      File.mkdir_p!(Path.join(proj_z, ".git"))
+      {:ok, canon_x} = Minga.Project.Root.canonical_path(proj_x)
+      {:ok, canon_y} = Minga.Project.Root.canonical_path(proj_y)
+      {:ok, canon_z} = Minga.Project.Root.canonical_path(proj_z)
+
+      # 1. :session_timeout arrives first, then working_folder_changed confirms destination.
+      id_1 = "session-chatonly-to-then-folder-#{System.unique_integer([:positive])}"
+      s1 = spawn(fn -> blocking_session_loop(parent, {:project, canon_x}, false) end)
+      on_exit(fn -> send(s1, :stop) end)
+
+      send(s1, :arm_park_cwf_nil)
+
+      in_flight_1 =
+        make_state(dir)
+        |> attach_session(id_1, s1)
+        |> Conversations.update(id_1, &Conversation.in_project(&1, canon_x))
+        |> ConversationWorkflow.open(id_1)
+        |> ProjectMove.handle_tool_request(id_1, canon_y, s1)
+        |> await_editor_move_event()
+
+      {ref_1, _epoch_1} = Map.fetch!(in_flight_1.agent_connection.project_move_requests, id_1)
+      assert_receive {:change_working_folder_blocked, _w1, {:project, ^canon_y}}
+
+      timed_out_1 =
+        ProjectMove.receive_event(
+          in_flight_1,
+          {:moved, id_1, canon_y, :tool, ref_1, s1, 0, {:error, :session_timeout}}
+        )
+
+      assert {:timeout_pending, ^ref_1, ^canon_y, false} =
+               timed_out_1.agent_connection.pending_folder_resyncs[id_1]
+
+      assert timed_out_1.agent_connection.early_exit_scratch_checks == %{}
+
+      assert timed_out_1.shell_runtime.state.notice.message ==
+               "Move to #{Project.collapse_home(canon_y)} timed out while confirming the chat folder."
+
+      refute timed_out_1.shell_runtime.state.notice.message =~ "Scratch"
+      assert [_waiting_card] = timed_out_1.feedback.notifications.items
+
+      confirmed_1 =
+        timed_out_1
+        |> ProjectMove.working_folder_changed(s1, id_1, {:project, canon_y})
+        |> await_editor_move_event()
+
+      assert confirmed_1.agent_connection.pending_folder_resyncs == %{}
+      assert confirmed_1.feedback.notifications.items == []
+      assert {:ok, %{project_root: ^canon_y}} = Conversations.fetch(confirmed_1, id_1)
+
+      assert confirmed_1.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_y)}."
+
+      refute confirmed_1.shell_runtime.state.notice.message =~ "timed out"
+      refute confirmed_1.shell_runtime.state.notice.message =~ "Scratch"
+
+      # 2. :session_timeout first, then async folder reconciliation confirms rollback (stayed in canon_x).
+      id_2 = "session-chatonly-to-then-rollback-#{System.unique_integer([:positive])}"
+      s2 = spawn(fn -> blocking_session_loop(parent, {:project, canon_x}, false) end)
+      on_exit(fn -> send(s2, :stop) end)
+
+      send(s2, :arm_park_cwf_nil)
+
+      in_flight_2 =
+        make_state(dir)
+        |> attach_session(id_2, s2)
+        |> Conversations.update(id_2, &Conversation.in_project(&1, canon_x))
+        |> ConversationWorkflow.open(id_2)
+        |> ProjectMove.handle_tool_request(id_2, canon_z, s2)
+        |> await_editor_move_event()
+
+      {ref_2, _epoch_2} = Map.fetch!(in_flight_2.agent_connection.project_move_requests, id_2)
+      assert_receive {:change_working_folder_blocked, _w2, {:project, ^canon_z}}
+
+      exhausted_2 =
+        in_flight_2
+        |> ProjectMove.receive_event(
+          {:moved, id_2, canon_z, :tool, ref_2, s2, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert exhausted_2.shell_runtime.state.notice.message ==
+               "Move to #{Project.collapse_home(canon_z)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
+
+      refute exhausted_2.shell_runtime.state.notice.message =~ "Scratch"
+      assert [exhausted_card] = exhausted_2.feedback.notifications.items
+      refute exhausted_card.title =~ "Scratch"
+
+      send(s2, :recover_folder)
+
+      rolled_back_2 =
+        exhausted_2
+        |> ProjectMove.resync_pending_folder(id_2)
+        |> await_editor_move_event()
+
+      assert rolled_back_2.agent_connection.pending_folder_resyncs == %{}
+      assert rolled_back_2.feedback.notifications.items == []
+      assert {:ok, %{project_root: ^canon_x}} = Conversations.fetch(rolled_back_2, id_2)
+
+      assert rolled_back_2.shell_runtime.state.notice.message ==
+               "Move to #{Project.collapse_home(canon_z)} timed out; chat remains in #{Project.collapse_home(canon_x)}."
+
+      refute rolled_back_2.shell_runtime.state.notice.message =~ "Scratch"
+
+      # 3. working_folder_changed confirms destination first, then :session_timeout arrives.
+      id_3 = "session-chatonly-folder-then-to-#{System.unique_integer([:positive])}"
+      s3 = spawn(fn -> blocking_session_loop(parent, {:project, canon_x}, false) end)
+      on_exit(fn -> send(s3, :stop) end)
+
+      send(s3, :arm_block_cwf_success)
+
+      in_flight_3 =
+        make_state(dir)
+        |> attach_session(id_3, s3)
+        |> Conversations.update(id_3, &Conversation.in_project(&1, canon_x))
+        |> ConversationWorkflow.open(id_3)
+        |> ProjectMove.handle_tool_request(id_3, canon_z, s3)
+        |> await_editor_move_event()
+
+      {ref_3, _epoch_3} = Map.fetch!(in_flight_3.agent_connection.project_move_requests, id_3)
+      assert_receive {:change_working_folder_blocked, _w3, {:project, ^canon_z}}
+
+      timed_out_after_folder =
+        in_flight_3
+        |> ProjectMove.working_folder_changed(s3, id_3, {:project, canon_z})
+        |> ProjectMove.receive_event(
+          {:moved, id_3, canon_z, :tool, ref_3, s3, 0, {:error, :session_timeout}}
+        )
+
+      assert timed_out_after_folder.agent_connection.pending_folder_resyncs == %{}
+      assert timed_out_after_folder.feedback.notifications.items == []
+      assert {:ok, %{project_root: ^canon_z}} = Conversations.fetch(timed_out_after_folder, id_3)
+
+      assert timed_out_after_folder.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_z)}."
+
+      refute timed_out_after_folder.shell_runtime.state.notice.message =~ "timed out"
+      refute timed_out_after_folder.shell_runtime.state.notice.message =~ "Scratch"
+
+      # 4. Two chat-only timeouts (spilling Move A into retained_timeout_resyncs) followed by
+      # terminal session_stopped report both Move A and Move B as terminal failure cards with zero Scratch wording.
+      id_4 = "session-two-chatonly-timeouts-stop-#{System.unique_integer([:positive])}"
+      s4 = spawn(fn -> blocking_session_loop(parent, {:project, canon_x}, false) end)
+      on_exit(fn -> send(s4, :stop) end)
+
+      send(s4, :arm_park_cwf_nil)
+
+      in_flight_4a =
+        make_state(dir)
+        |> attach_session(id_4, s4)
+        |> Conversations.update(id_4, &Conversation.in_project(&1, canon_x))
+        |> ConversationWorkflow.open(id_4)
+        |> ProjectMove.handle_tool_request(id_4, canon_y, s4)
+        |> await_editor_move_event()
+
+      {ref_4a, _epoch_4a} = Map.fetch!(in_flight_4a.agent_connection.project_move_requests, id_4)
+      assert_receive {:change_working_folder_blocked, _w4a, {:project, ^canon_y}}
+
+      timed_out_4a =
+        in_flight_4a
+        |> ProjectMove.receive_event(
+          {:moved, id_4, canon_y, :tool, ref_4a, s4, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      send(s4, :recover_folder)
+      send(s4, :arm_park_cwf_nil)
+
+      in_flight_4b =
+        timed_out_4a
+        |> ProjectMove.handle_tool_request(id_4, canon_z, s4)
+        |> await_editor_move_event()
+
+      {ref_4b, _epoch_4b} = Map.fetch!(in_flight_4b.agent_connection.project_move_requests, id_4)
+      assert_receive {:change_working_folder_blocked, _w4b, {:project, ^canon_z}}
+
+      timed_out_4b =
+        in_flight_4b
+        |> ProjectMove.receive_event(
+          {:moved, id_4, canon_z, :tool, ref_4b, s4, 0, {:error, :session_timeout}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert [{^ref_4a, ^canon_y, false}] =
+               timed_out_4b.agent_connection.retained_timeout_resyncs[id_4]
+
+      stopped_4 =
+        timed_out_4b
+        |> Conversations.ended(id_4, {:idle, :unavailable})
+        |> ProjectMove.session_stopped(id_4)
+
+      assert stopped_4.agent_connection.pending_folder_resyncs == %{}
+      assert stopped_4.agent_connection.retained_timeout_resyncs == %{}
+
+      cards =
+        MingaEditor.RenderModel.UI.NotificationsBuilder.build(stopped_4.feedback.notifications).items
+
+      assert [_, _] = cards
+
+      assert Enum.any?(cards, fn c ->
+               c.title =~ Project.collapse_home(canon_y) and
+                 c.title =~
+                   "timed out and chat folder could not be confirmed before the chat session ended."
+             end)
+
+      assert Enum.any?(cards, fn c ->
+               c.title =~ Project.collapse_home(canon_z) and
+                 c.title =~
+                   "timed out and chat folder could not be confirmed before the chat session ended."
+             end)
+
+      Enum.each(cards, fn c -> refute c.title =~ "Scratch" end)
+      refute stopped_4.shell_runtime.state.notice.message =~ "Scratch"
+    end
+
     test "successful move to B before B's folder broadcast settles displaced Scratch check for A so moving back to A emits no old failure card",
          %{tmp_dir: dir} do
       parent = self()

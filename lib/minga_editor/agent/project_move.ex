@@ -448,9 +448,14 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     early_refs = MapSet.new(retained_early, &elem(&1, 0))
 
-    extra_timeouts =
+    extra_scratch_timeouts =
       Enum.flat_map(retained_timeouts, fn {r, target, mf?} ->
         if mf? and not MapSet.member?(early_refs, r), do: [{r, target, :unmoved}], else: []
+      end)
+
+    chat_only_timeouts =
+      Enum.flat_map(retained_timeouts, fn {r, target, mf?} ->
+        if not mf? and not MapSet.member?(early_refs, r), do: [target], else: []
       end)
 
     state =
@@ -460,10 +465,15 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> EditorState.prune_attempt_seq_if_unused(r)
       end)
 
-    Enum.reduce(retained_early ++ extra_timeouts, state, fn {r, _t, _k} = entry, acc ->
-      acc
-      |> retire_unresolved_failure(session_id, r)
-      |> publish_early_exit_stop_notice(session_id, entry, nil, resolved_refs)
+    state =
+      Enum.reduce(retained_early ++ extra_scratch_timeouts, state, fn {r, _t, _k} = entry, acc ->
+        acc
+        |> retire_unresolved_failure(session_id, r)
+        |> publish_early_exit_stop_notice(session_id, entry, nil, resolved_refs)
+      end)
+
+    Enum.reduce(chat_only_timeouts, state, fn target, acc ->
+      publish_chat_only_timeout_stop_notice(acc, target)
     end)
   end
 
@@ -687,7 +697,28 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
+  defp publish_resync_stop_notice(
+         state,
+         _session_id,
+         _early_entry,
+         {:timeout_pending, _ref, target_path, false}
+       ),
+       do: publish_chat_only_timeout_stop_notice(state, target_path)
+
   defp publish_resync_stop_notice(state, _session_id, _early_entry, _resync_entry), do: state
+
+  @spec publish_chat_only_timeout_stop_notice(EditorState.t(), String.t()) :: EditorState.t()
+  defp publish_chat_only_timeout_stop_notice(state, target_path) do
+    display = Project.collapse_home(target_path)
+
+    message =
+      "Move to #{display} timed out and chat folder could not be confirmed before the chat session ended."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
 
   @spec pending_watches_for_session(EditorState.t(), String.t()) :: [
           {reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}
@@ -1598,6 +1629,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       handle_unconfirmed_chat_only_timeout(
         state,
         session_id,
+        ref,
         target_path,
         current?,
         live_session
@@ -1651,19 +1683,45 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec handle_unconfirmed_chat_only_timeout(
           EditorState.t(),
           String.t(),
+          reference(),
           String.t(),
           boolean(),
           pid() | nil
         ) :: EditorState.t()
-  defp handle_unconfirmed_chat_only_timeout(state, session_id, target_path, true, _live_session) do
+  defp handle_unconfirmed_chat_only_timeout(
+         state,
+         session_id,
+         ref,
+         target_path,
+         true,
+         _live_session
+       ) do
+    state =
+      state
+      |> spill_or_clear_displaced_resync(session_id)
+      |> EditorState.put_pending_folder_resync(
+        session_id,
+        {:timeout_pending, ref, target_path, false}
+      )
+      |> sync_active_workspace_to_conversation(session_id)
+
+    message = chat_only_timeout_waiting_message(target_path)
+
     state
-    |> sync_active_workspace_to_conversation(session_id)
-    |> settle_deferred_checks_after_error(session_id, target_path)
-    |> NoticeWorkflow.publish(format_error(:session_timeout))
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message, [], id: unresolved_failure_id(session_id, ref))
+    |> resync_pending_folder(session_id, max_reconcile_retries: 1)
     |> MingaEditor.schedule_render(16)
   end
 
-  defp handle_unconfirmed_chat_only_timeout(state, session_id, target_path, false, live_session) do
+  defp handle_unconfirmed_chat_only_timeout(
+         state,
+         session_id,
+         _ref,
+         target_path,
+         false,
+         live_session
+       ) do
     state
     |> run_pending_for_session(session_id, live_session)
     |> settle_deferred_checks_after_error(session_id, target_path)
@@ -1731,6 +1789,25 @@ defmodule MingaEditor.Agent.ProjectMove do
       {displaced, next_state} ->
         retire_unresolved_resync_failure(next_state, session_id, displaced)
     end
+  end
+
+  @spec chat_only_timeout_waiting_message(String.t()) :: String.t()
+  defp chat_only_timeout_waiting_message(target_path),
+    do:
+      "Move to #{Project.collapse_home(target_path)} timed out while confirming the chat folder."
+
+  @spec chat_only_timeout_exhausted_message(String.t()) :: String.t()
+  defp chat_only_timeout_exhausted_message(target_path) do
+    "Move to #{Project.collapse_home(target_path)} timed out and chat folder could not be confirmed. Reopen this chat to check its folder."
+  end
+
+  @spec chat_only_timeout_rollback_message(String.t(), WorkingFolder.t() | nil) :: String.t()
+  defp chat_only_timeout_rollback_message(target_path, folder) do
+    display = Project.collapse_home(target_path)
+
+    if concrete_working_folder?(folder),
+      do: "Move to #{display} timed out; chat remains in #{folder_location_display(folder)}.",
+      else: "Move to #{display} timed out."
   end
 
   @spec timeout_waiting_message(EditorState.t(), String.t(), String.t()) :: String.t()
@@ -3087,8 +3164,11 @@ defmodule MingaEditor.Agent.ProjectMove do
     state = update_retained_timeout_cards_to_exhausted(state, session_id)
 
     case Map.get(state.agent_connection.pending_folder_resyncs, session_id) do
-      {:timeout_pending, timeout_ref, target_path, true} ->
-        message = timeout_exhausted_message(state, session_id, target_path)
+      {:timeout_pending, timeout_ref, target_path, mf?} ->
+        message =
+          if mf?,
+            do: timeout_exhausted_message(state, session_id, target_path),
+            else: chat_only_timeout_exhausted_message(target_path)
 
         state
         |> NoticeWorkflow.publish(message)
@@ -3118,10 +3198,15 @@ defmodule MingaEditor.Agent.ProjectMove do
     retained = Map.get(state.agent_connection.retained_timeout_resyncs, session_id, [])
 
     Enum.reduce(Enum.reverse(retained), state, fn
-      {older_ref, older_target, true}, acc ->
+      {older_ref, older_target, mf?}, acc ->
+        message =
+          if mf?,
+            do: timeout_exhausted_message(acc, session_id, older_target),
+            else: chat_only_timeout_exhausted_message(older_target)
+
         NoticeWorkflow.publish_failure(
           acc,
-          timeout_exhausted_message(acc, session_id, older_target),
+          message,
           [],
           id: unresolved_failure_id(session_id, older_ref)
         )
@@ -3310,18 +3395,19 @@ defmodule MingaEditor.Agent.ProjectMove do
       {{:awaiting_folder, _ref, _canon, _outcome} = awaiting, next_state} ->
         resolve_awaiting_folder_outcome(next_state, session_id, awaiting, true)
 
-      {{:timeout_pending, timeout_ref, target_path, _mf?} = timeout_entry, next_state} ->
+      {{:timeout_pending, timeout_ref, target_path, mf?} = timeout_entry, next_state} ->
         committed = committed_target_if_moved(folder, target_path)
 
         if is_binary(committed) and
              newer_in_flight_move_to?(next_state, session_id, timeout_ref, committed) do
           EditorState.put_pending_folder_resync(next_state, session_id, timeout_entry)
         else
-          resolve_timeout_pending_on_folder(
+          settle_timeout_pending_outcome(
             next_state,
             session_id,
             timeout_ref,
             target_path,
+            mf?,
             folder
           )
         end
@@ -3331,25 +3417,36 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec resolve_timeout_pending_on_folder(
+  @spec settle_timeout_pending_outcome(
           EditorState.t(),
           String.t(),
           reference(),
           String.t(),
-          WorkingFolder.t()
+          boolean(),
+          WorkingFolder.t() | nil
         ) :: EditorState.t()
-  defp resolve_timeout_pending_on_folder(state, session_id, timeout_ref, target_path, folder) do
+  defp settle_timeout_pending_outcome(state, session_id, timeout_ref, target_path, mf?, folder) do
     state =
       state
       |> retire_unresolved_failure(session_id, timeout_ref)
       |> EditorState.prune_attempt_seq_if_unused(timeout_ref)
 
-    if committed_target_if_moved(folder, target_path) != nil do
-      state
-    else
-      state
-      |> clear_matching_early_exit_check(session_id, timeout_ref)
-      |> NoticeWorkflow.publish(timeout_rollback_message(state, session_id, target_path, folder))
+    case {committed_target_if_moved(folder, target_path), mf?} do
+      {committed_target, false} when is_binary(committed_target) ->
+        NoticeWorkflow.publish(state, "Moved chat to #{Project.collapse_home(committed_target)}.")
+
+      {committed_target, true} when is_binary(committed_target) ->
+        state
+
+      {nil, false} ->
+        NoticeWorkflow.publish(state, chat_only_timeout_rollback_message(target_path, folder))
+
+      {nil, true} ->
+        state
+        |> clear_matching_early_exit_check(session_id, timeout_ref)
+        |> NoticeWorkflow.publish(
+          timeout_rollback_message(state, session_id, target_path, folder)
+        )
     end
   end
 
@@ -4989,24 +5086,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp resolve_timeout_pending_reconcile(
          state,
          session_id,
-         {:timeout_pending, timeout_ref, target_path, _mf?},
+         {:timeout_pending, timeout_ref, target_path, mf?},
          committed,
          true
        ) do
-    state =
-      state
-      |> retire_unresolved_failure(session_id, timeout_ref)
-      |> EditorState.prune_attempt_seq_if_unused(timeout_ref)
-
-    if committed_target_if_moved(committed, target_path) != nil do
-      state
-    else
-      state
-      |> clear_matching_early_exit_check(session_id, timeout_ref)
-      |> NoticeWorkflow.publish(
-        timeout_rollback_message(state, session_id, target_path, committed)
-      )
-    end
+    settle_timeout_pending_outcome(state, session_id, timeout_ref, target_path, mf?, committed)
   end
 
   defp resolve_timeout_pending_reconcile(
