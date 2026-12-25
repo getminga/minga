@@ -3220,6 +3220,166 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute ProjectMove.moving_session?(after_state, session)
     end
 
+    test "applies authoritative commit and runs accepted scratch transfer when Session settles after a move timeout",
+         %{tmp_dir: dir} do
+      session_id = "session-settle-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "notes.ex"), "defmodule SettledNotes do end\n")
+
+      target_dir = Path.join(dir, "settle-scratch-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:settle_provider_restarting, self()})
+
+          receive do
+            :proceed_settle_restart -> :ok
+          end
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:settle_scratch_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + 10_000
+          ]
+        )
+
+      assert_receive {:settle_provider_restarting, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      during_timeout = ProjectMove.receive_event(moving_state, timed_out_evt)
+      assert ProjectMove.moving_session?(during_timeout, session)
+
+      send(gate_pid, :proceed_settle_restart)
+
+      assert_receive {:project_move_event,
+                      {:settled, _, ^session_id, {:committed, {:ok, ^canon_target, false, true}}} =
+                        settled_evt}
+
+      settled_state = ProjectMove.receive_event(during_timeout, settled_evt)
+
+      refute ProjectMove.moving_session?(settled_state, session)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert settled_state.workspace.file_tree.project_root == canon_target
+      assert File.read!(Path.join(canon_target, "notes.ex")) == "defmodule SettledNotes do end\n"
+      refute File.exists?(scratch_dir)
+    end
+
+    test "never deletes the destination directory when moving an empty scratch directory into itself by direct path or symlink",
+         %{tmp_dir: dir} do
+      for mode <- [:direct, :symlink] do
+        session_id = "session-empty-self-#{mode}-#{System.unique_integer([:positive])}"
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+        {:ok, canon_scratch} = Minga.Project.Root.canonical_path(scratch_dir)
+
+        session =
+          start_session(
+            session_id: session_id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
+
+        submitted_path =
+          case mode do
+            :direct ->
+              scratch_dir
+
+            :symlink ->
+              alias_path = Path.join(dir, "scratch-alias-#{System.unique_integer([:positive])}")
+              File.ln_s!(scratch_dir, alias_path)
+              alias_path
+          end
+
+        state_0 = attach_session(make_state(dir), session_id, session)
+
+        final_state =
+          state_0
+          |> ProjectMove.submit_target(submitted_path)
+          |> await_event()
+          |> await_event()
+
+        assert File.dir?(scratch_dir)
+        assert File.dir?(canon_scratch)
+        assert Session.working_folder(session) == {:folder, canon_scratch}
+        assert final_state.workspace.file_tree.project_root == canon_scratch
+        refute ProjectMove.moving_session?(final_state, session)
+      end
+    end
+
+    test "records observed_seq on unchanged commits so delayed older commits cannot briefly activate the wrong project",
+         %{tmp_dir: dir} do
+      session_id = "session-unchanged-seq-#{System.unique_integer([:positive])}"
+      proj_a = Path.join(dir, "unchanged-proj-a")
+      proj_b = Path.join(dir, "unchanged-proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_b}, project_root: canon_b]
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      unchanged_2 =
+        {:moved,
+         %{ref: make_ref(), session: session, idle_gen: 0, commit_receipt: {:unchanged, 2}},
+         session_id, canon_b, :tool, {:ok, canon_b, false, false}}
+
+      state_1 = ProjectMove.receive_event(state_0, unchanged_2)
+      assert state_1.workspace.file_tree.project_root == canon_b
+
+      delayed_commit_1 =
+        {:moved,
+         %{ref: make_ref(), session: session, idle_gen: 0, commit_receipt: {:committed, 1}},
+         session_id, canon_a, :prompt, {:ok, canon_a, false, false}}
+
+      state_2 = ProjectMove.receive_event(state_1, delayed_commit_1)
+      assert state_2.workspace.file_tree.project_root == canon_b
+
+      assert state_2.shell_runtime.state.notice.message ==
+               "Moved chat to #{Project.collapse_home(canon_b)}."
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"

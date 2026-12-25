@@ -582,7 +582,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
                         {:ok, ^canon_target_1, false, false}}}}
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:settled, _, ^session_id}}}
+                      {:project_move_event, {:settled, _, ^session_id, _}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
@@ -676,13 +676,14 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
       send(gate_pid, :proceed_timeout_restart)
 
       assert_receive {:trace, ^editor, :receive,
-                      {:project_move_event, {:settled, _, ^session_id}}}
+                      {:project_move_event, {:settled, _, ^session_id, _}}}
     after
       :erlang.trace(editor, false, [:receive])
     end
 
     settled_state = Call.state(editor)
     refute ProjectMove.moving_session?(settled_state, session)
+    assert Session.working_folder(session) == {:project, canon_source}
   end
 
   defp held_scan_buffer_loop(path, hold_scan, test_pid) do

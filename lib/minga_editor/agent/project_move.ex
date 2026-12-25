@@ -106,6 +106,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @type create_attempt :: {:modal, reference()} | :prompt
 
   @typep task_attempt :: create_attempt() | {:move, String.t(), pid(), reference()} | nil
+  @typep commit_target_result ::
+           {:ok, String.t(), boolean(), Session.move_commit_receipt()}
+           | {:error, move_error()}
+           | {:uncertain_settlement, move_error(), map()}
 
   @typedoc "Identity and idle-generation snapshot of one preparation or execution attempt."
   @type move_attempt :: %{
@@ -114,6 +118,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           required(:idle_gen) => non_neg_integer(),
           optional(:commit_receipt) => Session.move_commit_receipt(),
           optional(:committed_canonical) => String.t(),
+          optional(:pending_settlement) => map(),
           optional(:source_canon_prefixes) => [String.t()],
           optional(:session_call_opts) => keyword()
         }
@@ -126,7 +131,8 @@ defmodule MingaEditor.Agent.ProjectMove do
            | {:error, move_error()}}
           | {:prepared, move_attempt(), String.t(), String.t(), origin(), prepare_result()}
           | {:moved, move_attempt(), String.t(), String.t(), origin(), execute_result()}
-          | {:settled, move_attempt(), String.t()}
+          | {:settled, move_attempt(), String.t(),
+             {:committed, execute_result()} | :not_committed}
           | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
@@ -185,8 +191,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @doc "Completes a move asynchronously after the user answers the single `y/n` confirmation for non-empty scratch files."
-  @spec confirm_scratch_move(EditorState.t(), pending_target(), boolean()) :: EditorState.t()
-  def confirm_scratch_move(state, pending, move_files?) when is_boolean(move_files?) do
+  @spec confirm_scratch_move(EditorState.t(), pending_target(), boolean(), keyword()) ::
+          EditorState.t()
+  def confirm_scratch_move(state, pending, move_files?, opts \\ [])
+      when is_boolean(move_files?) do
     cond do
       not prepared_origin_current?(state, pending.session_id, pending.session, pending.origin) ->
         state
@@ -216,7 +224,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           pending.source,
           pending.target,
           move_files?,
-          pending.origin
+          pending.origin,
+          Keyword.get(opts, :session_call_opts, [])
         )
     end
   end
@@ -339,8 +348,33 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  def receive_event(state, {:settled, attempt, session_id}) do
-    pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
+  def receive_event(state, {:settled, attempt, session_id, outcome}) do
+    local_session = resolve_local_session(state, session_id)
+
+    case outcome do
+      {:committed, {:ok, canonical, created?, move_files?}}
+      when local_session == attempt.session ->
+        apply_committed_move(
+          state,
+          attempt,
+          session_id,
+          canonical,
+          {:ok, success_message(canonical, created?, move_files?)}
+        )
+
+      {:committed, {:error, reason}}
+      when local_session == attempt.session and is_map_key(attempt, :committed_canonical) ->
+        apply_committed_move(
+          state,
+          attempt,
+          session_id,
+          attempt.committed_canonical,
+          {:transfer_failed, reason}
+        )
+
+      _not_committed_or_stale ->
+        pop_matching_attempt(state, session_id, attempt.session, attempt.ref)
+    end
   end
 
   def receive_event(state, {:project_created, attempt, {:ok, canonical, created?}}) do
@@ -710,7 +744,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) ::
           {execute_result(),
-           %{commit_receipt: Session.move_commit_receipt(), committed_canonical: String.t()}
+           %{
+             optional(:commit_receipt) => Session.move_commit_receipt(),
+             optional(:committed_canonical) => String.t(),
+             optional(:pending_settlement) => map()
+           }
            | nil}
   defp execute_move_io_with_receipt(session, source, target, move_files?, opts) do
     with {:ok, fence} <- fetch_move_fence(session, source),
@@ -721,7 +759,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       {finalize_after_commit(source, canonical, created?, move_files?),
        %{commit_receipt: commit_receipt, committed_canonical: canonical}}
     else
-      {:error, _reason} = error -> {error, nil}
+      {:uncertain_settlement, reason, settlement} ->
+        pending = Map.merge(settlement, %{source: source, move_files?: move_files?})
+        {{:error, reason}, %{pending_settlement: pending}}
+
+      {:error, _reason} = error ->
+        {error, nil}
     end
   end
 
@@ -1008,7 +1051,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          target,
          move_files?,
          origin,
-         session_call_opts \\ []
+         session_call_opts
        ) do
     editor = self()
     target_path = elem(target, 1)
@@ -1053,8 +1096,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     session = attempt.session
 
     work = fn ->
-      await_session_settled(session)
-      send(editor, {:project_move_event, {:settled, attempt, session_id}})
+      {settled_attempt, outcome} = settle_with_session(attempt)
+      send(editor, {:project_move_event, {:settled, settled_attempt, session_id, outcome}})
     end
 
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
@@ -1063,12 +1106,43 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec await_session_settled(pid()) :: :ok
-  defp await_session_settled(session) do
-    _snapshot = Session.working_folder_snapshot(session, :infinity)
-    :ok
-  catch
-    :exit, _reason -> :ok
+  @spec settle_with_session(move_attempt()) ::
+          {move_attempt(), {:committed, execute_result()} | :not_committed}
+  defp settle_with_session(%{session: session, pending_settlement: pending} = attempt) do
+    base_attempt = Map.delete(attempt, :pending_settlement)
+
+    case safe_working_folder_snapshot(session, session_call_opts: [probe_timeout: :infinity]) do
+      {:ok, {observed, seq}} when is_integer(seq) and seq > 0 ->
+        if WorkingFolder.same_place?(observed, pending.new_folder) do
+          result =
+            finalize_after_commit(
+              pending.source,
+              pending.canonical,
+              pending.created?,
+              pending.move_files?
+            )
+
+          settled_attempt =
+            Map.merge(base_attempt, %{
+              commit_receipt: {:committed, seq},
+              committed_canonical: pending.canonical
+            })
+
+          {settled_attempt, {:committed, result}}
+        else
+          {base_attempt, :not_committed}
+        end
+
+      _unavailable_or_uncommitted ->
+        {base_attempt, :not_committed}
+    end
+  end
+
+  defp settle_with_session(%{session: session} = attempt) do
+    _snapshot =
+      safe_working_folder_snapshot(session, session_call_opts: [probe_timeout: :infinity])
+
+    {attempt, :not_committed}
   end
 
   @spec maybe_put_session_call_opts(move_attempt(), keyword()) :: move_attempt()
@@ -1131,27 +1205,23 @@ defmodule MingaEditor.Agent.ProjectMove do
           origin()
         ) :: prepare_result()
   defp classify_prepared_move(session_id, session, {:scratch, dir} = source, target, origin) do
-    case non_empty_entries(dir) do
-      [] ->
-        {:ready, source, target}
-
-      entries ->
-        case maybe_check_existing_collisions(dir, target) do
-          :ok ->
-            {:prompt_scratch_confirm,
-             %{
-               session: session,
-               session_id: session_id,
-               source: source,
-               target: target,
-               scratch_entries: entries,
-               origin: origin,
-               source_canon_prefixes: source_canon_prefixes(source)
-             }}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
+    with false <- same_directory?(dir, elem(target, 1)),
+         [_ | _] = entries <- non_empty_entries(dir),
+         :ok <- maybe_check_existing_collisions(dir, target) do
+      {:prompt_scratch_confirm,
+       %{
+         session: session,
+         session_id: session_id,
+         source: source,
+         target: target,
+         scratch_entries: entries,
+         origin: origin,
+         source_canon_prefixes: source_canon_prefixes(source)
+       }}
+    else
+      true -> {:ready, source, target}
+      [] -> {:ready, source, target}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -1458,9 +1528,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           Session.move_fence(),
           WorkingFolder.move_target(),
           keyword()
-        ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
-          | {:error, move_error()}
+        ) :: commit_target_result()
   defp prepare_target_and_commit(session, source, fence, {:existing, canonical}, opts) do
     canonical = resolve_canonical_dir(canonical)
     coord = move_coordinator(opts)
@@ -1584,9 +1652,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           [created_dir()],
           {String.t(), FileIdentity.t() | nil, owned_tree()},
           keyword()
-        ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
-          | {:error, move_error()}
+        ) :: commit_target_result()
   defp publish_and_commit_created_target(
          session,
          source,
@@ -1628,9 +1694,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           [created_dir()],
           {String.t(), FileIdentity.t() | nil, owned_tree()},
           keyword()
-        ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
-          | {:error, move_error()}
+        ) :: commit_target_result()
   defp publish_locked_target(
          session,
          source,
@@ -1880,9 +1944,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           rollback_target(),
           keyword()
-        ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
-          | {:error, move_error()}
+        ) :: commit_target_result()
   defp commit_created_target(session, source, fence, canonical, rollback_info, opts) do
     new_folder = WorkingFolder.at(canonical)
     {:created, _published_git, created_dirs, _canon, _claim, identity, _coord} = rollback_info
@@ -1929,9 +1991,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           boolean(),
           rollback_target(),
           keyword()
-        ) ::
-          {:ok, String.t(), boolean(), Session.move_commit_receipt()}
-          | {:error, move_error()}
+        ) :: commit_target_result()
   defp commit_move_to_session(
          session,
          source,
@@ -1950,7 +2010,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:uncertain_commit, reason} ->
         adopt_claim(rollback_info)
 
-        reconcile_uncertain_commit(
+        handle_uncertain_commit(
           session,
           source,
           new_folder,
@@ -1975,6 +2035,37 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error, _reason} = error ->
         rollback_target(rollback_info)
         error
+    end
+  end
+
+  @spec handle_uncertain_commit(
+          pid(),
+          WorkingFolder.t(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean(),
+          term(),
+          keyword()
+        ) :: commit_target_result()
+  defp handle_uncertain_commit(session, source, new_folder, canonical, created?, reason, opts) do
+    case reconcile_uncertain_commit(
+           session,
+           source,
+           new_folder,
+           canonical,
+           created?,
+           reason,
+           opts
+         ) do
+      {:ok, _canonical, _created?, _receipt} = ok ->
+        ok
+
+      {:error, error_reason} ->
+        if WorkingFolder.same_place?(source, new_folder),
+          do: {:error, error_reason},
+          else:
+            {:uncertain_settlement, error_reason,
+             %{new_folder: new_folder, canonical: canonical, created?: created?}}
     end
   end
 
@@ -2516,22 +2607,48 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec preflight_scratch_collision(WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
           :ok | {:error, move_error()}
-  defp preflight_scratch_collision({:scratch, dir}, {:existing, target_dir}, true),
-    do: check_scratch_collisions(dir, target_dir)
+  defp preflight_scratch_collision({:scratch, dir}, {:existing, target_dir}, true) do
+    if same_directory?(dir, target_dir),
+      do: :ok,
+      else: check_scratch_collisions(dir, target_dir)
+  end
 
   defp preflight_scratch_collision(_source, _target, _move_files?), do: :ok
 
   @spec finalize_scratch_after_move(WorkingFolder.t(), String.t(), boolean()) ::
           :ok | {:error, move_error()}
-  defp finalize_scratch_after_move({:scratch, dir}, canonical, true),
-    do: move_scratch_files(dir, canonical)
+  defp finalize_scratch_after_move({:scratch, dir} = scratch, canonical, move_files?) do
+    cond do
+      same_directory?(dir, canonical) ->
+        :ok
 
-  defp finalize_scratch_after_move({:scratch, _dir} = scratch, _canonical, false) do
-    _ = WorkingFolder.cleanup_if_empty(scratch)
-    :ok
+      move_files? ->
+        move_scratch_files(dir, canonical)
+
+      true ->
+        _ = WorkingFolder.cleanup_if_empty(scratch)
+        :ok
+    end
   end
 
   defp finalize_scratch_after_move(_other, _canonical, _move_files?), do: :ok
+
+  @spec same_directory?(String.t(), String.t()) :: boolean()
+  defp same_directory?(path_a, path_b) when is_binary(path_a) and is_binary(path_b) do
+    canon_same? =
+      case {Root.canonical_path(path_a), Root.canonical_path(path_b)} do
+        {{:ok, canon_a}, {:ok, canon_b}} -> canon_a == canon_b
+        _error -> Path.expand(path_a) == Path.expand(path_b)
+      end
+
+    identity_same? =
+      case {dir_identity(path_a), dir_identity(path_b)} do
+        {id_a, id_b} when is_tuple(id_a) and is_tuple(id_b) -> id_a == id_b
+        _missing -> false
+      end
+
+    canon_same? or identity_same?
+  end
 
   @spec ensure_movable_destination(WorkingFolder.t()) :: :ok | {:error, :invalid_folder}
   defp ensure_movable_destination(folder) do
@@ -2885,6 +3002,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:unchanged, observed_seq} when is_integer(observed_seq) and observed_seq >= latest_seq ->
         state
         |> pop_matching_attempt(session_id, attempt.session, attempt.ref)
+        |> put_committed_sequence(session_id, attempt.session, observed_seq)
         |> register_and_activate_project(canonical)
         |> publish_committed_outcome(canonical, outcome)
         |> MingaEditor.schedule_render(16)
