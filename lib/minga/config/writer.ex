@@ -1419,6 +1419,16 @@ defmodule Minga.Config.Writer do
   @spec parse_strict_overlay_values(String.t(), atom()) ::
           {:ok, %{option_name() => term()}} | {:error, atom()}
   defp parse_strict_overlay_values(content, error_reason \\ :write_target_changed) do
+    if String.valid?(content) do
+      parse_valid_overlay_lines(content, error_reason)
+    else
+      {:error, error_reason}
+    end
+  end
+
+  @spec parse_valid_overlay_lines(String.t(), atom()) ::
+          {:ok, %{option_name() => term()}} | {:error, atom()}
+  defp parse_valid_overlay_lines(content, error_reason) do
     content
     |> String.split(~r/\r?\n/)
     |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->

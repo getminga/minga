@@ -552,6 +552,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       err = OnboardingWriter.format_error(huge_config, huge_reason)
       assert byte_size(err) <= 4_096
       assert err =~ "config.exs"
+      refute String.contains?(err, "detacnurt")
       assert String.valid?(err)
 
       rollback_err =
@@ -567,6 +568,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert rollback_err =~ "Recovery:"
       assert rollback_err =~ "config.exs"
       assert rollback_err =~ "gui_settings.exs"
+      refute String.contains?(rollback_err, "detacnurt")
       assert String.valid?(rollback_err)
 
       ambig_cfg =
@@ -575,6 +577,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert byte_size(ambig_cfg) <= 4_096
       assert ambig_cfg =~ "Recovery:"
       assert ambig_cfg =~ "config.exs"
+      refute String.contains?(ambig_cfg, "detacnurt")
 
       ambig_settings =
         OnboardingWriter.format_ambiguous_settings_error(huge_config, huge_gui, huge_reason)
@@ -582,6 +585,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert byte_size(ambig_settings) <= 4_096
       assert ambig_settings =~ "Recovery:"
       assert ambig_settings =~ "gui_settings.exs"
+      refute String.contains?(ambig_settings, "detacnurt")
 
       onb =
         MingaEditor.State.Onboarding.new(

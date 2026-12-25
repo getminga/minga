@@ -817,19 +817,47 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec bounded_display_path(String.t(), pos_integer()) :: String.t()
   defp bounded_display_path(path, max_bytes \\ @max_display_path_bytes) do
-    display = display_path(path)
+    display = path |> display_path() |> sanitize_utf8()
 
     if byte_size(display) <= max_bytes do
       display
     else
-      tail =
-        display
-        |> String.reverse()
-        |> Encoding.utf8_prefix_bytes(max(max_bytes - 3, 1))
-        |> String.reverse()
-
-      "..." <> tail
+      limit = max(max_bytes - 3, 1)
+      window_bytes = min(byte_size(display), limit + 4)
+      start = byte_size(display) - window_bytes
+      tail_slice = binary_part(display, start, window_bytes) |> drop_utf8_continuation_bytes()
+      "..." <> drop_leading_graphemes_to_fit(tail_slice, limit)
     end
+  end
+
+  @spec drop_utf8_continuation_bytes(binary()) :: String.t()
+  defp drop_utf8_continuation_bytes(<<0b10::2, _::6, rest::binary>>),
+    do: drop_utf8_continuation_bytes(rest)
+
+  defp drop_utf8_continuation_bytes(text), do: text
+
+  @spec drop_leading_graphemes_to_fit(String.t(), pos_integer()) :: String.t()
+  defp drop_leading_graphemes_to_fit(text, max_bytes) do
+    if byte_size(text) <= max_bytes do
+      text
+    else
+      case String.next_grapheme(text) do
+        {_grapheme, rest} -> drop_leading_graphemes_to_fit(rest, max_bytes)
+        nil -> ""
+      end
+    end
+  end
+
+  @spec sanitize_utf8(binary()) :: String.t()
+  defp sanitize_utf8(text) when is_binary(text) do
+    if String.valid?(text), do: text, else: ascii_fallback(text)
+  end
+
+  @spec ascii_fallback(binary()) :: String.t()
+  defp ascii_fallback(text) do
+    text
+    |> String.chunk(:valid)
+    |> Enum.map_join("", fn chunk -> if String.valid?(chunk), do: chunk, else: "?" end)
   end
 
   @spec cap_wire_error(String.t()) :: String.t()

@@ -875,6 +875,28 @@ defmodule Minga.Config.WriterTest do
       assert :ok = Writer.persist(hand_writer, :wrap, true)
       assert :ok = Writer.flush(hand_writer)
       assert File.read!(hand_gui) == hand_original
+
+      # Invalid UTF-8 bytes at startup (and during rebase) fail closed without crashing Writer.
+      bad_utf8_gui = Path.join(root, "bad_utf8_gui_settings.exs")
+      bad_bytes = <<0xFF, 0xFE, "set :theme, :catppuccin_latte\n"::binary>>
+      File.write!(bad_utf8_gui, bad_bytes)
+
+      bad_writer =
+        start_supervised!({Writer, name: nil, path: bad_utf8_gui, debounce_ms: 10_000},
+          id: :bad_utf8
+        )
+
+      ref = Process.monitor(bad_writer)
+
+      assert {:error, :unsupported_overlay} =
+               Writer.preflight_clear(bad_writer, [:theme], bad_utf8_gui)
+
+      assert :ok = Writer.persist(bad_writer, :wrap, true)
+      assert :ok = Writer.flush(bad_writer)
+      refute_receive {:DOWN, ^ref, :process, ^bad_writer, _reason}, 0
+      Process.demonitor(ref, [:flush])
+      assert Process.alive?(bad_writer)
+      assert File.read!(bad_utf8_gui) == bad_bytes
     end
   end
 
