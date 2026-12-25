@@ -96,6 +96,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.Admission do
   def action_scope(%Target{surface: :command_completion}), do: {:modal, :minibuffer_choice}
 
   def action_scope({:open_file, _path}), do: :document_open
+  def action_scope({:execute_command, "open_file_dialog"}), do: :document_open
 
   def action_scope({:execute_command, cmd}) when cmd in ["quit_all", "quit", "force_quit"],
     do: :quit_command

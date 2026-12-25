@@ -3,12 +3,14 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
 
   alias Minga.Buffer
   alias MingaEditor.FocusOwner
+  alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Handlers.GuiActionHandler.Admission
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.State.Frontend
   alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
   alias MingaEditor.State.Onboarding
   alias MingaEditor.State.Picker, as: PickerState
@@ -91,23 +93,41 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
   end
 
   @tag :tmp_dir
-  test "GuiActionHandler.dispatch admits Finder open_file while blocking modeline extension_list behind a picker",
+  test "GuiActionHandler.dispatch admits Finder open_file and open_file_dialog while blocking modeline extension_list behind a picker",
        %{tmp_dir: dir} do
     path = Path.join(dir, "from_finder.txt")
     File.write!(path, "opened from finder")
 
     ctx = start_editor("original")
-    state = editor_state(ctx)
+    parent = self()
+    {:ok, port_manager} = Task.start_link(fn -> lifecycle_port_loop(parent) end)
+
+    state =
+      editor_state(ctx)
+      |> Map.update!(:frontend, fn %Frontend{} = frontend ->
+        %Frontend{
+          frontend
+          | capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+            port_manager: port_manager
+        }
+      end)
 
     picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
     ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
     picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
 
     assert Admission.admits?(picker_open, {:open_file, path})
+    assert Admission.admits?(picker_open, {:execute_command, "open_file_dialog"})
 
     blocked = GuiActionHandler.dispatch(picker_open, {:execute_command, "extension_list"})
     assert blocked == picker_open
     assert ExtensionsDrawerWorkflow.shown(blocked) == nil
+
+    _dialog_state =
+      GuiActionHandler.dispatch(picker_open, {:execute_command, "open_file_dialog"})
+
+    assert_receive {:file_dialog_command, command}
+    assert {_request_id, :open, ""} = decode_file_dialog_request(command)
 
     opened = GuiActionHandler.dispatch(picker_open, {:open_file, path})
     assert Buffer.file_path(opened.workspace.buffers.active) == path
@@ -126,6 +146,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
 
     assert FocusOwner.exclusive_modal(conflict) == :conflict
     refute Admission.admits?(conflict, {:open_file, "/tmp/demo.ex"})
+    refute Admission.admits?(conflict, {:execute_command, "open_file_dialog"})
 
     new_project =
       ModalWorkflow.transition(
@@ -135,6 +156,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
 
     assert FocusOwner.exclusive_modal(new_project) == :new_project
     refute Admission.admits?(new_project, {:open_file, "/tmp/demo.ex"})
+    refute Admission.admits?(new_project, {:execute_command, "open_file_dialog"})
     assert Admission.admits?(new_project, {:surface_action, 193, 1, "submit", 0})
     assert Admission.admits?(new_project, {:surface_action, 193, 1, "cancel", 0})
 
@@ -172,5 +194,21 @@ defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
     picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
     refute Admission.admits?(picker_open, {:surface_action, 193, 1, "submit", 0})
     refute Admission.admits?(picker_open, {:surface_action, 194, 1, "next", 0})
+  end
+
+  defp lifecycle_port_loop(parent) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:file_dialog_command, command})
+        GenServer.reply(from, :accepted)
+        lifecycle_port_loop(parent)
+    end
+  end
+
+  defp decode_file_dialog_request(
+         <<_opcode, payload_length::16, payload::binary-size(payload_length)>>
+       ) do
+    <<request_id::32, kind::8, path_length::16, path::binary-size(path_length)>> = payload
+    {request_id, if(kind == 0, do: :open, else: :other), path}
   end
 end
