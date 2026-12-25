@@ -19020,5 +19020,51 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert notice_2 =~ "cannot move scratch workspace into itself"
       refute notice_2 =~ "{:cannot_move_into_self"
     end
+
+    test "refuses .git collision before creating target or committing when promoting git-initialized scratch",
+         %{tmp_dir: dir} do
+      session_id = "session-git-scratch-collision-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      assert :ok = Minga.Git.System.init_repo(scratch_dir)
+      draft = Path.join(scratch_dir, "draft.txt")
+      File.write!(draft, "keep-in-scratch")
+
+      new_target = Path.join(dir, "new-git-collision-project")
+      expected_git = Path.join(new_target, ".git")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      clean_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      assert {:error, {:collision, ^expected_git}} =
+               ProjectMove.prepare_move(session_id, session, new_target, :prompt)
+
+      refute File.exists?(new_target)
+
+      assert {:error, {:collision, ^expected_git}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:create, new_target},
+                 true,
+                 session_id: session_id,
+                 review_context: clean_context
+               )
+
+      assert Session.working_folder(session) == scratch
+      assert File.read!(draft) == "keep-in-scratch"
+      refute File.exists?(new_target)
+    end
   end
 end

@@ -8341,6 +8341,12 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with :ok <- ensure_created_project_destination(new_folder, canonical),
          {:ok, dest_identity} <- ensure_created_identity(canonical, identity),
+         :ok <-
+           check_created_target_collisions(
+             source,
+             canonical,
+             Keyword.get(opts, :move_files?, false)
+           ),
          {:ok, refreshed_opts} <- refresh_opts(opts, source),
          :ok <- ensure_move_eligible_for_commit(session, source, fence, refreshed_opts) do
       commit_move_to_session(
@@ -9095,7 +9101,29 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp maybe_check_existing_collisions(dir, {:existing, target_dir}),
     do: check_scratch_collisions(dir, target_dir)
 
-  defp maybe_check_existing_collisions(_dir, {:create, _target_dir}), do: :ok
+  defp maybe_check_existing_collisions(dir, {:create, target_dir}),
+    do: check_created_target_git_collision(dir, target_dir)
+
+  @spec check_created_target_git_collision(String.t(), String.t()) :: :ok | {:error, move_error()}
+  defp check_created_target_git_collision(scratch_dir, target_dir) do
+    git_path = Path.join(scratch_dir, ".git")
+
+    case File.lstat(git_path) do
+      {:ok, _stat} -> {:error, {:collision, Path.join(target_dir, ".git")}}
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, {:file_move_failed, git_path, reason}}
+    end
+  end
+
+  @spec check_created_target_collisions(WorkingFolder.t(), String.t(), boolean()) ::
+          :ok | {:error, move_error()}
+  defp check_created_target_collisions({:scratch, scratch_dir}, canonical, true) do
+    if same_directory?(scratch_dir, canonical),
+      do: :ok,
+      else: check_scratch_collisions(scratch_dir, canonical)
+  end
+
+  defp check_created_target_collisions(_source, _canonical, _move_files?), do: :ok
 
   @spec preflight_scratch_collision(WorkingFolder.t(), WorkingFolder.move_target(), boolean()) ::
           :ok | {:error, move_error()}
@@ -9110,9 +9138,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp preflight_scratch_collision({:scratch, dir} = source, {:create, target_dir}, true) do
-    if same_directory?(dir, target_dir),
-      do: :ok,
-      else: ensure_target_outside_source(source, target_dir)
+    if same_directory?(dir, target_dir) do
+      :ok
+    else
+      with :ok <- ensure_target_outside_source(source, target_dir) do
+        check_created_target_git_collision(dir, target_dir)
+      end
+    end
   end
 
   defp preflight_scratch_collision(_source, _target, _move_files?), do: :ok
