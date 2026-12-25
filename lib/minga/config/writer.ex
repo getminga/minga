@@ -2014,54 +2014,26 @@ defmodule Minga.Config.Writer do
     result = write_target_values(target_info, remaining, write_opts)
     staged_identity = take_writer_staged_identity(staged_ref)
 
+    clear_context = %{
+      names: names,
+      target_info: target_info,
+      original_bytes: original_bytes,
+      remaining: remaining,
+      pre_dirty_values: pre_dirty_values,
+      pending_options: pending_options,
+      pre_pending_options: pre_pending_options,
+      clear_seq: clear_seq,
+      writer_instance: writer_instance,
+      history_epoch: history_epoch,
+      history_scope: history_scope,
+      native_opts: native_opts,
+      previous_revision: state.loaded_revision,
+      staged_identity: staged_identity
+    }
+
     case result do
-      {:ok, {new_stamp, new_hash, new_mode} = loaded_revision} ->
-        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
-        retire_committed_clear_edits(state, pre_dirty_values, names, clear_seq)
-
-        WriterHistory.finish_cleared_snapshot(
-          state.history_ledger,
-          history_scope,
-          target_info.target_path,
-          remaining
-        )
-
-        notify_clear_receipt(native_opts, %{
-          requested_path: state.path,
-          target_path: target_info.target_path,
-          symlink?: target_info.symlink?,
-          created?: not target_info.exists?,
-          noop?: false,
-          mode: new_mode,
-          stamp: new_stamp,
-          content_hash: new_hash,
-          bytes: written_bytes,
-          staged_identity: staged_identity,
-          pre_exists?: target_info.exists?,
-          pre_original_bytes: original_bytes,
-          pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pre_pending_options,
-          clear_seq: clear_seq,
-          writer_instance: writer_instance,
-          history_epoch: history_epoch,
-          history_scope: history_scope
-        })
-
-        next_state =
-          state
-          |> cancel_timer()
-          |> Map.merge(%{
-            values: remaining,
-            dirty_values: %{},
-            pending_options: pending_options,
-            key_versions: bump_key_versions(state.key_versions, names, clear_seq),
-            dirty?: false,
-            loaded_revision: loaded_revision,
-            loaded_target_path: target_info.target_path,
-            loaded_identity: staged_identity || target_file_identity(target_info.target_path)
-          })
-
-        {:reply, :ok, next_state}
+      {:ok, {_new_stamp, _new_hash, _new_mode} = loaded_revision} ->
+        finalize_committed_clear(clear_context, loaded_revision, written_bytes, state)
 
       {:ok, nil} ->
         WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
@@ -2087,46 +2059,10 @@ defmodule Minga.Config.Writer do
             loaded_identity: nil
           })
 
-        reconcile_unconfirmed_clear_in_writer(
-          %{
-            names: names,
-            target_info: target_info,
-            original_bytes: original_bytes,
-            remaining: remaining,
-            pre_dirty_values: pre_dirty_values,
-            pending_options: pending_options,
-            pre_pending_options: pre_pending_options,
-            clear_seq: clear_seq,
-            writer_instance: writer_instance,
-            history_epoch: history_epoch,
-            history_scope: history_scope,
-            native_opts: native_opts,
-            previous_revision: state.loaded_revision,
-            staged_identity: staged_identity
-          },
-          cleared_state
-        )
+        reconcile_unconfirmed_clear_in_writer(clear_context, cleared_state)
 
       {:error, :write_outcome_unconfirmed} ->
-        reconcile_unconfirmed_clear_in_writer(
-          %{
-            names: names,
-            target_info: target_info,
-            original_bytes: original_bytes,
-            remaining: remaining,
-            pre_dirty_values: pre_dirty_values,
-            pending_options: pending_options,
-            pre_pending_options: pre_pending_options,
-            clear_seq: clear_seq,
-            writer_instance: writer_instance,
-            history_epoch: history_epoch,
-            history_scope: history_scope,
-            native_opts: native_opts,
-            previous_revision: state.loaded_revision,
-            staged_identity: staged_identity
-          },
-          state
-        )
+        reconcile_unconfirmed_clear_in_writer(clear_context, state)
 
       {:error, reason} ->
         WriterHistory.clear_pending_clear(state.history_ledger, history_scope)
@@ -2161,21 +2097,11 @@ defmodule Minga.Config.Writer do
         ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
   defp reconcile_unconfirmed_clear_in_writer(
          %{
-           names: names,
            target_info: target_info,
-           original_bytes: original_bytes,
            remaining: remaining,
-           pre_dirty_values: pre_dirty_values,
-           pending_options: pending_options,
-           pre_pending_options: pre_pending_options,
-           clear_seq: clear_seq,
-           writer_instance: writer_instance,
-           history_epoch: history_epoch,
-           history_scope: history_scope,
-           native_opts: native_opts,
            previous_revision: previous_revision,
            staged_identity: staged_identity
-         },
+         } = clear_context,
          state
        ) do
     expected_bytes = render_values(remaining)
@@ -2193,53 +2119,8 @@ defmodule Minga.Config.Writer do
            target_info,
            staged_check
          ) do
-      {:ok, {new_stamp, new_hash, new_mode} = new_revision} ->
-        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
-        retire_committed_clear_edits(state, pre_dirty_values, names, clear_seq)
-
-        WriterHistory.finish_cleared_snapshot(
-          state.history_ledger,
-          history_scope,
-          target_info.target_path,
-          remaining
-        )
-
-        notify_clear_receipt(native_opts, %{
-          requested_path: state.path,
-          target_path: target_info.target_path,
-          symlink?: target_info.symlink?,
-          created?: not target_info.exists?,
-          noop?: false,
-          mode: new_mode,
-          stamp: new_stamp,
-          content_hash: new_hash,
-          bytes: expected_bytes,
-          staged_identity: staged_identity,
-          pre_exists?: target_info.exists?,
-          pre_original_bytes: original_bytes,
-          pre_dirty_values: pre_dirty_values,
-          pre_pending_options: pre_pending_options,
-          clear_seq: clear_seq,
-          writer_instance: writer_instance,
-          history_epoch: history_epoch,
-          history_scope: history_scope
-        })
-
-        next_state =
-          state
-          |> cancel_timer()
-          |> Map.merge(%{
-            values: remaining,
-            dirty_values: %{},
-            pending_options: pending_options,
-            key_versions: bump_key_versions(state.key_versions, names, clear_seq),
-            dirty?: false,
-            loaded_revision: new_revision,
-            loaded_target_path: target_info.target_path,
-            loaded_identity: staged_identity || target_file_identity(target_info.target_path)
-          })
-
-        {:reply, :ok, next_state}
+      {:ok, {_new_stamp, _new_hash, _new_mode} = new_revision} ->
+        finalize_committed_clear(clear_context, new_revision, expected_bytes, state)
 
       :unverified ->
         Minga.Log.warning(
@@ -2249,6 +2130,80 @@ defmodule Minga.Config.Writer do
 
         {:reply, {:error, :write_outcome_unconfirmed}, state}
     end
+  end
+
+  @spec finalize_committed_clear(
+          map(),
+          {WriteTarget.stamp(), binary(), non_neg_integer()},
+          binary(),
+          state()
+        ) :: {:reply, :ok, state()}
+  defp finalize_committed_clear(
+         %{
+           names: names,
+           target_info: target_info,
+           original_bytes: original_bytes,
+           remaining: remaining,
+           pre_dirty_values: pre_dirty_values,
+           pending_options: pending_options,
+           pre_pending_options: pre_pending_options,
+           clear_seq: clear_seq,
+           writer_instance: writer_instance,
+           history_epoch: history_epoch,
+           history_scope: history_scope,
+           native_opts: native_opts,
+           staged_identity: staged_identity
+         },
+         {new_stamp, new_hash, new_mode} = new_revision,
+         bytes,
+         state
+       ) do
+    WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+    retire_committed_clear_edits(state, pre_dirty_values, names, clear_seq)
+
+    WriterHistory.finish_cleared_snapshot(
+      state.history_ledger,
+      history_scope,
+      target_info.target_path,
+      remaining
+    )
+
+    notify_clear_receipt(native_opts, %{
+      requested_path: state.path,
+      target_path: target_info.target_path,
+      symlink?: target_info.symlink?,
+      created?: not target_info.exists?,
+      noop?: false,
+      mode: new_mode,
+      stamp: new_stamp,
+      content_hash: new_hash,
+      bytes: bytes,
+      staged_identity: staged_identity,
+      pre_exists?: target_info.exists?,
+      pre_original_bytes: original_bytes,
+      pre_dirty_values: pre_dirty_values,
+      pre_pending_options: pre_pending_options,
+      clear_seq: clear_seq,
+      writer_instance: writer_instance,
+      history_epoch: history_epoch,
+      history_scope: history_scope
+    })
+
+    next_state =
+      state
+      |> cancel_timer()
+      |> Map.merge(%{
+        values: remaining,
+        dirty_values: %{},
+        pending_options: pending_options,
+        key_versions: bump_key_versions(state.key_versions, names, clear_seq),
+        dirty?: false,
+        loaded_revision: new_revision,
+        loaded_target_path: target_info.target_path,
+        loaded_identity: staged_identity || target_file_identity(target_info.target_path)
+      })
+
+    {:reply, :ok, next_state}
   end
 
   @spec bump_key_versions(%{option_name() => pos_integer()}, [option_name()], pos_integer()) ::
