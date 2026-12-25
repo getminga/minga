@@ -100,6 +100,7 @@ defmodule MingaEditor.StatusBar.Data do
     |> with_home_composer_focus(state, focus_owner)
     |> with_new_task_focus(state, focus_owner)
     |> with_new_project_focus(state, focus_owner)
+    |> with_onboarding_focus(state)
     |> with_commands_key(state, focus_owner)
   end
 
@@ -271,6 +272,56 @@ defmodule MingaEditor.StatusBar.Data do
   end
 
   defp with_new_project_focus(%__MODULE__{} = data, _state, _focus_owner), do: data
+
+  # The Servus. onboarding wizard owns the whole pane, so the modeline names Welcome and the step count.
+  @spec with_onboarding_focus(t(), EditorState.t() | map()) :: t()
+  defp with_onboarding_focus(
+         %__MODULE__{common: %Common{status: status} = common} = data,
+         %EditorState{
+           shell_runtime: %{
+             state: %TraditionalState{
+               modal: {:onboarding, %MingaEditor.State.Onboarding{} = onboarding}
+             }
+           }
+         }
+       ) do
+    step_label =
+      "#{MingaEditor.State.Onboarding.active_step_index(onboarding) + 1} of #{length(onboarding.steps)}"
+
+    status =
+      struct!(status,
+        mode: :normal,
+        file: %StatusFile{name: "Welcome", filetype: :text},
+        dirty?: false,
+        git: %StatusGit{},
+        language: %StatusLanguage{},
+        selection: %StatusSelection{},
+        pending_keys: ""
+      )
+
+    %{
+      data
+      | common: %{
+          common
+          | status: status,
+            raw_diagnostic_counts: nil,
+            git_degraded: false,
+            merge_conflict_count: 0,
+            change_position: nil,
+            conversation_focus?: false,
+            mode_state: nil,
+            mode_override: nil,
+            source_caret?: false,
+            onboarding_step_label: step_label,
+            key_hints?: false,
+            compact_file_name: nil,
+            file_parts: nil,
+            result_list_hint: nil
+        }
+    }
+  end
+
+  defp with_onboarding_focus(%__MODULE__{} = data, _state), do: data
 
   @spec tasks_focus_name(EditorState.t() | map()) :: String.t()
   defp tasks_focus_name(
@@ -1221,6 +1272,7 @@ defmodule MingaEditor.StatusBar.Data do
       conversation_focus?: common.conversation_focus?,
       source_caret?: common.source_caret?,
       prompt_focus?: common.prompt_focus?,
+      onboarding_step_label: common.onboarding_step_label,
       review: common.review,
       minga_progress: common.minga_progress,
       minga_file: common.minga_file,

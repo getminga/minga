@@ -143,7 +143,7 @@ public struct OnboardingView: View {
                                 .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
-                            .scrollIndicators(.never)
+                            .scrollIndicators(.automatic)
                             .onChange(of: keyboard.focusedControl) { _, target in
                                 if let target, target.isBodyControl {
                                     scrollProxy.scrollTo(target, anchor: .center)
@@ -1576,7 +1576,7 @@ struct OnboardingFontCard: View {
                         keyboard.advanceFocus(backward: backward)
                     }
                 )
-                .frame(width: Spacing.section, height: Typography.Step.heading.rawValue)
+                .frame(width: OnboardingMetrics.stepperValueWidth, height: Typography.Step.heading.rawValue)
 
                 Text(verbatim: "pt")
                     .font(Typography.font(.small))
@@ -2221,7 +2221,7 @@ struct OnboardingCodeSampleCard: View {
         let isTwisted = line.twistKind != 0
         let sample = metrics
 
-        return HStack(spacing: Spacing.sm) {
+        return HStack(spacing: Spacing.xs) {
             Text(verbatim: "\(line.lineNumber)")
                 .font(Typography.font(.small, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -2244,7 +2244,7 @@ struct OnboardingCodeSampleCard: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, Spacing.md)
+        .padding(.horizontal, Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
@@ -2334,24 +2334,25 @@ private struct OnboardingConfigPreviewCard: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let hasTwist = lines.contains { $0.twistKind != 0 }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Spacing.md) {
                 Text(verbatim: "config.exs")
                     .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .foregroundStyle(theme.roleColor(.text))
                 Spacer(minLength: 0)
                 Button {
                     sendAction?(.copyConfigPreview)
                 } label: {
                     Text("Copy")
                         .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .foregroundStyle(theme.roleColor(.text))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
                         .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
                         .overlay(
                             RoundedRectangle(cornerRadius: Radius.md)
-                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
                         )
                 }
                 .buttonStyle(.plain)
@@ -2377,13 +2378,15 @@ private struct OnboardingConfigPreviewCard: View {
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
 
-                        OnboardingTwistMark(
-                            kind: line.twistKind,
-                            primary: theme.roleColor(.minga),
-                            shade: theme.roleColor(.mingaShade),
-                            cutout: theme.roleColor(.surfaceBar)
-                        )
-                        .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+                        if hasTwist {
+                            OnboardingTwistMark(
+                                kind: line.twistKind,
+                                primary: theme.roleColor(.minga),
+                                shade: theme.roleColor(.mingaShade),
+                                cutout: theme.roleColor(.surfaceBar)
+                            )
+                            .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+                        }
 
                         OnboardingLigatureText(
                             tokens: line.tokens,
@@ -2427,22 +2430,45 @@ private struct OnboardingFooterZone: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let showBack = nav.canBack && !nav.backLabel.isEmpty
         HStack(spacing: Spacing.lg) {
-            HStack(spacing: OnboardingMetrics.hintGroupGap) {
-                if !nav.footerMoveKey.isEmpty {
-                    HStack(spacing: Spacing.xs) {
-                        OnboardingShortcutLabel(chord: nav.footerMoveKey, color: theme.roleColor(.text))
-                        Text(nav.footerMoveLabel)
-                            .font(Typography.font(.small))
+            if showBack {
+                Button {
+                    sendAction?(.back)
+                } label: {
+                    HStack(spacing: Spacing.md) {
+                        Text(nav.backLabel)
+                            .font(Typography.font(.body, weight: .medium))
                             .foregroundStyle(theme.roleColor(.textMuted))
+                        if !nav.backKey.isEmpty {
+                            OnboardingShortcutLabel(chord: nav.backKey, color: theme.roleColor(.textMuted))
+                        }
                     }
+                    .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
+                    .frame(height: OnboardingMetrics.secondaryButtonHeight)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
-                if !nav.footerNextKey.isEmpty {
-                    HStack(spacing: Spacing.xs) {
-                        OnboardingShortcutLabel(chord: nav.footerNextKey, color: theme.roleColor(.text))
-                        Text(nav.footerNextLabel)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.roleColor(.textMuted))
+                .buttonStyle(.plain)
+                .pointingHandCursor(isEnabled: true)
+                .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+                .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
+            } else {
+                HStack(spacing: OnboardingMetrics.hintGroupGap) {
+                    if !nav.footerMoveKey.isEmpty {
+                        HStack(spacing: Spacing.xs) {
+                            OnboardingShortcutLabel(chord: nav.footerMoveKey, color: theme.roleColor(.text))
+                            Text(nav.footerMoveLabel)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                        }
+                    }
+                    if !nav.footerNextKey.isEmpty {
+                        HStack(spacing: Spacing.xs) {
+                            OnboardingShortcutLabel(chord: nav.footerNextKey, color: theme.roleColor(.text))
+                            Text(nav.footerNextLabel)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                        }
                     }
                 }
             }
@@ -2450,28 +2476,6 @@ private struct OnboardingFooterZone: View {
             Spacer(minLength: 0)
 
             HStack(spacing: Spacing.md) {
-                if nav.canBack && !nav.backLabel.isEmpty {
-                    Button {
-                        sendAction?(.back)
-                    } label: {
-                        HStack(spacing: Spacing.md) {
-                            Text(nav.backLabel)
-                                .font(Typography.font(.body, weight: .medium))
-                                .foregroundStyle(theme.roleColor(.textMuted))
-                            if !nav.backKey.isEmpty {
-                                OnboardingShortcutLabel(chord: nav.backKey, color: theme.roleColor(.textMuted))
-                            }
-                        }
-                        .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
-                        .frame(height: OnboardingMetrics.secondaryButtonHeight)
-                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor(isEnabled: true)
-                    .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
-                    .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
-                }
-
                 Button {
                     if isFinalStep {
                         sendAction?(.finish)

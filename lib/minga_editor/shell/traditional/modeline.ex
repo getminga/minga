@@ -85,6 +85,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
           optional(:conversation_focus?) => boolean(),
           optional(:source_caret?) => boolean(),
           optional(:prompt_focus?) => boolean(),
+          optional(:onboarding_step_label) => String.t() | nil,
           optional(:minga_progress) => {non_neg_integer(), pos_integer()} | nil,
           optional(:minga_file) => String.t() | nil,
           optional(:minga_here?) => boolean(),
@@ -559,11 +560,16 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   # In a focused conversation window, this surface anchor shows the conversation's goal title.
   @spec file_segment(context()) :: [Segment.t()]
   defp file_segment(ctx) do
-    if Map.get(ctx.data, :conversation_focus?, false) and
-         not Map.get(ctx.data, :queue_focused?, false) do
-      conversation_title_segment(ctx)
-    else
-      buffer_file_segment(ctx)
+    cond do
+      is_binary(Map.get(ctx.data, :onboarding_step_label)) ->
+        conversation_title_segment(ctx)
+
+      Map.get(ctx.data, :conversation_focus?, false) and
+          not Map.get(ctx.data, :queue_focused?, false) ->
+        conversation_title_segment(ctx)
+
+      true ->
+        buffer_file_segment(ctx)
     end
   end
 
@@ -1148,6 +1154,20 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
 
   # Always "Ln 240, Col 31", in Visual mode too (docs/design/surfaces.md). With the mode badge, the one item without an icon.
   @spec position_segment(context()) :: [Segment.t()]
+  defp position_segment(%{data: %{onboarding_step_label: label}} = ctx)
+       when is_binary(label) do
+    [
+      %Segment{
+        id: :position,
+        text: label,
+        fg: ctx.info_fg,
+        bg: ctx.bar_bg,
+        drop: @never,
+        label: "Step #{label}"
+      }
+    ]
+  end
+
   defp position_segment(%{data: %{conversation_focus?: true}}), do: []
   defp position_segment(%{data: %{source_caret?: false}}), do: []
 
@@ -1209,6 +1229,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   end
 
   @spec percent_segment(context()) :: [Segment.t()]
+  defp percent_segment(%{data: %{onboarding_step_label: label}}) when is_binary(label), do: []
+
   defp percent_segment(ctx) do
     percent = percent_label(ctx.data.cursor_line, ctx.data.line_count)
     segment = optional_segment(ctx, :percent, percent, nil, "#{percent} through the file")
@@ -1222,6 +1244,8 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     do: "#{div(cursor_line * 100, max(line_count - 1, 1))}%"
 
   @spec indent_segment(context()) :: [Segment.t()]
+  defp indent_segment(%{data: %{onboarding_step_label: label}}) when is_binary(label), do: []
+
   defp indent_segment(%{data: %{indent_type: type, indent_size: size}} = ctx) do
     label = if type == :tabs, do: "Tabs", else: "Spaces"
 

@@ -545,6 +545,7 @@ public enum OnboardingMetrics {
     public static let swatchSize: CGFloat = 14
     public static let stepperButtonWidth: CGFloat = 28
     public static let stepperFieldWidth: CGFloat = 54
+    public static let stepperValueWidth: CGFloat = 22
     public static let codeLineHeight: CGFloat = 22
     /// 11pt: working StateMark orbit inside the Appearance preview badge.
     public static let workingMarkSize: CGFloat = 11
@@ -552,7 +553,7 @@ public enum OnboardingMetrics {
     public static let codeSampleMaxHeight: CGFloat = 220
     /// 2pt: keyboard focus ring stroke width on onboarding controls.
     public static let focusRingWidth: CGFloat = 2
-    public static let codeGutterLineNumberWidth: CGFloat = 28
+    public static let codeGutterLineNumberWidth: CGFloat = 18
     public static let twistGutterWidth: CGFloat = 10
     public static let wordmarkSize: CGFloat = 40
     public static let greetingSize: CGFloat = Typography.Step.action.rawValue
