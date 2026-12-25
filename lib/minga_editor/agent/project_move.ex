@@ -362,8 +362,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
     |> publish_early_exit_stop_notice(early_entry, resync_entry)
-    |> publish_resync_stop_notice(early_entry, resync_entry)
+    |> publish_resync_stop_notice(session_id, early_entry, resync_entry)
     |> publish_stopped_notice(
+      session_id,
       open_confirm || retained_confirm,
       pending_move || preparing_input,
       restart_entry,
@@ -447,11 +448,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec publish_resync_stop_notice(
           EditorState.t(),
+          String.t(),
           {reference(), String.t(), :unmoved | :unconfirmed} | nil,
           term()
         ) :: EditorState.t()
   defp publish_resync_stop_notice(
          state,
+         _session_id,
          {early_ref, _early_target, _kind},
          {:retired_executing, early_ref, _target_path, _move_files?}
        ) do
@@ -460,8 +463,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_resync_stop_notice(
          state,
+         session_id,
          _early_entry,
-         {:retired_executing, _retired_ref, target_path, true}
+         {:retired_executing, retired_ref, target_path, true}
        ) do
     display = Project.collapse_home(target_path)
 
@@ -470,14 +474,17 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     state
     |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
+    |> NoticeWorkflow.publish_failure(message, [],
+      id: unresolved_failure_id(session_id, retired_ref)
+    )
     |> MingaEditor.schedule_render(16)
   end
 
   defp publish_resync_stop_notice(
          state,
+         session_id,
          _early_entry,
-         {:retired_executing, _retired_ref, target_path, false}
+         {:retired_executing, retired_ref, target_path, false}
        ) do
     display = Project.collapse_home(target_path)
 
@@ -486,11 +493,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     state
     |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
+    |> NoticeWorkflow.publish_failure(message, [],
+      id: unresolved_failure_id(session_id, retired_ref)
+    )
     |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_resync_stop_notice(state, _early_entry, _resync_entry), do: state
+  defp publish_resync_stop_notice(state, _session_id, _early_entry, _resync_entry), do: state
 
   @spec pending_watches_for_session(EditorState.t(), String.t()) :: [
           {reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}
@@ -515,6 +524,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec publish_stopped_notice(
           EditorState.t(),
+          String.t(),
           pending_target() | nil,
           String.t() | nil,
           {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
@@ -525,6 +535,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: EditorState.t()
   defp publish_stopped_notice(
          state,
+         _session_id,
          pending_confirm,
          _pending_move,
          _restart_entry,
@@ -541,6 +552,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_stopped_notice(
          state,
+         _session_id,
          nil,
          canonical_path,
          _restart_entry,
@@ -554,6 +566,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_stopped_notice(
          state,
+         _session_id,
          nil,
          nil,
          {_tag, _ref, _src, target_path, _mf},
@@ -566,6 +579,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_stopped_notice(
          state,
+         _session_id,
          nil,
          nil,
          {:interrupted_prepare, _ref, target_path},
@@ -578,6 +592,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_stopped_notice(
          state,
+         _session_id,
          nil,
          nil,
          nil,
@@ -594,6 +609,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_stopped_notice(
          state,
+         _session_id,
          nil,
          nil,
          nil,
@@ -604,19 +620,27 @@ defmodule MingaEditor.Agent.ProjectMove do
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 
-  defp publish_stopped_notice(state, nil, nil, nil, nil, [
-         {_ref, _mon, _src, target_path, :pending} | _
-       ]) do
+  defp publish_stopped_notice(
+         state,
+         session_id,
+         nil,
+         nil,
+         nil,
+         nil,
+         [{watch_ref, _mon, _src, target_path, :pending} | _]
+       ) do
     display = Project.collapse_home(target_path)
     message = "Could not confirm scratch file transfer for #{display}: the chat session ended."
 
     state
     |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
+    |> NoticeWorkflow.publish_failure(message, [],
+      id: unresolved_failure_id(session_id, watch_ref)
+    )
     |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_stopped_notice(state, nil, nil, nil, nil, _watches), do: state
+  defp publish_stopped_notice(state, _session_id, nil, nil, nil, nil, _watches), do: state
 
   @doc "Reconciles a committed working folder change reported by `session_pid`."
   @spec working_folder_changed(EditorState.t(), pid(), String.t(), WorkingFolder.t()) ::

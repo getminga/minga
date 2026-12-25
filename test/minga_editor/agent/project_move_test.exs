@@ -6897,6 +6897,153 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert title_b =~ "before the chat session ended"
 
+      # Late worker success after stop retires the stop warning card completely!
+      send(old_b, :unblock_cwf)
+      done_b = await_editor_move_event(stopped_b)
+
+      assert File.exists?(Path.join(canon_b, "proto.ex"))
+      assert done_b.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b.feedback.notifications).items ==
+               []
+
+      # 2b. Late worker failure after stop replaces the stop warning card with the actual error card!
+      id_b2 = "session-stop-exhaust-watch-fail-#{System.unique_integer([:positive])}"
+      {:scratch, dir_b2} = scratch_b2 = WorkingFolder.scratch(id_b2)
+      File.mkdir_p!(dir_b2)
+      File.write!(Path.join(dir_b2, "proto.ex"), "defmodule ProtoStopWatchFail do end")
+      on_exit(fn -> File.rm_rf(dir_b2) end)
+
+      old_b2 =
+        spawn(fn -> blocking_session_loop(parent, scratch_b2, :commit_then_collide_and_block) end)
+
+      on_exit(fn -> send(old_b2, :stop) end)
+      target_b2 = Path.join(outside_base, "stop-exhaust-watch-fail")
+      File.mkdir_p!(Path.join(target_b2, ".git"))
+      {:ok, canon_b2} = Minga.Project.Root.canonical_path(target_b2)
+
+      prompted_b2 =
+        %{
+          done_b
+          | feedback: %{
+              done_b.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_b2, old_b2)
+        |> ConversationWorkflow.open(id_b2)
+        |> dispatch_editor_event(
+          {:agent_event, old_b2, {:move_to_project_requested, id_b2, target_b2, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b2}}} =
+               prompted_b2.shell_runtime.state.modal
+
+      in_flight_b2 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b2), ctx_b2)
+      assert_receive {:change_working_folder_blocked, _worker_b2, {:project, ^canon_b2}}
+
+      new_b2 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b2}, :nil_always) end)
+      on_exit(fn -> send(new_b2, :stop) end)
+
+      exhausted_b2 =
+        in_flight_b2
+        |> Conversations.update(id_b2, &Conversation.refresh_session_pid(&1, old_b2, new_b2))
+        |> ProjectMove.session_restarted(id_b2, old_b2, new_b2, max_reconcile_retries: 0)
+        |> await_editor_move_event()
+
+      stopped_b2 =
+        dispatch_editor_event(
+          exhausted_b2,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_b2, pid: new_b2, reason: :normal}}
+        )
+
+      assert [%{title: stop_fail_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 stopped_b2.feedback.notifications
+               ).items
+
+      assert stop_fail_title =~ "Could not confirm whether chat or scratch files moved to"
+
+      send(old_b2, :unblock_cwf)
+      failed_after_stop = await_editor_move_event(stopped_b2)
+
+      assert [%{title: post_stop_title, body: post_stop_body}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 failed_after_stop.feedback.notifications
+               ).items
+
+      refute post_stop_title =~ "Could not confirm"
+      assert post_stop_title =~ "Moved chat to"
+      assert post_stop_body =~ "already exists"
+
+      # 2c. Pending watch stop BEFORE exhaustion also uses request-scoped id and clears on late success!
+      id_b3 = "session-stop-direct-watch-#{System.unique_integer([:positive])}"
+      {:scratch, dir_b3} = scratch_b3 = WorkingFolder.scratch(id_b3)
+      File.mkdir_p!(dir_b3)
+      File.write!(Path.join(dir_b3, "proto.ex"), "defmodule ProtoStopDirectWatch do end")
+      on_exit(fn -> File.rm_rf(dir_b3) end)
+
+      old_b3 = spawn(fn -> blocking_session_loop(parent, scratch_b3, :block_cwf_success) end)
+      on_exit(fn -> send(old_b3, :stop) end)
+      target_b3 = Path.join(outside_base, "stop-direct-watch")
+      File.mkdir_p!(Path.join(target_b3, ".git"))
+      {:ok, canon_b3} = Minga.Project.Root.canonical_path(target_b3)
+
+      prompted_b3 =
+        %{
+          failed_after_stop
+          | feedback: %{
+              failed_after_stop.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_b3, old_b3)
+        |> ConversationWorkflow.open(id_b3)
+        |> dispatch_editor_event(
+          {:agent_event, old_b3, {:move_to_project_requested, id_b3, target_b3, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b3}}} =
+               prompted_b3.shell_runtime.state.modal
+
+      in_flight_b3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b3), ctx_b3)
+      assert_receive {:change_working_folder_blocked, _worker_b3, {:project, ^canon_b3}}
+
+      new_b3 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b3}, false) end)
+      on_exit(fn -> send(new_b3, :stop) end)
+
+      # Restart reconciles folder cleanly while scratch transfer watch stays :pending, then replacement stops.
+      reconciled_b3 =
+        in_flight_b3
+        |> Conversations.update(id_b3, &Conversation.refresh_session_pid(&1, old_b3, new_b3))
+        |> ProjectMove.session_restarted(id_b3, old_b3, new_b3)
+        |> await_editor_move_event()
+
+      stopped_b3 =
+        dispatch_editor_event(
+          reconciled_b3,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_b3, pid: new_b3, reason: :normal}}
+        )
+
+      assert [%{title: direct_stop_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 stopped_b3.feedback.notifications
+               ).items
+
+      assert direct_stop_title =~ "Could not confirm scratch file transfer for"
+
+      send(old_b3, :unblock_cwf)
+      done_b3 = await_editor_move_event(stopped_b3)
+
+      assert File.exists?(Path.join(canon_b3, "proto.ex"))
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b3.feedback.notifications).items ==
+               []
+
       # 3. :unmoved early check + exhausted resync -> stop replacement chat combines both in one card.
       id_c = "session-stop-exhaust-unmoved-#{System.unique_integer([:positive])}"
       {:scratch, dir_c} = scratch_c = WorkingFolder.scratch(id_c)
@@ -6911,9 +7058,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       prompted_c =
         %{
-          stopped_b
+          done_b3
           | feedback: %{
-              stopped_b.feedback
+              done_b3.feedback
               | notifications: MingaEditor.UI.NotificationCenter.new()
             }
         }
