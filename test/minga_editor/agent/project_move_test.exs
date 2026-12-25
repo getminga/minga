@@ -858,9 +858,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert formatted =~ Minga.Project.collapse_home(target_a)
     end
 
-    test "reports source_cleanup_failed without deleting or rolling back when :exdev rm_rf fails after copy",
+    test "keeps cross-volume originals recoverable without unlinking on :exdev move_scratch_files",
          %{tmp_dir: dir} do
-      session_id = "session-rm-failed-#{System.unique_integer([:positive])}"
+      session_id = "session-exdev-recoverable-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
@@ -869,27 +869,32 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       File.write!(file_a, "alpha")
       File.write!(file_b, "beta")
 
-      target = Path.join(dir, "rm-failed-target")
+      target = Path.join(dir, "exdev-recoverable-target")
       File.mkdir_p!(target)
       target_a = Path.join(target, "a.txt")
       target_b = Path.join(target, "b.txt")
+      parent = self()
 
-      assert {:error, {:source_cleanup_failed, ^file_b, ^target_b, :eacces}} =
+      assert {:ok_with_warning,
+              [
+                {:source_retained_recoverable, ^file_a, ^target_a},
+                {:source_retained_recoverable, ^file_b, ^target_b}
+              ]} =
                ProjectMove.move_scratch_files(scratch_dir, target,
                  rename_fn: fn _, _ -> {:error, :exdev} end,
                  rm_fn: fn path ->
-                   if Path.basename(path) == "b.txt",
-                     do: {:error, :eacces, path},
-                     else: File.rm_rf(path)
+                   send(parent, {:unexpected_rm, path})
+                   File.rm_rf(path)
                  end
                )
 
-      refute File.exists?(file_a)
+      refute_received {:unexpected_rm, _}
       assert File.read!(target_a) == "alpha"
       assert File.read!(target_b) == "beta"
+      assert File.read!(file_a) == "alpha"
       assert File.read!(file_b) == "beta"
 
-      formatted = ProjectMove.format_error({:source_cleanup_failed, file_b, target_b, :eacces})
+      formatted = ProjectMove.format_error({:source_retained_recoverable, file_b, target_b})
       assert formatted =~ Minga.Project.collapse_home(target_b)
       assert formatted =~ Minga.Project.collapse_home(file_b)
     end
@@ -932,7 +937,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(file_b) == "original-b"
     end
 
-    test "commits destination before retiring :exdev copies when a directory removal fails after deleting one child",
+    test "commits destination and keeps cross-volume originals recoverable with editor activation and warning",
          %{tmp_dir: dir} do
       store_dir = Path.join(dir, "store")
       session_id = "session-exdev-post-commit-#{System.unique_integer([:positive])}"
@@ -943,7 +948,6 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       src_nested = Path.join(scratch_dir, "nested")
       File.mkdir_p!(src_nested)
       File.write!(file_a, "earlier")
-      File.write!(Path.join(src_nested, "drop.txt"), "drop-me")
       File.write!(Path.join(src_nested, "keep.txt"), "keep-me")
 
       outside =
@@ -956,6 +960,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target = Path.join(outside, "exdev-post-commit-target")
       File.mkdir_p!(Path.join(target, ".git"))
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_a = Path.join(canon_target, "a.txt")
       dst_nested = Path.join(canon_target, "nested")
 
       session =
@@ -968,8 +973,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert :ok = Session.send_prompt(session, "first turn before move")
       assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
+      parent = self()
+
       assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_cleanup_failed, ^src_nested, ^dst_nested, :eacces}]} =
+              [
+                {:source_retained_recoverable, ^file_a, ^dst_a},
+                {:source_retained_recoverable, ^src_nested, ^dst_nested}
+              ]} =
                result =
                ProjectMove.execute_move_io(
                  session,
@@ -978,20 +988,16 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true,
                  rename_fn: fn _, _ -> {:error, :exdev} end,
                  rm_fn: fn path ->
-                   if Path.basename(path) == "nested" do
-                     File.rm!(Path.join(path, "drop.txt"))
-                     {:error, :eacces, Path.join(path, "keep.txt")}
-                   else
-                     File.rm_rf(path)
-                   end
+                   send(parent, {:unexpected_rm, path})
+                   File.rm_rf(path)
                  end
                )
 
+      refute_received {:unexpected_rm, _}
       assert Session.working_folder(session) == {:project, canon_target}
-      refute File.exists?(file_a)
-      assert File.read!(Path.join(canon_target, "a.txt")) == "earlier"
-      assert File.read!(Path.join(dst_nested, "drop.txt")) == "drop-me"
+      assert File.read!(dst_a) == "earlier"
       assert File.read!(Path.join(dst_nested, "keep.txt")) == "keep-me"
+      assert File.read!(file_a) == "earlier"
       assert File.read!(Path.join(src_nested, "keep.txt")) == "keep-me"
 
       state = attach_session(make_state(dir), session_id, session)
@@ -1006,446 +1012,99 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert updated.shell_runtime.state.notice.message =~
                Minga.Project.collapse_home(canon_target)
 
+      assert updated.shell_runtime.state.notice.message =~ Minga.Project.collapse_home(file_a)
       assert updated.shell_runtime.state.notice.message =~ Minga.Project.collapse_home(src_nested)
 
-      assert :ok = Session.send_prompt(session, "follow up after partial rm_rf")
+      assert :ok = Session.send_prompt(session, "follow up after recoverable copy")
       assert_receive {:agent_event, ^session, {:status_changed, :idle}}
     end
 
-    test "retains a scratch entry edited after :exdev copy and completes the editor move with a cleanup warning",
+    test "preserves a write through a source file handle open before cross-volume move",
          %{tmp_dir: dir} do
       store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-post-edit-#{System.unique_integer([:positive])}"
+      session_id = "session-exdev-open-handle-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
       on_exit(fn -> File.rm_rf(scratch_dir) end)
 
-      file_a = Path.join(scratch_dir, "a.txt")
       src_notes = Path.join(scratch_dir, "notes.md")
-      File.write!(file_a, "unchanged")
-      File.write!(src_notes, "v1")
+      File.write!(src_notes, "v1\n")
 
-      outside =
-        Path.join(
-          System.tmp_dir!(),
-          "minga-exdev-post-edit-#{System.unique_integer([:positive])}"
-        )
+      {:ok, handle} = :file.open(src_notes, [:append, :raw])
 
-      on_exit(fn -> File.rm_rf!(outside) end)
-      target = Path.join(outside, "exdev-post-edit-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_a = Path.join(canon_target, "a.txt")
-      dst_notes = Path.join(canon_target, "notes.md")
+      try do
+        outside =
+          Path.join(
+            System.tmp_dir!(),
+            "minga-exdev-open-handle-#{System.unique_integer([:positive])}"
+          )
 
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
+        on_exit(fn -> File.rm_rf!(outside) end)
+        target = Path.join(outside, "exdev-open-handle-target")
+        File.mkdir_p!(Path.join(target, ".git"))
+        {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+        dst_notes = Path.join(canon_target, "notes.md")
 
-      assert :ok = Session.subscribe(session)
-      assert :ok = Session.send_prompt(session, "first turn before move")
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+        session =
+          start_native_scratch_session(dir, store_dir,
+            session_id: session_id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
 
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, ^src_notes, ^dst_notes}]} =
-               result =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 cp_fn: fn src, dst ->
-                   with {:ok, copied} <- File.cp_r(src, dst) do
-                     if Path.basename(src) == "notes.md", do: File.write!(src, "v2")
-                     {:ok, copied}
+        assert :ok = Session.subscribe(session)
+        assert :ok = Session.send_prompt(session, "first turn before move")
+        assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+        parent = self()
+
+        assert {:ok_with_warning, ^canon_target, false, true,
+                [{:source_retained_recoverable, ^src_notes, ^dst_notes}]} =
+                 result =
+                 ProjectMove.execute_move_io(
+                   session,
+                   scratch,
+                   {:existing, canon_target},
+                   true,
+                   rename_fn: fn _, _ -> {:error, :exdev} end,
+                   cp_fn: fn src, dst ->
+                     res = File.cp_r(src, dst)
+                     :ok = :file.write(handle, "v2-via-open-handle\n")
+                     :ok = :file.sync(handle)
+                     res
+                   end,
+                   rm_fn: fn path ->
+                     send(parent, {:unexpected_rm, path})
+                     File.rm_rf(path)
                    end
-                 end
-               )
+                 )
 
-      assert Session.working_folder(session) == {:project, canon_target}
-      refute File.exists?(file_a)
-      assert File.read!(dst_a) == "unchanged"
-      assert File.read!(src_notes) == "v2"
-      assert File.read!(dst_notes) == "v1"
+        :ok = :file.write(handle, "v3-after-move\n")
+        :ok = :file.sync(handle)
 
-      state = attach_session(make_state(dir), session_id, session)
+        refute_received {:unexpected_rm, _}
+        assert Session.working_folder(session) == {:project, canon_target}
+        assert File.read!(dst_notes) == "v1\n"
+        assert File.read!(src_notes) == "v1\nv2-via-open-handle\nv3-after-move\n"
 
-      updated =
-        ProjectMove.receive_event(state, {:moved, session_id, canon_target, :prompt, result})
+        state = attach_session(make_state(dir), session_id, session)
 
-      assert Project.root(updated.interaction.project_server) == canon_target
-      assert canon_target in Project.known_projects(updated.interaction.project_server)
-      assert updated.workspace.file_tree.project_root == canon_target
+        updated =
+          ProjectMove.receive_event(state, {:moved, session_id, canon_target, :prompt, result})
 
-      assert updated.shell_runtime.state.notice.message =~
-               Minga.Project.collapse_home(canon_target)
+        assert Project.root(updated.interaction.project_server) == canon_target
+        assert canon_target in Project.known_projects(updated.interaction.project_server)
+        assert updated.workspace.file_tree.project_root == canon_target
 
-      assert updated.shell_runtime.state.notice.message =~ Minga.Project.collapse_home(src_notes)
-      assert updated.shell_runtime.state.notice.message =~ "changed after copying"
+        assert updated.shell_runtime.state.notice.message =~
+                 Minga.Project.collapse_home(canon_target)
 
-      assert :ok = Session.send_prompt(session, "follow up after retained source edit")
-      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
-    end
+        assert updated.shell_runtime.state.notice.message =~
+                 Minga.Project.collapse_home(src_notes)
 
-    test "retains a scratch entry when the destination copy is altered before post-commit cleanup",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-dst-drift-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_notes = Path.join(scratch_dir, "notes.md")
-      File.write!(src_notes, "v1")
-
-      target = Path.join(dir, "exdev-dst-drift-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_notes = Path.join(canon_target, "notes.md")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, ^src_notes, ^dst_notes}]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 cp_fn: fn src, dst ->
-                   with {:ok, copied} <- File.cp_r(src, dst) do
-                     # Corrupt destination after verification snapshot would see mismatch.
-                     File.write!(dst, "stale-dst")
-                     {:ok, copied}
-                   end
-                 end
-               )
-
-      assert File.read!(src_notes) == "v1"
-      assert File.read!(dst_notes) == "stale-dst"
-    end
-
-    test "retains scratch source with cleanup warning when destination entry or child is removed before post-commit cleanup",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-dst-removed-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_nested = Path.join(scratch_dir, "nested")
-      File.mkdir_p!(src_nested)
-      src_child = Path.join(src_nested, "child.txt")
-      src_notes = Path.join(scratch_dir, "notes.md")
-      File.write!(src_child, "child-content")
-      File.write!(src_notes, "v1")
-
-      target = Path.join(dir, "exdev-dst-removed-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_nested = Path.join(canon_target, "nested")
-      dst_child = Path.join(dst_nested, "child.txt")
-      dst_notes = Path.join(canon_target, "notes.md")
-
-      armed = :atomics.new(1, [])
-
-      injector = fn
-        :after_session_snapshot_rename ->
-          if :atomics.compare_exchange(armed, 1, 1, 0) == :ok do
-            File.rm!(dst_notes)
-            File.rm!(dst_child)
-          end
-
-          :ok
-
-        _point ->
-          :ok
+        assert :ok = Session.send_prompt(session, "follow up after open handle write")
+        assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      after
+        :file.close(handle)
       end
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          session_store_fault_injector: injector,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      :atomics.put(armed, 1, 1)
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [
-                {:source_modified_after_copy, ^src_nested, ^dst_nested},
-                {:source_modified_after_copy, ^src_notes, ^dst_notes}
-              ]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      assert File.read!(src_child) == "child-content"
-      assert File.read!(src_notes) == "v1"
-      refute File.exists?(dst_notes)
-      refute File.exists?(dst_child)
-    end
-
-    test "retains a scratch entry whose executable permission bit changed after :exdev copy",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-chmod-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_script = Path.join(scratch_dir, "script.sh")
-      File.write!(src_script, "#!/bin/sh\necho ok\n")
-      File.chmod!(src_script, 0o644)
-
-      target = Path.join(dir, "exdev-chmod-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_script = Path.join(canon_target, "script.sh")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, ^src_script, ^dst_script}]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 cp_fn: fn src, dst ->
-                   with {:ok, copied} <- File.cp_r(src, dst) do
-                     File.chmod!(src, 0o755)
-                     {:ok, copied}
-                   end
-                 end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      assert File.lstat!(src_script).mode == 0o100755
-      assert File.lstat!(dst_script).mode == 0o100644
-    end
-
-    test "retains a late child write added during destination verification instead of deleting it",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-late-child-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_nested = Path.join(scratch_dir, "nested")
-      File.mkdir_p!(src_nested)
-      File.write!(Path.join(src_nested, "initial.txt"), "initial")
-
-      target = Path.join(dir, "exdev-late-child-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_nested = Path.join(canon_target, "nested")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, ^src_nested, ^dst_nested}]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 quarantine_fn: fn src, staged_src ->
-                   File.write!(Path.join(src, "late.txt"), "late-child")
-                   File.rename(src, staged_src)
-                 end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      assert File.read!(Path.join(src_nested, "initial.txt")) == "initial"
-      assert File.read!(Path.join(src_nested, "late.txt")) == "late-child"
-      assert File.read!(Path.join(dst_nested, "initial.txt")) == "initial"
-      refute File.exists?(Path.join(dst_nested, "late.txt"))
-    end
-
-    test "retains quarantined source without overwriting a concurrent write at the live source path",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-quarantine-live-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_notes = Path.join(scratch_dir, "notes.md")
-      File.write!(src_notes, "v1")
-
-      target = Path.join(dir, "exdev-quarantine-live-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_notes = Path.join(canon_target, "notes.md")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, retained_path, ^dst_notes}]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 quarantine_fn: fn src, staged_src ->
-                   File.write!(src, "v2-quarantined")
-                   :ok = File.rename(src, staged_src)
-                   File.write!(src, "v3-live")
-                   :ok
-                 end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      refute retained_path == src_notes
-      assert File.read!(src_notes) == "v3-live"
-      assert File.read!(retained_path) == "v2-quarantined"
-      assert File.read!(dst_notes) == "v1"
-    end
-
-    test "retains quarantined source when destination copy is replaced during the quarantine step",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-dst-quarantine-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_notes = Path.join(scratch_dir, "notes.md")
-      File.write!(src_notes, "v1")
-
-      target = Path.join(dir, "exdev-dst-quarantine-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_notes = Path.join(canon_target, "notes.md")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, ^src_notes, ^dst_notes}]} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 quarantine_fn: fn src, staged_src ->
-                   :ok = File.rename(src, staged_src)
-                   File.write!(dst_notes, "replaced-during-quarantine")
-                   :ok
-                 end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      assert File.read!(src_notes) == "v1"
-      assert File.read!(dst_notes) == "replaced-during-quarantine"
-    end
-
-    test "retains quarantined directory without overwriting a newly created empty directory at the original path",
-         %{tmp_dir: dir} do
-      store_dir = Path.join(dir, "store")
-      session_id = "session-exdev-dir-no-replace-#{System.unique_integer([:positive])}"
-      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
-      on_exit(fn -> File.rm_rf(scratch_dir) end)
-
-      src_nested = Path.join(scratch_dir, "nested")
-      File.mkdir_p!(src_nested)
-      File.write!(Path.join(src_nested, "initial.txt"), "initial")
-
-      target = Path.join(dir, "exdev-dir-no-replace-target")
-      File.mkdir_p!(Path.join(target, ".git"))
-      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
-      dst_nested = Path.join(canon_target, "nested")
-
-      session =
-        start_native_scratch_session(dir, store_dir,
-          session_id: session_id,
-          provider_opts: [working_folder: scratch, project_root: scratch_dir]
-        )
-
-      parent = self()
-
-      assert {:ok_with_warning, ^canon_target, false, true,
-              [{:source_modified_after_copy, retained_path, ^dst_nested}] = warnings} =
-               ProjectMove.execute_move_io(
-                 session,
-                 scratch,
-                 {:existing, canon_target},
-                 true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
-                 quarantine_fn: fn src, staged_src ->
-                   File.write!(Path.join(src, "late.txt"), "late-child")
-                   :ok = File.rename(src, staged_src)
-                   :ok = File.mkdir(src)
-                   :ok
-                 end,
-                 rm_fn: fn path ->
-                   send(parent, {:unexpected_rm, path})
-                   File.rm_rf(path)
-                 end
-               )
-
-      refute_received {:unexpected_rm, _}
-      refute retained_path == src_nested
-      assert File.ls!(src_nested) == []
-      assert File.read!(Path.join(retained_path, "initial.txt")) == "initial"
-      assert File.read!(Path.join(retained_path, "late.txt")) == "late-child"
-      assert ProjectMove.format_error(hd(warnings)) =~ Minga.Project.collapse_home(retained_path)
     end
 
     test "keeps entire :exdev source tree intact in scratch when Session refuses the move",
