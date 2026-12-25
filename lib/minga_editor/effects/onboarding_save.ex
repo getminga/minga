@@ -24,29 +24,50 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @resource {:onboarding, :save}
 
   @enforce_keys [:config_path, :gui_settings_path, :draft, :writer_server]
-  defstruct [:config_path, :gui_settings_path, :draft, :writer_server]
+  defstruct [:config_path, :gui_settings_path, :draft, :writer_server, config_write_opts: []]
 
   @type t :: %__MODULE__{
           config_path: String.t(),
           gui_settings_path: String.t(),
           draft: OnboardingWriter.options_map(),
-          writer_server: GenServer.server()
+          writer_server: GenServer.server(),
+          config_write_opts: keyword()
         }
+
+  @typep save_context :: %{
+           config_path: String.t(),
+           gui_settings_path: String.t(),
+           draft: OnboardingWriter.options_map(),
+           writer_server: GenServer.server(),
+           config_write_opts: keyword(),
+           snapshot: OnboardingWriter.snapshot(),
+           gui_preflight: Writer.preflight_result(),
+           keys: [OnboardingWriter.managed_key()]
+         }
 
   @doc "Builds a scheduler request on the single bounded onboarding-save resource."
   @spec request(
           String.t(),
           String.t(),
           OnboardingWriter.options_map(),
-          GenServer.server()
+          GenServer.server(),
+          keyword()
         ) :: Request.t()
-  def request(config_path, gui_settings_path, draft, writer_server \\ Writer)
-      when is_binary(config_path) and is_binary(gui_settings_path) and is_map(draft) do
+  def request(
+        config_path,
+        gui_settings_path,
+        draft,
+        writer_server \\ Writer,
+        config_write_opts \\ []
+      )
+      when is_binary(config_path) and is_binary(gui_settings_path) and is_map(draft) and
+             is_list(config_write_opts) do
     effect = %__MODULE__{
       config_path: config_path,
       gui_settings_path: gui_settings_path,
       draft: draft,
-      writer_server: writer_server
+      writer_server: writer_server,
+      config_write_opts: config_write_opts
     }
 
     Request.new(effect, @resource, Policy.fifo(0))
@@ -58,7 +79,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
         config_path: config_path,
         gui_settings_path: gui_settings_path,
         draft: draft,
-        writer_server: writer_server
+        writer_server: writer_server,
+        config_write_opts: config_write_opts
       }) do
     keys = OnboardingWriter.managed_keys()
 
@@ -66,15 +88,18 @@ defmodule MingaEditor.Effects.OnboardingSave do
          {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
          :ok <-
            reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
-      commit_with_rollback(
-        config_path,
-        snapshot,
-        draft,
-        writer_server,
-        gui_settings_path,
-        gui_preflight,
-        keys
-      )
+      ctx = %{
+        config_path: config_path,
+        gui_settings_path: gui_settings_path,
+        draft: draft,
+        writer_server: writer_server,
+        config_write_opts: config_write_opts,
+        snapshot: snapshot,
+        gui_preflight: gui_preflight,
+        keys: keys
+      }
+
+      commit_with_rollback(ctx)
     end
   end
 
@@ -254,62 +279,128 @@ defmodule MingaEditor.Effects.OnboardingSave do
     end
   end
 
-  @spec commit_with_rollback(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.options_map(),
-          GenServer.server(),
-          String.t(),
-          Writer.preflight_result(),
-          [OnboardingWriter.managed_key()]
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp commit_with_rollback(
-         config_path,
-         snapshot,
-         draft,
-         writer_server,
-         gui_settings_path,
-         gui_preflight,
-         keys
-       ) do
-    case OnboardingWriter.write_with_receipt(draft,
-           path: config_path,
-           mode: :managed,
-           expected_snapshot: snapshot
-         ) do
-      {:error, reason} ->
-        {:error, {:save_error, OnboardingWriter.format_error(config_path, reason)}}
+  @spec commit_with_rollback(save_context()) ::
+          {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp commit_with_rollback(%{config_path: config_path, snapshot: snapshot} = ctx) do
+    config_token = make_ref()
 
+    write_opts =
+      Keyword.merge(ctx.config_write_opts,
+        path: config_path,
+        mode: :managed,
+        expected_snapshot: snapshot,
+        commit_observer: {self(), config_token}
+      )
+
+    case OnboardingWriter.write_with_outcome(ctx.draft, write_opts) do
       {:ok, receipt} ->
-        clear_settings_or_rollback(
-          config_path,
-          snapshot,
-          receipt,
-          writer_server,
-          gui_settings_path,
-          gui_preflight,
-          keys
-        )
+        drain_commit_observer(config_token)
+        clear_settings_or_rollback(ctx, receipt)
+
+      {:error, {:write_outcome_unconfirmed, intended}} ->
+        resolve_unconfirmed_config_write(config_token, :write_outcome_unconfirmed, ctx, intended)
+
+      {:error, {:post_commit_stamp_error, stamp_reason, intended}} ->
+        drain_commit_observer(config_token)
+        reconcile_config_write(:committed, stamp_reason, ctx, intended)
+
+      {:error, reason} ->
+        drain_commit_observer(config_token)
+        {:error, {:save_error, OnboardingWriter.format_error(config_path, reason)}}
     end
   end
 
-  @spec clear_settings_or_rollback(
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          GenServer.server(),
-          String.t(),
-          Writer.preflight_result(),
-          [OnboardingWriter.managed_key()]
+  @spec resolve_unconfirmed_config_write(
+          reference(),
+          term(),
+          save_context(),
+          OnboardingWriter.intended_revision()
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp resolve_unconfirmed_config_write(config_token, reason, ctx, intended) do
+    case take_commit_participant(config_token) do
+      nil ->
+        drain_commit_observer(config_token)
+        reconcile_config_write(:worker_lost, reason, ctx, intended)
+
+      worker ->
+        status = await_participant_outcome(config_token, worker)
+        drain_commit_observer(config_token)
+        resolve_config_participant_status(status, reason, ctx, intended)
+    end
+  end
+
+  @spec resolve_config_participant_status(
+          :committed
+          | :aborted
+          | {:refused, term()}
+          | {:unconfirmed, Writer.unconfirmed_outcome()},
+          term(),
+          save_context(),
+          OnboardingWriter.intended_revision()
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp resolve_config_participant_status(:committed, reason, ctx, intended) do
+    reconcile_config_write(:committed, reason, ctx, intended)
+  end
+
+  defp resolve_config_participant_status(:aborted, reason, ctx, _intended) do
+    {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
+  end
+
+  defp resolve_config_participant_status({:refused, refusal_reason}, _reason, ctx, _intended) do
+    {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, refusal_reason)}}
+  end
+
+  defp resolve_config_participant_status(
+         {:unconfirmed, outcome_kind},
+         reason,
+         ctx,
+         intended
+       ) do
+    reconcile_config_write(outcome_kind, reason, ctx, intended)
+  end
+
+  @spec reconcile_config_write(
+          :committed | Writer.unconfirmed_outcome(),
+          term(),
+          save_context(),
+          OnboardingWriter.intended_revision()
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp reconcile_config_write(outcome_kind, reason, ctx, intended) do
+    case OnboardingWriter.verify_written_config(
+           ctx.config_path,
+           ctx.snapshot,
+           intended,
+           outcome_kind
+         ) do
+      {:committed, receipt} ->
+        clear_settings_or_rollback(ctx, receipt)
+
+      :not_committed ->
+        {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
+
+      :ambiguous ->
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_ambiguous_config_error(
+            ctx.config_path,
+            ctx.gui_settings_path,
+            reason
+          )}}
+    end
+  end
+
+  @spec clear_settings_or_rollback(save_context(), OnboardingWriter.write_receipt() | nil) ::
+          {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp clear_settings_or_rollback(
-         config_path,
-         snapshot,
-         receipt,
-         writer_server,
-         gui_settings_path,
-         gui_preflight,
-         keys
+         %{
+           config_path: config_path,
+           snapshot: snapshot,
+           writer_server: writer_server,
+           gui_settings_path: gui_settings_path,
+           gui_preflight: gui_preflight,
+           keys: keys
+         },
+         receipt
        ) do
     commit_token = make_ref()
 

@@ -552,6 +552,68 @@ defmodule Minga.Config.WriterTest do
 
       assert File.read!(gui_path) == edited
     end
+
+    test "preflight_clear/3 and clear_options/3 refuse when gui_settings.exs is edited externally after Writer.init/1" do
+      root = tmp_dir("writer-stale-loaded-rev")
+      gui_path = Path.join(root, "gui_settings.exs")
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 2\n"
+      )
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      # External edit changes an unrelated setting on disk after Writer.init/1.
+      edited = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 4\n"
+      File.write!(gui_path, edited)
+
+      assert {:error, :write_target_changed} = Writer.preflight_clear(writer, [:theme], gui_path)
+      assert {:error, :write_target_changed} = Writer.clear_options(writer, [:theme])
+      assert File.read!(gui_path) == edited
+
+      # External file creation when Writer.init/1 observed :missing is also refused.
+      missing_gui = Path.join(root, "created_later.exs")
+
+      missing_writer =
+        start_supervised!({Writer, name: nil, path: missing_gui, debounce_ms: 10_000},
+          id: :created_later
+        )
+
+      external_new = "use Minga.Config\n\nset :tab_width, 8\n"
+      File.write!(missing_gui, external_new)
+
+      assert {:error, :write_target_changed} =
+               Writer.preflight_clear(missing_writer, [:theme], missing_gui)
+
+      assert File.read!(missing_gui) == external_new
+
+      # Own writes via Writer.flush/1 update loaded_revision so preflight_clear/3 still succeeds.
+      own_gui = Path.join(root, "own_writes.exs")
+
+      own_writer =
+        start_supervised!({Writer, name: nil, path: own_gui, debounce_ms: 10_000},
+          id: :own_writes
+        )
+
+      assert :ok = Writer.persist(own_writer, :theme, :catppuccin_latte)
+      assert :ok = Writer.persist(own_writer, :wrap, true)
+      assert :ok = Writer.flush(own_writer)
+
+      assert {:ok, preflight} = Writer.preflight_clear(own_writer, [:theme], own_gui)
+
+      assert :ok =
+               Writer.clear_options(
+                 own_writer,
+                 [:theme],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash
+               )
+
+      assert File.read!(own_gui) =~ "set :wrap, true"
+      refute File.read!(own_gui) =~ "set :theme"
+    end
   end
 
   defp tmp_dir(prefix) do

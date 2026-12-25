@@ -449,6 +449,62 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       refute File.exists?(child_dir)
     end
+
+    test "write_with_outcome/2 retains intended revision on post-write stamp failure and unconfirmed outcomes, and verify_written_config/4 reconciles safely" do
+      root = tmp_dir("onboarding-write-outcome")
+      path = Path.join(root, "config.exs")
+      original = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(path, original)
+      assert {:ok, snap} = OnboardingWriter.snapshot(path)
+
+      # Case 1: write_target_preserving commits, then post-write stamp lookup fails.
+      assert {:error, {:post_commit_stamp_error, :eacces, intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap,
+                 stamp_fn: fn _target -> {:error, :eacces} end
+               )
+
+      assert intended.bytes =~ "set :theme, :astrodark"
+
+      assert {:committed, recovered_receipt} =
+               OnboardingWriter.verify_written_config(path, snap, intended, :committed)
+
+      assert recovered_receipt.content_hash == intended.content_hash
+
+      # Restore works with the recovered receipt when disk still matches intended bytes.
+      assert :ok = OnboardingWriter.restore(path, snap, expected_receipt: recovered_receipt)
+      assert File.read!(path) == original
+
+      # Case 2: helper exits unconfirmed before modifying disk vs after replacing with concurrent edit.
+      assert {:ok, snap2} = OnboardingWriter.snapshot(path)
+
+      assert {:error, {:write_outcome_unconfirmed, intended2}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: path,
+                 mode: :managed,
+                 expected_snapshot: snap2,
+                 write_fn: fn _target_info, _bytes, _stat, _opts ->
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert :not_committed ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :helper_terminated)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :worker_lost)
+
+      # Replacement followed by an unrelated concurrent edit returns :ambiguous and preserves it.
+      concurrent = "use Minga.Config\nset :tab_width, 4\n"
+      File.write!(path, concurrent)
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(path, snap2, intended2, :helper_terminated)
+
+      assert File.read!(path) == concurrent
+    end
   end
 
   describe "format_rollback_error/5" do

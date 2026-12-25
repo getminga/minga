@@ -1233,6 +1233,220 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(gui_path) == edited_gui
     end
 
+    test "Finish refuses before touching config.exs and preserves an unrelated gui_settings.exs edit made before preflight" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.chmod!(config_path, 0o600)
+      config_inode = File.stat!(config_path).inode
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 2\n"
+      )
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+
+      edited_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :tab_width, 4\n"
+      File.write!(gui_path, edited_gui)
+
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "target changed during write"
+      assert File.stat!(config_path).inode == config_inode
+      assert File.read!(config_path) == original_config
+      assert File.read!(gui_path) == edited_gui
+    end
+
+    test "Finish reconciles config.exs helper failure after replacement and preserves unrelated concurrent changes" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+
+      # Subcase 1: helper fails unconfirmed (:helper_terminated) after replacing config.exs with intended bytes.
+      config1 = Path.join(dir, "config1.exs")
+      gui1 = Path.join(dir, "gui1.exs")
+      File.write!(config1, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      File.write!(gui1, "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n")
+      writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w1)
+
+      st1 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config1,
+          gui_settings_path: gui1
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer1,
+          config_write_opts: [
+            write_fn: fn target_info, bytes, stat, opts ->
+              {observer, other_opts} = Keyword.pop(opts, :commit_observer)
+              :ok = Writer.write_target_preserving(target_info, bytes, stat, other_opts)
+
+              spawn_simulated_participant(observer, fn ->
+                {:unconfirmed, :helper_terminated}
+              end)
+
+              {:error, :write_outcome_unconfirmed}
+            end
+          ]
+        )
+
+      assert current_onboarding(st1) == nil
+      assert File.read!(config1) =~ "set :theme, :astrodark"
+      refute File.read!(gui1) =~ "set :theme"
+      assert File.read!(gui1) =~ "set :wrap, true"
+
+      # Subcase 2: helper fails after replacing config.exs AND an unrelated concurrent edit lands before reconciliation.
+      config2 = Path.join(dir, "config2.exs")
+      gui2 = Path.join(dir, "gui2.exs")
+      File.write!(config2, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      original_gui2 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui2, original_gui2)
+      writer2 = start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w2)
+
+      concurrent_edit =
+        "use Minga.Config\n# concurrent unrelated change\nset :tab_width, 6\nset :theme, :astrodark\n"
+
+      st2 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config2,
+          gui_settings_path: gui2
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer2,
+          config_write_opts: [
+            write_fn: fn target_info, bytes, stat, opts ->
+              {observer, other_opts} = Keyword.pop(opts, :commit_observer)
+              :ok = Writer.write_target_preserving(target_info, bytes, stat, other_opts)
+              File.write!(config2, concurrent_edit)
+
+              spawn_simulated_participant(observer, fn ->
+                {:unconfirmed, :helper_terminated}
+              end)
+
+              {:error, :write_outcome_unconfirmed}
+            end
+          ]
+        )
+
+      assert %Onboarding{} = onb2 = current_onboarding(st2)
+      assert onb2.save_error =~ "Could not confirm"
+      assert onb2.save_error =~ "Recovery:"
+      assert File.read!(config2) == concurrent_edit
+      assert File.read!(gui2) == original_gui2
+
+      # Subcase 3: post-write stamp_fn fails after commit, and follow-up gui_settings failure still rolls back safely.
+      config3 = Path.join(dir, "config3.exs")
+      gui3 = Path.join(dir, "gui3.exs")
+      original_config3 = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config3, original_config3)
+      File.write!(gui3, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      test_pid = self()
+      gated_writer3 = start_gated_writer(test_pid, gui3)
+
+      # Reconcile when post-write stamp lookup fails transiently while config3 stays committed,
+      # then verify rollback still succeeds if gui_settings clear returns :eacces.
+      initial3 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config3,
+          gui_settings_path: gui3
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task3 =
+        Task.async(fn ->
+          OnboardingCommands.finish(initial3,
+            writer_server: gated_writer3,
+            config_write_opts: [stamp_fn: fn _target -> {:error, :eacces} end]
+          )
+        end)
+
+      assert_receive {:clear_options_called, ^gated_writer3}
+      assert File.read!(config3) =~ "set :theme, :astrodark"
+      send(gated_writer3, {:reply_clear, {:error, :eacces}})
+
+      st3 = Task.await(task3, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb3 = current_onboarding(st3)
+      assert onb3.save_error =~ "permission denied"
+      assert File.read!(config3) == original_config3
+
+      # Subcase 4: worker lost while disk is unchanged stays explicit :ambiguous vs :helper_terminated.
+      config4 = Path.join(dir, "config4.exs")
+      gui4 = Path.join(dir, "gui4.exs")
+      original_config4 = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config4, original_config4)
+      File.write!(gui4, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+      writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w4)
+
+      st4_worker_lost =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config4,
+          gui_settings_path: gui4
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer4,
+          config_write_opts: [
+            write_fn: fn _target_info, _bytes, _stat, opts ->
+              observer = Keyword.get(opts, :commit_observer)
+              spawn_simulated_participant(observer, fn -> {:unconfirmed, :worker_lost} end)
+              {:error, :write_outcome_unconfirmed}
+            end
+          ]
+        )
+
+      assert %Onboarding{} = onb4a = current_onboarding(st4_worker_lost)
+      assert onb4a.save_error =~ "Recovery:"
+      assert File.read!(config4) == original_config4
+      assert File.read!(gui4) =~ "set :theme, :catppuccin_latte"
+
+      st4_helper_exit =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config4,
+          gui_settings_path: gui4
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer4,
+          config_write_opts: [
+            write_fn: fn _target_info, _bytes, _stat, opts ->
+              observer = Keyword.get(opts, :commit_observer)
+
+              spawn_simulated_participant(observer, fn ->
+                {:unconfirmed, :helper_terminated}
+              end)
+
+              {:error, :write_outcome_unconfirmed}
+            end
+          ]
+        )
+
+      assert %Onboarding{} = onb4b = current_onboarding(st4_helper_exit)
+      assert onb4b.save_error =~ "write outcome could not be confirmed"
+      refute onb4b.save_error =~ "Recovery:"
+      assert File.read!(config4) == original_config4
+      assert File.read!(gui4) =~ "set :theme, :catppuccin_latte"
+    end
+
     test "Finish runs off the Editor process via EffectScheduler and guards duplicate Finish actions" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")

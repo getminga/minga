@@ -320,6 +320,7 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec finish(state(), keyword()) :: state()
   def finish(state, opts \\ []) do
     writer_server = Keyword.get(opts, :writer_server, Writer)
+    config_write_opts = Keyword.get(opts, :config_write_opts, [])
 
     with_onboarding(state, fn
       %Onboarding{saving?: true} ->
@@ -336,7 +337,8 @@ defmodule MingaEditor.Commands.Onboarding do
               onboarding.config_path,
               onboarding.gui_settings_path,
               draft,
-              writer_server
+              writer_server,
+              config_write_opts
             )
 
           dispatch_finish(state, onboarding, request)

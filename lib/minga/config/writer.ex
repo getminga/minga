@@ -35,10 +35,12 @@ defmodule Minga.Config.Writer do
           expected_content_hash: binary() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
+  @type loaded_revision :: {WriteTarget.stamp(), binary()} | :missing | nil
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
           load_error: term() | nil,
+          loaded_revision: loaded_revision(),
           pending_options: %{Options.server() => %{option_name() => term()}},
           timer: reference() | nil,
           debounce_ms: pos_integer(),
@@ -138,10 +140,10 @@ defmodule Minga.Config.Writer do
     path = Keyword.get_lazy(opts, :path, &Loader.gui_settings_path/0)
     debounce_ms = Keyword.get(opts, :debounce_ms, @debounce_ms)
 
-    {values, load_error} =
+    {values, load_error, loaded_revision} =
       case load_existing_values(path) do
-        {:ok, loaded} -> {loaded, nil}
-        {:error, reason} -> {%{}, reason}
+        {:ok, loaded, revision} -> {loaded, nil, revision}
+        {:error, reason} -> {%{}, reason, nil}
       end
 
     {:ok,
@@ -149,6 +151,7 @@ defmodule Minga.Config.Writer do
        path: path,
        values: values,
        load_error: load_error,
+       loaded_revision: loaded_revision,
        pending_options: %{},
        timer: nil,
        debounce_ms: debounce_ms,
@@ -193,8 +196,15 @@ defmodule Minga.Config.Writer do
       with :ok <- verify_loaded_overlay(state.load_error),
            :ok <- verify_expected_path(state.path, expected_path),
            {:ok, target_info} <- inspect_target(state.path),
-           :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes),
-           {:ok, expected_stamp, expected_hash} <- capture_target_revision(target_info) do
+           {:ok, expected_stamp, expected_hash} <- capture_target_revision(target_info),
+           :ok <-
+             verify_loaded_revision(
+               target_info,
+               expected_stamp,
+               expected_hash,
+               state.loaded_revision
+             ),
+           :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes) do
         {:ok,
          %{
            target_info: target_info,
@@ -221,6 +231,14 @@ defmodule Minga.Config.Writer do
 
     with :ok <- verify_loaded_overlay(state.load_error),
          {:ok, target_info} <- inspect_target(state.path),
+         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
+         :ok <-
+           verify_loaded_revision(
+             target_info,
+             current_stamp,
+             current_hash,
+             state.loaded_revision
+           ),
          :ok <- verify_expected_clear_target(target_info, expected_target, opts) do
       perform_clear_options(target_info, remaining, pending_options, native_opts, state)
     else
@@ -321,8 +339,8 @@ defmodule Minga.Config.Writer do
 
   defp flush_state(%{path: path, values: values, load_error: load_error} = state) do
     with :ok <- verify_loaded_overlay(load_error),
-         :ok <- write_values(path, values) do
-      %{state | dirty?: false}
+         {:ok, loaded_revision} <- write_values(path, values) do
+      %{state | dirty?: false, loaded_revision: loaded_revision}
     else
       {:error, reason} ->
         Minga.Log.warning(
@@ -334,7 +352,8 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec write_values(String.t(), %{option_name() => term()}) :: :ok | {:error, term()}
+  @spec write_values(String.t(), %{option_name() => term()}) ::
+          {:ok, loaded_revision()} | {:error, term()}
   defp write_values(path, values) do
     with {:ok, target_info} <- inspect_target(path) do
       write_target_values(target_info, values, [])
@@ -342,9 +361,21 @@ defmodule Minga.Config.Writer do
   end
 
   @spec write_target_values(target_info(), %{option_name() => term()}, keyword()) ::
-          :ok | {:error, term()}
+          {:ok, loaded_revision()} | {:error, term()}
   defp write_target_values(target_info, values, opts) do
-    write_target_preserving(target_info, render_values(values), nil, opts)
+    bytes = render_values(values)
+
+    with :ok <- write_target_preserving(target_info, bytes, nil, opts) do
+      {:ok, capture_written_revision(target_info.target_path, bytes)}
+    end
+  end
+
+  @spec capture_written_revision(String.t(), binary()) :: loaded_revision()
+  defp capture_written_revision(target_path, bytes) do
+    case WriteTarget.file_stamp(target_path) do
+      {:ok, stamp} -> {stamp, :crypto.hash(:sha256, bytes)}
+      {:error, _reason} -> nil
+    end
   end
 
   @spec render_values(%{option_name() => term()}) :: binary()
@@ -569,9 +600,15 @@ defmodule Minga.Config.Writer do
 
   defp perform_clear_options(target_info, remaining, pending_options, native_opts, state) do
     case write_target_values(target_info, remaining, native_opts) do
-      :ok ->
+      {:ok, loaded_revision} ->
         {:reply, :ok,
-         %{state | values: remaining, pending_options: pending_options, dirty?: false}}
+         %{
+           state
+           | values: remaining,
+             pending_options: pending_options,
+             dirty?: false,
+             loaded_revision: loaded_revision
+         }}
 
       {:error, reason} ->
         Minga.Log.warning(
@@ -586,6 +623,21 @@ defmodule Minga.Config.Writer do
   @spec verify_loaded_overlay(term() | nil) :: :ok | {:error, term()}
   defp verify_loaded_overlay(nil), do: :ok
   defp verify_loaded_overlay(reason), do: {:error, reason}
+
+  @spec verify_loaded_revision(
+          target_info(),
+          WriteTarget.stamp() | nil,
+          binary() | nil,
+          loaded_revision()
+        ) :: :ok | {:error, :write_target_changed}
+  defp verify_loaded_revision(%{exists?: false}, _stamp, _hash, :missing), do: :ok
+
+  defp verify_loaded_revision(%{exists?: true}, stamp, hash, {stamp, hash})
+       when is_tuple(stamp) and is_binary(hash),
+       do: :ok
+
+  defp verify_loaded_revision(_target_info, _stamp, _hash, _loaded_revision),
+    do: {:error, :write_target_changed}
 
   @spec capture_target_revision(target_info()) ::
           {:ok, WriteTarget.stamp() | nil, binary() | nil} | {:error, term()}
@@ -1045,14 +1097,12 @@ defmodule Minga.Config.Writer do
     Map.new(pending_options, fn {server, values} -> {server, Map.drop(values, names)} end)
   end
 
-  @spec load_existing_values(String.t()) :: {:ok, %{option_name() => term()}} | {:error, term()}
+  @spec load_existing_values(String.t()) ::
+          {:ok, %{option_name() => term()}, loaded_revision()} | {:error, term()}
   defp load_existing_values(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular}} ->
-        case File.read(path) do
-          {:ok, content} -> {:ok, parse_existing_values(content)}
-          {:error, reason} -> {:error, reason}
-        end
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{type: :regular} = stat} ->
+        read_coherent_loaded_values(path, stat)
 
       {:ok, %File.Stat{type: :directory}} ->
         {:error, :eisdir}
@@ -1061,10 +1111,28 @@ defmodule Minga.Config.Writer do
         {:error, :not_regular_file}
 
       {:error, :enoent} ->
-        {:ok, %{}}
+        {:ok, %{}, :missing}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec read_coherent_loaded_values(String.t(), File.Stat.t()) ::
+          {:ok, %{option_name() => term()}, loaded_revision()} | {:error, term()}
+  defp read_coherent_loaded_values(path, stat) do
+    stamp = WriteTarget.regular_stamp(stat)
+
+    with {:ok, content} <- File.read(path),
+         {:ok, %File.Stat{type: :regular} = post_stat} <- File.stat(path, time: :posix) do
+      revision =
+        if WriteTarget.regular_stamp(post_stat) == stamp do
+          {stamp, :crypto.hash(:sha256, content)}
+        else
+          nil
+        end
+
+      {:ok, parse_existing_values(content), revision}
     end
   end
 

@@ -43,6 +43,13 @@ defmodule Minga.Config.OnboardingWriter do
           stamp: WriteTarget.stamp(),
           content_hash: binary()
         }
+  @type intended_revision :: %{
+          requested_path: String.t(),
+          target_path: String.t(),
+          symlink?: boolean(),
+          bytes: binary(),
+          content_hash: binary()
+        }
 
   @doc "Returns the option keys managed by the onboarding wizard."
   @spec managed_keys() :: [managed_key()]
@@ -347,6 +354,21 @@ defmodule Minga.Config.OnboardingWriter do
   @spec write_with_receipt(options_map(), keyword()) ::
           {:ok, write_receipt() | nil} | {:error, term()}
   def write_with_receipt(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
+    case write_with_outcome(options, opts) do
+      {:ok, receipt} -> {:ok, receipt}
+      {:error, {:post_commit_stamp_error, reason, _intended}} -> {:error, reason}
+      {:error, {:write_outcome_unconfirmed, _intended}} -> {:error, :write_outcome_unconfirmed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Writes onboarding configuration while retaining the intended revision when confirmation or post-write stamp fails."
+  @spec write_with_outcome(options_map(), keyword()) ::
+          {:ok, write_receipt() | nil}
+          | {:error, {:post_commit_stamp_error, term(), intended_revision()}}
+          | {:error, {:write_outcome_unconfirmed, intended_revision()}}
+          | {:error, term()}
+  def write_with_outcome(options \\ %{}, opts \\ []) when is_map(options) and is_list(opts) do
     path = Keyword.get_lazy(opts, :path, &config_path/0)
     mode = Keyword.get(opts, :mode, :managed)
     expected_snapshot = Keyword.get(opts, :expected_snapshot)
@@ -356,6 +378,158 @@ defmodule Minga.Config.OnboardingWriter do
       write_to_target(target_info, mode, options, expected_snapshot, opts)
     end
   end
+
+  @doc "Reconciles `config_path` on disk against `snapshot` and `intended` after an unconfirmed or stampless config commit."
+  @spec verify_written_config(
+          String.t(),
+          snapshot(),
+          intended_revision(),
+          :committed | Writer.unconfirmed_outcome()
+        ) :: {:committed, write_receipt()} | :not_committed | :ambiguous
+  def verify_written_config(
+        config_path,
+        snapshot,
+        %{target_path: expected_target, symlink?: expected_symlink?, bytes: intended_bytes} =
+          intended,
+        outcome_kind
+      )
+      when is_binary(config_path) and is_binary(intended_bytes) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    case Writer.inspect_target(config_path) do
+      {:ok, %{target_path: ^expected_target, symlink?: ^expected_symlink?} = current} ->
+        classify_config_target(current, snapshot, intended, intended_bytes, outcome_kind)
+
+      {:ok, _mismatched_target} ->
+        :ambiguous
+
+      {:error, _reason} ->
+        :ambiguous
+    end
+  end
+
+  @spec classify_config_target(
+          Writer.target_info(),
+          snapshot(),
+          intended_revision(),
+          binary(),
+          :committed | Writer.unconfirmed_outcome()
+        ) :: {:committed, write_receipt()} | :not_committed | :ambiguous
+  defp classify_config_target(
+         %{exists?: false} = current,
+         snapshot,
+         _intended,
+         _intended_bytes,
+         outcome_kind
+       )
+       when outcome_kind in [:noproc, :helper_terminated] do
+    if missing_snapshot_matches?(current, snapshot), do: :not_committed, else: :ambiguous
+  end
+
+  defp classify_config_target(
+         %{exists?: false},
+         _snapshot,
+         _intended,
+         _intended_bytes,
+         _outcome_kind
+       ),
+       do: :ambiguous
+
+  defp classify_config_target(
+         %{exists?: true, target_path: target_path, stat: %File.Stat{} = stat} = current,
+         snapshot,
+         intended,
+         intended_bytes,
+         outcome_kind
+       ) do
+    current_stamp = WriteTarget.regular_stamp(stat)
+
+    with {:ok, current_bytes} <- File.read(target_path),
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
+      decide_existing_config_target(
+        current,
+        current_stamp,
+        current_bytes,
+        snapshot,
+        intended,
+        intended_bytes,
+        outcome_kind
+      )
+    else
+      _changed_or_error -> :ambiguous
+    end
+  end
+
+  @spec missing_snapshot_matches?(Writer.target_info(), snapshot()) :: boolean()
+  defp missing_snapshot_matches?(%{symlink?: false}, :missing), do: true
+
+  defp missing_snapshot_matches?(
+         %{symlink?: true, target_path: target_path},
+         {:missing_target, target_path}
+       ),
+       do: true
+
+  defp missing_snapshot_matches?(_current, _snapshot), do: false
+
+  @spec decide_existing_config_target(
+          Writer.target_info(),
+          WriteTarget.stamp(),
+          binary(),
+          snapshot(),
+          intended_revision(),
+          binary(),
+          :committed | Writer.unconfirmed_outcome()
+        ) :: {:committed, write_receipt()} | :not_committed | :ambiguous
+  defp decide_existing_config_target(
+         current,
+         current_stamp,
+         current_bytes,
+         snapshot,
+         intended,
+         intended_bytes,
+         outcome_kind
+       ) do
+    cond do
+      committed_intended_config?(current_stamp, current_bytes, snapshot, intended_bytes) ->
+        {:committed,
+         %{
+           requested_path: intended.requested_path,
+           target_path: current.target_path,
+           symlink?: current.symlink?,
+           stamp: current_stamp,
+           content_hash: intended.content_hash
+         }}
+
+      snapshot_unchanged?(current_stamp, current_bytes, snapshot) and
+          outcome_kind in [:noproc, :helper_terminated] ->
+        :not_committed
+
+      true ->
+        :ambiguous
+    end
+  end
+
+  @spec committed_intended_config?(WriteTarget.stamp(), binary(), snapshot(), binary()) ::
+          boolean()
+  defp committed_intended_config?(current_stamp, current_bytes, snapshot, intended_bytes) do
+    stamp_advanced? =
+      case snapshot do
+        {:existing, %{stamp: pre_stamp}} -> current_stamp != pre_stamp
+        _missing -> true
+      end
+
+    stamp_advanced? and current_bytes == intended_bytes
+  end
+
+  @spec snapshot_unchanged?(WriteTarget.stamp(), binary(), snapshot()) :: boolean()
+  defp snapshot_unchanged?(
+         current_stamp,
+         current_bytes,
+         {:existing, %{stamp: pre_stamp, content_hash: pre_hash}}
+       ) do
+    current_stamp == pre_stamp and :crypto.hash(:sha256, current_bytes) == pre_hash
+  end
+
+  defp snapshot_unchanged?(_current_stamp, _current_bytes, _snapshot), do: false
 
   @spec verify_expected_snapshot(Writer.target_info(), snapshot() | nil) ::
           :ok | {:error, :write_target_changed}
@@ -419,7 +593,8 @@ defmodule Minga.Config.OnboardingWriter do
     commit_and_build_receipt(
       target_info,
       generate_minimal_default(),
-      Keyword.take(opts, [:before_commit])
+      Keyword.take(opts, [:before_commit, :commit_observer]),
+      Keyword.take(opts, [:write_fn, :stamp_fn])
     )
   end
 
@@ -433,7 +608,8 @@ defmodule Minga.Config.OnboardingWriter do
     commit_and_build_receipt(
       target_info,
       generate_fresh(options),
-      Keyword.take(opts, [:before_commit])
+      Keyword.take(opts, [:before_commit, :commit_observer]),
+      Keyword.take(opts, [:write_fn, :stamp_fn])
     )
   end
 
@@ -446,7 +622,7 @@ defmodule Minga.Config.OnboardingWriter do
        ) do
     write_opts =
       Keyword.merge(
-        Keyword.take(opts, [:before_commit]),
+        Keyword.take(opts, [:before_commit, :commit_observer]),
         expected_stamp: stamp,
         expected_content_hash: hash
       )
@@ -454,7 +630,8 @@ defmodule Minga.Config.OnboardingWriter do
     commit_and_build_receipt(
       target_info,
       merge_existing(existing, options),
-      write_opts
+      write_opts,
+      Keyword.take(opts, [:write_fn, :stamp_fn])
     )
   end
 
@@ -471,7 +648,7 @@ defmodule Minga.Config.OnboardingWriter do
       {:ok, existing} ->
         write_opts =
           Keyword.merge(
-            Keyword.take(opts, [:before_commit]),
+            Keyword.take(opts, [:before_commit, :commit_observer]),
             expected_stamp: stamp,
             expected_content_hash: :crypto.hash(:sha256, existing)
           )
@@ -479,7 +656,8 @@ defmodule Minga.Config.OnboardingWriter do
         commit_and_build_receipt(
           target_info,
           merge_existing(existing, options),
-          write_opts
+          write_opts,
+          Keyword.take(opts, [:write_fn, :stamp_fn])
         )
 
       {:error, reason} ->
@@ -487,24 +665,51 @@ defmodule Minga.Config.OnboardingWriter do
     end
   end
 
-  @spec commit_and_build_receipt(Writer.target_info(), binary(), keyword()) ::
-          {:ok, write_receipt()} | {:error, term()}
+  @spec commit_and_build_receipt(Writer.target_info(), binary(), keyword(), keyword()) ::
+          {:ok, write_receipt()}
+          | {:error, {:post_commit_stamp_error, term(), intended_revision()}}
+          | {:error, {:write_outcome_unconfirmed, intended_revision()}}
+          | {:error, term()}
   defp commit_and_build_receipt(
          %{requested_path: requested_path, target_path: target_path, symlink?: symlink?} =
            target_info,
          bytes,
-         write_opts
+         write_opts,
+         hooks
        ) do
-    with :ok <- Writer.write_target_preserving(target_info, bytes, nil, write_opts),
-         {:ok, stamp} <- WriteTarget.file_stamp(target_path) do
-      {:ok,
-       %{
-         requested_path: requested_path,
-         target_path: target_path,
-         symlink?: symlink?,
-         stamp: stamp,
-         content_hash: :crypto.hash(:sha256, bytes)
-       }}
+    intended = %{
+      requested_path: requested_path,
+      target_path: target_path,
+      symlink?: symlink?,
+      bytes: bytes,
+      content_hash: :crypto.hash(:sha256, bytes)
+    }
+
+    write_fn = Keyword.get(hooks, :write_fn, &Writer.write_target_preserving/4)
+    stamp_fn = Keyword.get(hooks, :stamp_fn, &WriteTarget.file_stamp/1)
+
+    case write_fn.(target_info, bytes, nil, write_opts) do
+      :ok ->
+        case stamp_fn.(target_path) do
+          {:ok, stamp} ->
+            {:ok,
+             %{
+               requested_path: requested_path,
+               target_path: target_path,
+               symlink?: symlink?,
+               stamp: stamp,
+               content_hash: intended.content_hash
+             }}
+
+          {:error, reason} ->
+            {:error, {:post_commit_stamp_error, reason, intended}}
+        end
+
+      {:error, :write_outcome_unconfirmed} ->
+        {:error, {:write_outcome_unconfirmed, intended}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -580,6 +785,19 @@ defmodule Minga.Config.OnboardingWriter do
 
     cap_wire_error(
       "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} failed (#{rollback_msg}). #{recovery}"
+    )
+  end
+
+  @doc "Returns an actionable message when config.exs outcome is unconfirmed or a concurrent edit collided during the config write."
+  @spec format_ambiguous_config_error(String.t(), String.t(), term()) :: String.t()
+  def format_ambiguous_config_error(config_path, gui_settings_path, reason)
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    config_display = display_path(config_path)
+    gui_display = display_path(gui_settings_path)
+    detail = error_detail(reason)
+
+    cap_wire_error(
+      "Could not confirm #{config_display} (#{detail}); #{gui_display} was not updated. Recovery: review #{config_display} and preserve any newer changes before re-running :setup."
     )
   end
 
