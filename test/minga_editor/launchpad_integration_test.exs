@@ -865,8 +865,14 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     _ = :sys.get_state(tracker)
     assert is_pid(Minga.Git.Repo.lookup(canonical_root))
 
-    # Open the file tree while on Project Home, then leave Home by opening an outside file.
+    # Open the file tree while on Project Home and let its opening scan settle before leaving Home.
     Call.replace_state(ctx.editor, &MingaEditor.Commands.FileTree.toggle/1)
+
+    wait_until(ctx, fn state ->
+      MingaEditor.State.FileTree.status(state.workspace.file_tree) == :ready and
+        match?({:idle, _}, state.workspace.file_tree.refresh.phase)
+    end)
+
     _ = :sys.get_state(tracker)
 
     :ok = MingaEditor.open_file(ctx.editor, outside_file)

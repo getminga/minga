@@ -473,7 +473,7 @@ defmodule MingaEditor.FileTree.Freshness do
         if tree_snapshot_in_scope?(tree.root, git_root, scope_root) do
           status = GitStatus.from_entries(entries, scope_root, tree.root)
           updated_tree = FileTree.replace_git_status(tree, status)
-          file_tree = FileTreeState.replace_tree_metadata(file_tree, updated_tree)
+          file_tree = FileTreeState.replace_git_status_metadata(file_tree, updated_tree)
 
           state
           |> set_file_tree(file_tree)
@@ -497,7 +497,7 @@ defmodule MingaEditor.FileTree.Freshness do
         updated_tree =
           Refresh.with_cached_git_status(tree, state.extension_surfaces.events_registry)
 
-        file_tree = FileTreeState.replace_tree_metadata(file_tree, updated_tree)
+        file_tree = FileTreeState.replace_git_status_metadata(file_tree, updated_tree)
 
         state
         |> set_file_tree(file_tree)

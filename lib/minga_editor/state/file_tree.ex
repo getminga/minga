@@ -76,6 +76,8 @@ defmodule MingaEditor.State.FileTree do
           filter_request: filter_request() | nil,
           watchers: Watchers.t(),
           git_watch_ref: reference() | nil,
+          git_status_version: non_neg_integer(),
+          admitted_git_status_version: non_neg_integer() | nil,
           presentation_generation: non_neg_integer(),
           empty_selected: non_neg_integer()
         }
@@ -92,6 +94,8 @@ defmodule MingaEditor.State.FileTree do
             filter_request: nil,
             watchers: %Watchers{},
             git_watch_ref: nil,
+            git_status_version: 0,
+            admitted_git_status_version: nil,
             presentation_generation: 0,
             empty_selected: 0
 
@@ -225,6 +229,7 @@ defmodule MingaEditor.State.FileTree do
         filter_request: nil,
         watchers: watchers,
         git_watch_ref: make_ref(),
+        admitted_git_status_version: nil,
         presentation_generation: presentation_generation
     }
   end
@@ -301,6 +306,12 @@ defmodule MingaEditor.State.FileTree do
   def replace_tree_metadata(%__MODULE__{} = ft, %FileTree{} = tree),
     do: put_content_tree(ft, tree)
 
+  @doc "Replaces tree git metadata and bumps the live git-status version."
+  @spec replace_git_status_metadata(t(), FileTree.t()) :: t()
+  def replace_git_status_metadata(%__MODULE__{} = ft, %FileTree{} = tree) do
+    %{replace_tree_metadata(ft, tree) | git_status_version: ft.git_status_version + 1}
+  end
+
   @doc "Marks the sidebar as loading."
   @spec loading(t()) :: t()
   def loading(%__MODULE__{} = ft) do
@@ -351,6 +362,7 @@ defmodule MingaEditor.State.FileTree do
         refresh: Refresh.prepare_root_scan(ft.refresh, List.first(roots)),
         watchers: watchers,
         git_watch_ref: make_ref(),
+        admitted_git_status_version: nil,
         presentation_generation: presentation_generation
     }
   end
@@ -481,7 +493,11 @@ defmodule MingaEditor.State.FileTree do
   @spec track_refresh_request(t(), String.t(), Refresh.request_token()) :: t()
   def track_refresh_request(%__MODULE__{} = ft, root, token)
       when is_binary(root) and is_reference(token) do
-    %{ft | refresh: Refresh.request_admitted(ft.refresh, root, token)}
+    %{
+      ft
+      | refresh: Refresh.request_admitted(ft.refresh, root, token),
+        admitted_git_status_version: ft.git_status_version
+    }
   end
 
   @doc "Re-arms one pending refresh intent after scheduler admission pressure."
@@ -513,14 +529,22 @@ defmodule MingaEditor.State.FileTree do
         selection_path \\ nil
       )
       when is_binary(root) and is_reference(token) do
+    preserve_git_status? =
+      is_integer(ft.admitted_git_status_version) and
+        ft.git_status_version != ft.admitted_git_status_version
+
     case finish_refresh_for_tree(ft, root, token) do
       {:current, live_tree, ft} ->
         if is_nil(ft.filter_request) and Path.expand(refreshed_tree.root) == root do
-          tree = FileTree.reconcile_scan(live_tree, refreshed_tree, selection_path)
+          tree =
+            FileTree.reconcile_scan(live_tree, refreshed_tree, selection_path,
+              preserve_git_status?: preserve_git_status?
+            )
+
           ft = cancel_creation_for_missing_parent(ft, tree)
-          {:accepted, replace_tree(ft, tree)}
+          {:accepted, replace_tree(%{ft | admitted_git_status_version: nil}, tree)}
         else
-          {:stale, ft}
+          {:stale, %{ft | admitted_git_status_version: nil}}
         end
 
       {reason, ft} ->
@@ -534,7 +558,7 @@ defmodule MingaEditor.State.FileTree do
   def finish_refresh(%__MODULE__{} = ft, root, token)
       when is_binary(root) and is_reference(token) do
     case finish_refresh_for_tree(ft, root, token) do
-      {:current, _live_tree, ft} -> {:current, ft}
+      {:current, _live_tree, ft} -> {:current, %{ft | admitted_git_status_version: nil}}
       {reason, ft} -> {reason, ft}
     end
   end
@@ -583,6 +607,7 @@ defmodule MingaEditor.State.FileTree do
         filter_request: nil,
         watchers: watchers,
         git_watch_ref: nil,
+        admitted_git_status_version: nil,
         refresh: Refresh.invalidate(ft.refresh)
     }
   end

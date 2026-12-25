@@ -875,6 +875,75 @@ defmodule MingaEditor.FileTree.FreshnessTest do
                    1_000
   end
 
+  test "completed directory scan preserves newer live git status events delivered while scan was in flight",
+       %{tmp_dir: root} do
+    File.mkdir_p!(Path.join(root, ".git"))
+    file_a = Path.join(root, "a.ex")
+    File.write!(file_a, "defmodule A, do: :ok\n")
+
+    scheduler = start_scheduler()
+    state = tui_state_with_tree(root, scheduler)
+
+    scanning =
+      Freshness.request_refresh(state, 0)
+      |> then(fn s ->
+        assert_receive {:file_tree_refresh_timer, timer}
+        Freshness.begin_refresh(s, timer)
+      end)
+
+    # Simulate an in-flight scan captured clean git status while a newer modified event arrives on the Editor.
+    request_id = refresh_request_token(file_tree(scanning))
+    outcome = receive_outcome(scheduler, request_id, :completed)
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    {:completed, scanned_clean} = outcome.value
+    assert scanned_clean.git_status == %{}
+
+    modified_event = %Events.GitStatusEvent{
+      git_root: root,
+      entries: [%StatusEntry{path: "a.ex", status: :modified, staged: false}],
+      branch: "main",
+      ahead: 0,
+      behind: 0
+    }
+
+    with_live_badge = Freshness.refresh_git_status(scanning, modified_event)
+    assert ft_tree(with_live_badge).git_status == %{file_a => :modified}
+
+    {applied, applied_outcome} = Refresh.apply(with_live_badge, outcome)
+    EffectScheduler.finalize(scheduler, applied_outcome)
+    Process.cancel_timer(applied.render.render_correlation.timer)
+
+    assert ft_tree(applied).git_status == %{file_a => :modified}
+
+    # Also verify the reverse direction: a scan capturing an older modified status preserves a newer clean event.
+    dirty_scan = Freshness.request_refresh(applied, 0)
+
+    assert_receive {:file_tree_refresh_timer, dirty_timer}
+    dirty_scanning = Freshness.begin_refresh(dirty_scan, dirty_timer)
+    dirty_id = refresh_request_token(file_tree(dirty_scanning))
+    dirty_outcome = receive_outcome(scheduler, dirty_id, :completed)
+    assert :ok = EffectScheduler.claim(scheduler, dirty_outcome)
+    {:completed, scanned_dirty} = dirty_outcome.value
+    assert scanned_dirty.git_status == %{file_a => :modified}
+
+    clean_event = %Events.GitStatusEvent{
+      git_root: root,
+      entries: [],
+      branch: "main",
+      ahead: 0,
+      behind: 0
+    }
+
+    with_live_clean = Freshness.refresh_git_status(dirty_scanning, clean_event)
+    assert ft_tree(with_live_clean).git_status == %{}
+
+    {applied_clean, clean_applied_outcome} = Refresh.apply(with_live_clean, dirty_outcome)
+    EffectScheduler.finalize(scheduler, clean_applied_outcome)
+    Process.cancel_timer(applied_clean.render.render_correlation.timer)
+
+    assert ft_tree(applied_clean).git_status == %{}
+  end
+
   defp tui_state_with_tree(root, scheduler, buffer \\ nil) do
     state = state_with_tree(root, scheduler, buffer)
     %Frontend{} = frontend = state.frontend
