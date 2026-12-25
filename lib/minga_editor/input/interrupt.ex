@@ -87,6 +87,18 @@ defmodule MingaEditor.Input.Interrupt do
   def interrupt(%{shell_runtime: %{state: %{modal: {:picker, _}}}} = state),
     do: PickerUI.cancel(state)
 
+  def interrupt(%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state) do
+    {state, []}
+    |> maybe_clear_status()
+    |> maybe_dismiss_modal()
+    |> maybe_clear_whichkey()
+    |> maybe_reset_focus_owners()
+    |> maybe_reset_mode()
+    |> maybe_derive_scope()
+    |> maybe_clear_agent_prefix()
+    |> log_resets()
+  end
+
   def interrupt(state), do: run_interrupt(state)
 
   @spec live_conflict_buffer?(term()) :: boolean()

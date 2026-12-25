@@ -1896,6 +1896,155 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st_after).oauth_status == :signed_in
       assert current_onboarding(st_after).oauth_ref == nil
     end
+
+    test "reopening Setup while Finish is running keeps the active Finish reference and blocks a second worker" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      test_pid = self()
+
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+      st = open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+
+      st_running =
+        OnboardingCommands.finish(st,
+          writer_server: writer,
+          loader_server: nil,
+          notify_pid: test_pid,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            send(test_pid, {:first_apply_entered, self()})
+
+            receive do
+              :release_first_apply -> {:evaluated, :ok, nil, nil}
+            after
+              2_000 -> {:rejected, "timeout"}
+            end
+          end,
+          async?: true
+        )
+
+      first_ref = current_onboarding(st_running).finish_ref
+      assert is_reference(first_ref)
+      assert_receive {:first_apply_entered, worker_pid}, 1_000
+
+      st_reopened = open_step3(st_running, config_path: config_path, gui_settings_path: gui_path)
+      assert current_onboarding(st_reopened).finish_ref == first_ref
+      assert Onboarding.finish_running?(current_onboarding(st_reopened))
+
+      st_second =
+        OnboardingCommands.finish(st_reopened,
+          writer_server: writer,
+          loader_server: nil,
+          notify_pid: test_pid,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn ->
+            send(test_pid, :second_apply_started)
+            {:evaluated, :ok, nil, nil}
+          end,
+          async?: true
+        )
+
+      assert current_onboarding(st_second).finish_ref == first_ref
+      refute_receive :second_apply_started, 50
+
+      send(worker_pid, :release_first_apply)
+      assert_receive {:onboarding_finish_saved, ^first_ref, _digest, _snapshot}, 1_000
+      assert_receive {:onboarding_finish_result, ^first_ref, _outcome, _result_digest}, 1_000
+    end
+
+    test "Continue to Home reconciles live appearance instead of keeping an unsaved post-save preview" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      Options.set(opts, :font_size, 13)
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "temporary lock"} end,
+          async?: false
+        )
+
+      assert current_onboarding(st).finish.apply_outcome == :rejected
+      assert File.read!(config_path) =~ "font_size, 18"
+
+      st_preview = OnboardingCommands.set_font_size(st, 31)
+      refute Options.get(opts, :font_size) == 31
+
+      st_home = OnboardingCommands.open_home(st_preview)
+      assert Options.get(opts, :font_size) == 13
+      assert st_home.appearance.font_size_override == nil
+      assert File.read!(config_path) =~ "font_size, 18"
+    end
+
+    test "delayed oauth_cancel after sign-in completed keeps :signed_in status" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      oauth_path = Path.join(dir, "oauth.json")
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: oauth_path,
+          write_fun: fn _secret, _path -> :ok end
+        )
+
+      st = open_step3(state(ctx), oauth_owner: owner)
+      {:ok, ref} = OAuthOwner.begin(owner)
+      assert :ok = OAuthOwner.commit_oauth(owner, ref, Secret.new(%{access: "ok"}))
+
+      st_signed_in =
+        st
+        |> put_onboarding(Onboarding.set_oauth_waiting(current_onboarding(st), ref))
+        |> OnboardingCommands.handle_oauth_result(ref, :ok)
+
+      assert current_onboarding(st_signed_in).oauth_status == :signed_in
+
+      st_after = OnboardingCommands.oauth_cancel(st_signed_in)
+      assert current_onboarding(st_after).oauth_status == :signed_in
+      assert current_onboarding(st_after).oauth_ref == nil
+    end
+
+    test "physical Ctrl-G after Save and rejected Apply preserves the saved-on-disk notice" do
+      ctx = start_editor("")
+      opts = start_supervised!({Options, name: nil})
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st, config_path: config_path, gui_settings_path: gui_path)
+        |> OnboardingCommands.set_font_size(18)
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: nil,
+          restart_reason_fun: fn _src -> nil end,
+          reload_fun: fn -> {:rejected, "temporary lock"} end,
+          async?: false
+        )
+
+      assert current_onboarding(st).config_saved? == true
+      assert current_onboarding(st).finish.apply_outcome == :rejected
+
+      st_after = MingaEditor.Input.Router.dispatch(st, ?g, 0x02)
+      assert current_onboarding(st_after) == nil
+
+      assert st_after.shell_runtime.state.notice.message =~
+               "Setup choices remain saved in #{config_path}"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

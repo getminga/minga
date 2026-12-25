@@ -39,6 +39,21 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Opens the onboarding wizard if none is blocked by a conflict or quit prompt."
   @spec open(state(), keyword()) :: state()
   def open(%EditorState{} = state, opts \\ []) do
+    case current_onboarding(state) do
+      %Onboarding{} = existing ->
+        if Onboarding.finish_running?(existing) or is_reference(existing.finish_ref) do
+          state
+        else
+          open_fresh(state, opts)
+        end
+
+      nil ->
+        open_fresh(state, opts)
+    end
+  end
+
+  @spec open_fresh(state(), keyword()) :: state()
+  defp open_fresh(%EditorState{} = state, opts) do
     origin = Keyword.get(opts, :origin, :setup)
     platform = Keyword.get(opts, :platform, state.frontend.capabilities.platform)
     config_path = Keyword.get_lazy(opts, :config_path, &resolved_config_path/0)
@@ -208,7 +223,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         state
         |> put_onboarding(updated)
-        |> preview_editing_model(model)
+        |> maybe_preview(onboarding, &preview_editing_model(&1, model))
       end
     end)
   end
@@ -237,7 +252,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
           state
           |> put_onboarding(updated)
-          |> preview_theme(theme_atom, theme)
+          |> maybe_preview(onboarding, &preview_theme(&1, theme_atom, theme))
 
         :error ->
           state
@@ -256,7 +271,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         state
         |> put_onboarding(updated)
-        |> preview_font(updated)
+        |> maybe_preview(onboarding, &preview_font(&1, updated))
       end
     end)
   end
@@ -284,7 +299,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         state
         |> put_onboarding(updated)
-        |> preview_font(updated)
+        |> maybe_preview(onboarding, &preview_font(&1, updated))
       end
     end)
   end
@@ -300,7 +315,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         state
         |> put_onboarding(updated)
-        |> preview_font(updated)
+        |> maybe_preview(onboarding, &preview_font(&1, updated))
       end
     end)
   end
@@ -316,7 +331,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         state
         |> put_onboarding(updated)
-        |> preview_font(updated)
+        |> maybe_preview(onboarding, &preview_font(&1, updated))
       end
     end)
   end
@@ -329,7 +344,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
       state
       |> put_onboarding(updated)
-      |> preview_font(updated)
+      |> maybe_preview(onboarding, &preview_font(&1, updated))
     end)
   end
 
@@ -438,22 +453,27 @@ defmodule MingaEditor.Commands.Onboarding do
   @doc "Cancels the active waiting ChatGPT OAuth attempt through the serialized `OAuthOwner`."
   @spec oauth_cancel(state()) :: state()
   def oauth_cancel(state) do
-    with_onboarding(state, fn onboarding ->
-      case cancel_pending_oauth(onboarding) do
-        :already_committed ->
-          put_onboarding(state, %{
-            onboarding
-            | oauth_status: :signed_in,
-              oauth_error: "",
-              oauth_ref: nil,
-              oauth_worker_pid: nil
-          })
-
-        :ok ->
-          put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
-      end
-    end)
+    with_onboarding(state, &do_oauth_cancel(state, &1))
   end
+
+  @spec do_oauth_cancel(state(), Onboarding.t()) :: state()
+  defp do_oauth_cancel(state, %Onboarding{oauth_status: :waiting} = onboarding) do
+    case cancel_pending_oauth(onboarding) do
+      :already_committed ->
+        put_onboarding(state, %{
+          onboarding
+          | oauth_status: :signed_in,
+            oauth_error: "",
+            oauth_ref: nil,
+            oauth_worker_pid: nil
+        })
+
+      :ok ->
+        put_onboarding(state, Onboarding.set_oauth_idle(onboarding))
+    end
+  end
+
+  defp do_oauth_cancel(state, _onboarding), do: state
 
   @doc "Signs out of ChatGPT OAuth and revokes the stored `oauth.json` credential through `OAuthOwner`."
   @spec oauth_sign_out(state(), keyword()) :: state()
@@ -815,12 +835,24 @@ defmodule MingaEditor.Commands.Onboarding do
         teardown_oauth(onboarding)
 
         state
+        |> reconcile_on_open_home(onboarding)
         |> ModalWorkflow.close()
         |> MingaEditor.TabWorkflow.leave_to_home()
       else
         state
       end
     end)
+  end
+
+  @spec reconcile_on_open_home(state(), Onboarding.t()) :: state()
+  defp reconcile_on_open_home(state, %Onboarding{
+         config_saved?: true,
+         finish: %FinishResult{apply_outcome: :applied}
+       }),
+       do: state
+
+  defp reconcile_on_open_home(state, %Onboarding{rollback_snapshot: snapshot}) do
+    restore_snapshot(state, snapshot)
   end
 
   @doc """
@@ -1572,6 +1604,10 @@ defmodule MingaEditor.Commands.Onboarding do
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
   end
+
+  @spec maybe_preview(state(), Onboarding.t(), (state() -> state())) :: state()
+  defp maybe_preview(state, %Onboarding{config_saved?: true}, _preview_fun), do: state
+  defp maybe_preview(state, _onboarding, preview_fun), do: preview_fun.(state)
 
   @spec preview_editing_model(state(), :vim | :cua) :: state()
   defp preview_editing_model(%EditorState{} = state, model) do
