@@ -19346,6 +19346,34 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                0o740
 
       refute File.exists?(scratch_sticky)
+
+      # Case 4: Fails with {:mode_not_preserved, ...} and leaves src intact if special bits are stripped.
+      {:scratch, scratch_drop} =
+        WorkingFolder.scratch("sticky-drop-src-#{System.unique_integer([:positive])}")
+
+      dest_drop = Path.join(dir, "sticky-drop-dst")
+      sticky_drop = Path.join(scratch_drop, "sticky-drop")
+      File.mkdir_p!(sticky_drop)
+      File.mkdir_p!(dest_drop)
+      File.write!(Path.join(sticky_drop, "item.txt"), "keep untouched")
+      {_, 0} = System.cmd("chmod", ["--", "1770", sticky_drop])
+
+      on_exit(fn ->
+        if File.exists?(sticky_drop), do: File.chmod(sticky_drop, 0o700)
+        File.rm_rf(scratch_drop)
+      end)
+
+      strip_special_bits = fn path, mode -> File.chmod(path, Bitwise.band(mode, 0o777)) end
+
+      assert {:error, {:file_move_failed, ^sticky_drop, {:mode_not_preserved, _, 0o1770, 0o770}}} =
+               ProjectMove.move_scratch_files(
+                 scratch_drop,
+                 dest_drop,
+                 chmod_fn: strip_special_bits
+               )
+
+      assert File.read!(Path.join(sticky_drop, "item.txt")) == "keep untouched"
+      refute File.exists?(Path.join(dest_drop, "sticky-drop"))
     end
   end
 

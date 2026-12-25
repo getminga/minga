@@ -137,11 +137,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typep link_fn :: (String.t(), String.t() -> :ok | {:error, term()})
   @typep sync_dir_fn :: (String.t() -> :ok | {:error, term()})
+  @typep chmod_fn :: (String.t(), non_neg_integer() -> :ok | {:error, term()})
 
   @typep stage_ctx :: %{
            stage_dir: String.t(),
            link_fn: link_fn(),
-           sync_dir_fn: sync_dir_fn()
+           sync_dir_fn: sync_dir_fn(),
+           chmod_fn: chmod_fn()
          }
 
   @typep entry_fingerprint ::
@@ -2990,6 +2992,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:file_move_failed, path, :source_changed}),
     do:
       "Scratch files changed in #{Project.collapse_home(path)} during the move; retry to transfer the updated files."
+
+  def format_error(
+        {:file_move_failed, _path, {:mode_not_preserved, entry_path, target_mode, actual_mode}}
+      ) do
+    "Could not preserve permissions on #{Project.collapse_home(entry_path)} (expected #{Integer.to_string(target_mode, 8)}, got #{Integer.to_string(actual_mode, 8)})."
+  end
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
@@ -11247,6 +11255,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp prestage_scratch_tree(scratch_dir, canonical, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(canonical, create_private_stage_dir(canonical, 5, sync_dir_fn)) do
@@ -11254,7 +11263,12 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       case create_payload_dir(payload_dir, stage_dir, stage_dir_id) do
         {:ok, payload_id} ->
-          stage_ctx = %{stage_dir: stage_dir, link_fn: link_fn, sync_dir_fn: sync_dir_fn}
+          stage_ctx = %{
+            stage_dir: stage_dir,
+            link_fn: link_fn,
+            sync_dir_fn: sync_dir_fn,
+            chmod_fn: chmod_fn
+          }
 
           finish_prestage(
             scratch_dir,
@@ -11348,12 +11362,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp publish_prestaged_scratch(prestage, scratch_dir, canonical, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with :ok <- check_scratch_collisions(scratch_dir, canonical),
          :ok <- verify_prestage_sources_unchanged(scratch_dir, canonical, prestage.items),
          {:ok, published} <-
            publish_prestaged_items(prestage.items, prestage.payload_dir, canonical, link_fn),
-         :ok <- finalize_published_dirs(published, canonical, sync_dir_fn) do
+         :ok <- finalize_published_dirs(published, canonical, sync_dir_fn, chmod_fn) do
       cleanup_moved_scratch(published, scratch_dir, canonical, opts)
     end
   end
@@ -11468,9 +11483,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec finalize_published_dirs([staged_item()], String.t(), sync_dir_fn()) ::
+  @spec finalize_published_dirs([staged_item()], String.t(), sync_dir_fn(), chmod_fn()) ::
           :ok | {:error, move_error()}
-  defp finalize_published_dirs(published, canonical, sync_dir_fn) do
+  defp finalize_published_dirs(published, canonical, sync_dir_fn, chmod_fn) do
     result =
       Enum.reduce_while(published, :ok, fn
         {:dir, src, final_dst, _src_fp, {:dir, final_id, _mode, _xattr}, mode}, :ok ->
@@ -11478,7 +11493,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                :ok <-
                  map_mode_err(
                    src,
-                   apply_mode_if_identity_matches(final_dst, final_id, mode),
+                   apply_mode_if_identity_matches(final_dst, final_id, mode, chmod_fn),
                    published
                  ) do
             {:cont, :ok}
@@ -11578,10 +11593,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp stage_into_existing_dir(scratch_dir, target_dir, opts) do
     link_fn = Keyword.get(opts, :link_fn, &File.ln/2)
     sync_dir_fn = Keyword.get(opts, :sync_dir_fn, &sync_directory/1)
+    chmod_fn = Keyword.get(opts, :chmod_fn, &PlatformSystem.chmod_preserving_special/2)
 
     with {:ok, stage_dir, stage_dir_id} <-
            map_mkdir_err(target_dir, create_private_stage_dir(target_dir, 5, sync_dir_fn)) do
-      stage_ctx = %{stage_dir: stage_dir, link_fn: link_fn, sync_dir_fn: sync_dir_fn}
+      stage_ctx = %{
+        stage_dir: stage_dir,
+        link_fn: link_fn,
+        sync_dir_fn: sync_dir_fn,
+        chmod_fn: chmod_fn
+      }
 
       try do
         case stage_dir_contents(scratch_dir, target_dir, [], stage_ctx) do
@@ -11717,7 +11738,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     with {:ok, next_acc} <- stage_dir_contents(src, dst, staged, stage_ctx),
          :ok <- map_mode_err(src, copy_darwin_xattrs(src, dst), next_acc),
          :ok <- map_sync_err(src, dst, stage_ctx.sync_dir_fn.(dst), next_acc),
-         :ok <- map_mode_err(src, apply_mode_if_identity_matches(dst, dst_id, mode), next_acc) do
+         :ok <-
+           map_mode_err(
+             src,
+             apply_mode_if_identity_matches(dst, dst_id, mode, stage_ctx.chmod_fn),
+             next_acc
+           ) do
       {:ok, next_acc}
     end
   end
@@ -11786,7 +11812,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
   defp copy_file_privately(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
     if darwin?() do
-      copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx)
+      copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
     else
       copy_file_raw(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
     end
@@ -11798,9 +11824,10 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer(),
           binary(),
           binary() | nil,
+          non_neg_integer(),
           stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx) do
+  defp copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
     tmp_name = "f-#{System.unique_integer([:positive, :monotonic])}"
     tmp_file = Path.join(stage_ctx.stage_dir, tmp_name)
 
@@ -11814,7 +11841,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           expected_size,
           expected_sha,
           expected_xattr,
-          stage_ctx.link_fn
+          mode,
+          stage_ctx
         )
 
       {output, code} ->
@@ -11829,7 +11857,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           non_neg_integer(),
           binary(),
           binary() | nil,
-          link_fn()
+          non_neg_integer(),
+          stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
   defp verify_and_publish_darwin_copy(
          tmp_file,
@@ -11837,19 +11866,27 @@ defmodule MingaEditor.Agent.ProjectMove do
          expected_size,
          expected_sha,
          expected_xattr,
-         link_fn
+         mode,
+         stage_ctx
        ) do
     tmp_identity = stat_identity(tmp_file)
 
     try do
       with {:ok, %File.Stat{type: :regular, size: size} = stat} <- File.lstat(tmp_file),
            tmp_id = FileIdentity.from_stat(stat),
+           :ok <-
+             apply_mode_if_identity_matches(
+               tmp_file,
+               tmp_id,
+               mode,
+               stage_ctx.chmod_fn
+             ),
            :ok <- sync_readonly_file(tmp_file),
            {:ok, sha} <- sha256_file(tmp_file),
            {:ok, xattr} <- xattr_digest(tmp_file),
            :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
            :ok <- verify_copied_xattr_match(xattr, expected_xattr) do
-        publish_copied_file(tmp_file, dst, tmp_id, sha, size, xattr, link_fn)
+        publish_copied_file(tmp_file, dst, tmp_id, sha, size, xattr, stage_ctx.link_fn)
       else
         {:ok, _other} -> {:error, {:destination_identity_mismatch, tmp_file}}
         {:error, reason} -> {:error, reason}
@@ -11878,7 +11915,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
         try do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
-               {:ok, sha, size} <- copy_restrictive_and_chmod(src, tmp_file, tmp_fd, tmp_id, mode),
+               {:ok, sha, size} <-
+                 copy_restrictive_and_chmod(
+                   src,
+                   tmp_file,
+                   tmp_fd,
+                   tmp_id,
+                   mode,
+                   stage_ctx.chmod_fn
+                 ),
                :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
             publish_copied_file(
               tmp_file,
@@ -12181,13 +12226,14 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           :file.io_device(),
           FileIdentity.t(),
-          non_neg_integer()
+          non_neg_integer(),
+          chmod_fn()
         ) :: {:ok, binary(), non_neg_integer()} | {:error, term()}
-  defp copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode) do
+  defp copy_restrictive_and_chmod(src, dst, dst_fd, opened_id, mode, chmod_fn) do
     with :ok <- apply_mode_if_identity_matches(dst, opened_id, 0o600),
          :ok <- verify_fd_mode_private(dst, dst_fd) do
       with {:ok, sha, size} <- open_src_and_copy(src, dst_fd),
-           :ok <- apply_mode_if_identity_matches(dst, opened_id, mode) do
+           :ok <- apply_mode_if_identity_matches(dst, opened_id, mode, chmod_fn) do
         {:ok, sha, size}
       end
     else
@@ -12309,11 +12355,21 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec apply_mode_if_identity_matches(String.t(), FileIdentity.t(), non_neg_integer()) ::
+  @spec apply_mode_if_identity_matches(
+          String.t(),
+          FileIdentity.t(),
+          non_neg_integer(),
+          chmod_fn()
+        ) ::
           :ok | {:error, term()}
-  defp apply_mode_if_identity_matches(path, expected_identity, mode) do
+  defp apply_mode_if_identity_matches(
+         path,
+         expected_identity,
+         mode,
+         chmod_fn \\ &PlatformSystem.chmod_preserving_special/2
+       ) do
     with :ok <- verify_stat_identity(path, expected_identity) do
-      apply_mode(path, mode)
+      apply_mode(path, mode, chmod_fn)
     end
   end
 
@@ -12339,9 +12395,31 @@ defmodule MingaEditor.Agent.ProjectMove do
     :ok
   end
 
-  @spec apply_mode(String.t(), non_neg_integer()) :: :ok | {:error, term()}
-  defp apply_mode(path, mode) do
-    PlatformSystem.chmod_preserving_special(path, Bitwise.band(mode, 0o7777))
+  @spec apply_mode(String.t(), non_neg_integer(), chmod_fn()) :: :ok | {:error, term()}
+  defp apply_mode(path, mode, chmod_fn \\ &PlatformSystem.chmod_preserving_special/2) do
+    target_mode = Bitwise.band(mode, 0o7777)
+
+    with :ok <- chmod_fn.(path, target_mode) do
+      verify_chmod_result(path, target_mode)
+    end
+  end
+
+  @spec verify_chmod_result(String.t(), non_neg_integer()) :: :ok | {:error, term()}
+  defp verify_chmod_result(path, target_mode) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, :unexpected_entry_type}
+
+      {:ok, %File.Stat{mode: actual_mode}} ->
+        actual_perm = Bitwise.band(actual_mode, 0o7777)
+
+        if actual_perm == target_mode,
+          do: :ok,
+          else: {:error, {:mode_not_preserved, path, target_mode, actual_perm}}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @spec rollback_staged([staged_item()]) :: :ok
