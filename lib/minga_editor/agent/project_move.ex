@@ -244,10 +244,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     {dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
     {retained_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
 
-    state
-    |> maybe_publish_superseded_confirm(dismissed_pending || retained_confirm)
-    |> flush_resolved_scratch_watches(session_id)
-    |> EditorState.begin_project_move(session_id, ref)
+    {_, state} =
+      state
+      |> maybe_publish_superseded_confirm(dismissed_pending || retained_confirm)
+      |> flush_resolved_scratch_watches(session_id)
+
+    EditorState.begin_project_move(state, session_id, ref)
   end
 
   @spec maybe_publish_superseded_confirm(EditorState.t(), pending_target() | nil) ::
@@ -344,7 +346,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     maybe_demonitor_worker(demonitor_ref)
 
-    state = flush_resolved_scratch_watches(state, session_id)
+    {resolved_refs, state} = flush_resolved_scratch_watches(state, session_id)
     pending_watches = pending_watches_for_session(state, session_id)
 
     {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
@@ -358,18 +360,24 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     retired_restart_entry = restart_to_resync_entry(restart_entry)
     stop_restart_entry = if retired_restart_entry == nil, do: restart_entry, else: nil
+    active_resync = unretired_if_resolved(resync_entry, resolved_refs)
+    active_retired_restart = unretired_if_resolved(retired_restart_entry, resolved_refs)
 
     remaining_watches =
       pending_watches
-      |> reject_resync_watch(resync_entry)
-      |> reject_resync_watch(retired_restart_entry)
+      |> reject_resync_watch(active_resync)
+      |> reject_resync_watch(active_retired_restart)
 
     state
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
-    |> publish_early_exit_stop_notice(early_entry, resync_entry || retired_restart_entry)
-    |> publish_resync_stop_notice(session_id, early_entry, resync_entry)
-    |> publish_resync_stop_notice(session_id, early_entry, retired_restart_entry)
+    |> publish_early_exit_stop_notice(
+      early_entry,
+      active_resync || active_retired_restart,
+      resolved_refs
+    )
+    |> publish_resync_stop_notice(session_id, early_entry, active_resync)
+    |> publish_resync_stop_notice(session_id, early_entry, active_retired_restart)
     |> publish_stopped_notice(
       session_id,
       open_confirm || retained_confirm,
@@ -379,6 +387,16 @@ defmodule MingaEditor.Agent.ProjectMove do
       remaining_watches
     )
   end
+
+  @spec unretired_if_resolved(term(), MapSet.t(reference())) :: term()
+  defp unretired_if_resolved(
+         {:retired_executing, ref, _target_path, _move_files?} = entry,
+         resolved_refs
+       ) do
+    if MapSet.member?(resolved_refs, ref), do: nil, else: entry
+  end
+
+  defp unretired_if_resolved(entry, _resolved_refs), do: entry
 
   @spec restart_to_resync_entry(term()) ::
           {:retired_executing, reference(), String.t(), boolean()} | nil
@@ -400,14 +418,30 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec publish_early_exit_stop_notice(
           EditorState.t(),
           {reference(), String.t(), :unmoved | :unconfirmed} | nil,
-          term()
+          term(),
+          MapSet.t(reference())
         ) :: EditorState.t()
-  defp publish_early_exit_stop_notice(state, nil, _resync_entry), do: state
+  defp publish_early_exit_stop_notice(state, nil, _resync_entry, _resolved_refs), do: state
+
+  defp publish_early_exit_stop_notice(
+         state,
+         {early_ref, early_target, :unconfirmed},
+         resync_entry,
+         resolved_refs
+       )
+       when is_reference(early_ref) do
+    if MapSet.member?(resolved_refs, early_ref) do
+      state
+    else
+      publish_early_exit_unconfirmed_stop(state, early_ref, resync_entry, early_target)
+    end
+  end
 
   defp publish_early_exit_stop_notice(
          state,
          {early_ref, early_target, :unmoved},
-         {:retired_executing, early_ref, _target_path, _mf?}
+         {:retired_executing, early_ref, _target_path, _mf?},
+         _resolved_refs
        ) do
     display = Project.collapse_home(early_target)
 
@@ -422,8 +456,32 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp publish_early_exit_stop_notice(
          state,
-         {early_ref, early_target, :unconfirmed},
-         {:retired_executing, early_ref, _target_path, _mf?}
+         {_ref, early_target, :unmoved},
+         _resync_entry,
+         _resolved_refs
+       ) do
+    display = Project.collapse_home(early_target)
+
+    message =
+      "Scratch files for #{display} were not moved before the chat session ended and remain in Scratch."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  @spec publish_early_exit_unconfirmed_stop(
+          EditorState.t(),
+          reference(),
+          term(),
+          String.t()
+        ) :: EditorState.t()
+  defp publish_early_exit_unconfirmed_stop(
+         state,
+         early_ref,
+         {:retired_executing, early_ref, _target_path, _mf?},
+         early_target
        ) do
     display = Project.collapse_home(early_target)
 
@@ -436,19 +494,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unmoved}, _resync_entry) do
-    display = Project.collapse_home(early_target)
-
-    message =
-      "Scratch files for #{display} were not moved before the chat session ended and remain in Scratch."
-
-    state
-    |> NoticeWorkflow.publish(message)
-    |> NoticeWorkflow.publish_failure(message)
-    |> MingaEditor.schedule_render(16)
-  end
-
-  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unconfirmed}, _resync_entry) do
+  defp publish_early_exit_unconfirmed_stop(state, _early_ref, _resync_entry, early_target) do
     display = Project.collapse_home(early_target)
 
     message =
@@ -1269,21 +1315,30 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) :: EditorState.t()
+  @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) ::
+          {MapSet.t(reference()), EditorState.t()}
   defp flush_resolved_scratch_watches(state, session_id) do
     {entries, state} = EditorState.pop_resolved_scratch_transfer_watches(state, session_id)
 
-    Enum.reduce(entries, state, fn {ref, _mon, source, target_path, result, published?}, acc ->
-      acc =
-        acc
-        |> retire_unresolved_failure(session_id, ref)
-        |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-        |> reconcile_stopped_watch_commit(session_id, result)
+    {resolved_refs, state} =
+      Enum.reduce(entries, {MapSet.new(), state}, fn {ref, _mon, source, target_path, result,
+                                                      published?},
+                                                     {refs, acc} ->
+        acc =
+          acc
+          |> retire_unresolved_failure(session_id, ref)
+          |> EditorState.downgrade_pending_folder_resync(session_id, ref)
+          |> reconcile_stopped_watch_commit(session_id, result)
 
-      if published?,
-        do: acc,
-        else: publish_watched_scratch_outcome(acc, target_path, source, result)
-    end)
+        acc =
+          if published?,
+            do: acc,
+            else: publish_watched_scratch_outcome(acc, target_path, source, result)
+
+        {MapSet.put(refs, ref), acc}
+      end)
+
+    {resolved_refs, state}
   end
 
   @spec watch_entry_source(
@@ -1371,12 +1426,10 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _target_path,
          _src,
-         {:ok, canonical, _created?, false}
+         {:ok, canonical, created?, false}
        ) do
-    display = Project.collapse_home(canonical)
-
     state
-    |> NoticeWorkflow.publish("Moved chat to #{display}.")
+    |> NoticeWorkflow.publish(success_message(canonical, created?, false))
     |> MingaEditor.schedule_render(16)
   end
 

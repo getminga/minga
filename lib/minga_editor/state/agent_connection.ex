@@ -71,7 +71,7 @@ defmodule MingaEditor.State.AgentConnection do
           },
           scratch_transfer_watches: %{
             optional(reference()) =>
-              {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+              {String.t(), reference() | nil, WorkingFolder.t() | nil, String.t(),
                :pending | {:resolved, term(), boolean()}}
           },
           conversation_event_generations: %{
@@ -692,7 +692,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Fetches a scratch-transfer watch entry by `ref`."
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
-           {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+           {String.t(), reference() | nil, WorkingFolder.t() | nil, String.t(),
             :pending | {:resolved, term(), boolean()}}}
           | :error
   def fetch_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref),
@@ -700,7 +700,7 @@ defmodule MingaEditor.State.AgentConnection do
 
   @doc "Pops a scratch-transfer watch entry by `ref`."
   @spec pop_scratch_transfer_watch(t(), reference()) ::
-          {{String.t(), reference() | nil, WorkingFolder.t(), String.t(),
+          {{String.t(), reference() | nil, WorkingFolder.t() | nil, String.t(),
             :pending | {:resolved, term(), boolean()}}
            | nil, t()}
   def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
@@ -710,7 +710,7 @@ defmodule MingaEditor.State.AgentConnection do
 
   @doc "Finds a pending scratch-transfer watch by worker `monitor_ref`."
   @spec fetch_scratch_transfer_watch_by_monitor(t(), reference()) ::
-          {:ok, {reference(), String.t(), WorkingFolder.t(), String.t()}} | :error
+          {:ok, {reference(), String.t(), WorkingFolder.t() | nil, String.t()}} | :error
   def fetch_scratch_transfer_watch_by_monitor(
         %__MODULE__{scratch_transfer_watches: watches},
         monitor_ref
@@ -756,7 +756,8 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
-             {reference(), reference() | nil, WorkingFolder.t(), String.t(), term(), boolean()}
+             {reference(), reference() | nil, WorkingFolder.t() | nil, String.t(), term(),
+              boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
@@ -784,13 +785,15 @@ defmodule MingaEditor.State.AgentConnection do
       when is_binary(session_id) do
     case Map.pop(connection.in_flight_project_moves, session_id) do
       {{ref, _pid, monitor_ref, source, target_path, move_files?, :executing}, remaining} ->
+        watch_source = if move_files?, do: source, else: nil
+
         watches =
           put_pending_watch(
             connection.scratch_transfer_watches,
             ref,
             session_id,
             monitor_ref,
-            source,
+            watch_source,
             target_path
           )
 
@@ -909,7 +912,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
           {[
-             {reference(), reference() | nil, WorkingFolder.t(), String.t(),
+             {reference(), reference() | nil, WorkingFolder.t() | nil, String.t(),
               :pending | {:resolved, term(), boolean()}}
            ], t()}
   def clear_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
@@ -1119,19 +1122,16 @@ defmodule MingaEditor.State.AgentConnection do
           delete_matching_request(connection.project_move_requests, session_id, ref)
 
         {demonitor_ref, watches} =
-          if phase == :executing and move_files? and match?({:scratch, _}, source) do
-            {nil,
-             put_pending_watch(
-               connection.scratch_transfer_watches,
-               ref,
-               session_id,
-               monitor_ref,
-               source,
-               target_path
-             )}
-          else
-            {monitor_ref, connection.scratch_transfer_watches}
-          end
+          watch_executing_move_on_restart(
+            connection.scratch_transfer_watches,
+            phase,
+            ref,
+            session_id,
+            monitor_ref,
+            source,
+            target_path,
+            move_files?
+          )
 
         early_checks =
           if phase != :executing and move_files? do
@@ -1167,12 +1167,49 @@ defmodule MingaEditor.State.AgentConnection do
     end
   end
 
+  @spec watch_executing_move_on_restart(
+          map(),
+          :executing | {:crash_reconciling, term()},
+          reference(),
+          String.t(),
+          reference(),
+          WorkingFolder.t(),
+          String.t(),
+          boolean()
+        ) :: {reference() | nil, map()}
+  defp watch_executing_move_on_restart(
+         watches,
+         :executing,
+         ref,
+         session_id,
+         monitor_ref,
+         source,
+         target_path,
+         move_files?
+       ) do
+    watch_source = if move_files?, do: source, else: nil
+    {nil, put_pending_watch(watches, ref, session_id, monitor_ref, watch_source, target_path)}
+  end
+
+  defp watch_executing_move_on_restart(
+         watches,
+         _phase,
+         _ref,
+         _session_id,
+         monitor_ref,
+         _source,
+         _target_path,
+         _move_files?
+       ) do
+    {monitor_ref, watches}
+  end
+
   @spec put_pending_watch(
           map(),
           reference(),
           String.t(),
           reference(),
-          WorkingFolder.t(),
+          WorkingFolder.t() | nil,
           String.t()
         ) ::
           map()

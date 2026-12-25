@@ -1670,6 +1670,68 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                resolved.shell_runtime.state.modal
     end
 
+    test "AC2: dismissing a stale conflict via Escape or Ctrl-G does not cancel the retained scratch confirmation",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"notes.md", "notes"}])
+
+      target_a = Path.join(dir, "stale-conflict-resume")
+
+      # 1. Escape on a stale conflict opens MoveToProjectConfirm cleanly without cancelling it.
+      {:ok, dead_buf_esc} = BufferProcess.start_link(content: "stale-esc")
+
+      stale_esc =
+        state
+        |> ModalWorkflow.open({:conflict, Conflict.new(dead_buf_esc, "stale disk conflict")})
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(stale_esc), id_a)
+      :ok = GenServer.stop(dead_buf_esc)
+
+      after_esc_route = Router.route_key(stale_esc, 27, 0)
+      assert after_esc_route.shell_runtime.state.modal == :none
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(after_esc_route), id_a)
+
+      after_esc = Router.dispatch(stale_esc, 27, 0)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               after_esc.shell_runtime.state.modal
+
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(after_esc), id_a)
+
+      # 2. Ctrl-G on a stale conflict also opens MoveToProjectConfirm cleanly without cancelling it.
+      {:ok, dead_buf_ctrl_g} = BufferProcess.start_link(content: "stale-ctrl-g")
+
+      stale_ctrl_g =
+        state
+        |> ModalWorkflow.open({:conflict, Conflict.new(dead_buf_ctrl_g, "stale disk conflict")})
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      :ok = GenServer.stop(dead_buf_ctrl_g)
+
+      after_ctrl_g_route = Router.route_key(stale_ctrl_g, 7, 0)
+      assert after_ctrl_g_route.shell_runtime.state.modal == :none
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(after_ctrl_g_route), id_a)
+
+      after_ctrl_g = Router.dispatch(stale_ctrl_g, 7, 0)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               after_ctrl_g.shell_runtime.state.modal
+
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(after_ctrl_g), id_a)
+    end
+
     test "AC2: tells the user when retained scratch confirmation cannot be shown because the session ended or shell lacks prompts",
          %{tmp_dir: dir} do
       %{
@@ -7117,6 +7179,151 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b4.feedback.notifications).items ==
                []
 
+      # 2e. Chat-only move ("n", move_files?: false): replacement stops during first read, old worker confirms success!
+      id_b5 = "session-stop-chat-only-watch-ok-#{System.unique_integer([:positive])}"
+      {:scratch, dir_b5} = scratch_b5 = WorkingFolder.scratch(id_b5)
+      File.mkdir_p!(dir_b5)
+      File.write!(Path.join(dir_b5, "proto.ex"), "defmodule ProtoStopChatOnlyOk do end")
+      on_exit(fn -> File.rm_rf(dir_b5) end)
+
+      old_b5 = spawn(fn -> blocking_session_loop(parent, scratch_b5, :block_cwf_success) end)
+      on_exit(fn -> send(old_b5, :stop) end)
+      target_b5 = Path.join(outside_base, "stop-chat-only-ok")
+      File.mkdir_p!(Path.join(target_b5, ".git"))
+      {:ok, canon_b5} = Minga.Project.Root.canonical_path(target_b5)
+
+      prompted_b5 =
+        %{
+          done_b4
+          | feedback: %{
+              done_b4.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_b5, old_b5)
+        |> ConversationWorkflow.open(id_b5)
+        |> dispatch_editor_event(
+          {:agent_event, old_b5, {:move_to_project_requested, id_b5, target_b5, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b5}}} =
+               prompted_b5.shell_runtime.state.modal
+
+      in_flight_b5 = MoveToProjectConfirm.on_submit("n", ModalWorkflow.close(prompted_b5), ctx_b5)
+      assert_receive {:change_working_folder_blocked, _worker_b5, {:project, ^canon_b5}}
+
+      new_b5 = spawn(fn -> blocking_session_loop(parent, scratch_b5, :block_reconcile_read) end)
+      on_exit(fn -> send(new_b5, :stop) end)
+
+      restarting_b5 =
+        in_flight_b5
+        |> Conversations.update(id_b5, &Conversation.refresh_session_pid(&1, old_b5, new_b5))
+        |> ProjectMove.session_restarted(id_b5, old_b5, new_b5)
+
+      assert_receive {:working_folder_blocked, _rec_b5}
+
+      stopped_b5 =
+        dispatch_editor_event(
+          restarting_b5,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_b5, pid: new_b5, reason: :normal}}
+        )
+
+      assert [%{title: chat_only_stop_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 stopped_b5.feedback.notifications
+               ).items
+
+      assert chat_only_stop_title =~
+               "Could not confirm whether chat moved to #{Project.collapse_home(target_b5)}"
+
+      # Old worker confirms chat-only move success -> warning retires and folder updates cleanly!
+      send(old_b5, :unblock_cwf)
+      done_b5 = await_editor_move_event(stopped_b5)
+
+      assert {:ok, %{project_root: ^canon_b5}} = Conversations.fetch(done_b5, id_b5)
+      assert canon_b5 in Project.known_projects(done_b5.interaction.project_server)
+      assert File.exists?(Path.join(dir_b5, "proto.ex"))
+      assert done_b5.shell_runtime.state.notice.message =~ "Moved chat to"
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b5.feedback.notifications).items ==
+               []
+
+      # 2f. Chat-only move ("n"): replacement stops during first read and worker fails.
+      id_b6 = "session-stop-chat-only-watch-fail-#{System.unique_integer([:positive])}"
+      {:scratch, dir_b6} = scratch_b6 = WorkingFolder.scratch(id_b6)
+      File.mkdir_p!(dir_b6)
+      on_exit(fn -> File.rm_rf(dir_b6) end)
+
+      old_b6 = spawn(fn -> blocking_session_loop(parent, scratch_b6, :block_cwf_success) end)
+      on_exit(fn -> send(old_b6, :stop) end)
+      target_b6 = Path.join(outside_base, "stop-chat-only-fail")
+      File.mkdir_p!(Path.join(target_b6, ".git"))
+      {:ok, canon_b6} = Minga.Project.Root.canonical_path(target_b6)
+
+      in_flight_b6 =
+        %{
+          done_b5
+          | feedback: %{
+              done_b5.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_b6, old_b6)
+        |> ConversationWorkflow.open(id_b6)
+        |> dispatch_editor_event(
+          {:agent_event, old_b6, {:move_to_project_requested, id_b6, target_b6, false}}
+        )
+        |> await_editor_move_event()
+
+      assert_receive {:change_working_folder_blocked, worker_b6, {:project, ^canon_b6}}
+      {ref_b6, _epoch_b6} = Map.fetch!(in_flight_b6.agent_connection.project_move_requests, id_b6)
+
+      new_b6 = spawn(fn -> blocking_session_loop(parent, scratch_b6, :block_reconcile_read) end)
+      on_exit(fn -> send(new_b6, :stop) end)
+
+      restarting_b6 =
+        in_flight_b6
+        |> Conversations.update(id_b6, &Conversation.refresh_session_pid(&1, old_b6, new_b6))
+        |> ProjectMove.session_restarted(id_b6, old_b6, new_b6)
+
+      assert_receive {:working_folder_blocked, _rec_b6}
+
+      {_ref, ^id_b6, mon_b6, _src, ^target_b6, :pending} =
+        {ref_b6, id_b6, elem(restarting_b6.agent_connection.scratch_transfer_watches[ref_b6], 1),
+         nil, target_b6, :pending}
+
+      stopped_b6 =
+        dispatch_editor_event(
+          restarting_b6,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_b6, pid: new_b6, reason: :normal}}
+        )
+
+      assert [%{title: chat_only_fail_stop_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 stopped_b6.feedback.notifications
+               ).items
+
+      assert chat_only_fail_stop_title =~ "Could not confirm whether chat moved to"
+
+      Process.exit(worker_b6, :kill)
+      assert_receive {:DOWN, ^mon_b6, :process, ^worker_b6, :killed} = down_b6
+      {:noreply, failed_b6} = MingaEditor.handle_info(down_b6, stopped_b6)
+
+      assert [%{title: chat_only_failed_title, body: chat_only_failed_body}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 failed_b6.feedback.notifications
+               ).items
+
+      refute chat_only_failed_title =~ "Could not confirm"
+
+      assert chat_only_failed_title =~
+               "Move to #{Project.collapse_home(target_b6)} did not complete"
+
+      assert chat_only_failed_body =~ "worker failed"
+
       # 3. :unmoved early check + exhausted resync -> stop replacement chat combines both in one card.
       id_c = "session-stop-exhaust-unmoved-#{System.unique_integer([:positive])}"
       {:scratch, dir_c} = scratch_c = WorkingFolder.scratch(id_c)
@@ -7131,9 +7338,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       prompted_c =
         %{
-          done_b4
+          failed_b6
           | feedback: %{
-              done_b4.feedback
+              failed_b6.feedback
               | notifications: MingaEditor.UI.NotificationCenter.new()
             }
         }

@@ -78,7 +78,7 @@ defmodule MingaEditor.Input.Interrupt do
       state
     else
       state
-      |> ModalWorkflow.resolve_conflict(buf)
+      |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
       |> NoticeWorkflow.dismiss()
       |> run_interrupt()
       |> FileEventHandler.recheck_deferred_conflicts()

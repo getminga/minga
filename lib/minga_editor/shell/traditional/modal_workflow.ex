@@ -235,21 +235,30 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def dismiss(%EditorState{} = state), do: state
 
   @doc "Clears the disk conflict owned by `buffer` after explicit user resolution or buffer retirement."
-  @spec resolve_conflict(EditorState.t(), term()) :: EditorState.t()
+  @spec resolve_conflict(EditorState.t(), term(), keyword()) :: EditorState.t()
+  def resolve_conflict(state, buffer, opts \\ [])
+
   def resolve_conflict(
         %EditorState{
           shell_runtime: %Runtime{
             state: %ShellState{modal: {:conflict, %ConflictPayload{buffer: buffer}}}
           }
         } = state,
-        buffer
-      ) do
-    state
-    |> update_shell_state(&ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
-    |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
+        buffer,
+        opts
+      )
+      when is_list(opts) do
+    closed =
+      update_shell_state(state, &ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
+
+    if Keyword.get(opts, :resume_pending_confirm?, true) do
+      MingaEditor.Agent.ProjectMove.resume_pending_confirm(closed, notify_if_blocked?: false)
+    else
+      closed
+    end
   end
 
-  def resolve_conflict(%EditorState{} = state, _buffer), do: state
+  def resolve_conflict(%EditorState{} = state, _buffer, opts) when is_list(opts), do: state
 
   @spec output_reveal_offer(ShellState.t(), ModalOverlay.t()) ::
           MingaEditor.OutputDrawer.offer() | nil
