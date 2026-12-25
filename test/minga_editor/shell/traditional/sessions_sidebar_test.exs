@@ -936,7 +936,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       |> Map.update!(:opts, fn opts ->
         opts
         |> Keyword.put(:session_store_dir, dir)
-        |> Keyword.put(:provider, Minga.Test.StubProvider)
+        |> Keyword.put(:provider, Minga.Test.SessionMockProvider)
       end)
     end
 

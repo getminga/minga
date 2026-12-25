@@ -389,7 +389,11 @@ defmodule MingaEditor.Agent.ConversationRestore do
   @spec local_session(context(), String.t(), boolean()) ::
           {:ok, pid(), String.t() | nil} | {:error, term()}
   defp local_session(context, id, true) do
-    _ = SessionManager.stop_session(context.manager, id)
+    case SessionManager.stop_session(context.manager, id) do
+      :ok -> SessionManager.await_stopped(context.manager, id)
+      {:error, :not_found} -> :ok
+    end
+
     load_local_session(context, id)
   end
 
