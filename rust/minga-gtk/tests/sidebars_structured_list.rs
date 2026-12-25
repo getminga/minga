@@ -258,6 +258,7 @@ fn exercise_surfaces() {
             },
             keyval,
             state,
+            true,
         ) {
             return propagation;
         }
@@ -530,6 +531,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::Tab,
             gdk::ModifierType::empty(),
+            true,
         ),
         None,
         "Tab inside the editor stays routed to the BEAM"
@@ -544,6 +546,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::F6,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Stop)
     );
@@ -558,6 +561,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::Tab,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Proceed)
     );
@@ -572,6 +576,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::Return,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Proceed)
     );
@@ -598,6 +603,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::F6,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Stop)
     );
@@ -698,6 +704,7 @@ fn exercise_surfaces() {
                 },
                 keyval,
                 gdk::ModifierType::empty(),
+                true,
             ),
             Some(glib::Propagation::Proceed),
             "timeline should consume {keyval:?}"
@@ -713,6 +720,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::Escape,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Stop)
     );
@@ -733,6 +741,7 @@ fn exercise_surfaces() {
                 },
                 keyval,
                 gdk::ModifierType::empty(),
+                true,
             ),
             None,
             "editor should route {keyval:?} to the BEAM"
@@ -854,12 +863,17 @@ fn exercise_surfaces() {
         .and_then(|w| w.downcast::<gtk::Button>().ok())
         .expect("refocused Observatory inspect button");
     refocused.emit_clicked();
-    assert!(sent.borrow().contains(&(
-        StructuredListSurface::Observatory as u8,
-        101,
-        b"inspect".to_vec(),
-        3
-    )));
+    assert!(
+        sent.borrow().contains(&(
+            StructuredListSurface::Observatory as u8,
+            101,
+            b"inspect".to_vec(),
+            3
+        )),
+        "expected Observatory inspect on offer 101 row 3; refocused tooltip={:?}, sent={:?}",
+        refocused.tooltip_text(),
+        sent.borrow()
+    );
 
     // Finding 1: Pressing `q` inside a focused Observatory dispatches its Close hint instead of leaking to the editor.
     sent.borrow_mut().clear();
@@ -901,6 +915,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::q,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Stop),
         "q inside Observatory should dispatch its close hint"
@@ -966,6 +981,7 @@ fn exercise_surfaces() {
             },
             gdk::Key::Escape,
             gdk::ModifierType::empty(),
+            true,
         ),
         Some(glib::Propagation::Stop)
     );
@@ -1063,4 +1079,92 @@ fn exercise_surfaces() {
         !sidebar.focus_inside(),
         "replacement extension row with same title must not inherit focus"
     );
+
+    // Direct click outside the drawer cancels pending row focus before idle/bind runs.
+    let obs_click_a = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 200,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"WorkerA".to_vec(),
+            subtitle: b"Worker #PID<0.20.0>".to_vec(),
+            actions: inspect_action(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_click_a, &sidebar, &timeline);
+    flush();
+    let click_btn = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Inspect process"))
+        .expect("WorkerA inspect button");
+    assert!(click_btn.grab_focus());
+    flush();
+    let obs_click_b = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 201,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![
+            StructuredListRow {
+                id: 1,
+                flags: ROW_ACTIONABLE,
+                title: b"WorkerNew".to_vec(),
+                subtitle: b"Worker #PID<0.40.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+            StructuredListRow {
+                id: 2,
+                flags: ROW_ACTIONABLE,
+                title: b"WorkerA".to_vec(),
+                subtitle: b"Worker #PID<0.20.0>".to_vec(),
+                actions: inspect_action(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    session.apply(obs_click_b, &sidebar, &timeline);
+    assert!(editor.grab_focus());
+    flush();
+    assert!(
+        editor.has_focus(),
+        "clicking editor while Observatory bind is pending must keep focus in editor"
+    );
+    assert!(!sidebar.has_pending_focus());
+
+    // Finding 5: Committed key owner (panel_focus_allowed = false) blocks F6 panel cycling.
+    assert!(editor.grab_focus());
+    flush();
+    assert_eq!(
+        panels::route_panel_key_press(
+            Some(&sidebar),
+            Some(&timeline),
+            || {
+                editor.grab_focus();
+            },
+            gdk::Key::F6,
+            gdk::ModifierType::empty(),
+            false,
+        ),
+        None,
+        "Act menu or committed key owner must block F6 panel cycling"
+    );
+    flush();
+    assert!(editor.has_focus());
 }

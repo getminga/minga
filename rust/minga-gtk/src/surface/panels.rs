@@ -79,7 +79,14 @@ pub fn route_panel_key_press(
     restore_editor_focus: impl FnOnce(),
     keyval: gdk::Key,
     state: gdk::ModifierType,
+    panel_focus_allowed: bool,
 ) -> Option<glib::Propagation> {
+    if !panel_focus_allowed {
+        if let Some(p) = sidebar {
+            p.clear_pending_focus();
+        }
+        return None;
+    }
     let has_non_shift_mod = state.intersects(
         gdk::ModifierType::CONTROL_MASK
             | gdk::ModifierType::ALT_MASK

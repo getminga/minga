@@ -187,7 +187,7 @@ private struct StructuredListSidebarHeader: View {
             ForEach(list.hints, id: \.key) { hint in
                 if !hint.actionID.isEmpty {
                     let a11y = hint.accessibilityLabel.isEmpty ? hint.label : hint.accessibilityLabel
-                    let isFocused = state.focusedKeyboardTarget?.stableID == "hint:\(hint.actionID)"
+                    let isFocused = state.focusedKeyboardTarget?.rowID == 0 && state.focusedKeyboardTarget?.actionID == hint.actionID
                     Button {
                         sendAction?(.trigger(surface: list.surface, offer: list.offer, actionID: hint.actionID, rowID: 0))
                     } label: {

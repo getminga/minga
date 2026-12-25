@@ -2394,14 +2394,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
           non_neg_integer(),
           map()
         ) :: state()
-  defp apply_extension_sidebar_action(table, state, entry, "close", 0, context) do
-    state =
-      if is_nil(entry.action_handler) do
-        state
-      else
-        Sidebar.dispatch_action(table, state, entry.id, "close", context)
-      end
-
+  defp apply_extension_sidebar_action(table, state, entry, "close", 0, _context) do
     _ = Sidebar.set_visible(table, entry.source, entry.id, false)
     state
   end

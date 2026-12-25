@@ -108,7 +108,6 @@ public struct StructuredListView: View {
                     Spacer(minLength: Spacing.sm)
                     ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
                         let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                        let targetStableID = "toolbar:\(control.actionID)"
                         Button {
                             emit(actionID: control.actionID, rowID: 0, from: list)
                         } label: {
@@ -118,7 +117,7 @@ public struct StructuredListView: View {
                                 .padding(.horizontal, Spacing.xs)
                                 .padding(.vertical, Spacing.pixel)
                                 .overlay {
-                                    if state.focusedKeyboardTarget?.stableID == targetStableID {
+                                    if isFocused(rowID: 0, actionID: control.actionID) {
                                         RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                                     }
                                 }
@@ -196,6 +195,10 @@ public struct StructuredListView: View {
         .accessibilityLabel(list.title)
     }
 
+    private func isFocused(rowID: UInt64, actionID: String) -> Bool {
+        state.focusedKeyboardTarget?.rowID == rowID && state.focusedKeyboardTarget?.actionID == actionID
+    }
+
     private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
         let isSelected = row.id == list.selectedID && list.selectedID != 0
         let isExpandable = row.flags.contains(.expandable)
@@ -206,7 +209,6 @@ public struct StructuredListView: View {
 
         return HStack(spacing: Spacing.sm) {
             if isExpandable {
-                let toggleStableID = StructuredListView.rowStableID(surface: list.surface, actionID: "toggle", row: row)
                 Button {
                     emit(actionID: "toggle", rowID: row.id, from: list)
                 } label: {
@@ -215,7 +217,7 @@ public struct StructuredListView: View {
                         .foregroundStyle(theme.treeMutedFg)
                         .frame(width: 14, height: 20)
                         .overlay {
-                            if state.focusedKeyboardTarget?.stableID == toggleStableID {
+                            if isFocused(rowID: row.id, actionID: "toggle") {
                                 RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                             }
                         }
@@ -282,8 +284,7 @@ public struct StructuredListView: View {
             .disabled(isSection)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay {
-                if !isSection,
-                   state.focusedKeyboardTarget?.stableID == StructuredListView.rowStableID(surface: list.surface, actionID: "visit", row: row) {
+                if !isSection, isFocused(rowID: row.id, actionID: "visit") {
                     RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                 }
             }
@@ -294,7 +295,6 @@ public struct StructuredListView: View {
                 if control.kind == .rowAction {
                     let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
                     let actionLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
-                    let actionStableID = StructuredListView.rowStableID(surface: list.surface, actionID: control.actionID, row: row)
                     Button {
                         emit(actionID: control.actionID, rowID: row.id, from: list)
                     } label: {
@@ -302,7 +302,7 @@ public struct StructuredListView: View {
                             .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : theme.treeMutedFg)
                             .frame(minWidth: 20, minHeight: 24)
                             .overlay {
-                                if state.focusedKeyboardTarget?.stableID == actionStableID {
+                                if isFocused(rowID: row.id, actionID: control.actionID) {
                                     RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                                 }
                             }
@@ -358,7 +358,6 @@ public struct StructuredListView: View {
             ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
                 let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
                 let label = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
-                let targetStableID = "toolbar:\(control.actionID)"
                 Button(control.label) {
                     emit(actionID: control.actionID, rowID: 0, from: list)
                 }
@@ -368,7 +367,7 @@ public struct StructuredListView: View {
                 .accessibilityLabel(label)
                 .padding(.horizontal, Spacing.md)
                 .overlay {
-                    if state.focusedKeyboardTarget?.stableID == targetStableID {
+                    if isFocused(rowID: 0, actionID: control.actionID) {
                         RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                     }
                 }
@@ -425,7 +424,7 @@ public struct StructuredListView: View {
                                 .buttonStyle(.plain)
                                 .disabled(sendAction == nil || list.offer == 0)
                                 .overlay {
-                                    if state.focusedKeyboardTarget?.stableID == StructuredListView.rowStableID(surface: list.surface, actionID: "review_file", row: row) {
+                                    if isFocused(rowID: row.id, actionID: "review_file") {
                                         RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                                     }
                                 }

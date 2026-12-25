@@ -247,6 +247,10 @@ fn widget_has_focus(root: &gtk::Widget) -> bool {
         .is_some_and(|w| w == *root || w.is_ancestor(root))
 }
 
+fn can_grab_pending_focus(frame: &gtk::Widget) -> bool {
+    frame.root().and_then(|r| r.focus()).is_none() || widget_has_focus(frame)
+}
+
 fn find_first_focusable_button(root: &gtk::Widget) -> Option<gtk::Button> {
     if !root.is_visible() || !root.is_sensitive() {
         return None;
@@ -1058,6 +1062,8 @@ impl StructuredListDrawer {
         let realized_widgets = RealizedWidgets::default();
         let view_state = Rc::new(Cell::new(RowViewState::default()));
         let pending_focus: Rc<RefCell<Option<(u64, DrawerFocus)>>> = Rc::new(RefCell::new(None));
+        let frame_weak: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>> =
+            Rc::new(RefCell::new(None));
 
         let factory = gtk::SignalListItemFactory::new();
 
@@ -1085,6 +1091,7 @@ impl StructuredListDrawer {
         let bind_state = Rc::clone(&view_state);
         let bind_actions = Rc::clone(&actions);
         let bind_pending_focus = Rc::clone(&pending_focus);
+        let bind_frame_weak = Rc::clone(&frame_weak);
         factory.connect_bind(move |_, object| {
             let item = object
                 .downcast_ref::<gtk::ListItem>()
@@ -1095,7 +1102,7 @@ impl StructuredListDrawer {
             };
             let entry = boxed.borrow::<ListRow>();
             let row_id = entry.row.id;
-            let focus_btn = if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
+            let focus_match = if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
                 *slot.borrow_mut() = Some(entry.clone());
                 row_widgets.bind(&entry, bind_state.get(), &bind_actions, slot);
                 bind_realized.borrow_mut().insert(row_id, key);
@@ -1110,15 +1117,45 @@ impl StructuredListDrawer {
                     }
                     row_widgets
                         .matching_focus_button(bind_actions.surface, &target, expected_offer)
-                        .inspect(|_| {
-                            *bind_pending_focus.borrow_mut() = None;
-                        })
+                        .map(|btn| (expected_offer, btn))
                 })
             } else {
                 None
             };
-            if let Some(btn) = focus_btn {
-                let _ = btn.grab_focus();
+            if let Some((matched_offer, btn)) = focus_match {
+                let frame = bind_frame_weak.borrow().as_ref().and_then(|w| w.upgrade());
+                if let Some(frame) = frame {
+                    if !can_grab_pending_focus(&frame) {
+                        *bind_pending_focus.borrow_mut() = None;
+                    } else if btn.grab_focus() {
+                        *bind_pending_focus.borrow_mut() = None;
+                    } else {
+                        let btn_weak = btn.downgrade();
+                        let frame_w = frame.downgrade();
+                        let pending_idle = Rc::clone(&bind_pending_focus);
+                        glib::idle_add_local_once(move || {
+                            let (Some(btn), Some(frame)) = (btn_weak.upgrade(), frame_w.upgrade())
+                            else {
+                                return;
+                            };
+                            let matches_offer = pending_idle
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|(offer, _)| *offer == matched_offer);
+                            if !matches_offer {
+                                return;
+                            }
+                            if !can_grab_pending_focus(&frame) {
+                                *pending_idle.borrow_mut() = None;
+                                return;
+                            }
+                            if btn.is_visible() && btn.is_sensitive() {
+                                let _ = btn.grab_focus();
+                            }
+                            *pending_idle.borrow_mut() = None;
+                        });
+                    }
+                }
             }
         });
 
@@ -1261,6 +1298,19 @@ impl StructuredListDrawer {
         }
         frame.set_visible(false);
         frame::wire_resize(&frame, &divider, &actions);
+        *frame_weak.borrow_mut() = Some(frame.upcast_ref::<gtk::Widget>().downgrade());
+        let focus_ctrl = gtk::EventControllerFocus::new();
+        let leave_frame = frame.upcast_ref::<gtk::Widget>().downgrade();
+        let leave_pending = Rc::clone(&pending_focus);
+        focus_ctrl.connect_leave(move |_| {
+            let Some(frame) = leave_frame.upgrade() else {
+                return;
+            };
+            if !can_grab_pending_focus(&frame) {
+                *leave_pending.borrow_mut() = None;
+            }
+        });
+        frame.add_controller(focus_ctrl);
 
         let current = Rc::new(RefCell::new(None));
         let viewport = if surface == StructuredListSurface::Output {
@@ -1623,14 +1673,18 @@ impl StructuredListDrawer {
             };
             if let Some(btn) = header_btn {
                 *self.pending_focus.borrow_mut() = None;
-                let _ = btn.grab_focus();
+                if can_grab_pending_focus(self.frame.upcast_ref()) {
+                    let _ = btn.grab_focus();
+                }
             } else if let Some(row_focus) = pending_row_focus
                 && self.pending_focus.borrow().is_some()
             {
-                let maybe_btn = self.find_realized_focus_button(&row_focus, drawer.offer);
-                if let Some(btn) = maybe_btn {
+                if !can_grab_pending_focus(self.frame.upcast_ref()) {
                     *self.pending_focus.borrow_mut() = None;
-                    let _ = btn.grab_focus();
+                } else if let Some(btn) = self.find_realized_focus_button(&row_focus, drawer.offer)
+                    && btn.grab_focus()
+                {
+                    *self.pending_focus.borrow_mut() = None;
                 }
             } else if self.pending_focus.borrow().is_none() {
                 if self.surface == StructuredListSurface::ExtensionSidebar

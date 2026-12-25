@@ -659,6 +659,107 @@ struct SidebarContainerViewTests {
         #expect(received.isEmpty)
     }
 
+    @Test("Duplicate extension rows highlight and activate only the exact focused rowID and actionID")
+    @MainActor func duplicateExtensionRowsFocusOnlyExactRowID() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 8,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 20,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Matches",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Same", subtitle: "Detail"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Same", subtitle: "Detail"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: sendAction)
+        responder.enterPanelFocus(fromEnd: false)
+
+        let focused = try #require(state.focusedKeyboardTarget)
+        #expect(focused.rowID == 1 && focused.actionID == "visit")
+        #expect(!(focused.rowID == 2 && focused.actionID == "visit"))
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 20, actionID: "visit", rowID: 1),
+        ])
+    }
+
+    @Test("Committed Act menu owner blocks F6 panel cycling on macOS")
+    @MainActor func actMenuOwnerBlocksF6PanelCycling() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 240, y: 0, width: 560, height: 400)
+        let policy = editor.focusPolicy
+
+        let obsState = StructuredListState(surface: .observatory)
+        obsState.update(Wire.StructuredList(
+            surface: .observatory,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 70,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "BEAM Observatory",
+            hints: [Wire.StructuredListHint(key: "q", label: "close", actionID: "close", accessibilityLabel: "Close BEAM Observatory")],
+            controls: [],
+            empty: nil,
+            rows: []
+        ))
+        let sbHost = NSHostingView(
+            rootView: StructuredListView(state: obsState, sendAction: nil, availableHeight: 400)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        sbHost.frame = NSRect(x: 0, y: 0, width: 240, height: 400)
+        container.addSubview(sbHost)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 16, windowID: 1, generation: 2))
+        #expect(guiState.focusOwnerState.decodedOwner?.ownsActMenu == true)
+
+        #expect(!policy.cycleNativePanelFocus(reverse: false))
+        let f6 = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 97
+        ))
+        editor.keyDown(with: f6)
+        #expect(window.firstResponder === editor)
+        #expect(obsState.focusedKeyboardTarget == nil)
+    }
+
     @Test("Observatory refresh keeps focus on the same PID with new offer and rowID; exit invalidates focus")
     @MainActor func observatoryRefreshPreservesProcessFocusAndExitInvalidates() throws {
         var received: [StructuredListView.Action] = []

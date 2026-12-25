@@ -63,8 +63,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
             localTextFieldWantsFocus = false
         }
         focusOwnerState.publish(owner: owner)
-        if ownerChanged {
+        if ownerChanged || owner.ownsActMenu || owner.ownsPrompt || owner.responderKind != .editorView {
             clearActiveNativePanel()
+        }
+        if ownerChanged {
             (editorView as? EditorNSView)?.keyboardOwnerDidChange()
         }
         applyDecodedOwner()
@@ -163,8 +165,16 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         }
     }
 
+    private var committedOwnerAllowsPanelFocus: Bool {
+        guard decodedOwner?.ownsActMenu != true,
+              decodedOwner?.ownsPrompt != true
+        else { return false }
+        return decodedOwner == nil || decodedOwner?.responderKind == .editorView
+    }
+
     package func cycleNativePanelFocus(reverse: Bool) -> Bool {
         guard nativeModalDepth == 0,
+              committedOwnerAllowsPanelFocus,
               let window = attachedWindow,
               let editor = editorView,
               editor.window === window

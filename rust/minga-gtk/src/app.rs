@@ -907,6 +907,27 @@ impl Shell {
         {
             view.grab_focus();
         }
+        if self.committed_owner_blocks_panel_focus() {
+            let panel_focused = self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::focus_inside)
+                || self
+                    .edit_timeline_panel
+                    .as_deref()
+                    .is_some_and(panels::Panel::focus_inside);
+            if self
+                .sidebar_panel
+                .as_deref()
+                .is_some_and(panels::Panel::has_pending_focus)
+                && let Some(sidebar) = self.sidebar_panel.as_deref()
+            {
+                sidebar.clear_pending_focus();
+            }
+            if panel_focused {
+                self.restore_primary_focus();
+            }
+        }
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
         self.ime().check_target();
@@ -951,6 +972,14 @@ impl Shell {
             peek.set_theme(roles, editor_theme);
         }
         *self.theme.borrow_mut() = Some(theme.clone());
+    }
+
+    fn committed_owner_blocks_panel_focus(&self) -> bool {
+        let chrome = self.chrome.borrow();
+        chrome.focus().is_some_and(|f| f.surface == 16)
+            || chrome.act_menu().is_some_and(|m| m.visible != 0)
+            || chrome.which_key().is_some()
+            || chrome.which_key_panel().is_some_and(|p| p.visible != 0)
     }
 
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
@@ -1214,6 +1243,7 @@ impl Shell {
                 },
                 keyval,
                 state,
+                !shell.committed_owner_blocks_panel_focus(),
             ) {
                 return propagation;
             }

@@ -415,6 +415,30 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert updated.offer != initial.offer
   end
 
+  test "reopening a hidden extension sidebar issues a fresh offer and invalidates the old offer",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "reopen_me",
+               display_name: "Reopen Me",
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "Item"}])
+             })
+
+    offer1 = Sidebar.get(table, "reopen_me").offer
+    assert Sidebar.find_by_offer(table, offer1) != nil
+
+    assert :ok = Sidebar.set_visible(table, :config, "reopen_me", false)
+    assert Sidebar.find_by_offer(table, offer1) == nil
+
+    assert :ok = Sidebar.set_visible(table, :config, "reopen_me", true)
+    reopened = Sidebar.get(table, "reopen_me")
+    assert reopened.offer != offer1
+    assert Sidebar.find_by_offer(table, offer1) == nil
+    assert Sidebar.find_by_offer(table, reopened.offer).id == "reopen_me"
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])
