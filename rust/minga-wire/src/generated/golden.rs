@@ -1785,9 +1785,9 @@ pub fn golden_gui_onboarding(value: &GuiOnboarding) -> GoldenValue {
         ("Header", golden_onboarding_header(&value.header)),
         ("Keys", golden_onboarding_keys_section(&value.keys)),
         ("Appearance", golden_onboarding_appearance_section(&value.appearance)),
-        ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("ConfigPreviewLines", GoldenValue::List(value.config_preview_lines.iter().map(golden_onboarding_config_preview_line).collect())),
         ("Nav", golden_onboarding_nav(&value.nav)),
+        ("Ai", golden_onboarding_ai_section(&value.ai)),
         ("Finish", golden_onboarding_finish_result(&value.finish)),
     ])
 }

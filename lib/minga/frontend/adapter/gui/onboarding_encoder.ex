@@ -94,7 +94,6 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
         ligature_sample: "",
         sample_lines: []
       },
-      ai: inactive_ai(),
       config_preview_lines: [],
       nav: %{
         can_back: 0,
@@ -110,6 +109,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
         footer_next_key: "",
         footer_next_label: ""
       },
+      ai: inactive_ai(),
       finish: inactive_finish()
     }
   end
@@ -122,9 +122,9 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       header: encode_header(model.header),
       keys: encode_keys(model.keys),
       appearance: encode_appearance(model.appearance),
-      ai: inactive_ai(),
       config_preview_lines: Enum.map(model.config_preview_lines, &encode_preview_line/1),
       nav: encode_nav(model.nav),
+      ai: inactive_ai(),
       finish: inactive_finish()
     }
   end

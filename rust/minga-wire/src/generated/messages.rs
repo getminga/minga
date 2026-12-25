@@ -1772,9 +1772,9 @@ pub struct GuiOnboarding {
     pub header: OnboardingHeader,
     pub keys: OnboardingKeysSection,
     pub appearance: OnboardingAppearanceSection,
-    pub ai: OnboardingAiSection,
     pub config_preview_lines: Vec<OnboardingConfigPreviewLine>,
     pub nav: OnboardingNav,
+    pub ai: OnboardingAiSection,
     pub finish: OnboardingFinishResult,
 }
 

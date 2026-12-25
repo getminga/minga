@@ -3281,9 +3281,9 @@ defmodule Minga.Protocol.Encode do
       encode_onboarding_header(Map.fetch!(model, :header), command, [:header | path]),
       encode_onboarding_keys_section(Map.fetch!(model, :keys), command, [:keys | path]),
       encode_onboarding_appearance_section(Map.fetch!(model, :appearance), command, [:appearance | path]),
-      encode_onboarding_ai_section(Map.fetch!(model, :ai), command, [:ai | path]),
       (fn items -> count = Enum.count(items); validate_uint!(command, [:config_preview_lines | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_config_preview_line(value, command, [index | [:config_preview_lines | path]]) end)] end).(Map.fetch!(model, :config_preview_lines)),
       encode_onboarding_nav(Map.fetch!(model, :nav), command, [:nav | path]),
+      encode_onboarding_ai_section(Map.fetch!(model, :ai), command, [:ai | path]),
       encode_onboarding_finish_result(Map.fetch!(model, :finish), command, [:finish | path]),
     ]
   end

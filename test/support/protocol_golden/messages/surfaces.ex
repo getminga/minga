@@ -2422,7 +2422,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         ligature_sample: "",
         sample_lines: []
       },
-      ai: inactive_ai,
       config_preview_lines: [],
       nav: %{
         can_back: 0,
@@ -2438,6 +2437,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_next_key: "",
         footer_next_label: ""
       },
+      ai: inactive_ai,
       finish: inactive_finish
     }
 
@@ -2487,7 +2487,6 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         ligature_sample: "|> -> != <= >= =>",
         sample_lines: []
       },
-      ai: inactive_ai,
       config_preview_lines: config_lines,
       nav: %{
         can_back: 0,
@@ -2503,6 +2502,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         footer_next_key: "↩",
         footer_next_label: "next"
       },
+      ai: inactive_ai,
       finish: inactive_finish
     }
 

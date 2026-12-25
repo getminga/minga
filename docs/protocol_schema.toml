@@ -2100,7 +2100,7 @@ value = 0xAA
 # Payload by kind(u8, onboarding_gateway_update_kind):
 #   0 (set_name): name(string16)
 #   1 (set_base_url): base_url(string16)
-#   2 (set_token): token(string16), write-only bearer token ("" clears draft token; never echoed in gui_onboarding; sent only immediately before onboarding_gateway_verify on explicit Verify /models, never per keystroke or on blur)
+#   2 (set_token): token(string16), write-only bearer token (never echoed in gui_onboarding; never sent per keystroke or on blur). Send set_token(token) immediately before onboarding_gateway_verify only when the user explicitly entered a replacement token locally; on a Verify retry without a local replacement (e.g., empty local field after submission/reset while gateway.has_token == 1), send onboarding_gateway_verify alone without set_token(""). Send set_token("") only for an explicit user clear of the saved draft token, never from an untouched field or post-submit reset.
 #   3 (toggle_model): model_id(string16) + selected(u8)
 #   4 (upsert_manual_model): model_id(string16) + tools(u8) + context_window(u32) + max_output(u32)
 #   5 (remove_manual_model): model_id(string16)
@@ -5196,9 +5196,9 @@ fields = [
   { name = "header", type = "struct", element = "onboarding_header" },
   { name = "keys", type = "struct", element = "onboarding_keys_section" },
   { name = "appearance", type = "struct", element = "onboarding_appearance_section" },
-  { name = "ai", type = "struct", element = "onboarding_ai_section" },
   { name = "config_preview_lines", type = "counted_array", count_type = "u16", element = "onboarding_config_preview_line" },
   { name = "nav", type = "struct", element = "onboarding_nav" },
+  { name = "ai", type = "struct", element = "onboarding_ai_section" },
   { name = "finish", type = "struct", element = "onboarding_finish_result" },
 ]
 

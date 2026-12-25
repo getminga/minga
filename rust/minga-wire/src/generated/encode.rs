@@ -4491,15 +4491,15 @@ pub fn encode_gui_onboarding(value: &GuiOnboarding, out: &mut Vec<u8>) -> Result
         Ok(()) => {}
         Err(e) => return Err(e),
     }
-    match encode_onboarding_ai_section(&value.ai, out) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
-    }
     match write_array_u16_onboarding_config_preview_line(out, &value.config_preview_lines) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }
     match encode_onboarding_nav(&value.nav, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match encode_onboarding_ai_section(&value.ai, out) {
         Ok(()) => {}
         Err(e) => return Err(e),
     }

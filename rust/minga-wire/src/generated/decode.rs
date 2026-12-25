@@ -7701,15 +7701,15 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let f_ai = match decode_onboarding_ai_section(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
     let f_config_preview_lines = match read_array_u16_onboarding_config_preview_line(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     let f_nav = match decode_onboarding_nav(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_ai = match decode_onboarding_ai_section(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -7724,9 +7724,9 @@ pub fn decode_gui_onboarding(cursor: &mut Cursor<'_>) -> Result<GuiOnboarding, E
         header: f_header,
         keys: f_keys,
         appearance: f_appearance,
-        ai: f_ai,
         config_preview_lines: f_config_preview_lines,
         nav: f_nav,
+        ai: f_ai,
         finish: f_finish,
     })
 }
