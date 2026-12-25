@@ -55,7 +55,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   """
   @spec commit_oauth(GenServer.server(), reference(), Secret.t()) ::
           :ok | {:error, :cancelled | term()}
-  def commit_oauth(owner, ref, %Secret{} = secret) when is_reference(ref) do
+  def commit_oauth(owner, ref, secret) when is_reference(ref) do
     GenServer.call(owner, {:commit_oauth, ref, secret}, 15_000)
   end
 
@@ -109,7 +109,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     {:reply, :ok, state}
   end
 
-  def handle_call({:commit_oauth, ref, %Secret{} = secret}, _from, %{active_ref: ref} = state) do
+  def handle_call({:commit_oauth, ref, secret}, _from, %{active_ref: ref} = state) do
     result = state.write_fun.(secret, state.oauth_path)
     {:reply, result, %{state | active_ref: nil}}
   end
@@ -128,7 +128,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   end
 
   @spec default_write(Secret.t(), String.t()) :: :ok | {:error, term()}
-  defp default_write(%Secret{} = secret, path) do
+  defp default_write(secret, path) do
     Secret.write_oauth(secret, path, nil)
   end
 end
