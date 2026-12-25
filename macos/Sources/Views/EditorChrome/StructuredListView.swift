@@ -1849,8 +1849,11 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     private var focusedEntry: (surface: Wire.StructuredListSurface, instanceID: UInt64, offer: UInt64, target: StructuredListKeyboardTarget)?
     private weak var registeredFilterField: NSTextField?
     private var filterFieldEndEditingObserver: NSObjectProtocol?
+    private var lastQueryControlActive = false
+    private var pendingFilterFocusTask: Task<Void, Never>?
 
     isolated deinit {
+        pendingFilterFocusTask?.cancel()
         if let observer = filterFieldEndEditingObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1871,10 +1874,12 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     ) {
         if self.focusPolicy !== focusPolicy || self.kind != kind {
             releaseRegisteredFilterField()
+            lastQueryControlActive = false
             self.focusPolicy?.unregisterNativePanel(self, kind: self.kind)
         }
         if self.state !== state {
             releaseRegisteredFilterField()
+            lastQueryControlActive = false
             self.state?.focusedKeyboardTarget = nil
         }
         self.state = state
@@ -1883,19 +1888,36 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         self.sendAction = sendAction
         focusPolicy?.registerNativePanel(self, kind: kind)
 
-        if let field = registeredFilterField {
-            let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
-            let filterActive = queryControl.map { $0.flags.contains(.active) || !$0.value.isEmpty } ?? false
-            if !filterActive || field.window == nil || field.isHiddenOrHasHiddenAncestor {
-                releaseRegisteredFilterField()
+        let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        let queryActive = queryControl?.flags.contains(.active) ?? false
+        let filterVisible = queryActive || !(queryControl?.value.isEmpty ?? true)
+        if !queryActive {
+            releaseRegisteredFilterField()
+        } else if let field = registeredFilterField,
+                  !filterVisible || field.window == nil || field.isHiddenOrHasHiddenAncestor {
+            releaseRegisteredFilterField()
+        }
+
+        if queryActive && !lastQueryControlActive && state.list.focused {
+            state.requestFilterFocus()
+            pendingFilterFocusTask?.cancel()
+            pendingFilterFocusTask = nil
+            if !focusHostedTextField() {
+                pendingFilterFocusTask = Task { @MainActor [weak self] in
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    self?.focusHostedTextFieldIfFilterActive()
+                }
             }
         }
+        lastQueryControlActive = queryActive
 
         let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
         _ = reconcileFocus(targets: targets, offer: state.list.offer)
     }
 
     func unregisterFromPolicy() {
+        lastQueryControlActive = false
         releaseRegisteredFilterField()
         focusPolicy?.unregisterNativePanel(self, kind: kind)
     }
@@ -1952,6 +1974,8 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     }
 
     package func exitPanelFocus() {
+        pendingFilterFocusTask?.cancel()
+        pendingFilterFocusTask = nil
         focusedEntry = nil
         state?.focusedKeyboardTarget = nil
     }
@@ -1961,6 +1985,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         if window != nil {
             focusPolicy?.registerNativePanel(self, kind: kind)
         } else {
+            lastQueryControlActive = false
             releaseRegisteredFilterField()
             focusPolicy?.unregisterNativePanel(self, kind: kind)
         }
@@ -2022,6 +2047,8 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     }
 
     private func releaseRegisteredFilterField() {
+        pendingFilterFocusTask?.cancel()
+        pendingFilterFocusTask = nil
         if let observer = filterFieldEndEditingObserver {
             NotificationCenter.default.removeObserver(observer)
             filterFieldEndEditingObserver = nil
@@ -2032,11 +2059,22 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         }
     }
 
-    private func focusHostedTextField() {
+    private func focusHostedTextFieldIfFilterActive() {
+        pendingFilterFocusTask = nil
+        guard let state, state.list.focused else { return }
+        let queryControl = state.list.controls.first { $0.kind == .filter && $0.actionID == "set_query" }
+        guard queryControl?.flags.contains(.active) == true else { return }
+        _ = focusHostedTextField()
+    }
+
+    @discardableResult
+    private func focusHostedTextField() -> Bool {
         var root: NSView? = self
         while let parent = root?.superview {
             root = parent
             if let field = Self.findEditableTextField(in: parent) {
+                pendingFilterFocusTask?.cancel()
+                pendingFilterFocusTask = nil
                 if registeredFilterField !== field {
                     releaseRegisteredFilterField()
                     registeredFilterField = field
@@ -2051,9 +2089,10 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
                     }
                 }
                 focusPolicy?.registerLocalTextField(field, wantsFocus: true)
-                return
+                return true
             }
         }
+        return false
     }
 
     private static func findEditableTextField(in view: NSView) -> NSTextField? {

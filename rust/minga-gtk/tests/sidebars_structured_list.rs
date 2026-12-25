@@ -2347,4 +2347,51 @@ fn exercise_surfaces() {
         "matching echo on offer 803 must not resend set_query, got: {:?}",
         payloads.borrow()
     );
+
+    // Transitioning set_query from inactive -> CONTROL_ACTIVE while focused auto-focuses the entry.
+    let sessions_inactive_filter = Command::GuiStructuredList(GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 202,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 804,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        selected_id: 1,
+        current_id: 2,
+        title: b"Sessions".to_vec(),
+        controls: vec![StructuredListControl {
+            kind: StructuredListControlKind::Filter,
+            flags: 0,
+            label: b"Filter...".to_vec(),
+            value: b"ab".to_vec(),
+            action_id: b"set_query".to_vec(),
+            ..Default::default()
+        }],
+        replace_rows: 1,
+        rows: vec![],
+        ..Default::default()
+    });
+    session.apply_cmd(
+        sessions_inactive_filter,
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(timeline.focus_first_control());
+    settle(&window);
+    assert!(!sidebar.text_entry_focused());
+
+    session.apply_cmd(
+        sessions_with_query(805, b"ab"),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        sidebar.text_entry_focused(),
+        "activating set_query on a focused sidebar must auto-focus the native GtkEntry"
+    );
 }

@@ -90,6 +90,62 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   def focused?(%EditorState{}), do: false
 
+  @doc "Returns true when the Sessions sidebar filter input owns keyboard focus."
+  @spec filter_open?(EditorState.t()) :: boolean()
+  def filter_open?(%EditorState{} = editor), do: state(editor).filter_open?
+
+  @doc "Appends a printable character to the inline filter query while keeping filter editing active."
+  @spec append_filter_char(EditorState.t(), String.t()) :: EditorState.t()
+  def append_filter_char(%EditorState{} = editor, char) when is_binary(char) do
+    editor
+    |> update(fn sidebar ->
+      sidebar
+      |> SessionsSidebar.set_filter_open(true)
+      |> SessionsSidebar.set_query(sidebar.query <> char)
+    end)
+    |> sync_registry()
+  end
+
+  @doc "Removes the last grapheme from the inline filter query."
+  @spec backspace_filter(EditorState.t()) :: EditorState.t()
+  def backspace_filter(%EditorState{} = editor) do
+    editor
+    |> update(fn sidebar ->
+      next =
+        sidebar.query
+        |> String.graphemes()
+        |> Enum.drop(-1)
+        |> Enum.join()
+
+      SessionsSidebar.set_query(sidebar, next)
+    end)
+    |> sync_registry()
+  end
+
+  @doc "Clears the inline filter text while keeping the filter input open."
+  @spec clear_filter_query(EditorState.t()) :: EditorState.t()
+  def clear_filter_query(%EditorState{} = editor) do
+    editor
+    |> update(&SessionsSidebar.set_query(&1, ""))
+    |> sync_registry()
+  end
+
+  @doc "Exits inline filter editing while retaining the current filter query."
+  @spec finish_filter(EditorState.t()) :: EditorState.t()
+  def finish_filter(%EditorState{} = editor) do
+    editor
+    |> update(&SessionsSidebar.set_filter_open(&1, false))
+    |> sync_registry()
+  end
+
+  @doc "Clears the inline filter query and closes the filter bar."
+  @spec clear_filter(EditorState.t()) :: EditorState.t()
+  def clear_filter(%EditorState{} = editor) do
+    editor
+    |> update(&SessionsSidebar.clear_filter/1)
+    |> sync_registry()
+  end
+
   @doc "Returns the current `SessionsSidebar` state."
   @spec state(EditorState.t()) :: SessionsSidebar.t()
   def state(%EditorState{shell_runtime: %Runtime{state: %TraditionalState{} = shell}}),
@@ -364,9 +420,9 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> sync_registry()
   end
 
-  defp dispatch_command(editor, sidebar, :sessions_filter, _opts) do
+  defp dispatch_command(editor, _sidebar, :sessions_filter, _opts) do
     editor
-    |> update(&SessionsSidebar.set_filter_open(&1, not sidebar.filter_open?))
+    |> update(&SessionsSidebar.set_filter_open(&1, true))
     |> sync_registry()
   end
 

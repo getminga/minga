@@ -422,6 +422,7 @@ defmodule MingaEditor.Agent.ConversationRestore do
 
     # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
     folder = Session.working_folder(session)
+
     # minga:allow-blocking — acquisition runs in the conversation or startup recovery effect worker
     source_root = canonical_source_root(Session.source_project_root(session))
 

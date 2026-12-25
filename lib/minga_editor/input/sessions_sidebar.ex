@@ -15,18 +15,58 @@ defmodule MingaEditor.Input.SessionsSidebar do
   alias MingaEditor.State, as: EditorState
 
   @passthrough_keys [?\s]
+  @mod_shift 0x01
 
   @impl true
   @spec handle_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           Input.Handler.result()
   def handle_key(%EditorState{} = state, cp, mods) do
-    if SessionsSidebarWorkflow.focused?(state) and not Input.key_sequence_pending?(state) and
-         Editing.binding_state(state) in [:normal, :cua] do
-      prefix = SessionsSidebarWorkflow.awaited_key(state)
-      state = if prefix, do: SessionsSidebarWorkflow.await_key(state, nil), else: state
-      state |> resolve(prefix, {cp, mods}) |> apply_binding(state, cp, mods)
+    cond do
+      SessionsSidebarWorkflow.focused?(state) and SessionsSidebarWorkflow.filter_open?(state) ->
+        handle_filter_key(state, cp, mods)
+
+      SessionsSidebarWorkflow.focused?(state) and not Input.key_sequence_pending?(state) and
+          Editing.binding_state(state) in [:normal, :cua] ->
+        prefix = SessionsSidebarWorkflow.awaited_key(state)
+        state = if prefix, do: SessionsSidebarWorkflow.await_key(state, nil), else: state
+        state |> resolve(prefix, {cp, mods}) |> apply_binding(state, cp, mods)
+
+      true ->
+        {:passthrough, state}
+    end
+  end
+
+  @spec handle_filter_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          Input.Handler.result()
+  defp handle_filter_key(state, 27, 0),
+    do: {:handled, SessionsSidebarWorkflow.clear_filter(state)}
+
+  defp handle_filter_key(state, 13, 0),
+    do: {:handled, SessionsSidebarWorkflow.finish_filter(state)}
+
+  defp handle_filter_key(state, cp, 0) when cp in [127, 8],
+    do: {:handled, SessionsSidebarWorkflow.backspace_filter(state)}
+
+  defp handle_filter_key(state, 21, 0),
+    do: {:handled, SessionsSidebarWorkflow.clear_filter_query(state)}
+
+  defp handle_filter_key(state, ?u, mods) do
+    if mods == Input.mod_ctrl(),
+      do: {:handled, SessionsSidebarWorkflow.clear_filter_query(state)},
+      else: handle_printable_filter_key(state, ?u, mods)
+  end
+
+  defp handle_filter_key(state, cp, mods), do: handle_printable_filter_key(state, cp, mods)
+
+  @spec handle_printable_filter_key(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
+          Input.Handler.result()
+  defp handle_printable_filter_key(state, cp, mods) do
+    non_shift_mods = Bitwise.band(mods, Bitwise.bnot(@mod_shift))
+
+    if cp >= 32 and cp != 127 and non_shift_mods == 0 do
+      {:handled, SessionsSidebarWorkflow.append_filter_char(state, <<cp::utf8>>)}
     else
-      {:passthrough, state}
+      {:handled, state}
     end
   end
 

@@ -1027,7 +1027,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
           last_conversation: "sess-a"
       }
       |> MingaEditor.State.Conversations.open_in_split("sess-a")
-      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [], selected_key: "session:sess-b")
+      |> SessionsSidebarWorkflow.open(
+        now: now,
+        saved_sessions: [],
+        selected_key: "session:sess-b"
+      )
 
     # Pressing R switches to Session B (never Session A) and does not review Session A.
     reviewed_key =
@@ -1141,6 +1145,76 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     expected_target = approval_second.approval.target
     expected_decision = Offer.decision_for_key(approval_second.approval.offer, "y")
     assert_receive {:approval_decision, ^expected_target, ^expected_decision}
+  end
+
+  test "pressing / opens filter editing, disables row shortcuts during typing, commits on Enter, and clears on Esc",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    p_needs =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    put_fake_entry(ctx, p_needs, %Entry{
+      pid: p_needs,
+      seq: 1,
+      task_id: "t-filter-needs",
+      title: "Picker filter target",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: fake_approval(p_needs, "mix test --only filter")
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+
+    # Press `/` via Input.SessionsSidebar to open filter editing.
+    {:handled, filtering} = MingaEditor.Input.SessionsSidebar.handle_key(state0, ?/, 0)
+    assert SessionsSidebarWorkflow.filter_open?(filtering)
+
+    filtering_list =
+      SessionsSidebarBuilder.build_for_editor(filtering, true, now: now, saved_sessions: [])
+
+    query_ctrl = Enum.find(filtering_list.controls, &(&1.action_id == "set_query"))
+    assert band(query_ctrl.flags, StructuredList.control_active()) != 0
+
+    # Typing characters that match row shortcuts (y, n, q) appends to the query instead of firing them.
+    typed =
+      "ynqpicker"
+      |> String.to_charlist()
+      |> Enum.reduce(filtering, fn cp, acc ->
+        {:handled, next} = MingaEditor.Input.SessionsSidebar.handle_key(acc, cp, 0)
+        next
+      end)
+
+    {:handled, backspaced} = MingaEditor.Input.SessionsSidebar.handle_key(typed, 127, 0)
+    refute_receive {:approval_decision, _, _}, 50
+    assert SessionsSidebarWorkflow.focused?(backspaced)
+    assert SessionsSidebarWorkflow.filter_open?(backspaced)
+    assert SessionsSidebarWorkflow.state(backspaced).query == "ynqpicke"
+
+    # Pressing Enter exits filter editing while retaining the query and clearing set_query active flag.
+    {:handled, committed} = MingaEditor.Input.SessionsSidebar.handle_key(backspaced, 13, 0)
+    refute SessionsSidebarWorkflow.filter_open?(committed)
+    assert SessionsSidebarWorkflow.state(committed).query == "ynqpicke"
+
+    committed_list =
+      SessionsSidebarBuilder.build_for_editor(committed, true, now: now, saved_sessions: [])
+
+    committed_ctrl = Enum.find(committed_list.controls, &(&1.action_id == "set_query"))
+    assert band(committed_ctrl.flags, StructuredList.control_active()) == 0
+    assert committed_ctrl.value == "ynqpicke"
+
+    # Pressing Esc clears the retained filter query without closing the sidebar.
+    {:handled, cleared} = MingaEditor.Input.SessionsSidebar.handle_key(committed, 27, 0)
+    assert SessionsSidebarWorkflow.state(cleared).query == ""
+    assert SessionsSidebarWorkflow.focused?(cleared)
   end
 
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do

@@ -248,13 +248,15 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
       %Control{kind: :toolbar, key: "q", label: "Close", action_id: "close"}
     ]
 
+    filter_query_flag = if sidebar.filter_open?, do: StructuredList.control_active(), else: 0
+
     filters = [
       %Control{
         kind: :filter,
         label: "Filter sessions...",
         value: sidebar.query,
         action_id: "set_query",
-        flags: filter_flag
+        flags: filter_query_flag
       },
       %Control{
         kind: :filter,
@@ -512,7 +514,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
         state_kind = normalize_entry_state(Entry.state(entry))
         sort_at = entry.changed_at || entry.started_at || now
-        key = if is_binary(session_id), do: "session:#{session_id}", else: "live:#{inspect(entry.pid)}"
+
+        key =
+          if is_binary(session_id),
+            do: "session:#{session_id}",
+            else: "live:#{inspect(entry.pid)}"
 
         parent_row = %{
           key: key,
@@ -967,7 +973,13 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
          project_name
        )
        when is_map(saved_meta),
-       do: saved_meta_project(saved_meta, project_root, project_name, WorkingFolder.read_only?(folder))
+       do:
+         saved_meta_project(
+           saved_meta,
+           project_root,
+           project_name,
+           WorkingFolder.read_only?(folder)
+         )
 
   defp entry_project(
          %Conversation{launch_folder: {folder, _}},

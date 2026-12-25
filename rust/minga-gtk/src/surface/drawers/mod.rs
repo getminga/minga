@@ -1021,6 +1021,7 @@ pub struct StructuredListDrawer {
     header_fit: Rc<HeaderFit>,
     query_wrap: gtk::Box,
     query_entry: gtk::Entry,
+    query_active: Cell<bool>,
     suppress_query: Rc<Cell<bool>>,
     pending_query: Rc<RefCell<Option<String>>>,
     last_sent_query_offer: Rc<Cell<u64>>,
@@ -1574,6 +1575,7 @@ impl StructuredListDrawer {
             header_fit,
             query_wrap,
             query_entry,
+            query_active: Cell::new(false),
             suppress_query,
             pending_query,
             last_sent_query_offer,
@@ -1748,6 +1750,7 @@ impl StructuredListDrawer {
             self.subtitle.set_visible(false);
             self.subtitle.set_label("");
             self.query_wrap.set_visible(false);
+            self.query_active.set(false);
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
             self.banner_btn.set_visible(false);
@@ -2201,8 +2204,13 @@ impl StructuredListDrawer {
             .iter()
             .find(|c| c.kind == StructuredListControlKind::Filter && c.action_id == b"set_query");
         if let Some(qc) = query_ctrl {
-            let show = (qc.flags & CONTROL_ACTIVE != 0) || !qc.value.is_empty();
+            let active = qc.flags & CONTROL_ACTIVE != 0;
+            let was_active = self.query_active.replace(active);
+            let show = active || !qc.value.is_empty();
             self.query_wrap.set_visible(show);
+            if !was_active && active && drawer.focused != 0 {
+                self.query_entry.grab_focus();
+            }
             if !show {
                 *self.pending_query.borrow_mut() = None;
                 self.last_sent_query_offer.set(0);
@@ -2244,6 +2252,7 @@ impl StructuredListDrawer {
             }
         } else {
             self.query_wrap.set_visible(false);
+            self.query_active.set(false);
             *self.pending_query.borrow_mut() = None;
             self.last_sent_query_offer.set(0);
         }

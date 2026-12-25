@@ -357,6 +357,29 @@ struct SidebarContainerViewTests {
         await policy.deferredReclaimSettled()
 
         #expect(window.firstResponder === editor)
+
+        // Activating set_query from the BEAM (false -> true) auto-focuses the filter field.
+        let reactivatedList = Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 23,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [activeQueryControl],
+            empty: nil,
+            rows: []
+        )
+        state.update(reactivatedList)
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        await policy.deferredReclaimSettled()
+
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
     }
 
     @Test("Disabled extension toolbar and row actions are disabled and emit nothing")
