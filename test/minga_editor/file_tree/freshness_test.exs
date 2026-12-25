@@ -871,8 +871,7 @@ defmodule MingaEditor.FileTree.FreshnessTest do
                       ref: ^ref,
                       mode: :add,
                       repos: [{^nested_repo, ^nested_repo}]
-                    }},
-                   1_000
+                    }}
   end
 
   test "completed directory scan preserves newer live git status events delivered while scan was in flight",
