@@ -569,7 +569,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
 
       current = Minga.Protocol.Opcodes.protocol_version()
       previous = current - 1
-      assert current == 131
+      assert current == 132
       send_port_data(pid, fake_port, ready_packet(120, 40, previous))
 
       assert_receive {:port_command, <<0x18, msg_len::16, message::binary-size(msg_len)>>}

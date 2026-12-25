@@ -1774,6 +1774,8 @@ pub fn golden_gui_new_project_modal(value: &GuiNewProjectModal) -> GoldenValue {
         ("CancelLabel", GoldenValue::Bytes(value.cancel_label.clone())),
         ("CancelKey", GoldenValue::Bytes(value.cancel_key.clone())),
         ("Steps", GoldenValue::List(value.steps.iter().map(golden_new_project_step).collect())),
+        ("Generation", GoldenValue::Int(u64::from(value.generation))),
+        ("AcknowledgedEditSeq", GoldenValue::Int(u64::from(value.acknowledged_edit_seq))),
     ])
 }
 
