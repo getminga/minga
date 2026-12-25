@@ -348,10 +348,15 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec retry_application_quit_inventory(state(), non_neg_integer(), String.t(), String.t()) ::
           state()
   defp retry_application_quit_inventory(state, request_id, buffer_name, detail) do
+    modal_blocked? = overlay_blocks_quit_prompt?(state)
+
     if quit_prompt_blocked?(state) or InFileReview.parked_input?(state) do
       prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
     else
       case quit_prompt(state, {:application, request_id}, true) do
+        %QuitPrompt{} when modal_blocked? ->
+          prepare_application_quit_response(state, request_id, :inventory, :cancelled, 0, "", "")
+
         %QuitPrompt{} = prompt ->
           state
           |> deliver_application_quit_response(
@@ -2064,8 +2069,11 @@ defmodule MingaEditor.Commands.BufferManagement do
         state = MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
-      tag when tag in [:none, :onboarding, :new_project] ->
+      :none ->
         %{state | session: SessionState.request_quit(state.session, prompt)}
+
+      tag when tag in [:onboarding, :new_project] ->
+        state
     end
   end
 
@@ -2086,6 +2094,13 @@ defmodule MingaEditor.Commands.BufferManagement do
     do: Interaction.onboarding_save?(interaction)
 
   defp quit_prompt_blocked?(_state), do: false
+
+  @spec overlay_blocks_quit_prompt?(state()) :: boolean()
+  defp overlay_blocks_quit_prompt?(%{shell_runtime: %{state: %{modal: modal}}}) do
+    MingaEditor.State.ModalOverlay.tag(modal) in [:onboarding, :new_project]
+  end
+
+  defp overlay_blocks_quit_prompt?(_state), do: false
 
   @spec require_onboarding_save_idle(state()) :: {:ok, state()} | {:blocked, state()}
   defp require_onboarding_save_idle(state) do
@@ -2373,18 +2388,30 @@ defmodule MingaEditor.Commands.BufferManagement do
           proceed_application_quit(state, request_id, :inventory)
 
         %QuitPrompt{} = prompt ->
-          # Needs decision tells the frontend that Minga asks in its own prompt, so the frontend stops
-          # holding the native quit and waits for the outcome.
-          state
-          |> prepare_application_quit_response(
-            request_id,
-            :inventory,
-            :needs_decision,
-            prompt.unsaved,
-            "",
-            ""
-          )
-          |> show_application_quit_prompt(request_id, prompt)
+          if overlay_blocks_quit_prompt?(state) do
+            prepare_application_quit_response(
+              state,
+              request_id,
+              :inventory,
+              :cancelled,
+              0,
+              "",
+              ""
+            )
+          else
+            # Needs decision tells the frontend that Minga asks in its own prompt, so the frontend stops
+            # holding the native quit and waits for the outcome.
+            state
+            |> prepare_application_quit_response(
+              request_id,
+              :inventory,
+              :needs_decision,
+              prompt.unsaved,
+              "",
+              ""
+            )
+            |> show_application_quit_prompt(request_id, prompt)
+          end
       end
     end
   end

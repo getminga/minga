@@ -2041,15 +2041,9 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       st
       |> then(fn s -> %{s | interaction: %{s.interaction | options_server: opts_server}} end)
       |> install_lifecycle_port(port)
-      |> MingaEditor.Commands.Onboarding.open(
-        origin: :setup,
-        config_path: config_path,
-        gui_settings_path: gui_path
-      )
-      |> MingaEditor.Commands.Onboarding.set_theme(:astrodark)
     end)
 
-    # Start native Quit first, then choose :save so Quit enters {:saving, 532}.
+    # Start native Quit first, choose :save so Quit enters {:saving, 532}, then open Setup.
     send(ctx.editor, {:minga_input, {:application_quit_request, 532}})
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 532::32, 0, _::binary>>}
     assert Call.state(ctx.editor).session.application_quit == {:awaiting_decision, 532}
@@ -2058,9 +2052,16 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_receive {:format_request, ref, _caller}
     assert Call.state(ctx.editor).session.application_quit == {:saving, 532}
 
-    # Attempting Finish while Quit is saving must be refused immediately without starting OnboardingSave.
+    # Open Setup while Quit is saving, then attempt Finish -> refused cleanly without starting OnboardingSave.
     Call.replace_state(ctx.editor, fn st ->
-      MingaEditor.Commands.Onboarding.finish(st, writer_server: writer)
+      st
+      |> MingaEditor.Commands.Onboarding.open(
+        origin: :setup,
+        config_path: config_path,
+        gui_settings_path: gui_path
+      )
+      |> MingaEditor.Commands.Onboarding.set_theme(:astrodark)
+      |> MingaEditor.Commands.Onboarding.finish(writer_server: writer)
     end)
 
     after_blocked_finish = Call.state(ctx.editor)
@@ -2081,6 +2082,42 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert File.read!(buf_path) == " editedoriginal"
     assert File.read!(config_path) == original_config
     assert File.read!(gui_path) == original_gui
+  end
+
+  test "native Quit cancels cleanly without arming an unreachable QuitPrompt when Setup modal is open with dirty buffers",
+       %{tmp_dir: root} do
+    File.chmod!(root, 0o755)
+    buf_path = Path.join(root, "dirty-under-setup.txt")
+    File.write!(buf_path, "original")
+
+    test_pid = self()
+    opts_server = start_supervised!({Options, name: nil})
+    ctx = start_editor("original", file_path: buf_path)
+    buffer = active_buffer(ctx)
+    :ok = Buffer.insert_text(buffer, " edited")
+
+    delegate_port = Call.state(ctx.editor).frontend.port_manager
+    port = lifecycle_and_render_port(test_pid, delegate_port, [:accepted])
+
+    Call.replace_state(ctx.editor, fn st ->
+      st
+      |> then(fn s -> %{s | interaction: %{s.interaction | options_server: opts_server}} end)
+      |> install_lifecycle_port(port)
+      |> MingaEditor.Commands.Onboarding.open(
+        origin: :setup,
+        config_path: Path.join(root, "config.exs"),
+        gui_settings_path: Path.join(root, "gui_settings.exs")
+      )
+    end)
+
+    send(ctx.editor, {:minga_input, {:application_quit_request, 533}})
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 533::32, 2, _::binary>>}
+    refute_received {:shutdown, 0}
+
+    settled = Call.state(ctx.editor)
+    assert settled.session.pending_quit == nil
+    assert settled.session.application_quit == :idle
+    assert {:onboarding, %MingaEditor.State.Onboarding{}} = settled.shell_runtime.state.modal
   end
 
   test "active buffer exit is a failed :wq" do

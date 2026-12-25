@@ -749,8 +749,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
           :missing | {:known, FileIdentity.t()}
         ) :: {:error, {:save_error, String.t()}}
   defp reconcile_ambiguous_clear_target(outcome_kind, reason, ctx, receipt, staged_identity) do
-    case Writer.verify_committed_overlay_target(ctx.gui_preflight, staged_identity) do
-      {:ok, recovered_clear_receipt} ->
+    case Writer.verify_committed_overlay_target(ctx.gui_preflight, outcome_kind, staged_identity) do
+      {:committed, recovered_clear_receipt} ->
         config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
 
         compensate_diverged_pair(
@@ -761,7 +761,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
           {:error, :write_target_changed}
         )
 
-      :error ->
+      :not_committed ->
+        rollback_config(ctx, receipt, reason)
+
+      :ambiguous ->
         config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
         gui_target = ctx.gui_preflight.target_info.target_path
 
@@ -832,9 +835,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {recovered, :ok}
 
       _other ->
-        case Writer.verify_committed_overlay_target(ctx.gui_preflight, staged_identity) do
-          {:ok, recovered} -> {recovered, {:error, :write_target_changed}}
-          :error -> {nil, {:error, :write_target_changed}}
+        case Writer.verify_committed_overlay_target(
+               ctx.gui_preflight,
+               :committed,
+               staged_identity
+             ) do
+          {:committed, recovered} -> {recovered, {:error, :write_target_changed}}
+          _unconfirmed -> {nil, {:error, :write_target_changed}}
         end
     end
   end

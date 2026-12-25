@@ -706,16 +706,19 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @doc "Recovers a verified `clear_receipt` from an already-committed `staged_identity` on `gui_preflight.target_info.target_path` even if the symlink was later retargeted."
+  @doc "Reconciles `gui_preflight.target_info.target_path` directly with the real `outcome_kind` when the active GUI link moved."
   @spec verify_committed_overlay_target(
           preflight_result(),
+          :committed | unconfirmed_outcome(),
           :untracked | :missing | {:known, FileIdentity.t()}
-        ) :: {:ok, clear_receipt()} | :error
+        ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
   def verify_committed_overlay_target(
         %{target_info: %{target_path: target_path}} = gui_preflight,
-        {:known, _id} = staged_identity
+        outcome_kind,
+        staged_identity
       )
-      when is_binary(target_path) do
+      when is_binary(target_path) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
     direct_preflight = %{
       gui_preflight
       | target_info: %{gui_preflight.target_info | requested_path: target_path, symlink?: false}
@@ -724,15 +727,17 @@ defmodule Minga.Config.Writer do
     case verify_cleared_overlay_with_receipt(
            target_path,
            direct_preflight,
-           :committed,
+           outcome_kind,
            staged_identity
          ) do
-      {:committed, %{noop?: false} = clear_receipt} -> {:ok, clear_receipt}
-      _other -> :error
+      {:committed, %{noop?: false} = clear_receipt} -> {:committed, clear_receipt}
+      :not_committed -> :not_committed
+      _other -> :ambiguous
     end
   end
 
-  def verify_committed_overlay_target(_gui_preflight, _staged_identity), do: :error
+  def verify_committed_overlay_target(_gui_preflight, _outcome_kind, _staged_identity),
+    do: :ambiguous
 
   @doc "Verifies that `gui_settings_path` on disk currently matches `clear_receipt` (or `gui_preflight` for no-op checks)."
   @spec verify_clear_receipt(

@@ -1329,6 +1329,55 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(config7) =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert File.read!(gui7_target_a) == original_gui7
 
+      # Case 7b: Symlinked gui_settings.exs retargets while native helper terminates without committing
+      # (:helper_terminated) and gui_target_a still matches preflight -> rolls back config7b cleanly.
+      config7b = Path.join(dir, "config7b.exs")
+      gui7b_target_a = Path.join(dir, "gui7b_target_a.exs")
+      gui7b_target_b = Path.join(dir, "gui7b_target_b.exs")
+      gui7b_link = Path.join(dir, "gui7b_link.exs")
+      original_config7b = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+
+      File.write!(config7b, original_config7b)
+      File.write!(gui7b_target_a, original_gui7)
+      File.write!(gui7b_target_b, cleared_gui7)
+      File.chmod!(config7b, 0o600)
+      File.chmod!(gui7b_target_a, 0o600)
+      File.chmod!(gui7b_target_b, 0o600)
+      File.ln_s!(gui7b_target_a, gui7b_link)
+
+      gated7b = start_gated_writer(test_pid, gui7b_link)
+
+      retarget_term_state =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config7b,
+          gui_settings_path: gui7b_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      task7b =
+        Task.async(fn ->
+          OnboardingCommands.finish(retarget_term_state, writer_server: gated7b)
+        end)
+
+      assert_receive {:clear_options_called, ^gated7b}
+      File.rm!(gui7b_link)
+      File.ln_s!(gui7b_target_b, gui7b_link)
+
+      send(
+        gated7b,
+        {:reply_with_participant, fn -> {:unconfirmed, :helper_terminated} end,
+         {:error, :write_outcome_unconfirmed}}
+      )
+
+      st7b = Task.await(task7b, Application.fetch_env!(:ex_unit, :assert_receive_timeout))
+      assert %Onboarding{} = onb7b = current_onboarding(st7b)
+      assert onb7b.save_error =~ "write outcome could not be confirmed"
+      refute onb7b.save_error =~ "Recovery:"
+      assert File.read!(config7b) == original_config7b
+      assert File.read!(gui7b_target_a) == original_gui7
+      assert File.read!(gui7b_target_b) == cleared_gui7
+
       # Case 8: Missing config.exs created by Finish is replaced by a newer read-only file before rollback;
       # stopped rollback fails inspection with :eacces, stays :ambiguous, and does not advise removal.
       config8 = Path.join(dir, "config8.exs")
