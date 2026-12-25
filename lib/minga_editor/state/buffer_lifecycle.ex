@@ -17,6 +17,8 @@ defmodule MingaEditor.State.BufferLifecycle do
   @type conflict_reason :: Minga.Events.BufferSaveConflictEvent.reason() | :external
   @type deferred_conflict :: {pid(), String.t(), conflict_reason()}
 
+  @max_recent_cursors 64
+
   @type t :: %__MODULE__{
           buffer_monitors: %{pid() => reference()},
           file_identities: FileIdentities.t(),
@@ -30,7 +32,9 @@ defmodule MingaEditor.State.BufferLifecycle do
           },
           result_open: MingaEditor.ResultListWorkflow.batch() | nil,
           buffer_add_context: MingaEditor.Shell.buffer_add_context(),
-          virtual_buffers: VirtualBuffers.t()
+          virtual_buffers: VirtualBuffers.t(),
+          recent_cursors: %{String.t() => non_neg_integer()},
+          recent_cursor_order: [String.t()]
         }
 
   @typedoc """
@@ -47,7 +51,9 @@ defmodule MingaEditor.State.BufferLifecycle do
             result_lists: %{},
             result_open: nil,
             buffer_add_context: :open,
-            virtual_buffers: VirtualBuffers.new()
+            virtual_buffers: VirtualBuffers.new(),
+            recent_cursors: %{},
+            recent_cursor_order: []
 
   @doc "Returns whether a monitor is already recorded for a buffer."
   @spec monitored?(t(), pid()) :: boolean()
@@ -127,6 +133,52 @@ defmodule MingaEditor.State.BufferLifecycle do
   @spec record_file_identity(t(), pid(), FileIdentities.source() | nil) :: t()
   def record_file_identity(%__MODULE__{} = lifecycle, pid, source),
     do: %{lifecycle | file_identities: FileIdentities.put(lifecycle.file_identities, pid, source)}
+
+  @doc "Maximum number of closed or stepped-aside cursor locations retained in memory."
+  @spec max_recent_cursors() :: pos_integer()
+  def max_recent_cursors, do: @max_recent_cursors
+
+  @doc "Records the last known 0-based cursor line for a file path, keeping at most `max_recent_cursors/0` most recent paths."
+  @spec record_cursor(t(), String.t(), non_neg_integer()) :: t()
+  def record_cursor(%__MODULE__{} = lifecycle, path, line)
+      when is_binary(path) and path != "" and is_integer(line) and line >= 0 do
+    expanded = Path.expand(path)
+    cursors = Map.put(lifecycle.recent_cursors, expanded, line)
+    order = [expanded | List.delete(lifecycle.recent_cursor_order, expanded)]
+
+    if length(order) > @max_recent_cursors do
+      {kept, evicted} = Enum.split(order, @max_recent_cursors)
+      %{lifecycle | recent_cursors: Map.drop(cursors, evicted), recent_cursor_order: kept}
+    else
+      %{lifecycle | recent_cursors: cursors, recent_cursor_order: order}
+    end
+  end
+
+  @doc "Records last known 0-based cursor lines for a list of `{path, line}` pairs."
+  @spec record_cursors(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_cursors(%__MODULE__{} = lifecycle, entries) when is_list(entries) do
+    Enum.reduce(entries, lifecycle, fn
+      {path, line}, acc when is_binary(path) and path != "" and is_integer(line) and line >= 0 ->
+        record_cursor(acc, path, line)
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  @doc "Records last known 0-based cursor lines only for paths not already present."
+  @spec record_cursors_if_absent(t(), [{String.t(), non_neg_integer()}]) :: t()
+  def record_cursors_if_absent(%__MODULE__{} = lifecycle, entries) when is_list(entries) do
+    Enum.reduce(entries, lifecycle, fn
+      {path, line}, acc when is_binary(path) and path != "" and is_integer(line) and line >= 0 ->
+        if Map.has_key?(acc.recent_cursors, Path.expand(path)),
+          do: acc,
+          else: record_cursor(acc, path, line)
+
+      _other, acc ->
+        acc
+    end)
+  end
 
   @doc "Retires display identities after a tab closes without stopping its buffers."
   @spec retain_file_identities(t(), MapSet.t(pid())) :: t()

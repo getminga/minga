@@ -168,6 +168,42 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     :exit, _reason -> {:unchanged, ui}
   end
 
+  defp resume_remote_draft(
+         %UIState{
+           draft_save: nil,
+           connection: %{target: %{session: session}, conversation: conversation}
+         } = ui,
+         state,
+         owner,
+         session
+       )
+       when is_reference(conversation) do
+    unacked = UIState.unacked_volatile_recall_refs(ui, session, conversation)
+
+    case ui.pending_volatile_recall do
+      {^session, ^conversation, recall_ref} when is_reference(recall_ref) ->
+        _ignored =
+          dispatch_remote_volatile_recall(
+            state,
+            session,
+            conversation,
+            owner,
+            recall_ref,
+            unacked,
+            []
+          )
+
+        {:unchanged, ui}
+
+      _no_pending when unacked != [] ->
+        _ignored = ack_remote_volatile_recalls(state, session, conversation, owner, unacked)
+        {:unchanged, ui}
+
+      _other ->
+        {:unchanged, ui}
+    end
+  end
+
   defp resume_remote_draft(ui, _state, _owner, _session), do: {:unchanged, ui}
 
   @spec arm_remote_writer(UIState.t(), Conversation.id(), pid()) :: UIState.t()
@@ -1588,18 +1624,277 @@ defmodule MingaEditor.Agent.DraftWorkflow do
     end)
   end
 
-  @doc "Starts volatile queue recall without waiting for the arriving local Session."
-  @spec recall_volatile(State.t(), pid()) :: State.t()
-  def recall_volatile(state, session) do
+  @doc "Starts volatile queue recall without waiting for the arriving local or remote Session."
+  @spec recall_volatile(State.t(), pid(), keyword()) :: State.t()
+  def recall_volatile(state, session, opts \\ []) when is_list(opts) do
     with %{target: %{session: ^session}, conversation: conversation}
          when is_reference(conversation) <-
            state.workspace.agent_ui.connection,
          owner when is_binary(owner) <- front_owner(state) do
-      :ok = Session.request_volatile_queue_recall(session, conversation, owner)
-      state
+      start_volatile_recall(state, session, conversation, owner, opts)
     else
       _unconfirmed -> state
     end
+  end
+
+  @spec start_volatile_recall(State.t(), pid(), reference(), String.t(), keyword()) :: State.t()
+  defp start_volatile_recall(state, session, conversation, owner, opts)
+       when node(session) == node() do
+    :ok = Session.request_volatile_queue_recall(session, conversation, owner, opts)
+    state
+  end
+
+  defp start_volatile_recall(state, session, conversation, owner, opts) do
+    case begin_remote_volatile_recall(state, session, conversation, owner) do
+      {:ok, recall_ref, unacked, state} ->
+        dispatch_remote_volatile_recall(
+          state,
+          session,
+          conversation,
+          owner,
+          recall_ref,
+          unacked,
+          opts
+        )
+
+      :stale ->
+        state
+    end
+  end
+
+  @spec begin_remote_volatile_recall(State.t(), pid(), reference(), Conversation.id()) ::
+          {:ok, reference(), [reference()], State.t()} | :stale
+  defp begin_remote_volatile_recall(state, session, conversation, owner) do
+    case Conversations.fetch(state, owner) do
+      {:ok,
+       %Conversation{
+         ui:
+           %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui
+       }} ->
+        unacked = UIState.unacked_volatile_recall_refs(ui, session, conversation)
+        {recall_ref, updated_ui} = UIState.begin_volatile_recall(ui, session, conversation)
+        {:ok, recall_ref, unacked, install_conversation_ui(state, owner, updated_ui)}
+
+      _stale ->
+        :stale
+    end
+  end
+
+  @spec dispatch_remote_volatile_recall(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          reference(),
+          [reference()],
+          keyword()
+        ) :: State.t()
+  defp dispatch_remote_volatile_recall(
+         %State{effect_scheduler: nil} = state,
+         _session,
+         _conversation,
+         _owner,
+         _recall_ref,
+         _unacked,
+         opts
+       ),
+       do: report_volatile_recall_unavailable(state, :not_driver, opts)
+
+  defp dispatch_remote_volatile_recall(
+         %State{effect_scheduler: scheduler} = state,
+         session,
+         conversation,
+         owner,
+         recall_ref,
+         unacked,
+         opts
+       ) do
+    editor = self()
+
+    with %SessionClient.Attachment{} = driver <- SessionClient.driver(state, session),
+         supervisor = EffectScheduler.task_supervisor(scheduler),
+         {:ok, _worker} <-
+           Task.Supervisor.start_child(supervisor, fn ->
+             message =
+               run_remote_volatile_recall(
+                 driver,
+                 editor,
+                 session,
+                 conversation,
+                 owner,
+                 recall_ref,
+                 unacked,
+                 opts
+               )
+
+             send(editor, message)
+           end) do
+      state
+    else
+      _unavailable ->
+        report_volatile_recall_unavailable(state, :not_driver, opts)
+    end
+  catch
+    :exit, _reason ->
+      report_volatile_recall_unavailable(state, :not_driver, opts)
+  end
+
+  @spec run_remote_volatile_recall(
+          SessionClient.Attachment.t(),
+          pid(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          reference(),
+          [reference()],
+          keyword()
+        ) :: tuple()
+  defp run_remote_volatile_recall(
+         driver,
+         editor,
+         session,
+         conversation,
+         owner,
+         recall_ref,
+         unacked,
+         opts
+       ) do
+    case settle_unacked_volatile_recalls(driver, editor, session, conversation, owner, unacked) do
+      :ok ->
+        remote_volatile_recall_message(driver, session, conversation, owner, recall_ref, opts)
+
+      {:error, reason} ->
+        reply_opts = Keyword.merge(opts, reason: reason, recall_ref: recall_ref)
+        {:volatile_queue_recall_failed, session, conversation, owner, reply_opts}
+    end
+  end
+
+  @spec settle_unacked_volatile_recalls(
+          SessionClient.Attachment.t(),
+          pid(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          [reference()]
+        ) :: :ok | {:error, term()}
+  defp settle_unacked_volatile_recalls(driver, editor, session, conversation, owner, unacked) do
+    Enum.reduce_while(unacked, :ok, fn old_ref, :ok ->
+      case ack_volatile_recall_once(driver, editor, session, conversation, owner, old_ref) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  @spec ack_volatile_recall_once(
+          SessionClient.Attachment.t(),
+          pid(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          reference()
+        ) :: :ok | {:error, term()}
+  defp ack_volatile_recall_once(driver, editor, session, conversation, owner, recall_ref) do
+    case SessionClient.drive(driver, {:ack_volatile_recall, conversation, recall_ref}) do
+      :ok ->
+        send(editor, {:volatile_recall_acked, session, conversation, owner, recall_ref})
+        :ok
+
+      {:error, reason} when reason in [:unsupported, :stale_target] ->
+        send(editor, {:volatile_recall_acked, session, conversation, owner, recall_ref})
+        :ok
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec remote_volatile_recall_message(
+          SessionClient.Attachment.t(),
+          pid(),
+          reference(),
+          String.t(),
+          reference(),
+          keyword()
+        ) :: tuple()
+  defp remote_volatile_recall_message(
+         driver,
+         session,
+         conversation,
+         owner,
+         recall_ref,
+         opts
+       ) do
+    case SessionClient.drive(driver, {:recall_volatile, conversation, recall_ref}) do
+      {:ok, ^recall_ref, queued} when is_list(queued) ->
+        reply_opts = Keyword.put(opts, :recall_ref, recall_ref)
+        {:volatile_queue_recalled, session, conversation, owner, queued, reply_opts}
+
+      {:error, reason} ->
+        reply_opts = Keyword.merge(opts, reason: reason, recall_ref: recall_ref)
+        {:volatile_queue_recall_failed, session, conversation, owner, reply_opts}
+    end
+  end
+
+  @spec report_volatile_recall_unavailable(State.t(), term(), keyword()) :: State.t()
+  defp report_volatile_recall_unavailable(state, reason, opts) do
+    if Keyword.get(opts, :announce?, false),
+      do: report(state, volatile_recall_failure_outcome(reason)),
+      else: state
+  end
+
+  @spec volatile_recall_failure_outcome(term()) ::
+          :recall_refused | :volatile_recall_unsupported | :volatile_recall_uncertain
+  defp volatile_recall_failure_outcome(:unsupported), do: :volatile_recall_unsupported
+
+  defp volatile_recall_failure_outcome(reason)
+       when reason in [:not_driver, :saved_draft_required, :stale_target],
+       do: :recall_refused
+
+  defp volatile_recall_failure_outcome(_reason), do: :volatile_recall_uncertain
+
+  @doc "Reports a failed remote volatile queue recall without disturbing unrelated notices."
+  @spec apply_volatile_recall_failure(State.t(), pid(), reference(), String.t(), keyword()) ::
+          State.t()
+  def apply_volatile_recall_failure(state, session, conversation, owner, opts \\ []) do
+    reason = Keyword.get(opts, :reason, :not_driver)
+    recall_ref = Keyword.get(opts, :recall_ref)
+
+    cond do
+      Keyword.get(opts, :announce?, false) ->
+        announce_volatile_recall_failure(state, session, conversation, owner, reason, recall_ref)
+
+      reason == :unsupported ->
+        clear_matching_volatile_recall(state, session, conversation, owner, recall_ref)
+
+      true ->
+        state
+    end
+  end
+
+  @spec announce_volatile_recall_failure(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          term(),
+          reference() | nil
+        ) :: State.t()
+  defp announce_volatile_recall_failure(state, session, conversation, owner, reason, recall_ref) do
+    outcome = volatile_recall_failure_outcome(reason)
+
+    update_origin(state, owner, fn
+      %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
+        updated =
+          if reason == :unsupported,
+            do: UIState.clear_volatile_recall(ui, session, conversation, recall_ref),
+            else: ui
+
+        {outcome, updated}
+
+      ui ->
+        {:unchanged, ui}
+    end)
   end
 
   @doc "Restores recalled input to the originating conversation without replacing newer draft text."
@@ -1608,22 +1903,213 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           pid(),
           reference(),
           String.t(),
-          [String.t() | [ReqLLM.Message.ContentPart.t()]]
+          [String.t() | [ReqLLM.Message.ContentPart.t()]],
+          keyword()
         ) :: State.t()
-  def apply_volatile_recall(state, _session, _conversation, _owner, []), do: state
+  def apply_volatile_recall(state, session, conversation, owner, queued, opts \\ []) do
+    announce? = Keyword.get(opts, :announce?, false)
+    recall_ref = Keyword.get(opts, :recall_ref)
 
-  def apply_volatile_recall(state, session, conversation, owner, queued) do
-    update_origin(state, owner, fn
+    if queued == [] and not announce? do
+      clear_matching_volatile_recall(state, session, conversation, owner, recall_ref)
+    else
+      {installed?, next_state} =
+        apply_volatile_recall_to_origin(
+          state,
+          session,
+          conversation,
+          owner,
+          queued,
+          recall_ref,
+          announce?
+        )
+
+      next_state =
+        if installed? and queued != [] and is_reference(recall_ref) and node(session) != node() do
+          ack_remote_volatile_recalls(next_state, session, conversation, owner, [recall_ref])
+        else
+          next_state
+        end
+
+      if installed?, do: MingaEditor.schedule_render(next_state, 16), else: next_state
+    end
+  end
+
+  @doc "Clears an installed remote volatile recall receipt after Session acknowledges it."
+  @spec ack_volatile_recall_confirmed(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          reference()
+        ) :: State.t()
+  def ack_volatile_recall_confirmed(state, session, conversation, owner, recall_ref)
+      when is_pid(session) and is_reference(conversation) and is_binary(owner) and
+             is_reference(recall_ref) do
+    case Conversations.fetch(state, owner) do
+      {:ok, %Conversation{ui: ui}} ->
+        updated = UIState.ack_volatile_recall(ui, session, conversation, recall_ref)
+
+        if updated == ui,
+          do: state,
+          else: install_conversation_ui(state, owner, updated)
+
+      :error ->
+        state
+    end
+  end
+
+  @spec clear_matching_volatile_recall(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          reference() | nil
+        ) :: State.t()
+  defp clear_matching_volatile_recall(state, _session, _conversation, _owner, nil), do: state
+
+  defp clear_matching_volatile_recall(state, session, conversation, owner, recall_ref) do
+    case Conversations.fetch(state, owner) do
+      {:ok,
+       %Conversation{
+         ui: %UIState{pending_volatile_recall: {^session, ^conversation, ^recall_ref}} = ui
+       }} ->
+        install_conversation_ui(
+          state,
+          owner,
+          UIState.clear_volatile_recall(ui, session, conversation, recall_ref)
+        )
+
+      _other ->
+        state
+    end
+  end
+
+  @spec apply_volatile_recall_to_origin(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          [String.t() | [ReqLLM.Message.ContentPart.t()]],
+          reference() | nil,
+          boolean()
+        ) :: {boolean(), State.t()}
+  defp apply_volatile_recall_to_origin(
+         state,
+         session,
+         conversation,
+         owner,
+         queued,
+         nil,
+         announce?
+       ) do
+    update_origin_tracked(state, owner, fn
       %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
-        restored = Session.combine_queue_entries_to_text(queued)
-        draft = PromptBuffer.prompt_text(ui)
-        text = if draft == "", do: restored, else: restored <> "\n\n" <> draft
-        {:unchanged, PromptBuffer.set_prompt_text(ui, text)}
+        {:applied, apply_volatile_queue_entries(ui, queued, announce?)}
 
       ui ->
-        {:unchanged, ui}
+        {:ignored, {:unchanged, ui}}
     end)
-    |> MingaEditor.schedule_render(16)
+  end
+
+  defp apply_volatile_recall_to_origin(
+         state,
+         session,
+         conversation,
+         owner,
+         queued,
+         recall_ref,
+         announce?
+       ) do
+    update_origin_tracked(state, owner, fn
+      %UIState{
+        connection: %{target: %{session: ^session}, conversation: ^conversation},
+        pending_volatile_recall: {^session, ^conversation, ^recall_ref}
+      } = ui ->
+        next_ui =
+          if queued == [],
+            do: UIState.clear_volatile_recall(ui, session, conversation, recall_ref),
+            else: UIState.mark_volatile_recall_installed(ui, session, conversation, recall_ref)
+
+        {:applied, apply_volatile_queue_entries(next_ui, queued, announce?)}
+
+      ui ->
+        {:ignored, {:unchanged, ui}}
+    end)
+  end
+
+  @spec ack_remote_volatile_recalls(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          [reference()]
+        ) :: State.t()
+  defp ack_remote_volatile_recalls(
+         %State{effect_scheduler: nil} = state,
+         _session,
+         _conversation,
+         _owner,
+         _recall_refs
+       ),
+       do: state
+
+  defp ack_remote_volatile_recalls(
+         %State{effect_scheduler: scheduler} = state,
+         session,
+         conversation,
+         owner,
+         recall_refs
+       ) do
+    editor = self()
+
+    case SessionClient.driver(state, session) do
+      %SessionClient.Attachment{} = driver ->
+        supervisor = EffectScheduler.task_supervisor(scheduler)
+
+        _ =
+          Task.Supervisor.start_child(supervisor, fn ->
+            settle_unacked_volatile_recalls(
+              driver,
+              editor,
+              session,
+              conversation,
+              owner,
+              recall_refs
+            )
+          end)
+
+        state
+
+      _unavailable ->
+        state
+    end
+  catch
+    :exit, _reason -> state
+  end
+
+  @spec install_conversation_ui(State.t(), Conversation.id(), UIState.t()) :: State.t()
+  defp install_conversation_ui(state, owner, updated) do
+    if state.last_conversation == owner do
+      Workflow.install_agent_ui(state, updated)
+    else
+      Conversations.put_ui(state, owner, updated)
+    end
+  end
+
+  @spec apply_volatile_queue_entries(
+          UIState.t(),
+          [String.t() | [ReqLLM.Message.ContentPart.t()]],
+          boolean()
+        ) :: {term(), UIState.t()}
+  defp apply_volatile_queue_entries(ui, [], _announce?), do: {:volatile_queue_empty, ui}
+
+  defp apply_volatile_queue_entries(ui, queued, announce?) do
+    restored = Session.combine_queue_entries_to_text(queued)
+    draft = PromptBuffer.prompt_text(ui)
+    text = if draft == "", do: restored, else: restored <> "\n\n" <> draft
+    outcome = if announce?, do: {:volatile_queue_restored, length(queued)}, else: :unchanged
+    {outcome, PromptBuffer.set_prompt_text(ui, text)}
   end
 
   @typep recall_scope :: :all | {:one, Session.QueuedInputSummary.identity()}
@@ -2478,20 +2964,35 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @spec update_origin(State.t(), Conversation.id(), (UIState.t() -> {term(), UIState.t()})) ::
           State.t()
   defp update_origin(state, owner, update) when is_binary(owner) do
+    {_applied?, next} =
+      update_origin_tracked(state, owner, fn ui -> {:applied, update.(ui)} end)
+
+    next
+  end
+
+  @spec update_origin_tracked(
+          State.t(),
+          Conversation.id(),
+          (UIState.t() -> {:applied | :ignored, {term(), UIState.t()}})
+        ) :: {boolean(), State.t()}
+  defp update_origin_tracked(state, owner, update) when is_binary(owner) do
     case Conversations.fetch(state, owner) do
       {:ok, %Conversation{ui: ui}} ->
-        {outcome, updated} = update.(ui)
+        {status, {outcome, updated}} = update.(ui)
 
-        if state.last_conversation == owner do
-          state |> Workflow.install_agent_ui(updated) |> report(outcome)
-        else
-          state
-          |> Conversations.put_ui(owner, updated)
-          |> report_inactive(outcome, owner)
-        end
+        next =
+          if state.last_conversation == owner do
+            state |> Workflow.install_agent_ui(updated) |> report(outcome)
+          else
+            state
+            |> Conversations.put_ui(owner, updated)
+            |> report_inactive(outcome, owner)
+          end
+
+        {status == :applied, next}
 
       :error ->
-        state
+        {false, state}
     end
   end
 
@@ -2531,7 +3032,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        do: report(state, outcome)
 
   defp report_inactive(state, outcome, _label)
-       when outcome in [:recall_refused, :recall_conflict],
+       when outcome in [
+              :recall_refused,
+              :recall_conflict,
+              :volatile_recall_unsupported,
+              :volatile_recall_uncertain
+            ],
        do: report(state, outcome)
 
   defp report_inactive(state, {:queue_recall_refused, _reason} = outcome, _label),
@@ -2670,6 +3176,16 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         "Queued input could not be recalled. The queue and current draft were kept."
       )
 
+  defp report(state, :volatile_recall_unsupported),
+    do: NoticeWorkflow.publish(state, "Remote peer does not support queue recall.")
+
+  defp report(state, :volatile_recall_uncertain),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "Could not confirm queue recall. Retry dequeue to recover any pending queued input."
+      )
+
   defp report(state, :recall_conflict),
     do:
       NoticeWorkflow.publish(
@@ -2726,6 +3242,14 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         state,
         "This session has too many unconfirmed queue replies. Your draft was kept. Use another session to queue new input."
       )
+
+  defp report(state, :volatile_queue_empty),
+    do: NoticeWorkflow.publish(state, "No queued messages")
+
+  defp report(state, {:volatile_queue_restored, count}) do
+    label = if count == 1, do: "message", else: "messages"
+    NoticeWorkflow.publish(state, "Restored #{count} queued #{label} to editor")
+  end
 
   defp report(state, :unchanged), do: state
 

@@ -15,6 +15,11 @@ defmodule MingaEditor.State.Conversation do
           remote_session: RemoteSession.t() | nil,
           remote_driver: MingaEditor.Remote.SessionClient.Attachment.t() | nil,
           ui: UIState.t(),
+          provider_id: String.t() | nil,
+          initial_model_selection: MingaAgent.ModelSelection.t() | nil,
+          pending_home_draft: String.t() | nil,
+          pending_home_draft_session: pid() | nil,
+          restored_home_draft_error: String.t() | nil,
           project_root: String.t() | nil,
           launch_folder: WorkingFolder.launch_selection(),
           pending_catchup_events: [EventRecord.t()]
@@ -27,6 +32,11 @@ defmodule MingaEditor.State.Conversation do
     :session,
     :remote_session,
     :remote_driver,
+    :provider_id,
+    :initial_model_selection,
+    :pending_home_draft,
+    :pending_home_draft_session,
+    :restored_home_draft_error,
     :project_root,
     opened_order: 0,
     status: :idle,
@@ -56,13 +66,86 @@ defmodule MingaEditor.State.Conversation do
 
   def in_project(%__MODULE__{} = conversation, root), do: %{conversation | project_root: root}
 
+  @doc "Records the explicit provider ID requested when starting this conversation."
+  @spec set_provider_id(t(), String.t() | nil) :: t()
+  def set_provider_id(%__MODULE__{} = conversation, provider_id),
+    do: %{conversation | provider_id: provider_id}
+
+  @doc "Preserves the exact model selection requested when starting this conversation."
+  @spec set_initial_model_selection(t(), MingaAgent.ModelSelection.t() | nil) :: t()
+  def set_initial_model_selection(%__MODULE__{} = conversation, selection),
+    do: %{conversation | initial_model_selection: selection}
+
+  @doc "Tracks or clears an unsent Home draft waiting on the originating Session's initial provider outcome."
+  @spec set_pending_home_draft(t(), String.t() | nil) :: t()
+  def set_pending_home_draft(%__MODULE__{} = conversation, nil),
+    do: %{conversation | pending_home_draft: nil, pending_home_draft_session: nil}
+
+  def set_pending_home_draft(%__MODULE__{session: session} = conversation, draft)
+      when is_binary(draft),
+      do: %{
+        conversation
+        | pending_home_draft: draft,
+          pending_home_draft_session: session,
+          restored_home_draft_error: nil
+      }
+
+  @spec set_pending_home_draft(t(), String.t(), pid()) :: t()
+  def set_pending_home_draft(%__MODULE__{} = conversation, draft, session)
+      when is_binary(draft) and is_pid(session),
+      do: %{
+        conversation
+        | pending_home_draft: draft,
+          pending_home_draft_session: session,
+          restored_home_draft_error: nil
+      }
+
+  @doc "Records the error reason associated with a restored pending Home draft."
+  @spec set_restored_home_draft_error(t(), String.t()) :: t()
+  def set_restored_home_draft_error(%__MODULE__{} = conversation, reason)
+      when is_binary(reason) and reason != "",
+      do: %{conversation | restored_home_draft_error: reason}
+
+  @doc "Clears any retained error reason from a restored pending Home draft."
+  @spec clear_restored_home_draft_error(t()) :: t()
+  def clear_restored_home_draft_error(%__MODULE__{restored_home_draft_error: nil} = conversation),
+    do: conversation
+
+  def clear_restored_home_draft_error(%__MODULE__{} = conversation),
+    do: %{conversation | restored_home_draft_error: nil}
+
+  @doc "Clears a retained restored-draft error only for its currently attached Session."
+  @spec clear_restored_home_draft_error(t(), pid() | nil) :: t()
+  def clear_restored_home_draft_error(%__MODULE__{session: session} = conversation, session)
+      when is_pid(session),
+      do: clear_restored_home_draft_error(conversation)
+
+  def clear_restored_home_draft_error(%__MODULE__{} = conversation, _session), do: conversation
+
+  @doc "Clears a pending Home draft only when settled by its originating Session."
+  @spec clear_pending_home_draft(t(), pid() | nil) :: t()
+  def clear_pending_home_draft(
+        %__MODULE__{pending_home_draft_session: session} = conversation,
+        session
+      )
+      when is_pid(session),
+      do: set_pending_home_draft(conversation, nil)
+
+  def clear_pending_home_draft(%__MODULE__{} = conversation, _session), do: conversation
+
   @spec attach(t(), pid()) :: t()
   def attach(%__MODULE__{} = conversation, session) when is_pid(session),
     do: %{conversation | session: session}
 
   @spec session_ended(t(), :idle | :error) :: t()
   def session_ended(%__MODULE__{} = conversation, status),
-    do: %{conversation | session: nil, status: status, remote_driver: nil}
+    do: %{
+      conversation
+      | session: nil,
+        status: status,
+        remote_driver: nil,
+        restored_home_draft_error: nil
+    }
 
   @spec refresh_session_pid(t(), pid(), pid()) :: t()
   def refresh_session_pid(%__MODULE__{session: previous} = conversation, previous, replacement),

@@ -72,6 +72,31 @@ defmodule MingaAgent.ProviderResolverTest do
     end
   end
 
+  describe "fetch/2" do
+    test "returns typed unavailable errors when a registered provider is missing or disabled" do
+      registry = start_registry!()
+
+      assert {:error, {:provider_unavailable, "missing", :not_found}} =
+               ProviderResolver.fetch("missing", registry: registry)
+
+      assert :ok =
+               ProviderRegistry.register(registry,
+                 id: "demo",
+                 source: :config,
+                 module: Native,
+                 display_name: "Demo"
+               )
+
+      assert :ok = ProviderRegistry.disable(registry, "demo")
+
+      assert {:error, {:provider_unavailable, "demo", :disabled}} =
+               ProviderResolver.fetch("demo", registry: registry)
+
+      assert {:error, {:provider_unavailable, "demo", {:registry_unavailable, _reason}}} =
+               ProviderResolver.fetch("demo", registry: :nonexistent_provider_registry)
+    end
+  end
+
   describe "resolve/0" do
     test "uses test_provider_module override when configured" do
       # test.exs sets :test_provider_module, so resolve/0 returns it

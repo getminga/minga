@@ -328,6 +328,65 @@ defmodule MingaAgent.ProviderRegistryTest do
     assert :ok = NativeProviderPack.register(registry)
   end
 
+  test "reads ETS snapshots without waiting on a busy registry and syncs before status broadcast" do
+    events = :"provider_registry_ets_events_#{System.unique_integer([:positive])}"
+    ets_registry = :"provider_registry_ets_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: events})
+    start_supervised!({ProviderRegistry, name: ets_registry, events: events})
+
+    test_pid = self()
+
+    subscriber =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.Events.subscribe(:agent_provider_status_changed, events)
+           send(test_pid, :subscribed)
+
+           for _step <- 1..3 do
+             receive do
+               {:minga_event, :agent_provider_status_changed, event} ->
+                 send(
+                   test_pid,
+                   {:observed_on_event, event.status.availability,
+                    ProviderRegistry.cached_lookup(ets_registry, event.provider_id)}
+                 )
+             end
+           end
+         end},
+        id: :provider_ets_subscriber
+      )
+
+    assert_receive :subscribed
+    sub_ref = Process.monitor(subscriber)
+
+    {:ok, reporter} =
+      ProviderRegistry.register_with_reporter(ets_registry, spec(id: "acp", display_name: "ACP"))
+
+    assert_receive {:observed_on_event, :unknown, {:ok, %ProviderRegistry.Entry{}}}
+
+    :ok = ProviderRegistry.report_status(ets_registry, reporter, {:ready, "ok"})
+
+    assert_receive {:observed_on_event, {:ready, "ok"},
+                    {:ok, %{status: %{availability: {:ready, "ok"}}}}}
+
+    reg_pid = GenServer.whereis(ets_registry)
+    :sys.suspend(reg_pid)
+
+    try do
+      assert {:ok, %{status: %{availability: {:ready, "ok"}}}} =
+               ProviderRegistry.cached_lookup(ets_registry, "acp")
+
+      assert [%{spec: %{id: "acp"}}] = ProviderRegistry.cached_all(ets_registry)
+    after
+      :sys.resume(reg_pid)
+    end
+
+    assert :ok = ProviderRegistry.unregister_source(ets_registry, {:extension, :demo})
+    assert_receive {:observed_on_event, {:unavailable, :unregistered, _msg}, {:error, :not_found}}
+    assert_receive {:DOWN, ^sub_ref, :process, ^subscriber, :normal}
+  end
+
   defp spec(attrs) do
     attrs
     |> Keyword.put_new(:id, "custom")

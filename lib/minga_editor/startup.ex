@@ -303,6 +303,7 @@ defmodule MingaEditor.Startup do
       | shell_runtime:
           MingaEditor.Shell.Runtime.install_traditional_state(state.shell_runtime, shell_state)
     }
+    |> MingaEditor.State.Launchpad.refresh_readiness()
   end
 
   @spec rendering_policy(keyword()) :: EditorState.rendering_policy()

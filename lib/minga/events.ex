@@ -43,6 +43,7 @@ defmodule Minga.Events do
   | `:mode_changed`   | `ModeEvent`          | `old: atom(), new: atom()`        |
   | `:git_status_changed` | `GitStatusEvent` | `git_root, entries, branch, ahead, behind` plus cached `head_oid` and `last_commit_message` |
   | `:git_head_changed` | `GitHeadEvent` | `git_root, branch, head_oid`; a wakeup, not commit proof |
+  | `:home_git_watched` | `HomeGitWatchedEvent` | `owner, ref, mode, repos`; keeps repositories tracked while Home uses them |
   | `:diagnostics_updated` | `DiagnosticsUpdatedEvent` | `uri: String.t(), source: atom()` |
   | `:lsp_status_changed` | `LspStatusEvent` | `name: atom(), status: atom(), uri: String.t() \| nil, failure: term()` |
   | `:lsp_document_synced` | `Minga.LSP.DocumentSyncedEvent` | `context: DocumentContext.t(), semantic_token_legend`; a server's copy of a buffer's document advanced |
@@ -54,6 +55,7 @@ defmodule Minga.Events do
   | `:agent_hook`      | `AgentHookEvent`        | `event, phase, tool_name, tool_call_id, tool_pattern` |
   | `:agent_tools_changed` | `AgentToolsChangedEvent` | `source: term()` |
   | `:agent_model_discovery_changed` | map | `session: pid()`; resident model rows or notice changed |
+  | `:agent_shared_model_discovery_changed` | map | shared resident model rows for Home changed |
   | `:inference_route_status_changed` | `MingaAgent.InferenceRoute.StatusChangedEvent` | `route_id: String.t(), short_name: String.t(), status: Status.t()` |
   | `:agent_provider_status_changed` | `MingaAgent.Provider.StatusChangedEvent` | `provider_id: String.t(), display_name: String.t(), status: Status.t()` |
   | `:face_overrides_changed` | `FaceOverridesChangedEvent` | `buffer: pid(), overrides: map()` |
@@ -300,6 +302,7 @@ defmodule Minga.Events do
       last_commit_message: "",
       last_commit_at: nil,
       stash_count: 0,
+      entries_complete?: true,
       degraded?: false,
       degraded_reason: nil
     ]
@@ -315,6 +318,7 @@ defmodule Minga.Events do
             last_commit_message: String.t(),
             last_commit_at: integer() | nil,
             stash_count: non_neg_integer(),
+            entries_complete?: boolean(),
             degraded?: boolean(),
             degraded_reason: Minga.Git.Repo.degraded_reason() | nil
           }
@@ -329,6 +333,24 @@ defmodule Minga.Events do
             git_root: String.t(),
             branch: String.t() | nil,
             head_oid: String.t() | nil
+          }
+  end
+
+  defmodule HomeGitWatchedEvent do
+    @moduledoc "Emitted when project Home or the file tree starts, updates, or releases repository watches."
+    @enforce_keys [:owner, :ref, :mode, :repos]
+    defstruct [:owner, :ref, :mode, :repos, source: :home]
+
+    @type mode :: :replace | :add | :release
+    @type source :: :home | :file_tree
+    @type watch_repo :: {String.t(), String.t() | nil}
+
+    @type t :: %__MODULE__{
+            owner: pid(),
+            source: source(),
+            ref: reference() | :file_tree,
+            mode: mode(),
+            repos: [watch_repo()]
           }
   end
 
@@ -561,6 +583,7 @@ defmodule Minga.Events do
           | :agent_hook
           | :agent_tools_changed
           | :agent_model_discovery_changed
+          | :agent_shared_model_discovery_changed
           | :inference_route_status_changed
           | :agent_provider_status_changed
           | :background_subagent_started
@@ -578,6 +601,7 @@ defmodule Minga.Events do
           | :extension_install_changed
           | :extension_install_output
           | :project_rebuild_failed
+          | :home_git_watched
 
   @typedoc "Typed event payloads. Each topic has a specific struct."
   @type payload ::
@@ -596,6 +620,7 @@ defmodule Minga.Events do
           | CommandDoneEvent.t()
           | GitStatusEvent.t()
           | GitHeadEvent.t()
+          | HomeGitWatchedEvent.t()
           | DiagnosticsUpdatedEvent.t()
           | LspStatusEvent.t()
           | Minga.LSP.DocumentSyncedEvent.t()
@@ -739,6 +764,7 @@ defmodule Minga.Events do
   @spec broadcast(:command_done, CommandDoneEvent.t()) :: :ok
   @spec broadcast(:git_status_changed, GitStatusEvent.t()) :: :ok
   @spec broadcast(:git_head_changed, GitHeadEvent.t()) :: :ok
+  @spec broadcast(:home_git_watched, HomeGitWatchedEvent.t()) :: :ok
   @spec broadcast(:diagnostics_updated, DiagnosticsUpdatedEvent.t()) :: :ok
   @spec broadcast(:lsp_status_changed, LspStatusEvent.t()) :: :ok
   @spec broadcast(:lsp_visibility_requested, %{coordinator: pid()}) :: :ok
@@ -781,6 +807,7 @@ defmodule Minga.Events do
   @spec broadcast(:agent_mcp_servers_changed, map()) :: :ok
   @spec broadcast(:agent_tools_changed, AgentToolsChangedEvent.t()) :: :ok
   @spec broadcast(:agent_model_discovery_changed, %{session: pid()}) :: :ok
+  @spec broadcast(:agent_shared_model_discovery_changed, map()) :: :ok
   @spec broadcast(
           :inference_route_status_changed,
           MingaAgent.InferenceRoute.StatusChangedEvent.t()

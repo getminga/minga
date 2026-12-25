@@ -19,6 +19,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
   alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -77,7 +78,7 @@ defmodule MingaEditor.Input.Interrupt do
       state
     else
       state
-      |> ModalWorkflow.resolve_conflict(buf)
+      |> ModalWorkflow.resolve_conflict(buf, resume_pending_confirm?: false)
       |> NoticeWorkflow.dismiss()
       |> run_interrupt()
       |> FileEventHandler.recheck_deferred_conflicts()
@@ -251,6 +252,10 @@ defmodule MingaEditor.Input.Interrupt do
          {%{shell_runtime: %{state: %{modal: {:onboarding, _}}}} = state, resets}
        ) do
     {MingaEditor.Commands.Onboarding.cancel(state), ["onboarding cancelled" | resets]}
+  end
+
+  defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: {:prompt, _}}}} = state, resets}) do
+    {PromptUI.cancel(state), ["modal dismissed" | resets]}
   end
 
   defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do

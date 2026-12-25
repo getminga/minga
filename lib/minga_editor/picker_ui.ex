@@ -1049,13 +1049,22 @@ defmodule MingaEditor.PickerUI do
         codepoint,
         mods
       ) do
-    case PickerState.resolve_key(
-           picker_state,
-           {codepoint, mods},
-           state.interaction.keymap_server
-         ) do
-      {:command, command} -> run_command(state, picker_state, command)
-      _unbound -> unbound_key(state, picker_state, codepoint, mods)
+    result =
+      case PickerState.resolve_key(
+             picker_state,
+             {codepoint, mods},
+             state.interaction.keymap_server
+           ) do
+        {:command, command} -> run_command(state, picker_state, command)
+        _unbound -> unbound_key(state, picker_state, codepoint, mods)
+      end
+
+    case result do
+      %EditorState{} = updated ->
+        MingaEditor.Agent.ProjectMove.resume_pending_confirm(updated, notify_if_blocked?: false)
+
+      other ->
+        other
     end
   end
 
@@ -2202,7 +2211,11 @@ defmodule MingaEditor.PickerUI do
         return_to_parent(state)
 
       %PickerState{source: source, callback_source: owner} ->
-        state |> restore_picker_origin() |> then(&Source.on_cancel(source, &1, owner)) |> close()
+        state
+        |> restore_picker_origin()
+        |> then(&Source.on_cancel(source, &1, owner))
+        |> close()
+        |> MingaEditor.Agent.ProjectMove.resume_pending_confirm(notify_if_blocked?: false)
     end
   end
 

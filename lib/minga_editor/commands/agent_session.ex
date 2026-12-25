@@ -68,7 +68,11 @@ defmodule MingaEditor.Commands.AgentSession do
         Keyword.get(opts, :follow_up)
       )
 
-    entry = Conversation.new(id, initial_background_ui(state, opts))
+    entry =
+      id
+      |> Conversation.new(initial_background_ui(state, opts))
+      |> Conversation.set_provider_id(Keyword.get(opts, :provider_id))
+      |> Conversation.set_initial_model_selection(Keyword.get(opts, :model))
 
     state =
       state
@@ -85,15 +89,31 @@ defmodule MingaEditor.Commands.AgentSession do
     ui =
       case Keyword.get(opts, :model_name) do
         model_name when is_binary(model_name) and model_name != "" ->
+          provider_name =
+            Keyword.get_lazy(opts, :provider_id, fn ->
+              MingaAgent.Config.extract_provider_prefix(model_name)
+            end)
+
           panel =
             ui.panel
             |> Panel.set_model_name(model_name)
-            |> Panel.set_provider_name(MingaAgent.Config.extract_provider_prefix(model_name))
+            |> Panel.set_provider_name(provider_name)
 
           UIState.replace_panel(ui, panel)
 
         _other ->
-          ui
+          case Keyword.get(opts, :provider_id) do
+            provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+              panel =
+                ui.panel
+                |> Panel.set_model_name(MingaAgent.Config.unconfigured_model())
+                |> Panel.set_provider_name(provider_id)
+
+              UIState.replace_panel(ui, panel)
+
+            _non_extension ->
+              ui
+          end
       end
 
     case Keyword.get(opts, :thinking_level) do
@@ -145,6 +165,12 @@ defmodule MingaEditor.Commands.AgentSession do
   def retry_start(state) do
     case active_start_failure(state) do
       {workspace_id, %StartFailure{remedy: {:retry, %StartRequest{} = request}}} ->
+        request =
+          case request.follow_up do
+            {:home_prompt, _draft} -> StartRequest.new(request.hooks?, request.recover?, nil)
+            _other -> request
+          end
+
         begin_start(state, workspace_id, request)
 
       {_workspace_id, %StartFailure{remedy: {:retry, :provider}}} ->
@@ -280,21 +306,296 @@ defmodule MingaEditor.Commands.AgentSession do
   @doc "Shows a startup failure in the exact conversation and preserves its draft."
   @spec workspace_start_failed(state(), String.t(), StartFailure.t()) :: state()
   def workspace_start_failed(state, id, %StartFailure{} = failure) when is_binary(id) do
+    state = fail_drawer_task(state, failure)
+    {state, failure} = restore_failed_home_draft(state, id, failure)
+
     state
-    |> fail_drawer_task(failure)
     |> update_workspace_ui(id, &UIState.fail_start(&1, failure))
     |> TaskWorkflow.retire_refused_start(id)
   end
+
+  @doc "Restores an unsent Home draft into conversation `id`'s composer if start or send failed."
+  @spec restore_home_draft(state(), String.t(), String.t()) :: state()
+  def restore_home_draft(state, id, draft)
+      when is_binary(id) and is_binary(draft) and draft != "" do
+    update_workspace_ui(state, id, fn ui ->
+      ui = PromptBuffer.ensure(ui)
+      current = PromptBuffer.prompt_text(ui)
+
+      cond do
+        current == draft or String.starts_with?(current, draft <> "\n\n") ->
+          ui
+
+        String.trim(current) == "" ->
+          ui
+          |> PromptBuffer.set_prompt_text(draft)
+          |> UIState.record_prompt_edit()
+
+        true ->
+          ui
+          |> PromptBuffer.set_prompt_text(draft <> "\n\n" <> current)
+          |> UIState.record_prompt_edit()
+      end
+    end)
+  end
+
+  def restore_home_draft(state, _id, _draft), do: state
+
+  @doc "Records a Home draft awaiting the started session's initial provider outcome."
+  @spec track_pending_home_draft(state(), String.t(), pid(), String.t()) :: state()
+  def track_pending_home_draft(state, id, session, draft)
+      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
+    Conversations.update(state, id, fn
+      %Conversation{session: ^session} = conv ->
+        Conversation.set_pending_home_draft(conv, draft, session)
+
+      other ->
+        other
+    end)
+  end
+
+  def track_pending_home_draft(state, _id, _session, _draft), do: state
+
+  @doc "Restores and clears a pending Home draft if the originating Session's initial request fails or exits."
+  @spec restore_pending_home_draft(state(), pid() | nil, String.t() | nil) :: state()
+  def restore_pending_home_draft(state, session, error_reason \\ nil)
+
+  def restore_pending_home_draft(state, session, error_reason) when is_pid(session) do
+    case pending_home_draft_for_session(state, session) do
+      {id, draft} ->
+        apply_pending_home_draft_restore(state, id, session, draft, error_reason)
+
+      nil ->
+        state
+    end
+  end
+
+  def restore_pending_home_draft(state, _session, _error_reason), do: state
+
+  @doc "Restores a pending Home draft and preserves a non-empty failure reason on the originating conversation."
+  @spec restore_pending_home_draft_with_error(state(), pid() | nil, term()) :: state()
+  def restore_pending_home_draft_with_error(state, session, message) do
+    case restore_pending_home_draft_with_error_result(state, session, message) do
+      {:restored, _reason, restored} -> restored
+      :unchanged -> state
+    end
+  end
+
+  @doc "Restores a pending Home draft with a non-empty failure reason and reports `{:restored, reason, state}` when a matching draft was armed."
+  @spec restore_pending_home_draft_with_error_result(state(), pid() | nil, term()) ::
+          {:restored, String.t(), state()} | :unchanged
+  def restore_pending_home_draft_with_error_result(state, session, message)
+      when is_pid(session) do
+    case pending_home_draft_for_session(state, session) do
+      {id, draft} ->
+        reason = normalize_home_draft_error(message)
+        {:restored, reason, apply_pending_home_draft_restore(state, id, session, draft, reason)}
+
+      nil ->
+        :unchanged
+    end
+  end
+
+  def restore_pending_home_draft_with_error_result(_state, _session, _message), do: :unchanged
+
+  @spec maybe_record_restored_home_draft_error(Conversation.t(), String.t() | nil) ::
+          Conversation.t()
+  defp maybe_record_restored_home_draft_error(conv, reason)
+       when is_binary(reason) and reason != "",
+       do: Conversation.set_restored_home_draft_error(conv, reason)
+
+  defp maybe_record_restored_home_draft_error(conv, _reason), do: conv
+
+  @spec normalize_home_draft_error(term()) :: String.t()
+  defp normalize_home_draft_error(message) when is_binary(message) do
+    if String.trim(message) != "",
+      do: message,
+      else: "Agent provider stopped before sending your prompt."
+  end
+
+  defp normalize_home_draft_error(_other),
+    do: "Agent provider stopped before sending your prompt."
+
+  @doc """
+  Restores and clears `draft` into conversation `id` only while `pending_home_draft` still matches `draft` for `session`.
+
+  When `error_reason` is a non-empty binary, retains it on the originating conversation until the next turn succeeds. Prevents a late follow-up error or exit settlement from re-inserting the original draft after a session error event or restart already restored it and the user began editing.
+  """
+  @spec restore_pending_home_draft_for(
+          state(),
+          String.t(),
+          pid() | nil,
+          String.t(),
+          String.t() | nil
+        ) :: state()
+  def restore_pending_home_draft_for(state, id, session, draft, error_reason \\ nil)
+
+  def restore_pending_home_draft_for(state, id, session, draft, error_reason)
+      when is_binary(id) and is_pid(session) and is_binary(draft) and draft != "" do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{pending_home_draft: ^draft, pending_home_draft_session: ^session}} ->
+        apply_pending_home_draft_restore(state, id, session, draft, error_reason)
+
+      _already_settled ->
+        state
+    end
+  end
+
+  def restore_pending_home_draft_for(state, _id, _session, _draft, _error_reason), do: state
+
+  @spec apply_pending_home_draft_restore(
+          state(),
+          String.t(),
+          pid(),
+          String.t(),
+          String.t() | nil
+        ) :: state()
+  defp apply_pending_home_draft_restore(state, id, session, draft, error_reason) do
+    state
+    |> Conversations.update(id, fn conv ->
+      conv
+      |> Conversation.clear_pending_home_draft(session)
+      |> maybe_record_restored_home_draft_error(error_reason)
+    end)
+    |> restore_home_draft(id, draft)
+  end
+
+  @doc "Clears a pending Home draft once the originating Session's initial turn settles or emits work."
+  @spec clear_pending_home_draft(state(), pid() | nil) :: state()
+  def clear_pending_home_draft(state, session) when is_pid(session) do
+    case pending_home_draft_for_session(state, session) do
+      {id, _draft} ->
+        Conversations.update(state, id, &Conversation.clear_pending_home_draft(&1, session))
+
+      nil ->
+        state
+    end
+  end
+
+  def clear_pending_home_draft(state, _session), do: state
+
+  @spec pending_home_draft_for_session(state(), pid()) :: {String.t(), String.t()} | nil
+  defp pending_home_draft_for_session(%{conversations: conversations}, session) do
+    Enum.find_value(conversations, fn
+      {id, %Conversation{pending_home_draft: draft, pending_home_draft_session: ^session}}
+      when is_binary(draft) and draft != "" ->
+        {id, draft}
+
+      _other ->
+        nil
+    end)
+  end
+
+  @doc "Returns true when `event` proves the initial Home request completed, stopped after admission, or produced work."
+  @spec settles_pending_home_draft?(term()) :: boolean()
+  def settles_pending_home_draft?(:turn_completed), do: true
+  def settles_pending_home_draft?(:turn_aborted), do: true
+
+  def settles_pending_home_draft?(
+        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running}}
+      ),
+      do: true
+
+  def settles_pending_home_draft?({:tool_executing, _id, _name, _args}), do: true
+  def settles_pending_home_draft?({:approval_pending, _approval}), do: true
+  def settles_pending_home_draft?({:question_requested, _target, _question}), do: true
+  def settles_pending_home_draft?(_event), do: false
+
+  @doc "Clears a pending Home draft if `event` proves the initial Home request settled or produced work."
+  @spec maybe_clear_pending_home_draft(state(), pid() | nil, term()) :: state()
+  def maybe_clear_pending_home_draft(state, session, event) do
+    if settles_pending_home_draft?(event) do
+      state
+      |> clear_pending_home_draft(session)
+      |> clear_restored_home_draft_error(session)
+    else
+      state
+    end
+  end
+
+  @doc "Clears any retained restored-draft error for `session` and the active foreground cache when matching."
+  @spec clear_restored_home_draft_error(state(), pid() | nil) :: state()
+  def clear_restored_home_draft_error(state, session) when is_pid(session) do
+    case Conversations.id_for_session(state, session) do
+      nil -> state
+      id -> clear_restored_home_draft_error_for_id(state, id, session)
+    end
+  end
+
+  def clear_restored_home_draft_error(state, _session), do: state
+
+  @doc "Clears a retained restored-draft error on conversation `id` when still bound to `session`."
+  @spec clear_restored_home_draft_error_for_id(state(), String.t() | nil, pid() | nil) ::
+          state()
+  def clear_restored_home_draft_error_for_id(state, id, session)
+      when is_binary(id) and is_pid(session) do
+    had_restored_error? = is_binary(Conversations.restored_home_draft_error(state, id, session))
+
+    state =
+      Conversations.update(state, id, &Conversation.clear_restored_home_draft_error(&1, session))
+
+    if had_restored_error? and state.last_conversation == id and
+         Conversations.session(state) == session,
+       do: TraditionalWorkflow.clear_agent_error(state),
+       else: state
+  end
+
+  def clear_restored_home_draft_error_for_id(state, _id, _session), do: state
+
+  @doc "Clears a previously restored Home draft if the composer still matches `draft` verbatim."
+  @spec clear_matching_home_draft(state(), String.t(), String.t()) :: state()
+  def clear_matching_home_draft(state, id, draft)
+      when is_binary(id) and is_binary(draft) and draft != "" do
+    update_workspace_ui(state, id, fn ui ->
+      if is_pid(ui.panel.prompt_buffer) and PromptBuffer.prompt_text(ui) == draft do
+        PromptBuffer.clear_input_and_scroll(ui)
+      else
+        ui
+      end
+    end)
+  end
+
+  def clear_matching_home_draft(state, _id, _draft), do: state
+
+  @spec restore_failed_home_draft(state(), String.t(), StartFailure.t()) ::
+          {state(), StartFailure.t()}
+  defp restore_failed_home_draft(
+         state,
+         id,
+         %StartFailure{remedy: {:retry, %StartRequest{follow_up: {:home_prompt, draft}}}} =
+           failure
+       ) do
+    {restore_home_draft(state, id, draft), StartFailure.retire_home_prompt(failure)}
+  end
+
+  defp restore_failed_home_draft(state, _id, failure), do: {state, failure}
 
   # The panel takes its model from configuration only (#3641). With no
   # configured model it reads "Resolving model…" until the session's
   # connection reports the model the session resolved.
   @spec do_start_agent_session(state(), String.t(), StartRequest.t()) :: state()
   defp do_start_agent_session(state, id, %StartRequest{} = request) when is_binary(id) do
-    with {:ok, %Conversation{session: nil, remote_session: nil, ui: ui, launch_folder: selection}} <-
+    with {:ok,
+          %Conversation{
+            session: nil,
+            remote_session: nil,
+            ui: ui,
+            launch_folder: selection,
+            provider_id: provider_id,
+            initial_model_selection: initial_model_selection
+          }} <-
            Conversations.fetch(state, id),
          {:ok, folder} <- WorkingFolder.validate_launch(selection) do
-      start_in_folder(state, id, ui, folder, selection, request)
+      start_in_folder(
+        state,
+        id,
+        ui,
+        folder,
+        selection,
+        request,
+        provider_id,
+        initial_model_selection
+      )
     else
       :folder_changed ->
         workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
@@ -310,19 +611,52 @@ defmodule MingaEditor.Commands.AgentSession do
           UIState.t(),
           WorkingFolder.t(),
           WorkingFolder.launch_selection(),
-          StartRequest.t()
+          StartRequest.t(),
+          String.t() | nil,
+          ModelSelection.t() | nil
         ) ::
           state()
-  defp start_in_folder(state, id, ui, folder, selection, request) do
+  defp start_in_folder(
+         state,
+         id,
+         ui,
+         folder,
+         selection,
+         request,
+         provider_id,
+         initial_model_selection
+       ) do
     view = project_view_from_root(WorkingFolder.root(folder), request)
 
     if task_launch_allowed?(state, id, request.follow_up, view) do
-      panel = resolve_start_panel(ui.panel, state.interaction.options_server, request.follow_up)
+      effective_provider_id =
+        resolve_effective_provider_id(
+          provider_id,
+          state.interaction.options_server,
+          state.agent_connection.agent_provider_module
+        )
+
+      panel =
+        resolve_start_panel(
+          ui.panel,
+          state.interaction.options_server,
+          request.follow_up,
+          effective_provider_id
+        )
+
       state = update_workspace_ui(state, id, &UIState.replace_panel(&1, panel))
 
       opts =
         state
-        |> session_start_opts(panel, view, folder, request.hooks?, request.recover?)
+        |> session_start_opts(
+          panel,
+          view,
+          folder,
+          request.hooks?,
+          request.recover?,
+          effective_provider_id
+        )
+        |> maybe_put_initial_model_selection(initial_model_selection)
         |> Keyword.put(:session_id, id)
         |> Keyword.put(:launch_folder, selection)
         |> put_conversation_title(request.follow_up)
@@ -333,6 +667,12 @@ defmodule MingaEditor.Commands.AgentSession do
       workspace_start_failed(state, id, StartFailure.launch_folder_changed(request))
     end
   end
+
+  @spec maybe_put_initial_model_selection(keyword(), ModelSelection.t() | nil) :: keyword()
+  defp maybe_put_initial_model_selection(opts, %ModelSelection{} = selection),
+    do: Keyword.put(opts, :initial_model_selection, selection)
+
+  defp maybe_put_initial_model_selection(opts, nil), do: opts
 
   @spec task_launch_allowed?(state(), String.t(), SessionStart.follow_up(), ProjectView.t() | nil) ::
           boolean()
@@ -355,16 +695,37 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp manage_task_conversation(opts, _state, _id, _view), do: opts
 
-  @spec resolve_start_panel(Panel.t(), Minga.Config.Options.server(), SessionStart.follow_up()) ::
+  @spec resolve_start_panel(
+          Panel.t(),
+          Minga.Config.Options.server(),
+          SessionStart.follow_up(),
+          String.t() | nil
+        ) ::
           Panel.t()
-  defp resolve_start_panel(panel, _options_server, {:mcp_session, _label, explicit_model})
+  defp resolve_start_panel(
+         panel,
+         _options_server,
+         {:mcp_session, _label, explicit_model},
+         _provider_id
+       )
        when is_binary(explicit_model) and explicit_model != "" do
     panel
   end
 
-  defp resolve_start_panel(panel, options_server, _follow_up) do
-    Panel.ensure_configured_model(panel, options_server)
+  defp resolve_start_panel(panel, options_server, _follow_up, provider_id) do
+    if explicit_extension_provider_id?(provider_id) do
+      panel
+    else
+      Panel.ensure_configured_model(panel, options_server)
+    end
   end
+
+  @spec explicit_extension_provider_id?(String.t() | nil) :: boolean()
+  defp explicit_extension_provider_id?(provider_id)
+       when is_binary(provider_id) and provider_id not in ["", "native"],
+       do: true
+
+  defp explicit_extension_provider_id?(_provider_id), do: false
 
   @spec put_conversation_title(keyword(), SessionStart.follow_up()) :: keyword()
   defp put_conversation_title(opts, {:prompt, goal, _task}),
@@ -444,22 +805,86 @@ defmodule MingaEditor.Commands.AgentSession do
           ProjectView.t() | nil,
           WorkingFolder.t(),
           boolean(),
-          boolean()
+          boolean(),
+          String.t() | nil
         ) ::
           keyword()
-  defp session_start_opts(state, panel, project_view, working_folder, hooks?, recover?) do
+  defp session_start_opts(
+         state,
+         panel,
+         project_view,
+         working_folder,
+         hooks?,
+         recover?,
+         provider_id
+       ) do
+    effective_provider_id =
+      resolve_effective_provider_id(
+        provider_id,
+        state.interaction.options_server,
+        state.agent_connection.agent_provider_module
+      )
+
+    model_name =
+      if explicit_extension_provider_id?(effective_provider_id) and
+           panel.model_name in ["", MingaAgent.Config.unconfigured_model()],
+         do: nil,
+         else: panel.model_name
+
     [
       thinking_level: panel.thinking_level,
       options_server: state.interaction.options_server,
       model_defaults: SessionStart.model_defaults(state),
-      model_name: panel.model_name,
+      model_name: model_name,
       provider_name: panel.provider_name,
       session_start_hook_enabled?: hooks?,
       recover_interrupted_work?: recover?,
       provider_opts: provider_opts(state, panel, project_view, working_folder)
     ]
-    |> maybe_put_provider_module(state.agent_connection.agent_provider_module)
+    |> maybe_put_provider_id(effective_provider_id)
+    |> maybe_put_provider_module(
+      state.agent_connection.agent_provider_module,
+      effective_provider_id
+    )
   end
+
+  @spec resolve_effective_provider_id(
+          String.t() | nil,
+          Minga.Config.Options.server(),
+          module() | nil
+        ) :: String.t() | nil
+  defp resolve_effective_provider_id(provider_id, options_server, module)
+       when module in [nil, MingaAgent.Providers.Native] do
+    if is_binary(provider_id) and provider_id != "" do
+      provider_id
+    else
+      configured_extension_provider_id(options_server)
+    end
+  end
+
+  defp resolve_effective_provider_id(_provider_id, _options_server, _module), do: nil
+
+  @spec configured_extension_provider_id(Minga.Config.Options.server()) :: String.t() | nil
+  defp configured_extension_provider_id(options_server) do
+    case Minga.Config.Options.get(options_server, :agent_provider) do
+      provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+        provider_id
+
+      _other ->
+        nil
+    end
+  rescue
+    ArgumentError -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  @spec maybe_put_provider_id(keyword(), String.t() | nil) :: keyword()
+  defp maybe_put_provider_id(opts, provider_id)
+       when is_binary(provider_id) and provider_id != "",
+       do: Keyword.put(opts, :provider_id, provider_id)
+
+  defp maybe_put_provider_id(opts, _provider_id), do: opts
 
   @doc "Connects the local GUI to an existing remote agent session."
   @spec connect_remote_session(
@@ -811,16 +1236,22 @@ defmodule MingaEditor.Commands.AgentSession do
 
   @spec provider_opts(state(), Panel.t(), ProjectView.t() | nil, WorkingFolder.t()) :: keyword()
   defp provider_opts(state, panel, project_view, working_folder) do
-    state.agent_connection.agent_provider_opts
-    |> Keyword.merge(
-      provider: panel.provider_name,
-      model: panel.model_name,
-      project_view: project_view,
-      working_folder: working_folder
-    )
-    |> put_session_project_root(
-      session_project_root(project_view, WorkingFolder.root(working_folder))
-    )
+    opts =
+      state.agent_connection.agent_provider_opts
+      |> Keyword.merge(
+        provider: panel.provider_name,
+        project_view: project_view,
+        working_folder: working_folder
+      )
+      |> put_session_project_root(
+        session_project_root(project_view, WorkingFolder.root(working_folder))
+      )
+
+    if panel.model_name in ["", MingaAgent.Config.unconfigured_model()] do
+      Keyword.delete(opts, :model)
+    else
+      Keyword.put(opts, :model, panel.model_name)
+    end
   end
 
   # The session works on the project the editor shows, never the launch
@@ -836,12 +1267,16 @@ defmodule MingaEditor.Commands.AgentSession do
 
   defp put_session_project_root(opts, nil), do: opts
 
-  @spec maybe_put_provider_module(keyword(), module() | nil) :: keyword()
-  defp maybe_put_provider_module(opts, provider_module)
+  @spec maybe_put_provider_module(keyword(), module() | nil, String.t() | nil) :: keyword()
+  defp maybe_put_provider_module(opts, MingaAgent.Providers.Native, provider_id)
+       when is_binary(provider_id) and provider_id not in ["", "native"],
+       do: opts
+
+  defp maybe_put_provider_module(opts, provider_module, _provider_id)
        when is_atom(provider_module) and not is_nil(provider_module),
        do: Keyword.put(opts, :provider, provider_module)
 
-  defp maybe_put_provider_module(opts, _provider_module), do: opts
+  defp maybe_put_provider_module(opts, _provider_module, _provider_id), do: opts
 
   @spec project_view_from_root(String.t() | nil, StartRequest.t()) :: ProjectView.t() | nil
   defp project_view_from_root(nil, _request), do: nil

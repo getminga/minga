@@ -534,7 +534,13 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
 
       state = type_keys(state, [57_353, 13])
 
+      state = %{state | frontend: %{state.frontend | rendering: :disabled}}
+
+      assert_receive {:agent_event, session, {:thinking_level_result, {:set, "low", :ok}} = event}
+      state = MingaEditor.Agent.Events.dispatch(state, session, event)
+
       assert_receive {:stub_system_message, "Thinking: low", _level}
+      assert state.workspace.agent_ui.panel.thinking_level == "low"
       assert state.workspace.agent_ui.panel.mention_completion == nil
       assert Minga.Buffer.content(state.workspace.agent_ui.panel.prompt_buffer) == ""
     end
