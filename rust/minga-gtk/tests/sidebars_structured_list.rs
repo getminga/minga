@@ -1847,4 +1847,201 @@ fn exercise_surfaces() {
             "custom extension control '{expected}' must keep a visible label in compact header"
         );
     }
+
+    // Hide custom extension sidebar before divider resize and current-vs-selected checks.
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 120,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 0,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+
+    // Leading-slot sidebar resize divider persists across refreshes and switches, clamps, and resets.
+    let divider = sidebar.sidebar_divider().expect("sidebar resize divider");
+    let obs_resize = |offer| GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"Root".to_vec(),
+            subtitle: b"Supervisor #PID<0.1.0>".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply_cmd(
+        Command::GuiStructuredList(obs_resize(600)),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert!(
+        divider.is_visible(),
+        "sidebar resize divider must be visible"
+    );
+    assert_eq!(sidebar.drag_sidebar_width(-80), Some(336));
+    settle(&window);
+
+    session.apply_cmd(
+        Command::GuiStructuredList(obs_resize(601)),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    let sb_width = sidebar.widget().width();
+    assert!(
+        (sb_width - 336).abs() <= 4,
+        "Observatory refresh must preserve user-resized width ~336, got {sb_width}"
+    );
+    let sb_bounds = sidebar
+        .widget()
+        .compute_bounds(&body_box)
+        .expect("resized sidebar bounds");
+    let ed_bounds = editor
+        .compute_bounds(&body_box)
+        .expect("editor bounds beside resized sidebar");
+    assert!(
+        ed_bounds.x() >= sb_bounds.x() + sb_bounds.width(),
+        "editor must not overlap resized sidebar: editor_x={} sidebar_right={}",
+        ed_bounds.x(),
+        sb_bounds.x() + sb_bounds.width()
+    );
+
+    let ext_resize = |offer| GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 201,
+        placement: StructuredListPlacement::Sidebar,
+        offer,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"Resizable Ext".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE,
+            title: b"Item".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply_cmd(
+        Command::GuiStructuredList(ext_resize(700)),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(sidebar.widget().width_request(), 336);
+    session.apply_cmd(
+        Command::GuiStructuredList(ext_resize(701)),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    assert_eq!(sidebar.widget().width_request(), 336);
+    assert_eq!(sidebar.drag_sidebar_width(-500), Some(180));
+    assert_eq!(sidebar.drag_sidebar_width(1000), Some(560));
+    sidebar.reset_sidebar_width();
+    settle(&window);
+    assert_eq!(sidebar.widget().width_request(), 280);
+
+    // Extension sidebar distinguishes current_id from selected_id visually and via CSS classes.
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 201,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 0,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::ExtensionSidebar,
+            instance_id: 202,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 800,
+            focused: 1,
+            flags: 0,
+            status: StructuredListStatus::Ready,
+            selected_id: 1,
+            current_id: 2,
+            title: b"Outline".to_vec(),
+            replace_rows: 1,
+            rows: vec![
+                StructuredListRow {
+                    id: 1,
+                    flags: ROW_ACTIONABLE,
+                    title: b"Alpha".to_vec(),
+                    ..Default::default()
+                },
+                StructuredListRow {
+                    id: 2,
+                    flags: ROW_ACTIONABLE,
+                    title: b"Beta".to_vec(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    let has_label = |root: &gtk::Button, needle: &str| {
+        let mut stack = vec![root.clone().upcast::<gtk::Widget>()];
+        while let Some(node) = stack.pop() {
+            if let Ok(label) = node.clone().downcast::<gtk::Label>()
+                && label.text() == needle
+                && label.is_visible()
+            {
+                return true;
+            }
+            let mut child = node.first_child();
+            while let Some(c) = child {
+                stack.push(c.clone());
+                child = c.next_sibling();
+            }
+        }
+        false
+    };
+    let sb_rows = buttons_under(&sidebar.widget());
+    let alpha_btn = sb_rows
+        .iter()
+        .find(|b| has_label(b, "Alpha"))
+        .expect("Alpha row button");
+    let beta_btn = sb_rows
+        .iter()
+        .find(|b| has_label(b, "Beta"))
+        .expect("Beta row button");
+    assert!(alpha_btn.has_css_class("minga-structured-list-selected"));
+    assert!(!alpha_btn.has_css_class("minga-structured-list-current"));
+    assert!(beta_btn.has_css_class("minga-structured-list-current"));
+    assert!(!beta_btn.has_css_class("minga-structured-list-selected"));
+    assert!(
+        has_label(beta_btn, "●"),
+        "current extension row without icon must show accent dot marker"
+    );
 }

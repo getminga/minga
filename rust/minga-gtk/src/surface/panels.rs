@@ -36,9 +36,19 @@ pub const KINDS: [SurfaceKind; 5] = [
 
 const OBSERVATORY_WIDTH_PX: i32 = 416;
 const EXTENSION_SIDEBAR_WIDTH_PX: i32 = 280;
+const MIN_SIDEBAR_WIDTH_PX: i32 = 180;
+const MAX_SIDEBAR_WIDTH_PX: i32 = 560;
+const SIDEBAR_DIVIDER_WIDTH_PX: i32 = 6;
 const TIMELINE_STRIP_HEIGHT_PX: i32 = 28;
 const TIMELINE_PILL_MAX_CHARS: i32 = 40;
 const CONTROL_DISABLED: u8 = 0x02;
+
+fn clamped_sidebar_width(start_width: i32, delta_x: f64) -> i32 {
+    (f64::from(start_width) + delta_x).round().clamp(
+        f64::from(MIN_SIDEBAR_WIDTH_PX),
+        f64::from(MAX_SIDEBAR_WIDTH_PX),
+    ) as i32
+}
 
 fn safe_text(bytes: &[u8]) -> String {
     let text = checked_text(bytes);
@@ -200,6 +210,10 @@ pub fn route_panel_key_press(
 struct SidebarStructuredListView {
     sink: IntentSink,
     root: gtk::Box,
+    content: gtk::Box,
+    divider: gtk::Box,
+    user_width: Rc<Cell<Option<i32>>>,
+    default_width: Rc<Cell<i32>>,
     observatory: Rc<StructuredListDrawer>,
     extensions: RefCell<HashMap<u64, Rc<StructuredListDrawer>>>,
     fallback: Placeholder,
@@ -208,28 +222,126 @@ struct SidebarStructuredListView {
 impl SidebarStructuredListView {
     fn new(sink: IntentSink) -> Self {
         let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
+            .orientation(gtk::Orientation::Horizontal)
             .width_request(EXTENSION_SIDEBAR_WIDTH_PX)
             .vexpand(true)
             .visible(false)
             .can_target(false)
             .css_classes(["minga-structured-list-sidebar"])
             .build();
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let divider = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .width_request(SIDEBAR_DIVIDER_WIDTH_PX)
+            .vexpand(true)
+            .focusable(false)
+            .accessible_role(gtk::AccessibleRole::Separator)
+            .tooltip_text("Resize sidebar · double-click to reset")
+            .css_classes(["minga-sidebar-divider"])
+            .build();
+        divider.set_cursor_from_name(Some("ew-resize"));
+        divider.update_property(&[
+            gtk::accessible::Property::Label("Sidebar width"),
+            gtk::accessible::Property::Orientation(gtk::Orientation::Vertical),
+        ]);
+
+        let user_width = Rc::new(Cell::new(None::<i32>));
+        let default_width = Rc::new(Cell::new(EXTENSION_SIDEBAR_WIDTH_PX));
+
+        let drag = gtk::GestureDrag::builder().button(1).build();
+        let drag_start = Rc::new(Cell::new(None::<(i32, Option<f64>)>));
+        let capture = Rc::clone(&drag_start);
+        let root_weak = root.downgrade();
+        drag.connect_drag_begin(move |gesture, _, _| {
+            capture.set(root_weak.upgrade().map(|r| {
+                let start_width = r.width().max(r.width_request());
+                let surface_x = gesture
+                    .current_event()
+                    .and_then(|event| event.position())
+                    .map(|(x, _)| x);
+                (start_width, surface_x)
+            }));
+        });
+        let capture = Rc::clone(&drag_start);
+        let root_weak = root.downgrade();
+        let width_store = Rc::clone(&user_width);
+        drag.connect_drag_update(move |gesture, dx, _| {
+            if let Some((r, (start_width, start_x))) = root_weak.upgrade().zip(capture.get()) {
+                let delta_x = start_x
+                    .zip(
+                        gesture
+                            .current_event()
+                            .and_then(|event| event.position())
+                            .map(|(x, _)| x),
+                    )
+                    .map_or(dx, |(start, current)| current - start);
+                let next = clamped_sidebar_width(start_width, delta_x);
+                width_store.set(Some(next));
+                r.set_width_request(next);
+            }
+        });
+        let capture = Rc::clone(&drag_start);
+        drag.connect_drag_end(move |_, _, _| {
+            capture.set(None);
+        });
+        divider.add_controller(drag);
+
+        let double_click = gtk::GestureClick::builder().button(1).build();
+        let width_reset = Rc::clone(&user_width);
+        let default_reset = Rc::clone(&default_width);
+        let root_weak = root.downgrade();
+        double_click.connect_pressed(move |_, n_press, _, _| {
+            if n_press == 2
+                && let Some(r) = root_weak.upgrade()
+            {
+                width_reset.set(None);
+                r.set_width_request(default_reset.get());
+            }
+        });
+        divider.add_controller(double_click);
+
         let observatory = Rc::new(StructuredListDrawer::new_sidebar(
             StructuredListSurface::Observatory,
             sink.clone(),
         ));
         let fallback = Placeholder::new(SurfaceKind::Sidebar);
-        root.append(&observatory.root_widget());
-        root.append(&fallback.widget());
+        content.append(&observatory.root_widget());
+        content.append(&fallback.widget());
+        root.append(&content);
+        root.append(&divider);
 
         Self {
             sink,
             root,
+            content,
+            divider,
+            user_width,
+            default_width,
             observatory,
             extensions: RefCell::new(HashMap::new()),
             fallback,
         }
+    }
+
+    fn sidebar_divider(&self) -> gtk::Widget {
+        self.divider.clone().upcast()
+    }
+
+    fn drag_sidebar_width(&self, delta_x: i32) -> i32 {
+        let start_width = self.root.width().max(self.root.width_request());
+        let next = clamped_sidebar_width(start_width, f64::from(delta_x));
+        self.user_width.set(Some(next));
+        self.root.set_width_request(next);
+        next
+    }
+
+    fn reset_sidebar_width(&self) {
+        self.user_width.set(None);
+        self.root.set_width_request(self.default_width.get());
     }
 
     fn kind(&self) -> SurfaceKind {
@@ -294,7 +406,7 @@ impl SidebarStructuredListView {
                 if live_ids.contains(id) {
                     true
                 } else {
-                    self.root.remove(&drawer.root_widget());
+                    self.content.remove(&drawer.root_widget());
                     false
                 }
             });
@@ -305,7 +417,7 @@ impl SidebarStructuredListView {
                         StructuredListSurface::ExtensionSidebar,
                         self.sink.clone(),
                     ));
-                    self.root.append(&drawer.root_widget());
+                    self.content.append(&drawer.root_widget());
                     drawer
                 });
             }
@@ -332,11 +444,18 @@ impl SidebarStructuredListView {
             }
         }
 
+        let default_width = if show_obs {
+            OBSERVATORY_WIDTH_PX
+        } else {
+            EXTENSION_SIDEBAR_WIDTH_PX
+        };
+        self.default_width.set(default_width);
+        self.root
+            .set_width_request(self.user_width.get().unwrap_or(default_width));
+
         if show_obs {
-            self.root.set_width_request(OBSERVATORY_WIDTH_PX);
             self.observatory.present_chrome(obs);
         } else {
-            self.root.set_width_request(EXTENSION_SIDEBAR_WIDTH_PX);
             self.observatory.present_chrome(None);
         }
 
@@ -740,6 +859,35 @@ impl Panel {
     pub fn clear_pending_focus(&self) {
         if let PanelInner::Sidebar(view) = &self.inner {
             view.clear_pending_focus();
+        }
+    }
+
+    /// Returns the leading-slot sidebar resize divider widget when this panel is the sidebar.
+    pub fn sidebar_divider(&self) -> Option<gtk::Widget> {
+        match &self.inner {
+            PanelInner::Sidebar(view) => Some(view.sidebar_divider()),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => None,
+        }
+    }
+
+    /// Adjusts the leading-slot sidebar width by `delta_x`, clamping to configured bounds and persisting across refreshes.
+    pub fn drag_sidebar_width(&self, delta_x: i32) -> Option<i32> {
+        match &self.inner {
+            PanelInner::Sidebar(view) => Some(view.drag_sidebar_width(delta_x)),
+            PanelInner::Home(_)
+            | PanelInner::EditTimeline(_)
+            | PanelInner::ExtensionCards(_)
+            | PanelInner::Placeholder(_) => None,
+        }
+    }
+
+    /// Clears any user-dragged leading-slot sidebar width and restores the active sidebar default.
+    pub fn reset_sidebar_width(&self) {
+        if let PanelInner::Sidebar(view) = &self.inner {
+            view.reset_sidebar_width();
         }
     }
 

@@ -2159,6 +2159,46 @@ struct ObservatoryViewTests {
             .trigger(surface: .extensionSidebar, offer: 88, actionID: "filter_6", rowID: 0),
         ])
     }
+
+    @Test("Extension sidebar distinguishes currentID from selectedID visually and accessibly")
+    @MainActor func extensionSidebarDistinguishesCurrentFromSelected() throws {
+        let row1 = Wire.StructuredListRow(id: 1, flags: [.actionable], title: "Alpha")
+        let row2 = Wire.StructuredListRow(id: 2, flags: [.actionable], title: "Beta")
+        #expect(StructuredListView.rowAccessibleLabel(row1, isCurrent: false) == "Alpha")
+        #expect(StructuredListView.rowAccessibleLabel(row2, isCurrent: true) == "Beta, current")
+
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 77,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 95,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 1,
+            currentID: 2,
+            title: "Outline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [row1, row2]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: { _ in }, availableHeight: 320)
+            .environment(\.themeColors, ThemeColors())
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let alphaButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Alpha" })
+        let betaButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Beta, current" })
+
+        let alphaText = try alphaButton.find(ViewInspectorQuery.text)
+        let betaText = try betaButton.find(ViewInspectorQuery.text)
+        #expect(try alphaText.attributes().font() == Typography.font(.emphasis, weight: .medium))
+        #expect(try betaText.attributes().font() == Typography.font(.emphasis, weight: .semibold))
+        let alphaShapes = try alphaButton.labelView().findAll(ViewType.Shape.self)
+        let betaShapes = try betaButton.labelView().findAll(ViewType.Shape.self)
+        #expect(betaShapes.count == alphaShapes.count + 1)
+    }
 }
 
 @MainActor

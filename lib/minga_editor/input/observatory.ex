@@ -48,7 +48,7 @@ defmodule MingaEditor.Input.Observatory do
   @spec do_resolve_row(state(), pos_integer(), pos_integer()) :: {:ok, TreeNode.t()} | :stale
   defp do_resolve_row(state, offer, row_id) do
     with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
-         ^offer <- Observatory.offer_id(obs),
+         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)),
          %TreeNode{} = node <-
            obs
            |> Observatory.data()
@@ -117,7 +117,7 @@ defmodule MingaEditor.Input.Observatory do
   @spec do_close_observatory(state(), pos_integer()) :: state()
   defp do_close_observatory(state, offer) do
     with %Observatory{visible: true} = obs <- SidebarWorkflow.observatory(state),
-         ^offer <- Observatory.offer_id(obs) do
+         ^offer <- StructuredListBuilder.observatory_offer(obs, Sidebar.table_for(state)) do
       SidebarWorkflow.close_observatory(state)
     else
       _ -> state

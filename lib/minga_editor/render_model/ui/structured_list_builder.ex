@@ -356,24 +356,58 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp quickfix_title(%Quickfix{origin: origin} = list),
     do: "Quickfix #{Quickfix.size(list)} · from #{origin}"
 
+  @doc "Builds the effective offer token for BEAM Observatory, combining state offer and registry winner offer."
+  @spec observatory_offer(ObservatoryState.t() | nil, Sidebar.table() | nil) :: non_neg_integer()
+  def observatory_offer(obs, sidebar_table \\ nil)
+
+  def observatory_offer(nil, _sidebar_table), do: 0
+
+  def observatory_offer(%ObservatoryState{} = obs, sidebar_table) do
+    if ObservatoryState.visible?(obs) do
+      obs_offer = max(ObservatoryState.offer_id(obs), 1)
+      reg_offer = registry_observatory_offer(sidebar_table)
+
+      if reg_offer > 0 do
+        Bitwise.bor(Bitwise.bsl(reg_offer, 32), Bitwise.band(obs_offer, 0xFFFF_FFFF))
+      else
+        obs_offer
+      end
+    else
+      0
+    end
+  end
+
+  @spec registry_observatory_offer(Sidebar.table() | nil) :: non_neg_integer()
+  defp registry_observatory_offer(nil), do: 0
+
+  defp registry_observatory_offer(sidebar_table) do
+    case Sidebar.get(sidebar_table, "observatory") do
+      %Sidebar.Entry{offer: o} when is_integer(o) and o > 0 -> o
+      _ -> 0
+    end
+  end
+
   @doc "Builds the BEAM Observatory structured list (`surface_id = :observatory`, `placement = :sidebar`)."
-  @spec build_observatory(term(), boolean()) :: StructuredList.t()
-  def build_observatory(%TraditionalState{} = shell_state, focused?) do
+  @spec build_observatory(term(), boolean(), Sidebar.table() | nil) :: StructuredList.t()
+  def build_observatory(shell_state, focused?, sidebar_table \\ nil)
+
+  def build_observatory(%TraditionalState{} = shell_state, focused?, sidebar_table) do
     obs = TraditionalState.observatory(shell_state)
 
     if ObservatoryState.visible?(obs) do
-      build_visible_observatory(obs, focused?)
+      build_visible_observatory(obs, focused?, sidebar_table)
     else
       StructuredList.hidden(:observatory, :sidebar)
     end
   end
 
-  def build_observatory(_shell_state, _focused?),
+  def build_observatory(_shell_state, _focused?, _sidebar_table),
     do: StructuredList.hidden(:observatory, :sidebar)
 
-  @spec build_visible_observatory(ObservatoryState.t(), boolean()) :: StructuredList.t()
-  defp build_visible_observatory(%ObservatoryState{data: nil} = obs, focused?) do
-    offer = max(ObservatoryState.offer_id(obs), 1)
+  @spec build_visible_observatory(ObservatoryState.t(), boolean(), Sidebar.table() | nil) ::
+          StructuredList.t()
+  defp build_visible_observatory(%ObservatoryState{data: nil} = obs, focused?, sidebar_table) do
+    offer = observatory_offer(obs, sidebar_table)
 
     %StructuredList{
       surface_id: :observatory,
@@ -391,9 +425,10 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
 
   defp build_visible_observatory(
          %ObservatoryState{data: %ObservatoryData{} = data} = obs,
-         focused?
+         focused?,
+         sidebar_table
        ) do
-    offer = max(ObservatoryState.offer_id(obs), 1)
+    offer = observatory_offer(obs, sidebar_table)
     all_nodes = TreeNode.flatten(data.tree)
     total_count = length(all_nodes)
     total_memory = Enum.reduce(all_nodes, 0, &(&1.snapshot.memory + &2))

@@ -3,8 +3,11 @@ defmodule MingaEditor.Input.ObservatoryTest do
 
   alias Minga.SystemObserver.ProcessSnapshot
   alias Minga.SystemObserver.TreeNode
+  alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.Observatory
   alias MingaEditor.Observatory.Data, as: ObservatoryData
+  alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Observatory, as: ObservatoryState
@@ -73,12 +76,15 @@ defmodule MingaEditor.Input.ObservatoryTest do
         |> SidebarWorkflow.open_observatory(nil)
         |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
 
-      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      offer = StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
       assert {:ok, %TreeNode{pid: ^sup_pid}} = Observatory.resolve_row(state, offer, 1)
       assert {:ok, %TreeNode{pid: ^child_pid}} = Observatory.resolve_row(state, offer, 2)
 
       collapsed = Observatory.handle_surface_action(state, offer, "toggle", 1)
-      new_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(collapsed))
+
+      new_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(collapsed), table)
+
       assert new_offer > offer
       assert Observatory.resolve_row(collapsed, offer, 1) == :stale
       assert Observatory.resolve_row(collapsed, new_offer, 2) == :stale
@@ -105,7 +111,7 @@ defmodule MingaEditor.Input.ObservatoryTest do
         }
         |> SidebarWorkflow.open_observatory(nil)
 
-      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      offer = StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
 
       try do
         :ok = Minga.SystemObserver.subscribe(observer)
@@ -147,7 +153,7 @@ defmodule MingaEditor.Input.ObservatoryTest do
                })
 
       assert :ok = MingaEditor.Extension.Sidebar.focus_left(table, "other_sidebar")
-      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      offer = StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
 
       assert Observatory.handle_surface_action(state, offer, "close", 0) == state
       assert Observatory.handle_surface_action(state, offer, "inspect", 1) == state
@@ -171,7 +177,9 @@ defmodule MingaEditor.Input.ObservatoryTest do
         |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
         |> SidebarWorkflow.select("observatory")
 
-      old_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      old_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
+
       assert old_offer > 0
 
       state = SidebarWorkflow.select(state, "file_tree")
@@ -179,11 +187,13 @@ defmodule MingaEditor.Input.ObservatoryTest do
       state =
         MingaEditor.Sidebar.BuiltinSurfaces.handle_observatory_action(state, "activate", %{})
 
-      new_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      new_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
+
       assert new_offer > old_offer
 
       after_stale_close =
-        MingaEditor.Handlers.GuiActionHandler.dispatch(
+        GuiActionHandler.dispatch(
           state,
           {:surface_action, 4, old_offer, "close", 0}
         )
@@ -191,7 +201,7 @@ defmodule MingaEditor.Input.ObservatoryTest do
       assert SidebarWorkflow.observatory_visible?(after_stale_close)
 
       after_stale_row =
-        MingaEditor.Handlers.GuiActionHandler.dispatch(
+        GuiActionHandler.dispatch(
           state,
           {:surface_action, 4, old_offer, "inspect", 1}
         )
@@ -199,10 +209,95 @@ defmodule MingaEditor.Input.ObservatoryTest do
       assert inspection(after_stale_row) == nil
 
       after_fresh_close =
-        MingaEditor.Handlers.GuiActionHandler.dispatch(
+        GuiActionHandler.dispatch(
           state,
           {:surface_action, 4, new_offer, "close", 0}
         )
+
+      refute SidebarWorkflow.observatory_visible?(after_fresh_close)
+    end
+
+    test "rotates Observatory offer automatically when registry restores it as active_left" do
+      sup_pid = self()
+      tree = %TreeNode{pid: sup_pid, snapshot: snapshot(:supervisor), children: [], depth: 0}
+      table = :"observatory_auto_rotate_#{System.unique_integer([:positive])}"
+      start_supervised!({Sidebar, name: table, notify: false})
+
+      state =
+        %{
+          base_state()
+          | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+        }
+        |> SidebarWorkflow.open_observatory(nil)
+        |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
+
+      old_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
+
+      assert old_offer > 0
+
+      assert :ok =
+               Sidebar.register(table, {:extension, :temp}, %{
+                 id: "ext_temp",
+                 display_name: "Temp",
+                 priority: 10,
+                 visible?: true,
+                 focused?: true
+               })
+
+      assert :ok = Sidebar.focus_left(table, "ext_temp")
+      assert %Sidebar.Entry{id: "ext_temp"} = Sidebar.active_left(table)
+
+      assert :ok = Sidebar.unregister(table, {:extension, :temp}, "ext_temp")
+      assert %Sidebar.Entry{id: "observatory"} = Sidebar.active_left(table)
+
+      new_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
+
+      assert new_offer != old_offer
+
+      after_stale_close =
+        GuiActionHandler.dispatch(state, {:surface_action, 4, old_offer, "close", 0})
+
+      assert SidebarWorkflow.observatory_visible?(after_stale_close)
+
+      after_stale_inspect =
+        GuiActionHandler.dispatch(state, {:surface_action, 4, old_offer, "inspect", 1})
+
+      assert inspection(after_stale_inspect) == nil
+
+      assert :ok =
+               Sidebar.register(table, :config, %{
+                 id: "ext_temp2",
+                 display_name: "Temp 2",
+                 priority: 10,
+                 visible?: true,
+                 focused?: true
+               })
+
+      assert :ok = Sidebar.focus_left(table, "ext_temp2")
+      assert %Sidebar.Entry{id: "ext_temp2"} = Sidebar.active_left(table)
+
+      assert :ok = Sidebar.set_visible(table, :config, "ext_temp2", false)
+      assert %Sidebar.Entry{id: "observatory"} = Sidebar.active_left(table)
+
+      latest_offer =
+        StructuredListBuilder.observatory_offer(SidebarWorkflow.observatory(state), table)
+
+      assert latest_offer != new_offer
+
+      after_prior_close =
+        GuiActionHandler.dispatch(state, {:surface_action, 4, new_offer, "close", 0})
+
+      assert SidebarWorkflow.observatory_visible?(after_prior_close)
+
+      after_prior_inspect =
+        GuiActionHandler.dispatch(state, {:surface_action, 4, new_offer, "inspect", 1})
+
+      assert inspection(after_prior_inspect) == nil
+
+      after_fresh_close =
+        GuiActionHandler.dispatch(state, {:surface_action, 4, latest_offer, "close", 0})
 
       refute SidebarWorkflow.observatory_visible?(after_fresh_close)
     end

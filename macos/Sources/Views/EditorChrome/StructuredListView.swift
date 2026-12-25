@@ -275,8 +275,12 @@ public struct StructuredListView: View {
         .accessibilityLabel(list.title)
     }
 
-    private func rowAccessibleLabel(_ row: Wire.StructuredListRow) -> String {
-        [row.title, row.subtitle, row.badge].filter { !$0.isEmpty }.joined(separator: ", ")
+    static func rowAccessibleLabel(_ row: Wire.StructuredListRow, isCurrent: Bool = false) -> String {
+        var parts = [row.title, row.subtitle, row.badge].filter { !$0.isEmpty }
+        if isCurrent {
+            parts.append("current")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func isFocused(rowID: UInt64, actionID: String) -> Bool {
@@ -288,6 +292,7 @@ public struct StructuredListView: View {
         _ row: Wire.StructuredListRow,
         list: Wire.StructuredList,
         isSection: Bool,
+        isCurrent: Bool,
         iconName: String?,
         statusColor: Color
     ) -> some View {
@@ -306,11 +311,15 @@ public struct StructuredListView: View {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 6, height: 6)
+                    } else if isCurrent {
+                        Circle()
+                            .fill(theme.accent)
+                            .frame(width: 6, height: 6)
                     }
                     Text(row.title)
-                        .font(Typography.font(isSection ? .small : .emphasis, weight: isSection ? .semibold : .medium))
+                        .font(Typography.font(isSection ? .small : .emphasis, weight: (isSection || isCurrent) ? .semibold : .medium))
                         .lineLimit(1)
-                        .foregroundStyle(isSection ? theme.treeMutedFg : theme.treeFg)
+                        .foregroundStyle(isSection ? theme.treeMutedFg : (isCurrent ? theme.accent : theme.treeFg))
                 }
                 if !row.subtitle.isEmpty {
                     Text(row.subtitle)
@@ -345,6 +354,7 @@ public struct StructuredListView: View {
         let isExpandable = row.flags.contains(.expandable)
         let isExpanded = row.flags.contains(.expanded)
         let isSection = row.flags.contains(.sectionHeader)
+        let isCurrent = !isSection && list.currentID != 0 && row.id == list.currentID
         let statusColor = toneColor(row.tone)
         let iconName = glyphSymbol(row.glyph) ?? (row.icon.isEmpty ? nil : row.icon)
 
@@ -371,16 +381,16 @@ public struct StructuredListView: View {
             }
 
             if isSection {
-                sidebarRowContent(row, list: list, isSection: true, iconName: iconName, statusColor: statusColor)
+                sidebarRowContent(row, list: list, isSection: true, isCurrent: false, iconName: iconName, statusColor: statusColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(rowAccessibleLabel(row))
+                    .accessibilityLabel(Self.rowAccessibleLabel(row))
                     .accessibilityAddTraits(.isHeader)
             } else {
                 Button {
                     emit(actionID: "visit", rowID: row.id, from: list)
                 } label: {
-                    sidebarRowContent(row, list: list, isSection: false, iconName: iconName, statusColor: statusColor)
+                    sidebarRowContent(row, list: list, isSection: false, isCurrent: isCurrent, iconName: iconName, statusColor: statusColor)
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -389,7 +399,7 @@ public struct StructuredListView: View {
                         RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                     }
                 }
-                .accessibilityLabel(rowAccessibleLabel(row))
+                .accessibilityLabel(Self.rowAccessibleLabel(row, isCurrent: isCurrent))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
 
@@ -420,6 +430,14 @@ public struct StructuredListView: View {
         .padding(.trailing, Spacing.lg)
         .padding(.vertical, Spacing.sm)
         .background(isSelected ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+        .overlay(alignment: .leading) {
+            if isCurrent && list.surface != .observatory {
+                RoundedRectangle(cornerRadius: Radius.accent)
+                    .fill(theme.accent)
+                    .frame(width: 2)
+                    .padding(.vertical, Spacing.xs)
+            }
+        }
     }
 
     @ViewBuilder

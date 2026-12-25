@@ -149,7 +149,12 @@ defmodule MingaEditor.RenderModel.UI.Builder do
     observatory =
       if StructuredListBuilder.observatory_displayed?(sidebar_table) do
         focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
-        StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, focused?)
+
+        StructuredListBuilder.build_observatory(
+          ctx.intent.frame.shell_state,
+          focused?,
+          sidebar_table
+        )
       else
         Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
       end

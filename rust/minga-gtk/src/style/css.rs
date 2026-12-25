@@ -2863,6 +2863,13 @@ button.minga-structured-list-pill:active {{ background-color: alpha(@minga_text,
   background-color: alpha(@minga_surface_raised, {selected_fill});
   box-shadow: inset {edge}px 0 @minga_focus;
 }}
+.minga-structured-list-row-container.minga-structured-list-current {{
+  box-shadow: inset {edge}px 0 @minga_focus;
+}}
+button.minga-structured-list-row.minga-structured-list-current .minga-structured-list-row-title {{
+  color: @minga_focus;
+  font-weight: 600;
+}}
 .minga-structured-list-row-container.minga-structured-list-failing {{
   background-color: alpha(@minga_failure, {tint_fill});
   box-shadow: inset {edge}px 0 @minga_failure;
@@ -2944,6 +2951,8 @@ button.minga-structured-list-footer-pill:hover {{ background-color: alpha(@minga
     background-color: @minga_surface;
     box-shadow: inset -{pixel}px 0 @minga_border;
 }}
+.minga-sidebar-divider {{ background-color: transparent; }}
+.minga-sidebar-divider:hover {{ box-shadow: inset -{pixel}px 0 @minga_focus; }}
 .minga-structured-list-strip {{
     background-color: @minga_surface;
     box-shadow: inset 0 {pixel}px @minga_border;

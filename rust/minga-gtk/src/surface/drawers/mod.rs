@@ -212,8 +212,7 @@ impl RowViewState {
         let allows_hits = !requires_focus || focused;
         let selected_id = ((!selection_only_focused || focused) && drawer.selected_id != 0)
             .then_some(drawer.selected_id);
-        let current_id =
-            (show_current_arrow && drawer.current_id != 0).then_some(drawer.current_id);
+        let current_id = (drawer.current_id != 0).then_some(drawer.current_id);
         let marked_id = (drawer.marked_id != 0).then_some(drawer.marked_id);
         Self {
             offer: drawer.offer,
@@ -845,6 +844,7 @@ impl RowWidgets {
         toggle_class(&self.button, "minga-structured-list-selected", selected);
         toggle_class(&self.outer, "minga-structured-list-failing", failing);
         toggle_class(&self.button, "minga-structured-list-failing", failing);
+        toggle_class(&self.outer, "minga-structured-list-current", current);
         toggle_class(&self.button, "minga-structured-list-current", current);
         let is_section = row.flags & ROW_SECTION_HEADER != 0;
         let interactive = state.allows_hits && !is_section;
@@ -905,6 +905,14 @@ impl RowWidgets {
             self.lead.add_css_class(tone_class(row.tone));
             self.lead.set_width_chars(-1);
             self.lead.set_label(safe_text(&row.icon).as_ref());
+            self.lead.set_visible(true);
+        } else if current {
+            self.lead.remove_css_class("minga-structured-list-arrow");
+            self.lead.add_css_class("minga-structured-list-icon");
+            self.lead
+                .add_css_class(tone_class(StructuredListTone::Accent));
+            self.lead.set_width_chars(-1);
+            self.lead.set_label("●");
             self.lead.set_visible(true);
         } else {
             self.lead.remove_css_class("minga-structured-list-arrow");

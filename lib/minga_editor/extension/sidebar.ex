@@ -612,7 +612,7 @@ defmodule MingaEditor.Extension.Sidebar do
   defp maybe_rotate_activated_offer(table, prev_active_id) do
     case active_left(table) do
       %Entry{id: id} = entry
-      when id != prev_active_id and id not in ["file_tree", @git_status_id, "observatory"] ->
+      when id != prev_active_id and id not in ["file_tree", @git_status_id] ->
         :ets.insert(table, {id, Entry.refresh_offer(entry)})
         :ok
 
