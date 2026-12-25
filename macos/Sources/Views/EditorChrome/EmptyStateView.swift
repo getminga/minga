@@ -1048,6 +1048,12 @@ public struct EmptyStateView: View {
                       chatRows.contains(where: { $0.itemId == newFocusedId }) else { return }
                 proxy.scrollTo(newFocusedId)
             }
+            .onChange(of: state.composerFocused) { _, focused in
+                guard !focused,
+                      !state.focusedId.isEmpty,
+                      chatRows.contains(where: { $0.itemId == state.focusedId }) else { return }
+                proxy.scrollTo(state.focusedId)
+            }
         }
     }
 

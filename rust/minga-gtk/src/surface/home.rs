@@ -386,17 +386,18 @@ pub fn review_action() -> GuiAction {
     GuiAction::EmptyStateReview
 }
 
-fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget) -> bool {
-    let Some(child) = scroller.child() else {
-        return false;
-    };
+fn scroll_widget_into_view(
+    scroller: &gtk::ScrolledWindow,
+    content: &gtk::Widget,
+    target: &gtk::Widget,
+) -> bool {
     let adj = scroller.vadjustment();
     let page = adj.page_size();
     let upper = adj.upper();
     if page <= 0.0 || target.height() <= 0 {
         return false;
     }
-    let Some(bounds) = target.compute_bounds(&child) else {
+    let Some(bounds) = target.compute_bounds(content) else {
         return false;
     };
     if bounds.height() <= 0.0 {
@@ -438,6 +439,7 @@ struct HomeInner {
     sink: IntentSink,
     root: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
+    content_outer: gtk::Box,
     content_box: gtk::Box,
     header_box: gtk::Box,
     two_col_grid: gtk::Grid,
@@ -730,6 +732,7 @@ impl HomeSurface {
             sink,
             root,
             scroller,
+            content_outer,
             content_box,
             header_box,
             two_col_grid,
@@ -798,12 +801,17 @@ impl HomeInner {
             for prop in ["upper", "page-size"] {
                 let weak = Rc::downgrade(self);
                 adj.connect_notify_local(Some(prop), move |_, _| {
-                    let weak = weak.clone();
-                    glib::idle_add_local_once(move || {
-                        if let Some(inner) = weak.upgrade() {
-                            inner.try_reveal_focused();
-                        }
-                    });
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    if inner.pending_outer_scroll.get() || inner.pending_chat_scroll.get() {
+                        let weak = Rc::downgrade(&inner);
+                        glib::idle_add_local_once(move || {
+                            if let Some(inner) = weak.upgrade() {
+                                inner.try_reveal_focused();
+                            }
+                        });
+                    }
                 });
             }
         }
@@ -1035,13 +1043,13 @@ impl HomeInner {
     fn try_reveal_focused(&self) {
         if self.pending_chat_scroll.get()
             && let Some(target) = self.focused_chat_target.borrow().as_ref()
-            && scroll_widget_into_view(&self.chats_scroll, target)
+            && scroll_widget_into_view(&self.chats_scroll, self.chats_body.upcast_ref(), target)
         {
             self.pending_chat_scroll.set(false);
         }
         if self.pending_outer_scroll.get()
             && let Some(target) = self.focused_outer_target.borrow().as_ref()
-            && scroll_widget_into_view(&self.scroller, target)
+            && scroll_widget_into_view(&self.scroller, self.content_outer.upcast_ref(), target)
         {
             self.pending_outer_scroll.set(false);
         }

@@ -449,4 +449,86 @@ fn child() {
         .expect("revealed footer bounds");
     assert!(revealed_bounds.y() >= -0.5);
     assert!(f64::from(revealed_bounds.y() + revealed_bounds.height()) <= 440.5);
+
+    // Moving focus to an already-visible row while scrolled down must not jump backward.
+    let footer_scroll_y = outer_scroller.vadjustment().value();
+    assert!(footer_scroll_y > 0.0);
+    narrow_home.focused_id = b"task-1".to_vec();
+    cur_chrome = stage_home(&mut narrow_model, &cur_chrome, seq, narrow_home.clone());
+    narrow_surface.present(Presented {
+        committed: narrow_model.committed(),
+        chrome: &cur_chrome,
+    });
+    let ctx = glib::MainContext::default();
+    for _ in 0..10 {
+        while ctx.iteration(false) {}
+    }
+    assert!(
+        (outer_scroller.vadjustment().value() - footer_scroll_y).abs() < 1.0,
+        "focusing an already-visible row must keep scroll offset {footer_scroll_y}, got {}",
+        outer_scroller.vadjustment().value()
+    );
+
+    // 5. Stepping down a long Recent chats list scrolls chats_scroll monotonically downward.
+    let chats_card =
+        find_descendant_matching::<gtk::Box>(&root, &|b| b.has_css_class("minga-home-chats-card"))
+            .expect("chats card exists");
+    let chats_scroller = find_descendant::<gtk::ScrolledWindow>(&chats_card.upcast())
+        .expect("chats card has inner ScrolledWindow");
+    let many_items: Vec<EmptyStateItem> = (1..=20)
+        .map(|i| EmptyStateItem {
+            kind: ItemKind::RecentChat,
+            id: format!("task-{i}").into_bytes(),
+            label: format!("Chat {i}").into_bytes(),
+            detail: b"Done".to_vec(),
+            group: 2,
+            ..EmptyStateItem::default()
+        })
+        .chain(std::iter::once(EmptyStateItem {
+            kind: ItemKind::Action,
+            id: b"action-agent_session_history".to_vec(),
+            label: b"All sessions".to_vec(),
+            chord: b"Ctrl+'".to_vec(),
+            ..EmptyStateItem::default()
+        }))
+        .collect();
+    let mut long_chats_home = home_payload(b"");
+    long_chats_home.composer_focused = 0;
+    long_chats_home.focused_id = b"task-1".to_vec();
+    long_chats_home.sections = vec![EmptyStateSection {
+        section_id: SectionId::RecentChats,
+        title: b"Recent chats".to_vec(),
+        empty: Vec::new(),
+        active_count: 0,
+        items: many_items,
+    }];
+    let chrome = stage_home(&mut model, &chrome, 6, long_chats_home.clone());
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    pump_until(|| {
+        let adj = chats_scroller.vadjustment();
+        adj.page_size() > 0.0 && adj.upper() > adj.page_size()
+    });
+    assert_eq!(chats_scroller.vadjustment().value(), 0.0);
+
+    long_chats_home.focused_id = b"task-10".to_vec();
+    let chrome = stage_home(&mut model, &chrome, 7, long_chats_home.clone());
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    pump_until(|| chats_scroller.vadjustment().value() > 0.0);
+    let mid_scroll_y = chats_scroller.vadjustment().value();
+
+    long_chats_home.focused_id = b"task-20".to_vec();
+    let chrome = stage_home(&mut model, &chrome, 8, long_chats_home);
+    surface.present(Presented {
+        committed: model.committed(),
+        chrome: &chrome,
+    });
+    pump_until(|| chats_scroller.vadjustment().value() > mid_scroll_y);
+    let end_scroll_y = chats_scroller.vadjustment().value();
+    assert!(end_scroll_y > mid_scroll_y);
 }
