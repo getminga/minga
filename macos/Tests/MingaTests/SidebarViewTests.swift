@@ -247,6 +247,118 @@ struct SidebarContainerViewTests {
         #expect(received.isEmpty)
     }
 
+    @Test("Clicking back into the editor releases sidebar filter focus and restores editor keys")
+    @MainActor func extensionSidebarSetQueryClickBackToEditorRestoresEditorFocus() async throws {
+        final class KeyRecordingEditorView: NSView {
+            var receivedKeys: [String] = []
+            override var acceptsFirstResponder: Bool { true }
+            override func keyDown(with event: NSEvent) {
+                receivedKeys.append(event.characters ?? "")
+            }
+        }
+
+        let state = StructuredListState(surface: .extensionSidebar)
+        let activeQueryControl = Wire.StructuredListControl(
+            kind: .filter, label: "Filter...", value: "", actionID: "set_query",
+            accessibilityLabel: "Filter sessions", tone: .none, flags: [.active]
+        )
+        let listWithFilter = Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 21,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [activeQueryControl],
+            empty: nil,
+            rows: []
+        )
+        state.update(listWithFilter)
+
+        let guiState = GUIState()
+        let editor = KeyRecordingEditorView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let textField = NSTextField(string: "")
+        textField.isEditable = true
+        textField.frame = NSRect(x: 0, y: 180, width: 280, height: 24)
+        let responder = StructuredListKeyboardResponder()
+        responder.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        container.addSubview(editor)
+        container.addSubview(textField)
+        container.addSubview(responder)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+        responder.enterPanelFocus(fromEnd: false)
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
+
+        // Clicking back into the editor leaves the sidebar mounted, restores editor first responder,
+        // and routes the next key to the editor instead of the filter field.
+        policy.pointerReturnedToEditor()
+        await policy.deferredReclaimSettled()
+
+        #expect(window.firstResponder === editor)
+        #expect(!(window.firstResponder is NSText))
+
+        let letterJ = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38
+        ))
+        window.firstResponder?.keyDown(with: letterJ)
+        #expect(editor.receivedKeys == ["j"])
+        #expect(textField.stringValue.isEmpty)
+
+        // Refocusing and then deactivating set_query unregisters the filter field cleanly.
+        responder.enterPanelFocus(fromEnd: false)
+        responder.keyDown(with: ret)
+        #expect(window.firstResponder === textField || (window.firstResponder as? NSTextView)?.delegate as? NSTextField === textField)
+
+        let inactiveList = Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 42,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 22,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Sessions",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(
+                    kind: .filter, label: "Filter...", value: "", actionID: "set_query",
+                    accessibilityLabel: "Filter sessions", tone: .none, flags: []
+                )
+            ],
+            empty: nil,
+            rows: []
+        )
+        state.update(inactiveList)
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { _ in })
+        await policy.deferredReclaimSettled()
+
+        #expect(window.firstResponder === editor)
+    }
+
     @Test("Disabled extension toolbar and row actions are disabled and emit nothing")
     @MainActor func disabledExtensionControlsEmitNoActions() throws {
         let state = StructuredListState(surface: .extensionSidebar)
