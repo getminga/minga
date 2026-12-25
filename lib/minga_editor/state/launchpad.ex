@@ -1235,11 +1235,45 @@ defmodule MingaEditor.State.Launchpad do
       {:ok, {:ok, selection}} ->
         verify_resolved_selection(selection, options_server, provider_opts)
 
-      {:ok, {:error, _reason} = error} ->
-        error
+      {:ok, {:error, reason} = error} ->
+        if ModelDiscovery.shared_credentials_error() == :ok and
+             configured_route_error_pending?(configured, reason, provider_opts),
+           do: {:pending, :discovery},
+           else: error
 
       :unavailable ->
         resolve_unavailable_shared(options_server)
+    end
+  end
+
+  @spec configured_route_error_pending?(String.t(), term(), keyword()) :: boolean()
+  defp configured_route_error_pending?(configured, reason, provider_opts)
+       when is_binary(configured) do
+    provisional_error? =
+      match?({:model_not_found, _}, reason) or
+        match?({:selection_correction_required, _}, reason) or
+        match?({:route_unavailable, _}, reason) or
+        reason == :no_available_model
+
+    provisional_error? and configured_route_pending?(configured, provider_opts)
+  end
+
+  @spec configured_route_pending?(String.t(), keyword()) :: boolean()
+  defp configured_route_pending?("ms2_" <> _rest = configured, provider_opts) do
+    case String.split(configured, ":", parts: 2) do
+      [_id, route_id] ->
+        route_probe_pending?(route_id, provider_opts)
+
+      [_id] ->
+        not isolated_provider_opts?(provider_opts) and ModelDiscovery.shared_loading?() and
+          ModelDiscovery.any_shared_route_pending?()
+    end
+  end
+
+  defp configured_route_pending?(configured, provider_opts) do
+    case String.split(configured, ":", parts: 2) do
+      [route_id, _model_id] -> route_probe_pending?(route_id, provider_opts)
+      _other -> false
     end
   end
 
@@ -1377,21 +1411,42 @@ defmodule MingaEditor.State.Launchpad do
          %ModelSelection{route: %{origin: {:contributed, route_id, _}}, credential: cred},
          provider_opts
        ) do
+    if route_probe_pending?(route_id, provider_opts) do
+      :pending
+    else
+      cached_route_account_readiness(route_id, cred, provider_opts)
+    end
+  end
+
+  defp route_selection_readiness(%ModelSelection{}, _provider_opts), do: :ready
+
+  @spec cached_route_account_readiness(String.t(), ModelSelection.credential_ref(), keyword()) ::
+          :ready | :unavailable
+  defp cached_route_account_readiness(route_id, cred, provider_opts) do
     case Map.get(cached_route_statuses(provider_opts), route_id) do
       %InferenceRouteStatus{availability: {:ready, account}} ->
         if match?(%RouteOwned{account_ref: ^account}, cred), do: :ready, else: :unavailable
-
-      %InferenceRouteStatus{availability: :unknown} ->
-        if not isolated_provider_opts?(provider_opts) and ModelDiscovery.shared_loading?(),
-          do: :pending,
-          else: :unavailable
 
       _other ->
         :unavailable
     end
   end
 
-  defp route_selection_readiness(%ModelSelection{}, _provider_opts), do: :ready
+  @spec route_probe_pending?(String.t(), keyword()) :: boolean()
+  defp route_probe_pending?(route_id, provider_opts) when is_binary(route_id) do
+    not isolated_provider_opts?(provider_opts) and
+      ModelDiscovery.shared_loading?() and
+      (ModelDiscovery.shared_route_pending?(route_id) or registry_route_unverified?(route_id))
+  end
+
+  @spec registry_route_unverified?(String.t()) :: boolean()
+  defp registry_route_unverified?(route_id) do
+    case InferenceRouteRegistry.cached_lookup(InferenceRouteRegistry, route_id) do
+      {:ok, %{models_pending?: true}} -> true
+      {:ok, %{status: %InferenceRouteStatus{availability: :unknown}}} -> true
+      _other -> false
+    end
+  end
 
   @spec route_unavailable_message(ModelSelection.t(), keyword()) :: String.t()
   defp route_unavailable_message(selection, provider_opts) do

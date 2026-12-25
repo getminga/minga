@@ -1462,23 +1462,13 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     {:ok, _} = Options.set(:agent_model, "#{route_id}:#{model_id}")
 
     # Trigger cold shared discovery while the route's initial availability probe hangs.
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
     :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
     assert_receive {:fixture_availability_worker, ^route_id, worker_pid}
 
     # Wait until the initial :build settles while {:route, route_id, _} is still in flight.
     discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
-
-    assert nil !=
-             Stream.repeatedly(fn -> Call.state(discovery_pid) end)
-             |> Stream.take(2_000)
-             |> Enum.find(fn state ->
-               ctx_shared = Map.fetch!(state.contexts, :shared)
-
-               ctx_shared.ready? and
-                 not Enum.any?(state.jobs, fn {_ref, {k, op, _}} ->
-                   k == :shared and op == :build
-                 end)
-             end)
+    await_shared_build_ready(discovery_pid)
 
     assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
     assert MingaAgent.ModelDiscovery.shared_loading?()
@@ -1524,6 +1514,189 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert settled.workspace.launchpad.composer_text == ""
     refute settled.workspace.launchpad.pending_submit?
     refute_receive {:fixture_route_request, ^model_id, _}, 100
+  end
+
+  defmodule DelayedGatewayRoute do
+    @moduledoc false
+    @behaviour MingaAgent.InferenceRoute
+
+    alias MingaAgent.Test.FixtureInferenceRoute
+
+    @impl true
+    @spec models(keyword()) :: [MingaAgent.InferenceRoute.Model.t()]
+    def models(config) do
+      {_availability, models} = saved_catalog(config)
+      models
+    end
+
+    @impl true
+    @spec saved_catalog(keyword()) ::
+            {MingaAgent.InferenceRoute.availability(), [MingaAgent.InferenceRoute.Model.t()]}
+    def saved_catalog(config), do: Keyword.fetch!(config, :saved_catalog)
+
+    @impl true
+    @spec discover(keyword(), MingaAgent.InferenceRoute.route_credential()) ::
+            {MingaAgent.InferenceRoute.availability(),
+             [MingaAgent.InferenceRoute.Model.t()] | :keep_models}
+    def discover(config, _credential) do
+      owner = Keyword.fetch!(config, :probe_owner)
+      route_id = Keyword.fetch!(config, :route_id)
+      send(owner, {:gateway_discover_worker, route_id, self()})
+
+      receive do
+        {:release_gateway_discover, result} -> result
+      end
+    end
+
+    @impl true
+    @spec stream(MingaAgent.InferenceRoute.Request.t()) ::
+            {:ok, MingaAgent.InferenceRoute.Response.t()} | {:error, term()}
+    def stream(request), do: FixtureInferenceRoute.stream(request)
+
+    @impl true
+    @spec classify_error(term()) :: {MingaAgent.Event.Error.kind(), String.t()}
+    def classify_error(reason), do: FixtureInferenceRoute.classify_error(reason)
+  end
+
+  for saved_mode <- [:empty_saved_catalog, :saved_catalog_with_model] do
+    test "delayed gateway live catalog (#{saved_mode}) keeps first Send pending until live probe finishes and sends once",
+         ctx do
+      {credentials_path, terminate_shared} = setup_clean_shared_discovery()
+      on_exit(terminate_shared)
+
+      uniq = System.unique_integer([:positive])
+      route_id = "live-catalog-#{unquote(saved_mode)}-#{uniq}"
+      route_source = {:extension, String.to_atom(route_id)}
+      model_id = "live-model-#{uniq}"
+      gateway_url = "https://gateway.example/#{uniq}"
+
+      {:ok, _script} =
+        MingaAgent.Test.FixtureInferenceRoute.script(
+          model_id,
+          [{:events, [{:text, "Gateway live reply"}, {:finish, :stop}]}],
+          self()
+        )
+
+      live_model =
+        MingaAgent.Test.FixtureInferenceRoute.model(
+          id: model_id,
+          display_name: "Gateway Live Model",
+          reasoning_levels: ["off"]
+        )
+
+      saved_models =
+        case unquote(saved_mode) do
+          :empty_saved_catalog -> []
+          :saved_catalog_with_model -> [live_model]
+        end
+
+      {:ok, _reporter} =
+        MingaAgent.InferenceRouteRegistry.register(
+          MingaAgent.InferenceRouteRegistry,
+          [
+            source: route_source,
+            id: route_id,
+            module: DelayedGatewayRoute,
+            display_name: "Delayed Gateway"
+          ],
+          config: [
+            route_id: route_id,
+            probe_owner: self(),
+            saved_catalog: {{:ready, gateway_url}, saved_models}
+          ]
+        )
+
+      on_exit(fn -> MingaAgent.InferenceRouteRegistry.unregister_source(route_source) end)
+
+      if unquote(saved_mode) == :saved_catalog_with_model do
+        {:ok, entry} =
+          MingaAgent.InferenceRouteRegistry.lookup(MingaAgent.InferenceRouteRegistry, route_id)
+
+        {:ok, catalog} = MingaAgent.InferenceRouteRegistry.read_initial_catalog(entry)
+
+        assert {:ok, _installed} =
+                 MingaAgent.InferenceRouteRegistry.install_initial_catalog(
+                   MingaAgent.InferenceRouteRegistry,
+                   entry,
+                   catalog
+                 )
+      end
+
+      File.mkdir_p!(Path.dirname(credentials_path))
+
+      File.write!(
+        credentials_path,
+        JSON.encode!(%{"routes" => %{route_id => %{"env" => %{"TOKEN" => "test-token"}}}})
+      )
+
+      {:ok, _} = Options.set(:agent_model, "#{route_id}:#{model_id}")
+
+      Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+      :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+      assert_receive {:gateway_discover_worker, ^route_id, worker_pid}
+
+      discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+      await_shared_build_ready(discovery_pid)
+
+      assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+      assert MingaAgent.ModelDiscovery.shared_route_pending?(route_id)
+
+      editor =
+        open_home(ctx,
+          events_registry: Minga.Events.default_registry(),
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: []
+        )
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Gateway live draft"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      waiting = editor_state(editor)
+      assert waiting.workspace.launchpad.pending_submit?
+      assert home_empty_state(waiting).provider_status == :installing
+      assert Launchpad.discovery_loading?(waiting)
+      assert waiting.workspace.launchpad.composer_text == "Gateway live draft"
+      assert waiting.shell_runtime.state.modal == :none
+      assert waiting.conversations == %{}
+      refute_receive {:fixture_route_request, ^model_id, _}, 50
+
+      # Release the live discover probe with the live catalog: Home sends once.
+      send(worker_pid, {:release_gateway_discover, {{:ready, gateway_url}, [live_model]}})
+
+      assert_receive {:fixture_route_request, ^model_id, request}
+
+      assert Enum.any?(request.messages, fn msg ->
+               inspect(msg) =~ "Gateway live draft"
+             end)
+
+      wait_until(editor, fn st ->
+        is_binary(MingaEditor.State.Conversations.focused_id(st)) and
+          not st.workspace.launchpad.pending_submit?
+      end)
+
+      settled = editor_state(editor)
+      assert settled.workspace.launchpad.composer_text == ""
+      refute settled.workspace.launchpad.pending_submit?
+      refute MingaAgent.ModelDiscovery.shared_route_pending?(route_id)
+      refute_receive {:fixture_route_request, ^model_id, _}, 100
+    end
+  end
+
+  defp await_shared_build_ready(discovery_pid) do
+    state = Call.state(discovery_pid)
+    ctx_shared = Map.fetch!(state.contexts, :shared)
+
+    if ctx_shared.ready? and
+         not Enum.any?(state.jobs, fn {_ref, {k, op, _}} -> k == :shared and op == :build end) do
+      :ok
+    else
+      assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+      await_shared_build_ready(discovery_pid)
+    end
   end
 
   defp hold_shared_cold_discovery(opts) do

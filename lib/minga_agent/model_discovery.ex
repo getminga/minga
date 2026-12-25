@@ -116,6 +116,30 @@ defmodule MingaAgent.ModelDiscovery do
     ArgumentError -> false
   end
 
+  @doc "Returns true when shared Home discovery is running an initial probe for `route_id`."
+  @spec shared_route_pending?(String.t()) :: boolean()
+  def shared_route_pending?(route_id) when is_binary(route_id) do
+    Process.whereis(__MODULE__) != nil and
+      case :ets.lookup(@table, :shared_pending_routes) do
+        [{:shared_pending_routes, ids}] -> MapSet.member?(ids, route_id)
+        [] -> false
+      end
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc "Returns true when shared Home discovery is running any initial contributed route probe."
+  @spec any_shared_route_pending?() :: boolean()
+  def any_shared_route_pending? do
+    Process.whereis(__MODULE__) != nil and
+      case :ets.lookup(@table, :shared_pending_routes) do
+        [{:shared_pending_routes, ids}] -> MapSet.size(ids) > 0
+        [] -> false
+      end
+  rescue
+    ArgumentError -> false
+  end
+
   @doc "Reads the resident shared credential snapshot without touching files or messaging the discovery process."
   @spec cached_shared_credentials() :: {:ok, Credentials.Snapshot.t()} | :unavailable
   def cached_shared_credentials do
@@ -1593,15 +1617,20 @@ defmodule MingaAgent.ModelDiscovery do
     case Map.fetch(state.contexts, :shared) do
       {:ok, context} ->
         previous_status = :ets.lookup(@table, :shared_status)
+        pending_route_ids = initial_pending_route_ids(state, context)
 
         status =
           cond do
-            shared_loading_context?(state, context) -> :loading
+            shared_loading_context?(state, context, pending_route_ids) -> :loading
             Map.get(context, :build_failed?, false) -> :error
             true -> :ready
           end
 
-        :ets.insert(@table, {:shared_status, status})
+        :ets.insert(@table, [
+          {:shared_status, status},
+          {:shared_pending_routes, pending_route_ids}
+        ])
+
         previous_status != [{:shared_status, status}] and status in [:ready, :error]
 
       :error ->
@@ -1611,33 +1640,33 @@ defmodule MingaAgent.ModelDiscovery do
 
   defp sync_shared_status(_state, _key), do: false
 
-  @spec shared_loading_context?(state(), context()) :: boolean()
-  defp shared_loading_context?(state, context) do
+  @spec shared_loading_context?(state(), context(), MapSet.t(String.t())) :: boolean()
+  defp shared_loading_context?(state, context, pending_route_ids) do
     not context.ready? or context.dirty? or
       running?(state, :shared, :credentials) or
       running?(state, :shared, :build) or
       (is_nil(context.apple) and running?(state, :shared, :apple)) or
-      running_initial_route_probe?(state, context)
+      MapSet.size(pending_route_ids) > 0
+  end
+
+  @spec initial_pending_route_ids(state(), context()) :: MapSet.t(String.t())
+  defp initial_pending_route_ids(state, context) do
+    Enum.reduce(state.jobs, MapSet.new(), fn
+      {_ref, {:shared, {:route, route_id, _reg} = op, version}}, acc ->
+        if version == job_version(context, op) and
+             not Map.has_key?(context.verified_routes, op),
+           do: MapSet.put(acc, route_id),
+           else: acc
+
+      _other, acc ->
+        acc
+    end)
   end
 
   @spec running?(state(), term(), term()) :: boolean()
   defp running?(state, key, operation) do
     version = job_version(Map.fetch!(state.contexts, key), operation)
     Enum.any?(state.jobs, fn {_ref, job} -> job == {key, operation, version} end)
-  end
-
-  @spec running_initial_route_probe?(state(), context()) :: boolean()
-  defp running_initial_route_probe?(state, context) do
-    Enum.any?(state.jobs, fn {_ref, job} ->
-      case job do
-        {:shared, {:route, _id, _reg} = op, version} ->
-          version == job_version(context, op) and
-            not Map.has_key?(context.verified_routes, op)
-
-        _other ->
-          false
-      end
-    end)
   end
 
   @spec job_version(context(), term()) :: {:atomics.atomics_ref(), integer(), integer()}
