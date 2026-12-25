@@ -599,13 +599,16 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     do: first_task_uncertain(state, follow_up)
 
   defp exited(state, %__MODULE__{work: {:home_prompt, draft}} = follow_up) do
+    message = exited_message(follow_up.work)
+
     state
     |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
       follow_up.conversation,
       follow_up.session,
-      draft
+      draft,
+      message
     )
-    |> NoticeWorkflow.publish(exited_message(follow_up.work))
+    |> NoticeWorkflow.publish(message)
   end
 
   defp exited(state, %__MODULE__{work: work}),
@@ -648,7 +651,8 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     |> MingaEditor.Commands.AgentSession.restore_pending_home_draft_for(
       follow_up.conversation,
       follow_up.session,
-      draft
+      draft,
+      message
     )
     |> NoticeWorkflow.publish(message)
   end

@@ -1436,6 +1436,193 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   end
 
   @tag :tmp_dir
+  test "provider crash during held Native prefix count while another chat is open preserves failure reason across provider recovery",
+       %{state: base, tmp_dir: dir} do
+    owner = self()
+    root = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(root, ".git"))
+    uncounted_rule = "Slow rule for admission crash"
+    File.write!(Path.join(root, "AGENTS.md"), "Initial rule.\n")
+
+    counter = fn texts, candidates, _tools, _reserve ->
+      held? = Enum.any?(texts, &(&1 =~ uncounted_rule))
+      if held?, do: send(owner, {:admission_crash_prefix_counting, self()})
+
+      counts =
+        for candidate <- candidates do
+          candidate |> Enum.map_join("\n\n", &Enum.at(texts, &1)) |> byte_size() |> div(4)
+        end
+
+      receive do
+        :count -> {:ok, %{counts: counts, context: 4_096}}
+      after
+        if(held?, do: :infinity, else: 0) -> {:ok, %{counts: counts, context: 4_096}}
+      end
+    end
+
+    credential_opts = [
+      config_dir: dir,
+      oauth_path: Path.join(dir, "oauth.json"),
+      env: %{}
+    ]
+
+    {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+
+    state = %{
+      base
+      | agent_connection: %{base.agent_connection | agent_ingest: ingest}
+    }
+
+    session_a =
+      start_supervised!(
+        {Session,
+         provider: MingaAgent.Providers.Native,
+         provider_opts: [
+           credential_opts: credential_opts,
+           project_root: root,
+           apple_counter: counter,
+           model_resolver_opts:
+             MingaAgent.Test.ModelSelectionFixture.resolver_opts()
+             |> Keyword.delete(:credential_snapshot)
+             |> Keyword.put(:apple_availability_fn, fn -> {:ok, 4_096} end)
+         ],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false,
+         provider_restart_backoff_base_ms: 10},
+        id: :home_held_prefix_crash_session_a
+      )
+
+    session_b =
+      start_supervised!(
+        {Session,
+         provider: HoldingTurnProvider,
+         provider_opts: [model: "mock-model"],
+         persist?: false,
+         hooks_enabled?: false,
+         session_start_hook_enabled?: false,
+         recover_interrupted_work?: false},
+        id: :home_held_prefix_crash_session_b
+      )
+
+    assert :ok = Session.set_model(session_a, "apple:system", Minga.Test.Call.timeout())
+    Minga.Test.Call.replace_state(session_a, &%{&1 | prefix_count_wait: 10})
+    File.write!(Path.join(root, "AGENTS.md"), "#{uncounted_rule} #{System.unique_integer()}.\n")
+
+    id_a = unique_id("home-held-crash-a")
+    id_b = unique_id("home-held-crash-b")
+    conv_a = Conversation.attach(Conversation.new(id_a, UIState.new()), session_a)
+
+    conv_b =
+      Conversation.attach(
+        Conversation.new(id_b, UIState.set_model_name(UIState.new(), "mock-model")),
+        session_b
+      )
+
+    :ok = Session.subscribe(session_a, ingest)
+    :ok = Session.subscribe(session_b, ingest)
+
+    # Start the first Home send while prefix counting is held, then switch away to chat B.
+    armed =
+      state
+      |> Conversations.open(conv_a)
+      |> Conversations.open(conv_b)
+      |> Conversations.open_in_split(id_a)
+      |> MingaEditor.Agent.SessionFollowUp.run(
+        id_a,
+        session_a,
+        {:home_prompt, "Held prefix draft"}
+      )
+
+    assert_receive {:admission_crash_prefix_counting, counter_pid}
+    on_b = MingaEditor.Agent.ConversationWorkflow.open(armed, id_b)
+    assert Conversations.focused_id(on_b) == id_b
+    assert on_b.last_conversation == id_b
+
+    # Drain any pre-crash events from session A before killing its Native provider.
+    drain_agent_events(session_a)
+
+    # Kill session A's Native provider while admission is pending and chat B is open.
+    provider_a = Session.get_provider(session_a)
+    assert is_pid(provider_a)
+    Process.exit(provider_a, :kill)
+
+    # The pending follow-up reply arrives first, restoring the draft and clearing pending_home_draft.
+    settled_reply = settle_through_editor(on_b)
+
+    expected_reason = "Could not send prompt: the model was still starting"
+    assert settled_reply.shell_runtime.state.notice.message == expected_reason
+
+    # Chat B's active agent.error must stay untouched while chat A retains its restored draft error.
+    assert MingaEditor.Shell.Traditional.State.agent(settled_reply.shell_runtime.state).error ==
+             nil
+
+    assert {:ok,
+            %{
+              pending_home_draft: nil,
+              pending_home_draft_session: nil,
+              restored_home_draft_error: ^expected_reason,
+              ui: crashed_ui_a
+            }} = Conversations.fetch(settled_reply, id_a)
+
+    assert PromptBuffer.prompt_text(crashed_ui_a) == "Held prefix draft"
+
+    # Deliver the subsequent {:error, crash_message} broadcast and wait for Native recovery.
+    assert_receive {:agent_event, ^session_a, {:error, _crash_message}} = crash_event
+    {:noreply, after_crash_event} = MingaEditor.handle_info(crash_event, settled_reply)
+
+    after_recovery =
+      receive do
+        {:agent_event, ^session_a, {:connection_changed, %{provider_phase: :running}}} =
+            recovered_conn ->
+          {:noreply, next} = MingaEditor.handle_info(recovered_conn, after_crash_event)
+
+          receive do
+            {:agent_event, ^session_a, {:display_status_changed, :idle}} = recovered_idle ->
+              {:noreply, idle_state} = MingaEditor.handle_info(recovered_idle, next)
+              idle_state
+          after
+            wait_timeout() -> next
+          end
+      after
+        wait_timeout() -> flunk("expected session A Native provider to recover")
+      end
+
+    # Dismiss the temporary notice while still on chat B (simulating notice timeout expiry).
+    expired_on_b = MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss(after_recovery)
+    assert expired_on_b.shell_runtime.state.notice.message == nil
+    assert %{error: nil, display_status: :idle} = Session.editor_snapshot(session_a)
+
+    # Return to chat A after recovery: restored prompt, agent.error, and notice all show the reason.
+    returning = MingaEditor.Agent.ConversationWorkflow.open(expired_on_b, id_a)
+    assert Conversations.focused_id(returning) == id_a
+
+    returned =
+      case returning.agent_connection.arrival do
+        nil ->
+          returning
+
+        %{session: ^session_a, token: token} ->
+          assert_receive {:agent_event, ^session_a, {:editor_arrival_ready, ^token, _capture}} =
+                           arrival_msg
+
+          {:noreply, arrived} = MingaEditor.handle_info(arrival_msg, returning)
+          arrived
+      end
+
+    assert PromptBuffer.prompt_text(returned.workspace.agent_ui) == "Held prefix draft"
+
+    assert MingaEditor.Shell.Traditional.State.agent(returned.shell_runtime.state).error ==
+             expected_reason
+
+    assert returned.shell_runtime.state.notice.message == expected_reason
+
+    # Clean up the parked counter task if still waiting.
+    send(counter_pid, :count)
+  end
+
+  @tag :tmp_dir
   test "aborting a pre-send admission before it settles does not emit :turn_aborted and preserves draft recovery",
        %{state: state, tmp_dir: dir} do
     owner = self()
@@ -1686,4 +1873,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp drain_agent_events(session) do
+    receive do
+      {:agent_event, ^session, _event} -> drain_agent_events(session)
+    after
+      0 -> :ok
+    end
+  end
 end
