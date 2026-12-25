@@ -1271,7 +1271,7 @@ defmodule MingaEditor.State.Launchpad do
     prefix = if expanded_from == "/", do: "/", else: expanded_from <> "/"
 
     if String.starts_with?(path, prefix) do
-      [Path.expand(String.replace_prefix(path, expanded_from, ""), to_root)]
+      [Path.expand(String.replace_prefix(path, prefix, ""), to_root)]
     else
       []
     end

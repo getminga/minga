@@ -528,12 +528,19 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp conversation_timeline_roots(%Conversation{}, fallback), do: fallback
 
   @spec expand_under_roots(String.t(), [String.t()]) :: [String.t()]
-  defp expand_under_roots(path, roots) do
-    case Path.type(path) do
-      :absolute -> [Path.expand(path)]
-      _relative -> Enum.map(roots, &Path.expand(path, &1))
-    end
+  defp expand_under_roots(path, [root, canonical_root | _]) do
+    path
+    |> Launchpad.expanded_candidate_paths(root, canonical_root)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
   end
+
+  defp expand_under_roots(path, [root]) do
+    path
+    |> Launchpad.expanded_candidate_paths(root, nil)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
+  end
+
+  defp expand_under_roots(path, []), do: [Path.expand(path)]
 
   @spec home_recent_locations(EditorState.t()) :: %{String.t() => non_neg_integer()}
   defp home_recent_locations(
@@ -569,8 +576,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
        })
        when place != :outside and recents != [] do
     if is_pid(Process.whereis(Diagnostics)) do
-      roots = [root, home.canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
-      collect_recent_errors(recents, roots)
+      collect_recent_errors(recents, root, home.canonical_root)
     else
       %{}
     end
@@ -578,8 +584,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   defp home_file_errors(%EditorState{}), do: %{}
 
-  @spec collect_recent_errors([String.t()], [String.t()]) :: %{String.t() => non_neg_integer()}
-  defp collect_recent_errors(recents, roots) do
+  @spec collect_recent_errors([String.t()], String.t() | nil, String.t() | nil) ::
+          %{String.t() => non_neg_integer()}
+  defp collect_recent_errors(recents, root, canonical_root) do
+    roots = [root, canonical_root] |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
     for path <- Enum.take(recents, EmptyState.max_primary_rows()),
         abs_path <- expand_under_roots(path, roots),
         errors = safe_diagnostic_error_count(abs_path),

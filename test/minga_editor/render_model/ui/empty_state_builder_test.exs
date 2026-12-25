@@ -513,6 +513,108 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   end
 
   @tag :tmp_dir
+  test "absolute recent file under a symlinked project matches canonical-keyed git, pin, cursor, and diagnostic metadata",
+       %{tmp_dir: dir} do
+    alias Minga.Diagnostics
+    alias Minga.Diagnostics.Diagnostic
+    alias Minga.LSP.SyncServer
+    alias MingaEditor.State, as: EditorState
+    alias MingaEditor.State.Pins
+
+    real_proj = Path.join(dir, "real-project")
+    link_proj = Path.join(dir, "project-alias")
+    File.mkdir_p!(Path.join(real_proj, "lib"))
+    File.write!(Path.join(real_proj, "mix.exs"), "")
+    File.write!(Path.join(real_proj, "lib/a.ex"), "defmodule A, do: nil\n")
+    File.ln_s!(real_proj, link_proj)
+
+    {:ok, canonical_proj} = Minga.Project.Root.canonical_path(real_proj)
+    canonical_file = Path.join(canonical_proj, "lib/a.ex")
+    alias_file = Path.join(link_proj, "lib/a.ex")
+
+    Minga.Git.Stub.set_root(canonical_proj, canonical_proj)
+    Minga.Git.Stub.set_branch(canonical_proj, "main")
+
+    Minga.Git.Stub.set_status(canonical_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    source = {__MODULE__, self()}
+
+    Diagnostics.publish(source, SyncServer.path_to_uri(canonical_file), [
+      %Diagnostic{
+        range: %{start_line: 0, start_col: 0, end_line: 0, end_col: 5},
+        severity: :error,
+        message: "err 1"
+      }
+    ])
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_proj)
+      Diagnostics.clear_source(source)
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: link_proj,
+        place: :project,
+        recents: [alias_file],
+        projects: []
+      )
+
+    state =
+      TestHelpers.base_state()
+      |> EditorState.put_pins(Pins.restore(canonical_proj, [canonical_file]))
+      |> EditorState.record_recent_cursors([{canonical_file, 41}])
+
+    empty_win = Window.new_empty_state(1, 24, 80)
+
+    empty_windows = %Windows{
+      tree: {:leaf, 1},
+      map: %{1 => empty_win},
+      active: 1,
+      next_id: 2
+    }
+
+    workspace = %{state.workspace | launchpad: lp, windows: empty_windows}
+    state = %{state | workspace: workspace}
+    input = Input.from_editor_state(state)
+
+    context = %Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: %Windows{
+        tree: {:leaf, 1},
+        map: %{1 => render_window(empty_win)},
+        active: 1,
+        next_id: 2
+      },
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(context)
+
+    assert [
+             %{
+               filename: "a.ex",
+               git_status: "M",
+               line_hint: "Ln 42",
+               pinned?: true,
+               error_count: 1
+             }
+           ] = section(model, :recent).items
+  end
+
+  @tag :tmp_dir
   test "remote conversation edit timeline sharing a local path does not mark the local recent file as Minga-edited",
        %{tmp_dir: dir} do
     file_a = Path.join(dir, "lib/a.ex")

@@ -758,6 +758,20 @@ defmodule MingaEditor.State.LaunchpadTest do
 
     assert project_home.git == %{branch: "feat/symlink", changed: 1}
     assert project_home.git_statuses == %{Path.join(canonical_proj, "lib/a.ex") => "M"}
+
+    alias_file = Path.join(symlink_proj, "lib/a.ex")
+    canonical_file = Path.join(canonical_proj, "lib/a.ex")
+
+    assert canonical_file in Launchpad.expanded_candidate_paths(
+             alias_file,
+             symlink_proj,
+             canonical_proj
+           )
+
+    abs_recent_home =
+      Launchpad.new(project_root: symlink_proj, place: :project, recents: [alias_file])
+
+    assert abs_recent_home.git_statuses == %{canonical_file => "M"}
   end
 
   test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{
