@@ -243,6 +243,8 @@ defmodule MingaAgent.Session do
             optional(reference()) => {reference(), [TurnExecution.content()]}
           },
           pending_volatile_recall_order: [reference()],
+          settled_volatile_recalls: %{optional(reference()) => reference()},
+          settled_volatile_recall_order: [reference()],
           tool_worktree: MingaAgent.WorktreeScope.selection(),
           event_log_server: GenServer.server(),
           event_log_failure: event_log_failure() | nil,
@@ -2441,6 +2443,8 @@ defmodule MingaAgent.Session do
       move_commit_receipt_order: [],
       pending_volatile_recalls: %{},
       pending_volatile_recall_order: [],
+      settled_volatile_recalls: %{},
+      settled_volatile_recall_order: [],
       tool_worktree: nil,
       event_log_server: Keyword.get(opts, :event_log_server, EventLog),
       event_log_failure: nil,
@@ -3054,7 +3058,7 @@ defmodule MingaAgent.Session do
         {:reply, {:error, :stale_target}, state}
 
       true ->
-        {:reply, :ok, drop_pending_volatile_recall(state, recall_ref, conversation)}
+        {:reply, :ok, settle_volatile_recall(state, recall_ref, conversation)}
     end
   end
 
@@ -6729,6 +6733,8 @@ defmodule MingaAgent.Session do
         tool_worktree: nil,
         pending_volatile_recalls: %{},
         pending_volatile_recall_order: [],
+        settled_volatile_recalls: %{},
+        settled_volatile_recall_order: [],
         created_at: now
     }
 
@@ -19030,42 +19036,44 @@ defmodule MingaAgent.Session do
   @spec do_recall_volatile_as(state(), reference(), reference()) ::
           {:reply, {:ok, reference(), [TurnExecution.content()]}, state()}
   defp do_recall_volatile_as(state, conversation, recall_ref) do
-    {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
-    fresh = steering ++ follow_up
+    with nil <- Map.get(state.pending_volatile_recalls, recall_ref),
+         nil <- Map.get(state.settled_volatile_recalls, recall_ref) do
+      {{steering, follow_up}, execution} = TurnExecution.recall_queues(state.turn_execution)
+      fresh = steering ++ follow_up
+      state = %{state | turn_execution: execution}
 
-    existing =
-      case Map.get(state.pending_volatile_recalls, recall_ref) do
-        {^conversation, entries} -> entries
-        _other -> []
+      if fresh == [] do
+        {:reply, {:ok, recall_ref, []},
+         record_settled_volatile_recall(state, recall_ref, conversation)}
+      else
+        next =
+          state
+          |> record_pending_volatile_recall(recall_ref, conversation, fresh)
+          |> broadcast(:queues_recalled)
+
+        {:reply, {:ok, recall_ref, fresh}, next}
       end
+    else
+      {^conversation, entries} ->
+        {:reply, {:ok, recall_ref, entries}, state}
 
-    combined = existing ++ fresh
+      ^conversation ->
+        {:reply, {:ok, recall_ref, []}, state}
 
-    state =
-      state
-      |> Map.put(:turn_execution, execution)
-      |> maybe_record_pending_volatile_recall(recall_ref, conversation, combined)
-
-    state = if fresh != [], do: broadcast(state, :queues_recalled), else: state
-    {:reply, {:ok, recall_ref, combined}, state}
+      _other_conversation ->
+        {:reply, {:error, :stale_target}, state}
+    end
   end
 
-  @spec maybe_record_pending_volatile_recall(
+  @spec record_pending_volatile_recall(
           state(),
           reference(),
           reference(),
           [TurnExecution.content()]
         ) :: state()
-  defp maybe_record_pending_volatile_recall(state, _recall_ref, _conversation, []), do: state
-
-  defp maybe_record_pending_volatile_recall(state, recall_ref, conversation, entries) do
+  defp record_pending_volatile_recall(state, recall_ref, conversation, entries) do
     recalls = Map.put(state.pending_volatile_recalls, recall_ref, {conversation, entries})
-
-    order =
-      if Map.has_key?(state.pending_volatile_recalls, recall_ref),
-        do: state.pending_volatile_recall_order,
-        else: [recall_ref | state.pending_volatile_recall_order]
-
+    order = [recall_ref | state.pending_volatile_recall_order]
     {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
 
     %{
@@ -19073,6 +19081,13 @@ defmodule MingaAgent.Session do
       | pending_volatile_recalls: Map.drop(recalls, evicted),
         pending_volatile_recall_order: kept_order
     }
+  end
+
+  @spec settle_volatile_recall(state(), reference(), reference()) :: state()
+  defp settle_volatile_recall(state, recall_ref, conversation) do
+    state
+    |> drop_pending_volatile_recall(recall_ref, conversation)
+    |> record_settled_volatile_recall(recall_ref, conversation)
   end
 
   @spec drop_pending_volatile_recall(state(), reference(), reference()) :: state()
@@ -19088,6 +19103,25 @@ defmodule MingaAgent.Session do
 
       _other ->
         state
+    end
+  end
+
+  @spec record_settled_volatile_recall(state(), reference(), reference()) :: state()
+  defp record_settled_volatile_recall(state, recall_ref, conversation) do
+    case Map.get(state.settled_volatile_recalls, recall_ref) do
+      ^conversation ->
+        state
+
+      _other ->
+        settled = Map.put(state.settled_volatile_recalls, recall_ref, conversation)
+        order = [recall_ref | state.settled_volatile_recall_order]
+        {kept_order, evicted} = Enum.split(order, @max_pending_volatile_recalls)
+
+        %{
+          state
+          | settled_volatile_recalls: Map.drop(settled, evicted),
+            settled_volatile_recall_order: kept_order
+        }
     end
   end
 

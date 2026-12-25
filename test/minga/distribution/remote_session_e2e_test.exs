@@ -1665,6 +1665,63 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     )
   end
 
+  test "duplicate recall_ref leaves newer queued prompts untouched across pending, empty, and acknowledged states",
+       %{server: server} do
+    assert {:ok, %{session_id: id, pid: session, token: token}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    driver = attach_editor(id, session, token)
+    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    assert :ok = SessionClient.drive(driver, {:prompt, "Hold the active turn"})
+
+    # 1. Empty receipt: duplicate recall_ref must not steal a prompt queued afterward.
+    empty_ref = make_ref()
+
+    assert {:ok, ^empty_ref, []} =
+             SessionClient.drive(driver, {:recall_volatile, conv, empty_ref})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "queued after empty"})
+
+    assert {:ok, ^empty_ref, []} =
+             SessionClient.drive(driver, {:recall_volatile, conv, empty_ref})
+
+    assert {[], ["queued after empty"]} = Session.get_queued_messages(session)
+
+    # 2. Pending receipt: duplicate recall_ref returns the exact initial receipt without draining newer prompts.
+    pending_ref = make_ref()
+
+    assert {:ok, ^pending_ref, ["queued after empty"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, pending_ref})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "queued while pending"})
+
+    assert {:ok, ^pending_ref, ["queued after empty"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, pending_ref})
+
+    assert {[], ["queued while pending"]} = Session.get_queued_messages(session)
+
+    # 3. Acknowledged receipt: duplicate recall_ref returns [] and keeps newer prompts in TurnExecution.
+    assert :ok = SessionClient.drive(driver, {:ack_volatile_recall, conv, pending_ref})
+
+    assert {:ok, ^pending_ref, []} =
+             SessionClient.drive(driver, {:recall_volatile, conv, pending_ref})
+
+    assert {[], ["queued while pending"]} = Session.get_queued_messages(session)
+
+    fresh_ref = make_ref()
+
+    assert {:ok, ^fresh_ref, ["queued while pending"]} =
+             SessionClient.drive(driver, {:recall_volatile, conv, fresh_ref})
+
+    assert :ok = SessionClient.drive(driver, {:ack_volatile_recall, conv, fresh_ref})
+    assert {[], []} = Session.get_queued_messages(session)
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 
