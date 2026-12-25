@@ -589,14 +589,41 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec safe_preview_set(state(), atom(), term()) :: state()
   defp safe_preview_set(%EditorState{} = state, key, value) do
-    safe_set(state.interaction.options_server, key, value)
-    seq = System.unique_integer([:monotonic, :positive])
+    opts = state.interaction.options_server
 
     update_onboarding_snapshot(state, fn snapshot ->
-      preview_seqs = Map.put(Map.get(snapshot, :preview_seqs, %{}), key, seq)
-      Map.put(snapshot, :preview_seqs, preview_seqs)
+      preview_seqs = Map.get(snapshot, :preview_seqs, %{})
+      snapshot = maybe_refresh_external_baseline(snapshot, opts, key, preview_seqs)
+      safe_set(opts, key, value)
+      seq = System.unique_integer([:monotonic, :positive])
+      Map.put(snapshot, :preview_seqs, Map.put(preview_seqs, key, seq))
     end)
   end
+
+  @spec maybe_refresh_external_baseline(
+          Onboarding.rollback_snapshot(),
+          Options.server(),
+          atom(),
+          %{atom() => pos_integer()}
+        ) :: Onboarding.rollback_snapshot()
+  defp maybe_refresh_external_baseline(snapshot, opts, key, preview_seqs) do
+    if option_changed_since?(opts, key, Map.get(preview_seqs, key)) do
+      external_val = safe_option(opts, key, Map.get(snapshot, key))
+
+      snapshot
+      |> Map.put(key, external_val)
+      |> maybe_clear_snapshot_font_override(key)
+    else
+      snapshot
+    end
+  end
+
+  @spec maybe_clear_snapshot_font_override(Onboarding.rollback_snapshot(), atom()) ::
+          Onboarding.rollback_snapshot()
+  defp maybe_clear_snapshot_font_override(snapshot, :font_size),
+    do: Map.put(snapshot, :font_size_override, nil)
+
+  defp maybe_clear_snapshot_font_override(snapshot, _key), do: snapshot
 
   @spec preview_seq(state(), atom()) :: integer() | nil
   defp preview_seq(state, key) do

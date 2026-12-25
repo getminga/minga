@@ -567,6 +567,58 @@ defmodule MingaEditor.OnboardingTest do
       assert skipped.appearance.font_size_override == nil
       assert Options.get(opts, :theme) == :catppuccin_frappe
     end
+
+    test "cancel and skip preserve latest external Settings baseline even when the same control is previewed again in Setup" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      # Case 1: 13 -> preview 15 -> external 17 -> preview 19 -> cancel -> reverts to 17 (not 13).
+      st1 =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+      st1 = OnboardingCommands.set_font_size(st1, 19)
+      assert Options.get(opts, :font_size) == 19
+
+      cancelled1 = OnboardingCommands.cancel(st1)
+      assert current_onboarding(cancelled1) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled1.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+
+      # Case 2: 17 -> preview 19 -> external 21 -> cancel -> keeps newer 21.
+      st2 =
+        open_setup(cancelled1)
+        |> OnboardingCommands.set_font_size(19)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 21)
+
+      cancelled2 = OnboardingCommands.cancel(st2)
+      assert current_onboarding(cancelled2) == nil
+      assert Options.get(opts, :font_size) == 21
+      assert cancelled2.appearance.font_size_override == nil
+
+      # Case 3: Skip on :setup after re-previewing the same externally edited control -> restores 23.
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+
+      st3 =
+        open_setup(cancelled2)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 23)
+      st3 = OnboardingCommands.set_font_size(st3, 25)
+      skipped = OnboardingCommands.skip(st3)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 23
+      assert skipped.appearance.font_size_override == nil
+    end
   end
 
   describe "gui_action decoding for 0x94..0xA2" do
