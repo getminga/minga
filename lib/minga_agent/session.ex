@@ -18486,6 +18486,10 @@ defmodule MingaAgent.Session do
 
   @impl GenServer
   @spec format_status(map()) :: map()
+  def format_status(%{message: {:"$gen_call", _from, inner}} = status) do
+    status |> Map.replace(:message, inner) |> format_status()
+  end
+
   def format_status(%{message: {operation, _, _, _}} = status)
       when operation in [:start_attached_task, :admit_attached_task] do
     status
@@ -18529,8 +18533,9 @@ defmodule MingaAgent.Session do
       %{message: {:place_queued_input, _, _, _}} ->
         status |> Map.replace(:message, :place_queued_input) |> Map.replace(:reason, :redacted)
 
-      %{message: {:remote_composer, _, _, _}} ->
-        status |> Map.replace(:message, :remote_composer) |> Map.replace(:reason, :redacted)
+      %{message: {operation, _, _, _}}
+      when operation in [:remote_composer, :recall_volatile_as, :ack_volatile_recall_as] ->
+        status |> Map.replace(:message, operation) |> Map.replace(:reason, :redacted)
 
       _other ->
         status

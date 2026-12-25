@@ -604,9 +604,41 @@ defmodule MingaEditor.Remote.SessionClient do
     :erpc.call(remote_node, RemoteAPI, function, args, timeout)
   catch
     :exit, reason ->
-      {:error, {:remote_unavailable, reason}}
+      {:error, {:remote_unavailable, sanitize_exit_reason(reason)}}
 
     :error, {:erpc, reason} when reason in [:timeout, :noconnection] ->
       {:error, {:remote_unavailable, reason}}
+
+    :error, {:erpc, _reason} ->
+      {:error, {:remote_unavailable, :erpc_error}}
+
+    :error, {:exception, :undef, [{RemoteAPI, ^function, _arity_or_args, _loc} | _rest]} ->
+      {:error, :unsupported}
+
+    :error, :undef ->
+      {:error, :unsupported}
+
+    :error, {:exception, _reason, _stack} ->
+      {:error, {:remote_unavailable, :remote_exception}}
+
+    :error, _reason ->
+      {:error, {:remote_unavailable, :remote_error}}
+
+    :throw, _reason ->
+      {:error, {:remote_unavailable, :remote_throw}}
   end
+
+  @spec sanitize_exit_reason(term()) :: atom()
+  defp sanitize_exit_reason(:timeout), do: :timeout
+  defp sanitize_exit_reason({:timeout, _mfa}), do: :timeout
+  defp sanitize_exit_reason(:noconnection), do: :noconnection
+  defp sanitize_exit_reason({:noconnection, _mfa}), do: :noconnection
+  defp sanitize_exit_reason(:noproc), do: :noproc
+  defp sanitize_exit_reason({:noproc, _mfa}), do: :noproc
+  defp sanitize_exit_reason(:killed), do: :killed
+  defp sanitize_exit_reason({:killed, _mfa}), do: :killed
+  defp sanitize_exit_reason({:normal, _mfa}), do: :noproc
+  defp sanitize_exit_reason({:shutdown, _mfa}), do: :noproc
+  defp sanitize_exit_reason({{:shutdown, _}, _mfa}), do: :noproc
+  defp sanitize_exit_reason(_other), do: :remote_error
 end

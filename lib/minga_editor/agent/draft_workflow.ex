@@ -1728,7 +1728,7 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         {:volatile_queue_recalled, session, conversation, owner, queued, reply_opts}
 
       {:error, reason} ->
-        reply_opts = Keyword.put(opts, :reason, reason)
+        reply_opts = Keyword.merge(opts, reason: reason, recall_ref: recall_ref)
         {:volatile_queue_recall_failed, session, conversation, owner, reply_opts}
     end
   end
@@ -1740,7 +1740,10 @@ defmodule MingaEditor.Agent.DraftWorkflow do
       else: state
   end
 
-  @spec volatile_recall_failure_outcome(term()) :: :recall_refused | :volatile_recall_uncertain
+  @spec volatile_recall_failure_outcome(term()) ::
+          :recall_refused | :volatile_recall_unsupported | :volatile_recall_uncertain
+  defp volatile_recall_failure_outcome(:unsupported), do: :volatile_recall_unsupported
+
   defp volatile_recall_failure_outcome(reason)
        when reason in [:not_driver, :saved_draft_required, :stale_target],
        do: :recall_refused
@@ -1751,19 +1754,44 @@ defmodule MingaEditor.Agent.DraftWorkflow do
   @spec apply_volatile_recall_failure(State.t(), pid(), reference(), String.t(), keyword()) ::
           State.t()
   def apply_volatile_recall_failure(state, session, conversation, owner, opts \\ []) do
-    if Keyword.get(opts, :announce?, false) do
-      outcome = volatile_recall_failure_outcome(Keyword.get(opts, :reason, :not_driver))
+    reason = Keyword.get(opts, :reason, :not_driver)
+    recall_ref = Keyword.get(opts, :recall_ref)
 
-      update_origin(state, owner, fn
-        %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
-          {outcome, ui}
+    cond do
+      Keyword.get(opts, :announce?, false) ->
+        announce_volatile_recall_failure(state, session, conversation, owner, reason, recall_ref)
 
-        ui ->
-          {:unchanged, ui}
-      end)
-    else
-      state
+      reason == :unsupported ->
+        clear_matching_volatile_recall(state, session, conversation, owner, recall_ref)
+
+      true ->
+        state
     end
+  end
+
+  @spec announce_volatile_recall_failure(
+          State.t(),
+          pid(),
+          reference(),
+          Conversation.id(),
+          term(),
+          reference() | nil
+        ) :: State.t()
+  defp announce_volatile_recall_failure(state, session, conversation, owner, reason, recall_ref) do
+    outcome = volatile_recall_failure_outcome(reason)
+
+    update_origin(state, owner, fn
+      %UIState{connection: %{target: %{session: ^session}, conversation: ^conversation}} = ui ->
+        updated =
+          if reason == :unsupported,
+            do: UIState.clear_volatile_recall(ui, session, conversation, recall_ref),
+            else: ui
+
+        {outcome, updated}
+
+      ui ->
+        {:unchanged, ui}
+    end)
   end
 
   @doc "Restores recalled input to the originating conversation without replacing newer draft text."
@@ -2856,7 +2884,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
        do: report(state, outcome)
 
   defp report_inactive(state, outcome, _label)
-       when outcome in [:recall_refused, :recall_conflict, :volatile_recall_uncertain],
+       when outcome in [
+              :recall_refused,
+              :recall_conflict,
+              :volatile_recall_unsupported,
+              :volatile_recall_uncertain
+            ],
        do: report(state, outcome)
 
   defp report_inactive(state, {:queue_recall_refused, _reason} = outcome, _label),
@@ -2994,6 +3027,9 @@ defmodule MingaEditor.Agent.DraftWorkflow do
         state,
         "Queued input could not be recalled. The queue and current draft were kept."
       )
+
+  defp report(state, :volatile_recall_unsupported),
+    do: NoticeWorkflow.publish(state, "Remote peer does not support queue recall.")
 
   defp report(state, :volatile_recall_uncertain),
     do:

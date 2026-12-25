@@ -1722,6 +1722,182 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {[], []} = Session.get_queued_messages(session)
   end
 
+  test "mixed-version v2 peer without recall RPCs keeps conversation live and SessionClient redacts exit secrets",
+       %{server: server} do
+    assert {:ok, %{session_id: id, pid: session, token: token}} =
+             SessionClient.start_session(server,
+               provider: Minga.Test.SessionSlowMockProvider,
+               persist?: false
+             )
+
+    # Strip recall_volatile/6 and ack_volatile_recall/6 from RemoteAPI on the peer while keeping API v2.
+    {MingaAgent.RemoteAPI, beam_binary, _beam_path} =
+      :erpc.call(server, :code, :get_object_code, [MingaAgent.RemoteAPI])
+
+    {:ok, {MingaAgent.RemoteAPI, [{:abstract_code, {:raw_abstract_v1, forms}}]}} =
+      :beam_lib.chunks(beam_binary, [:abstract_code])
+
+    legacy_forms =
+      forms
+      |> Enum.reject(fn
+        {:function, _, name, 6, _} when name in [:recall_volatile, :ack_volatile_recall] ->
+          true
+
+        {:attribute, _, :spec, {{name, 6}, _}}
+        when name in [:recall_volatile, :ack_volatile_recall] ->
+          true
+
+        _other ->
+          false
+      end)
+      |> Enum.map(fn
+        {:attribute, line, :export, exports} ->
+          {:attribute, line, :export,
+           Enum.reject(exports, fn {name, arity} ->
+             name in [:recall_volatile, :ack_volatile_recall] and arity == 6
+           end)}
+
+        other ->
+          other
+      end)
+
+    {:ok, MingaAgent.RemoteAPI, legacy_binary} =
+      :compile.forms(legacy_forms, [:nowarn_unused_vars])
+
+    assert {:module, MingaAgent.RemoteAPI} =
+             :erpc.call(server, :code, :load_binary, [
+               MingaAgent.RemoteAPI,
+               ~c"legacy_remote_api.ex",
+               legacy_binary
+             ])
+
+    assert :ok = ConnectionManager.check_remote_api_version(server)
+
+    assert false ==
+             :erpc.call(server, Kernel, :function_exported?, [
+               MingaAgent.RemoteAPI,
+               :recall_volatile,
+               6
+             ])
+
+    register_connected_peer("fixture", server)
+    editor = start_editor("ordinary source\nsecond line\n", rendering: :disabled)
+
+    :erlang.trace(editor.editor, true, [:receive])
+
+    driver =
+      try do
+        Call.replace_state(
+          editor.editor,
+          &ConversationRestore.schedule(&1, {id, "fixture"}, nil, nil)
+        )
+
+        state =
+          wait_until(
+            editor,
+            fn editor_state ->
+              Conversations.focused_id(editor_state) == id and
+                match?(
+                  %Attachment{session: ^session},
+                  SessionClient.driver(editor_state, session)
+                )
+            end,
+            message: "expected mixed-version v2 peer to attach"
+          )
+
+        driver = SessionClient.driver(state, session)
+        endpoint = driver.pid
+        assert_receive {:trace, _, :receive, {:remote_agent_authority_ready, ^endpoint, ^session}}
+        driver
+      after
+        :erlang.trace(editor.editor, false, [:receive])
+      end
+
+    assert :ok = SessionClient.drive(driver, {:prompt, "Hold the active turn"})
+
+    assert {:queued, :follow_up} =
+             SessionClient.drive(driver, {:volatile_follow_up, "keep on v2 peer"})
+
+    Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.dequeue_to_editor/1)
+
+    after_dequeue =
+      wait_until(
+        editor,
+        fn editor_state ->
+          editor_state.shell_runtime.state.notice != nil and
+            editor_state.shell_runtime.state.notice.message ==
+              "Remote peer does not support queue recall."
+        end,
+        message: "expected unsupported recall notice on older v2 peer"
+      )
+
+    # Conversation remains live and attached, and the queue stays intact.
+    assert Process.alive?(driver.pid)
+    assert SessionClient.driver(after_dequeue, session) == driver
+    assert after_dequeue.workspace.agent_ui.pending_volatile_recall == nil
+    assert {[], ["keep on v2 peer"]} = Session.get_queued_messages(session)
+
+    assert {:error, :unsupported} =
+             SessionClient.drive(driver, {:ack_volatile_recall, make_ref(), make_ref()})
+
+    assert Process.alive?(driver.pid)
+
+    # Restore full RemoteAPI on peer and verify SessionClient strips receipts/tokens on exit errors.
+    assert {:module, MingaAgent.RemoteAPI} =
+             :erpc.call(server, :code, :load_binary, [
+               MingaAgent.RemoteAPI,
+               ~c"restored_remote_api.ex",
+               beam_binary
+             ])
+
+    secret_receipt = "secret-receipt-sentinel-8811"
+    %{connection: %{conversation: conv}} = Session.editor_snapshot(session)
+    assert :ok = :erpc.call(server, MingaAgent.SessionManager, :stop_session, [id])
+    refute :erpc.call(server, Process, :alive?, [session])
+
+    # Calling recall_volatile/ack_volatile_recall against a stopped session must redact receipt and token.
+    result_without_session =
+      SessionClient.recall_volatile({session, id}, {self(), secret_receipt}, conv, make_ref())
+
+    assert {:error, _reason} = result_without_session
+    refute inspect(result_without_session) =~ secret_receipt
+    refute inspect(result_without_session) =~ token
+
+    # Even if a session exits mid-call with a driver receipt in GenServer.call args, erpc strips it.
+    {:ok, %{session_id: id2, pid: session2, token: token2}} =
+      SessionClient.start_session(server, provider: @stub, persist?: false)
+
+    :ok = :sys.suspend(session2)
+    trace = ReceiveTrace.start(session2)
+
+    task =
+      Task.async(fn ->
+        SessionClient.recall_volatile(
+          {session2, id2},
+          {self(), secret_receipt},
+          make_ref(),
+          make_ref()
+        )
+      end)
+
+    # Wait until GenServer.call enters session2's mailbox, then kill session2.
+    {:messages, initial_msgs} = :erpc.call(server, Process, :info, [session2, :messages])
+
+    unless Enum.any?(initial_msgs, &match?({:"$gen_call", _, {:recall_volatile_as, _, _, _}}, &1)) do
+      ReceiveTrace.await(trace, &match?({:"$gen_call", _, {:recall_volatile_as, _, _, _}}, &1))
+    end
+
+    ReceiveTrace.stop(trace)
+
+    :erpc.call(server, Process, :exit, [session2, :kill])
+    killed_result = Task.await(task, 5_000)
+
+    assert {:error, {:remote_unavailable, reason}} = killed_result
+    assert is_atom(reason)
+    refute inspect(killed_result) =~ secret_receipt
+    refute inspect(killed_result) =~ token2
+  end
+
   defp register_connected_peer(name, node) do
     assert node in Node.list()
 
