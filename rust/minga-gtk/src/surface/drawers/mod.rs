@@ -177,7 +177,11 @@ fn connect_button(
         glib::Propagation::Proceed
     });
     button.add_controller(capture);
-    button.connect_clicked(move |_| {
+    button.connect_clicked(move |btn| {
+        if !btn.is_sensitive() {
+            pressed.set(None);
+            return;
+        }
         if let Some((offer, row)) = pressed.take().unwrap_or_else(|| target()) {
             activate(offer, row);
         }
