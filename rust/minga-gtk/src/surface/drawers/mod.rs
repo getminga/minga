@@ -989,7 +989,7 @@ pub struct StructuredListDrawer {
     actions: Rc<Actions>,
     current: Rc<RefCell<Option<Arc<StructuredListChrome>>>>,
     last_hints: RefCell<Option<(bool, u64, Vec<StructuredListHint>)>>,
-    last_controls: RefCell<Option<(bool, Vec<StructuredListControl>)>>,
+    last_controls: RefCell<Option<(bool, u64, Vec<StructuredListControl>)>>,
     hint_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     control_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     pending_focus: Rc<RefCell<Option<(u64, DrawerFocus)>>>,
@@ -1919,21 +1919,23 @@ impl StructuredListDrawer {
             }
         }
 
-        let controls_unchanged =
-            self.last_controls
-                .borrow()
-                .as_ref()
-                .is_some_and(|(prev_hits, controls)| {
-                    *prev_hits == allows_hits && *controls == drawer.controls
-                });
+        let controls_unchanged = self.last_controls.borrow().as_ref().is_some_and(
+            |(prev_hits, prev_offer, controls)| {
+                *prev_hits == allows_hits
+                    && *prev_offer == drawer.offer
+                    && *controls == drawer.controls
+            },
+        );
         if !controls_unchanged {
-            *self.last_controls.borrow_mut() = Some((allows_hits, drawer.controls.clone()));
+            *self.last_controls.borrow_mut() =
+                Some((allows_hits, drawer.offer, drawer.controls.clone()));
             self.clear_controls();
             let mut pills = Vec::new();
             for control in &drawer.controls {
                 match control.kind {
                     StructuredListControlKind::Filter => {
-                        let pill = build_control_pill(control, &self.actions, allows_hits);
+                        let pill =
+                            build_control_pill(control, &self.actions, allows_hits, drawer.offer);
                         self.control_buttons
                             .borrow_mut()
                             .push((control.action_id.clone(), pill.button.clone()));
@@ -1941,7 +1943,8 @@ impl StructuredListDrawer {
                         pills.push(pill);
                     }
                     StructuredListControlKind::Toolbar => {
-                        let pill = build_control_pill(control, &self.actions, allows_hits);
+                        let pill =
+                            build_control_pill(control, &self.actions, allows_hits, drawer.offer);
                         self.control_buttons
                             .borrow_mut()
                             .push((control.action_id.clone(), pill.button.clone()));
@@ -1949,7 +1952,8 @@ impl StructuredListDrawer {
                         pills.push(pill);
                     }
                     StructuredListControlKind::Footer => {
-                        let btn = build_footer_control(control, &self.actions, allows_hits);
+                        let btn =
+                            build_footer_control(control, &self.actions, allows_hits, drawer.offer);
                         self.control_buttons
                             .borrow_mut()
                             .push((control.action_id.clone(), btn.clone()));
@@ -2272,6 +2276,7 @@ fn build_control_pill(
     control: &StructuredListControl,
     actions: &Rc<Actions>,
     allows_hits: bool,
+    presented_offer: u64,
 ) -> ControlPill {
     let key_text = safe_text(&control.key);
     let label_text = safe_text(&control.label);
@@ -2343,14 +2348,10 @@ fn build_control_pill(
     }
 
     let action_id = control.action_id.clone();
-    let actions_ref = Rc::clone(actions);
     let actions_send = Rc::clone(actions);
     connect_button(
         &button,
-        move || {
-            let offer = actions_ref.offer.get();
-            (offer != 0).then_some((offer, 0))
-        },
+        move || (presented_offer != 0).then_some((presented_offer, 0)),
         move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
     );
     ControlPill {
@@ -2364,6 +2365,7 @@ fn build_footer_control(
     control: &StructuredListControl,
     actions: &Rc<Actions>,
     allows_hits: bool,
+    presented_offer: u64,
 ) -> gtk::Button {
     let key_text = safe_text(&control.key);
     let label_text = safe_text(&control.label);
@@ -2402,14 +2404,10 @@ fn build_footer_control(
         button.update_property(&[gtk::accessible::Property::KeyShortcuts(key_text.as_ref())]);
     }
     let action_id = control.action_id.clone();
-    let actions_ref = Rc::clone(actions);
     let actions_send = Rc::clone(actions);
     connect_button(
         &button,
-        move || {
-            let offer = actions_ref.offer.get();
-            (offer != 0).then_some((offer, 0))
-        },
+        move || (presented_offer != 0).then_some((presented_offer, 0)),
         move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
     );
     button
