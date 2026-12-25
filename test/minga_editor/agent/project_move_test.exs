@@ -833,7 +833,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               {:copied_files_remaining,
                {:file_move_failed, ^file_b, {:copy_failed, ^partial_b, :eio}}, [^target_a]}} =
                ProjectMove.move_scratch_files(scratch_dir, target,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 exdev_fn: fn _ -> true end,
                  cp_fn: fn src, dst ->
                    if Path.basename(src) == "b.txt" do
                      File.write!(dst, "partial")
@@ -881,7 +881,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                 {:source_retained_recoverable, ^file_b, ^target_b}
               ]} =
                ProjectMove.move_scratch_files(scratch_dir, target,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 exdev_fn: fn _ -> true end,
                  rm_fn: fn path ->
                    send(parent, {:unexpected_rm, path})
                    File.rm_rf(path)
@@ -917,11 +917,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
               {:rollback_failed, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}},
                [{:collision, ^file_a}]}} =
                ProjectMove.move_scratch_files(scratch_dir, target,
-                 rename_fn: fn src, dst ->
-                   if Path.basename(src) == "b.txt",
-                     do: {:error, :exdev},
-                     else: File.rename(src, dst)
-                 end,
+                 exdev_fn: &(Path.basename(&1) == "b.txt"),
                  cp_fn: fn src, dst ->
                    if Path.basename(src) == "b.txt" do
                      File.write!(file_a, "new-in-scratch")
@@ -986,7 +982,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  scratch,
                  {:existing, canon_target},
                  true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end,
+                 exdev_fn: fn _ -> true end,
                  rm_fn: fn path ->
                    send(parent, {:unexpected_rm, path})
                    File.rm_rf(path)
@@ -1064,7 +1060,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                    scratch,
                    {:existing, canon_target},
                    true,
-                   rename_fn: fn _, _ -> {:error, :exdev} end,
+                   exdev_fn: fn _ -> true end,
                    cp_fn: fn src, dst ->
                      res = File.cp_r(src, dst)
                      :ok = :file.write(handle, "v2-via-open-handle\n")
@@ -1142,7 +1138,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  scratch,
                  {:existing, canon_target},
                  true,
-                 rename_fn: fn _, _ -> {:error, :exdev} end
+                 exdev_fn: fn _ -> true end
                )
 
       formatted = ProjectMove.format_error(err)
@@ -1154,6 +1150,140 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(src_nested, "child.txt")) == "nested-content"
       assert File.read!(dst_a) == "alpha"
       assert File.read!(Path.join(dst_nested, "child.txt")) == "nested-content"
+    end
+
+    test "preserves 0o700 mode on cross-volume directory copies via private staging",
+         %{tmp_dir: dir} do
+      store_dir = Path.join(dir, "store")
+      session_id = "session-exdev-0700-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      secret_dir = Path.join(scratch_dir, "private")
+      sub_dir = Path.join(secret_dir, "sub")
+      key_file = Path.join(sub_dir, "key.txt")
+      link_file = Path.join(secret_dir, "latest")
+      File.mkdir_p!(sub_dir)
+      File.write!(key_file, "secret-key")
+      File.chmod!(key_file, 0o600)
+      File.ln_s!("sub/key.txt", link_file)
+      File.chmod!(sub_dir, 0o700)
+      File.chmod!(secret_dir, 0o700)
+
+      outside =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-exdev-0700-#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      target = Path.join(outside, "exdev-0700-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      dst_secret = Path.join(canon_target, "private")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert {:ok_with_warning, ^canon_target, false, true,
+              [{:source_retained_recoverable, ^secret_dir, ^dst_secret}]} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 {:existing, canon_target},
+                 true,
+                 exdev_fn: fn _ -> true end
+               )
+
+      assert File.lstat!(dst_secret).mode == 0o40700
+      assert File.lstat!(Path.join(dst_secret, "sub")).mode == 0o40700
+      assert File.lstat!(Path.join([dst_secret, "sub", "key.txt"])).mode == 0o100600
+      assert File.read!(Path.join([dst_secret, "sub", "key.txt"])) == "secret-key"
+      assert File.read_link!(Path.join(dst_secret, "latest")) == "sub/key.txt"
+      refute Enum.any?(File.ls!(canon_target), &String.starts_with?(&1, ".minga-stage-"))
+      assert File.read!(key_file) == "secret-key"
+    end
+
+    test "refuses without overwriting when a destination entry appears between validation and same-volume publication",
+         %{tmp_dir: dir} do
+      session_id = "session-forward-race-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      src_a = Path.join(scratch_dir, "a.txt")
+      src_b = Path.join(scratch_dir, "b.txt")
+      File.write!(src_a, "from-scratch-a")
+      File.write!(src_b, "from-scratch-b")
+
+      target = Path.join(dir, "forward-race-target")
+      File.mkdir_p!(target)
+      dst_a = Path.join(target, "a.txt")
+      dst_b = Path.join(target, "b.txt")
+
+      assert {:error, {:collision, ^dst_b}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 before_publish_fn: fn _src, dst ->
+                   if dst == dst_b, do: File.write!(dst_b, "appeared-in-dst")
+                 end
+               )
+
+      assert File.read!(dst_b) == "appeared-in-dst"
+      assert File.read!(src_a) == "from-scratch-a"
+      assert File.read!(src_b) == "from-scratch-b"
+      refute File.exists?(dst_a)
+
+      # Also confirm an empty directory appearing at dst is never replaced by a forward directory move.
+      src_dir = Path.join(scratch_dir, "c_dir")
+      dst_dir = Path.join(target, "c_dir")
+      File.mkdir_p!(src_dir)
+      File.write!(Path.join(src_dir, "child.txt"), "dir-child")
+      File.rm!(dst_b)
+
+      assert {:error, {:collision, ^dst_dir}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 before_publish_fn: fn _src, dst ->
+                   if dst == dst_dir, do: File.mkdir!(dst_dir)
+                 end
+               )
+
+      assert File.ls!(dst_dir) == []
+      assert File.read!(Path.join(src_dir, "child.txt")) == "dir-child"
+    end
+
+    test "refuses without overwriting when a scratch entry is recreated between refusal and same-volume rollback publication",
+         %{tmp_dir: dir} do
+      session_id = "session-rollback-race-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      file_a = Path.join(scratch_dir, "a.txt")
+      file_b = Path.join(scratch_dir, "b.txt")
+      File.write!(file_a, "original-a")
+      File.write!(file_b, "original-b")
+
+      target = Path.join(dir, "rollback-race-target")
+      File.mkdir_p!(target)
+      dst_a = Path.join(target, "a.txt")
+
+      assert {:error,
+              {:rollback_failed, {:file_move_failed, ^file_b, {:copy_failed, ^file_b, :eio}},
+               [{:collision, ^file_a}]}} =
+               ProjectMove.move_scratch_files(scratch_dir, target,
+                 exdev_fn: &(Path.basename(&1) == "b.txt"),
+                 cp_fn: fn src, _dst -> {:error, :eio, src} end,
+                 before_publish_fn: fn src, dst ->
+                   if src == dst_a and dst == file_a do
+                     File.write!(file_a, "recreated-during-rollback")
+                   end
+                 end
+               )
+
+      assert File.read!(file_a) == "recreated-during-rollback"
+      assert File.read!(dst_a) == "original-a"
+      assert File.read!(file_b) == "original-b"
     end
   end
 
