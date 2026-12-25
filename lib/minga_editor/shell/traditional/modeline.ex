@@ -161,7 +161,10 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
     ctx = context(data, theme)
 
     left =
-      (mode_segment(ctx) ++ conversation_title_segment(ctx))
+      (mode_segment(ctx) ++
+         needs_you_segment(ctx) ++
+         conversation_title_segment(ctx) ++
+         config_segment(ctx))
       |> ensure_mcp_control(ctx)
 
     right = [

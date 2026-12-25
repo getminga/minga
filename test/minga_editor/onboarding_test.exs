@@ -834,6 +834,49 @@ defmodule MingaEditor.OnboardingTest do
       assert Enum.map(segs2.right, &{&1.id, &1.text}) == [{:position, "2 of 2"}]
     end
 
+    test "opening :setup from a file sets Setup title, restores file title on cancel, and preserves global alerts" do
+      dir = Path.join(tmp_dir(), "example")
+      file_path = Path.join(dir, "retry.ex")
+      config_path = Path.join(dir, "config.exs")
+      ctx = start_editor("hello\n", file_path: file_path)
+      base_state = state(ctx)
+      file_title = MingaEditor.Title.format_gui(base_state)
+      assert file_title == "retry.ex — example"
+
+      failure = Minga.Config.LoadFailure.new(config_path, "syntax error", nil, "unexpected token")
+
+      alerted = %{
+        base_state
+        | feedback: %{base_state.feedback | config_problem: {failure, nil}}
+      }
+
+      st = open_setup(alerted)
+      assert MingaEditor.Title.format_gui(st) == "minga · Setup"
+
+      data = MingaEditor.StatusBar.Data.from_state(st)
+
+      # Ensure a pending task needing attention survives StatusBar.Data.from_state -> Modeline.gui_segments.
+      modeline_data =
+        data
+        |> MingaEditor.StatusBar.Data.to_modeline_data()
+        |> Map.put(:session_agents, %{needs_you_count: 1})
+
+      segs = MingaEditor.Shell.Traditional.Modeline.gui_segments(modeline_data)
+
+      assert Enum.any?(segs.left, &(&1.id == :needs_you and &1.text == "1 needs you"))
+
+      assert Enum.any?(
+               segs.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "config: defaults"))
+      assert Enum.map(segs.right, &{&1.id, &1.text}) == [{:position, "1 of 2"}]
+
+      cancelled = OnboardingCommands.cancel(st)
+      assert MingaEditor.Title.format_gui(cancelled) == file_title
+    end
+
     test "Vim preview omits unbound commands instead of inventing default chords and reflects custom bindings" do
       ctx = start_editor("")
       st = open_setup(state(ctx))

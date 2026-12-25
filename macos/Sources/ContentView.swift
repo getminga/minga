@@ -511,6 +511,7 @@ struct TitleBarContent: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityIdentifier("workspace-semantic-title")
+                .anatomyPart("titleBar.semanticTitle", text: semanticTitle)
         }
     }
 }
@@ -649,14 +650,28 @@ public struct ContentView<EditorSurface: View>: View {
         StatusBarView.height + bottomDrawerHeight + 18
     }
 
+    static func titlePresentation(
+        focusedFile: GUIFileIdentity?,
+        onboardingVisible: Bool,
+        chromeTitle: String
+    ) -> (focusedFile: GUIFileIdentity?, navigationTitle: String) {
+        if onboardingVisible {
+            return (nil, chromeTitle)
+        }
+        return (focusedFile, focusedFile?.accessibilityName ?? chromeTitle)
+    }
+
     public var body: some View {
         let metrics: GUIFramePresentationMetrics = gui.presentationMetrics
         let shellInput: ShellHostInput = gui.shellInput
         let editorInput: EditorHostInput = gui.editorInput
         let editorOverlayInput: EditorOverlayHostInput = gui.editorOverlayInput
         let windowOverlayInput: WindowOverlayHostInput = gui.windowOverlayInput
-        let focusedFile: GUIFileIdentity? = gui.focusedFileIdentity
-        let navTitle: String = focusedFile?.accessibilityName ?? chrome.title
+        let titleInfo = Self.titlePresentation(
+            focusedFile: gui.focusedFileIdentity,
+            onboardingVisible: windowOverlayInput.onboardingState.visible,
+            chromeTitle: chrome.title
+        )
         let colorScheme: ColorScheme = chrome.backgroundIsDark ? .dark : .light
 
         return ZStack {
@@ -666,7 +681,7 @@ public struct ContentView<EditorSurface: View>: View {
                     shellInput: shellInput,
                     editorInput: editorInput,
                     editorOverlayInput: editorOverlayInput,
-                    focusedFile: focusedFile
+                    focusedFile: titleInfo.focusedFile
                 )
             }
             WindowOverlayHost(input: windowOverlayInput, metrics: metrics) { input in
@@ -683,7 +698,7 @@ public struct ContentView<EditorSurface: View>: View {
                 actMenuOverlay(editorBounds: editorBounds, windowOverlayInput: windowOverlayInput, metrics: metrics)
             }
         }
-        .navigationTitle(navTitle)
+        .navigationTitle(titleInfo.navigationTitle)
         .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(colorScheme)
     }

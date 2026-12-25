@@ -92,6 +92,8 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
             file_name: "Welcome",
             dirty_marker: "",
             source_caret?: false,
+            needs_you_count: 0,
+            config_problem: nil,
             onboarding_step_label: "1 of 2"
           })
 
@@ -113,6 +115,37 @@ defmodule MingaEditor.Shell.Traditional.ModelineTest do
           assert [%Segment{id: :position, text: "1 of 2", drop: 0}] = right
           assert inspection_key == ""
         end
+      end)
+    end
+
+    test "onboarding keeps global needs-you and config warnings visible even when omitted from config" do
+      with_options(fn options ->
+        Options.set(options, :modeline_left_segments, [:mode, :indent])
+        Options.set(options, :modeline_right_segments, [:percent])
+
+        onboarding_data =
+          Map.merge(@full_data, %{
+            file_name: "Welcome",
+            dirty_marker: "",
+            source_caret?: false,
+            needs_you_count: 1,
+            session_agents: %{needs_you_count: 1},
+            config_problem: "syntax error",
+            onboarding_step_label: "2 of 2"
+          })
+
+        %{left: left, right: right, inspection_key: inspection_key} =
+          Modeline.gui_segments(onboarding_data, @theme)
+
+        assert [
+                 %Segment{id: :mode, text: "NORMAL"},
+                 %Segment{id: :needs_you, text: "1 needs you", drop: 0},
+                 %Segment{id: :filename, text: "Welcome", icon: nil},
+                 %Segment{id: :problem, text: "config: defaults", drop: 0}
+               ] = left
+
+        assert [%Segment{id: :position, text: "2 of 2", drop: 0}] = right
+        assert inspection_key == ""
       end)
     end
 

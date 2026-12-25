@@ -157,6 +157,51 @@ struct TitleBarTests {
         #expect(WordmarkFont.isAvailable)
     }
 
+    @Test("onboarding hides the focused file title and restores it on exit")
+    func onboardingTitlePresentation() throws {
+        let gui = GUIState()
+        let file = GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true)
+        _ = gui.presentFocusedFile(file)
+
+        let before = ContentView<EmptyView>.titlePresentation(
+            focusedFile: file,
+            onboardingVisible: false,
+            chromeTitle: "retry.ex — minga_agent"
+        )
+        #expect(before.focusedFile == file)
+        #expect(before.navigationTitle == file.accessibilityName)
+
+        let during = ContentView<EmptyView>.titlePresentation(
+            focusedFile: file,
+            onboardingVisible: true,
+            chromeTitle: "minga · Setup"
+        )
+        #expect(during.focusedFile == nil)
+        #expect(during.navigationTitle == "minga · Setup")
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+        let setupChrome = WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+        let setupRoot = contentView(gui, chrome: setupChrome)
+        let setupTitleBar = try setupRoot.inspect().find(TitleBarContent.self)
+        let setupStrings = Set(setupTitleBar.findAll(ViewType.Text.self).compactMap { try? $0.string() })
+        #expect(setupStrings == ["minga", "minga · Setup"])
+
+        gui.onboardingState.hide()
+        let after = ContentView<EmptyView>.titlePresentation(
+            focusedFile: file,
+            onboardingVisible: false,
+            chromeTitle: "retry.ex — minga_agent"
+        )
+        #expect(after.focusedFile == file)
+        #expect(after.navigationTitle == file.accessibilityName)
+
+        let restoredChrome = WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true)
+        let restoredRoot = contentView(gui, chrome: restoredChrome)
+        let restoredTitleBar = try restoredRoot.inspect().find(TitleBarContent.self)
+        let restoredStrings = Set(restoredTitleBar.findAll(ViewType.Text.self).compactMap { try? $0.string() })
+        #expect(restoredStrings == ["minga", "retry.ex", "lib/minga_agent"])
+    }
+
     private func contentView(_ gui: GUIState, chrome: WindowChrome) -> some View {
         ContentView(gui: gui, encoder: { nil }, editorGeometry: { .preview }, chrome: chrome,
                     onAgentChatVisibleChange: { _ in }) {

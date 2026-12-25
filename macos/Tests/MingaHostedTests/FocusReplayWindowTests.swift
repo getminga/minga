@@ -2360,6 +2360,94 @@ struct FocusReplayWindowTests {
         #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x00)))
     }
 
+    @MainActor @Observable final class OnboardingTitleChromeBox {
+        var chrome: WindowChrome
+        init(_ chrome: WindowChrome) { self.chrome = chrome }
+    }
+
+    @Test("Opening onboarding with a focused file shows Setup in both title bar and window title, then restores on exit")
+    func onboardingOverridesFocusedFileTitleAndRestores() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_window_title")
+        defer { application.close() }
+
+        struct HostedTitleRoot: View {
+            let gui: GUIState
+            let box: OnboardingTitleChromeBox
+            var body: some View {
+                ContentView(
+                    gui: gui,
+                    encoder: { nil },
+                    editorGeometry: { .preview },
+                    chrome: box.chrome,
+                    onAgentChatVisibleChange: { _ in }
+                ) {
+                    Color.clear
+                }
+            }
+        }
+
+        let gui = GUIState()
+        let file = GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true)
+        _ = gui.presentFocusedFile(file)
+        let box = OnboardingTitleChromeBox(WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let controller = NSHostingController(rootView: HostedTitleRoot(gui: gui, box: box))
+        let host = controller.view
+        window.contentViewController = controller
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentViewController = nil
+            window.close()
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        func hasRenderedPart(_ name: String, text: String? = nil) -> Bool {
+            recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
+        }
+
+        try await waitUntil("initial file title on window") {
+            window.title.contains("retry.ex") && hasRenderedPart("titleBar.basename", text: "retry.ex")
+        }
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+        box.chrome = WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+
+        try await waitUntil("onboarding Setup title in title bar and window title (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            window.title == "minga · Setup"
+                && !hasRenderedPart("titleBar.basename")
+                && hasRenderedPart("titleBar.semanticTitle", text: "minga · Setup")
+        }
+
+        gui.onboardingState.hide()
+        box.chrome = WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true)
+
+        try await waitUntil("restored file title after onboarding exit (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            window.title.contains("retry.ex")
+                && hasRenderedPart("titleBar.basename", text: "retry.ex")
+                && !hasRenderedPart("titleBar.semanticTitle")
+        }
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }
