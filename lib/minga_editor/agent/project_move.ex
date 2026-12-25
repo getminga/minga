@@ -1177,21 +1177,28 @@ defmodule MingaEditor.Agent.ProjectMove do
          %{src_identity: expected_id, dst_digest: expected_digest},
          rm_fn
        ) do
-    case snapshot_entry(staged_src) do
-      {:ok, %{identity: ^expected_id, digest: ^expected_digest}} ->
-        remove_quarantined_source(staged_src, quarantine_dir, src, dst, rm_fn)
-
-      {:ok, _changed} ->
-        retained = restore_quarantined_source(staged_src, src, quarantine_dir)
-        {:warning, {:source_modified_after_copy, retained, dst}}
-
-      {:error, :enoent} ->
+    with :ok <- verify_staged_snapshot(staged_src, expected_id, expected_digest),
+         :ok <- verify_dst_digest(dst, expected_digest) do
+      remove_quarantined_source(staged_src, quarantine_dir, src, dst, rm_fn)
+    else
+      {:mismatch, _where} ->
         retained = restore_quarantined_source(staged_src, src, quarantine_dir)
         {:warning, {:source_modified_after_copy, retained, dst}}
 
       {:error, reason} ->
         retained = restore_quarantined_source(staged_src, src, quarantine_dir)
         {:warning, {:source_cleanup_failed, retained, dst, reason}}
+    end
+  end
+
+  @spec verify_staged_snapshot(String.t(), term(), term()) ::
+          :ok | {:mismatch, :src} | {:error, term()}
+  defp verify_staged_snapshot(staged_src, expected_id, expected_digest) do
+    case snapshot_entry(staged_src) do
+      {:ok, %{identity: ^expected_id, digest: ^expected_digest}} -> :ok
+      {:ok, _changed} -> {:mismatch, :src}
+      {:error, :enoent} -> {:mismatch, :src}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -1212,16 +1219,60 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec restore_quarantined_source(String.t(), String.t(), String.t()) :: String.t()
   defp restore_quarantined_source(staged_src, src, quarantine_dir) do
     retained =
-      case File.lstat(src) do
-        {:error, :enoent} ->
-          if File.rename(staged_src, src) == :ok, do: src, else: staged_src
-
-        _existing_or_error ->
-          staged_src
+      case restore_entry_no_replace(staged_src, src) do
+        :ok -> src
+        {:error, _reason} -> staged_src
       end
 
     _ = File.rmdir(quarantine_dir)
     retained
+  end
+
+  @spec restore_entry_no_replace(String.t(), String.t()) :: :ok | {:error, term()}
+  defp restore_entry_no_replace(staged_path, dst_path) do
+    case File.lstat(staged_path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        with :ok <- :file.make_link(staged_path, dst_path) do
+          File.rm(staged_path)
+        end
+
+      {:ok, %File.Stat{type: :symlink}} ->
+        with {:ok, target} <- File.read_link(staged_path),
+             :ok <- File.ln_s(target, dst_path) do
+          File.rm(staged_path)
+        end
+
+      {:ok, %File.Stat{type: :directory, mode: mode}} ->
+        with :ok <- File.mkdir(dst_path),
+             :ok <- restore_directory_children(staged_path, dst_path) do
+          _ = File.chmod(dst_path, mode)
+          File.rmdir(staged_path)
+        end
+
+      {:ok, %File.Stat{type: other}} ->
+        {:error, {:unsupported_file_type, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec restore_directory_children(String.t(), String.t()) :: :ok | {:error, term()}
+  defp restore_directory_children(staged_dir, dst_dir) do
+    with {:ok, children} <- File.ls(staged_dir) do
+      children
+      |> Enum.sort()
+      |> Enum.reduce_while(:ok, &restore_child_no_replace(&1, staged_dir, dst_dir, &2))
+    end
+  end
+
+  @spec restore_child_no_replace(String.t(), String.t(), String.t(), :ok) ::
+          {:cont, :ok} | {:halt, {:error, term()}}
+  defp restore_child_no_replace(name, staged_dir, dst_dir, :ok) do
+    case restore_entry_no_replace(Path.join(staged_dir, name), Path.join(dst_dir, name)) do
+      :ok -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
   end
 
   @spec halt_with_error({:error, move_error()}) :: {:halt, {:error, move_error()}}
