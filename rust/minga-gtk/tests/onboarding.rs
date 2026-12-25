@@ -24,16 +24,22 @@ use minga_reference::build::theme_slots;
 use minga_reference::frame::{Frame as ReferenceFrame, FrameEnd as ReferenceEnd};
 use minga_wire::Command;
 use minga_wire::generated::enums::{
-    OnboardingCustomFontStatus, OnboardingEditingModel, OnboardingTone, OnboardingTwistKind,
+    OnboardingAiCliStatus, OnboardingApplyOutcome, OnboardingCustomFontStatus,
+    OnboardingEditingModel, OnboardingFinishPhase, OnboardingGatewayVerifyStatus,
+    OnboardingOauthStatus, OnboardingTone, OnboardingTwistKind,
 };
 use minga_wire::generated::messages::{
-    GuiOnboarding, OnboardingAppearanceSection, OnboardingConfigPreviewLine,
-    OnboardingEditingModelOption, OnboardingFontOption, OnboardingHeader, OnboardingKeyHint,
-    OnboardingKeysSection, OnboardingNav, OnboardingPaletteItem, OnboardingPreviewRow,
-    OnboardingStep, OnboardingThemeOption, OnboardingToken,
+    GuiOnboarding, OnboardingAiPlugin, OnboardingAiSection, OnboardingApiKeyProvider,
+    OnboardingAppearanceSection, OnboardingAppleIntelligence, OnboardingConfigPreviewLine,
+    OnboardingEditingModelOption, OnboardingFinishResult, OnboardingFontOption, OnboardingGateway,
+    OnboardingGatewayModel, OnboardingHeader, OnboardingKeyHint, OnboardingKeysSection,
+    OnboardingNav, OnboardingOauthState, OnboardingPaletteItem, OnboardingPreviewRow,
+    OnboardingSavedApiKey, OnboardingStep, OnboardingThemeOption, OnboardingToken,
 };
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
-use minga_wire::outbound::{GuiAction, Outbound, SINGLETON_OFFER, SURFACE_ONBOARDING};
+use minga_wire::outbound::{
+    GuiAction, OnboardingGatewayUpdate, Outbound, SINGLETON_OFFER, SURFACE_ONBOARDING,
+};
 
 const CHILD: &str = "MINGA_ONBOARDING_TEST_CHILD";
 
@@ -124,14 +130,16 @@ fn theme_cmd(roles: &RoleColors) -> Command {
 fn stage_chrome(
     model: &mut Model,
     chrome: &Chrome,
-    seq: u32,
+    seq: &mut u32,
     roles: &RoleColors,
     onboarding: GuiOnboarding,
 ) -> Chrome {
+    *seq += 1;
+    let current = *seq;
     let rf = ReferenceFrame::committed(
         1,
-        seq,
-        seq.saturating_sub(1),
+        current,
+        current.saturating_sub(1),
         vec![theme_cmd(roles), Command::GuiOnboarding(onboarding)],
     );
     let (status, staged) = model.handle_checked(&delivery_from_reference(&rf), |next, frame| {
@@ -181,6 +189,181 @@ fn find_entry_by_class(root: &gtk::Widget, class: &str) -> gtk::Entry {
         .filter_map(|w| w.downcast::<gtk::Entry>().ok())
         .find(|e| e.has_css_class(class))
         .unwrap_or_else(|| panic!("missing entry with class `{class}`"))
+}
+
+fn find_password_entry_by_placeholder(root: &gtk::Widget, needle: &str) -> gtk::PasswordEntry {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::PasswordEntry>().ok())
+        .find(|e| {
+            e.placeholder_text()
+                .is_some_and(|p| p.as_str().contains(needle))
+        })
+        .unwrap_or_else(|| panic!("missing PasswordEntry with placeholder containing `{needle}`"))
+}
+
+fn find_entry_by_placeholder(root: &gtk::Widget, needle: &str) -> gtk::Entry {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Entry>().ok())
+        .find(|e| {
+            e.placeholder_text()
+                .is_some_and(|p| p.as_str().contains(needle))
+        })
+        .unwrap_or_else(|| panic!("missing Entry with placeholder containing `{needle}`"))
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn build_step3_payload(ai: OnboardingAiSection, finish: OnboardingFinishResult) -> GuiOnboarding {
+    let mut payload = GuiOnboarding::default();
+    payload.visible = 1;
+    payload.step_index = 2;
+    payload.steps = vec![
+        OnboardingStep {
+            id: b"keys".to_vec(),
+            label: b"Keys".to_vec(),
+            subtitle: b"Vim".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"appearance".to_vec(),
+            label: b"Appearance".to_vec(),
+            subtitle: b"Frappe".to_vec(),
+            completed: 1,
+        },
+        OnboardingStep {
+            id: b"ai".to_vec(),
+            label: b"AI and models".to_vec(),
+            subtitle: b"Optional".to_vec(),
+            completed: 0,
+        },
+    ];
+    payload.header = OnboardingHeader {
+        header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
+        config_path_display: b"~/.config/minga/config.exs".to_vec(),
+        save_error: Vec::new(),
+        status_label: b"3 of 3".to_vec(),
+    };
+    payload.appearance = sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    payload.config_preview_lines = vec![
+        OnboardingConfigPreviewLine {
+            line_number: 1,
+            is_active_step: 0,
+            twist_kind: OnboardingTwistKind::None,
+            tokens: vec![OnboardingToken {
+                text: b"use Minga.Config".to_vec(),
+                tone: OnboardingTone::SyntaxKeyword,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 2,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Head,
+            tokens: vec![OnboardingToken {
+                text: b"extension :claude_bridge, hex: \"minga_claude_bridge\"".to_vec(),
+                tone: OnboardingTone::SyntaxString,
+            }],
+        },
+        OnboardingConfigPreviewLine {
+            line_number: 3,
+            is_active_step: 1,
+            twist_kind: OnboardingTwistKind::Last,
+            tokens: vec![OnboardingToken {
+                text: b"model_gateway :work, base_url: \"https://llm.example/v1\"".to_vec(),
+                tone: OnboardingTone::SyntaxFunction,
+            }],
+        },
+    ];
+    payload.nav = OnboardingNav {
+        can_back: 1,
+        can_next: 1,
+        next_label: b"Finish".to_vec(),
+        next_key: "\u{21a9}".as_bytes().to_vec(),
+        back_label: b"Back".to_vec(),
+        back_key: "\u{232b}".as_bytes().to_vec(),
+        skip_label: b"Skip with defaults".to_vec(),
+        skip_key: b"esc".to_vec(),
+        footer_move_key: b"j/k".to_vec(),
+        footer_move_label: b"move".to_vec(),
+        footer_next_key: "\u{21a9}".as_bytes().to_vec(),
+        footer_next_label: b"finish".to_vec(),
+    };
+    payload.ai = ai;
+    payload.finish = finish;
+    payload
+}
+
+fn sample_ai_section() -> OnboardingAiSection {
+    OnboardingAiSection {
+        plugins: vec![
+            OnboardingAiPlugin {
+                id: b"claude_bridge".to_vec(),
+                name: b"Claude Code".to_vec(),
+                description: b"Use your Claude subscription".to_vec(),
+                cli_name: b"claude".to_vec(),
+                cli_status: OnboardingAiCliStatus::Detected,
+                cli_status_text: b"claude detected".to_vec(),
+                install_guidance: Vec::new(),
+                selected: 1,
+                restart_hint: b"Saved for next launch".to_vec(),
+            },
+            OnboardingAiPlugin {
+                id: b"minga_antigravity".to_vec(),
+                name: b"Antigravity".to_vec(),
+                description: b"Use your Antigravity account".to_vec(),
+                cli_name: b"agy".to_vec(),
+                cli_status: OnboardingAiCliStatus::Missing,
+                cli_status_text: b"agy not found".to_vec(),
+                install_guidance: b"Install agy and sign in once".to_vec(),
+                selected: 0,
+                restart_hint: Vec::new(),
+            },
+        ],
+        apple_intelligence: OnboardingAppleIntelligence {
+            visible: 0,
+            ..Default::default()
+        },
+        oauth: OnboardingOauthState {
+            status: OnboardingOauthStatus::Waiting,
+            error: Vec::new(),
+            status_label: b"Waiting for browser sign-in\xe2\x80\xa6".to_vec(),
+            action_label: b"Cancel".to_vec(),
+        },
+        api_key_providers: vec![
+            OnboardingApiKeyProvider {
+                id: b"anthropic".to_vec(),
+                label: b"Anthropic".to_vec(),
+                placeholder: b"Anthropic API key".to_vec(),
+            },
+            OnboardingApiKeyProvider {
+                id: b"openai".to_vec(),
+                label: b"OpenAI".to_vec(),
+                placeholder: b"OpenAI API key".to_vec(),
+            },
+        ],
+        saved_api_keys: vec![OnboardingSavedApiKey {
+            provider_id: b"anthropic".to_vec(),
+            provider_label: b"Anthropic".to_vec(),
+            masked_value: b"sk-a\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa24f2a".to_vec(),
+        }],
+        gateway: OnboardingGateway {
+            expanded: 0,
+            has_existing: 1,
+            existing_guidance: b"Edit or remove existing gateways in config.exs. Rotate tokens or reconnect in /model.".to_vec(),
+            name: Vec::new(),
+            base_url: Vec::new(),
+            has_token: 0,
+            verify_status: OnboardingGatewayVerifyStatus::Idle,
+            verify_error: Vec::new(),
+            validation_error: Vec::new(),
+            discovered_models: Vec::new(),
+            manual_models: Vec::new(),
+            can_verify: 0,
+            has_draft: 0,
+        },
+        credentials_note: b"Saved API keys and completed OAuth sign-ins survive Cancel.".to_vec(),
+        config_preview_footnote: b"API keys and gateway tokens live in credentials.json. OAuth lives in oauth.json. Immediate saves survive Cancel.".to_vec(),
+    }
 }
 
 fn find_dropdown(root: &gtk::Widget) -> gtk::DropDown {
@@ -584,6 +767,7 @@ fn child() {
 
     let mut model = Model::new();
     let chrome = Chrome::default();
+    let mut frame_seq = 0u32;
 
     // 1. Step 1 CUA with zero command glyphs + synchronous route_key_press check.
     let step1 = build_payload(
@@ -591,7 +775,7 @@ fn child() {
         b"",
         sample_appearance(14, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 1, &frappe.roles, step1);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &frappe.roles, step1);
     surface.present(&chrome);
     settle(&window);
 
@@ -639,7 +823,13 @@ fn child() {
             not_found_msg,
         ),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 2, &frappe.roles, step2_off);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step2_off,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -699,7 +889,13 @@ fn child() {
         ),
     );
     stale_step2.appearance.custom_font_focused = 1;
-    let chrome = stage_chrome(&mut model, &chrome, 3, &latte.roles, stale_step2);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        stale_step2,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -730,7 +926,13 @@ fn child() {
         b"",
         sample_appearance(14, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 4, &astro.roles, astro_step2);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &astro.roles,
+        astro_step2,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -783,7 +985,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        5,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", missing_default),
     );
@@ -824,7 +1026,13 @@ fn child() {
     ];
     let mut reconciled_payload = build_payload(1, b"", reconciled_first_run);
     reconciled_payload.font_selection_seq = seq_dejavu;
-    let chrome = stage_chrome(&mut model, &chrome, 6, &frappe.roles, reconciled_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        reconciled_payload,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -868,7 +1076,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        7,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", reopened_custom),
     );
@@ -900,7 +1108,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        8,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", zero_font_fallback),
     );
@@ -927,7 +1135,13 @@ fn child() {
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     reopen_hide.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 9, &frappe.roles, reopen_hide);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        reopen_hide,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -951,7 +1165,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        10,
+        &mut frame_seq,
         &frappe.roles,
         build_payload(1, b"", non_ascii_reopen.clone()),
     );
@@ -972,7 +1186,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 11, &frappe.roles, step1_cua);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step1_cua,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1051,7 +1271,13 @@ fn child() {
     step1_vim.keys.options[0].selected = 1;
     step1_vim.keys.options[1].selected = 0;
     step1_vim.keys.preview_badge = b"Vim".to_vec();
-    let chrome = stage_chrome(&mut model, &chrome, 12, &frappe.roles, step1_vim);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step1_vim,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1111,7 +1337,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 13, &frappe.roles, step2_frappe);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        step2_frappe,
+    );
     surface.present(&chrome);
     settle(&window);
 
@@ -1184,7 +1416,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        14,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", latte_appearance),
     );
@@ -1222,7 +1454,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        15,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", multi_font_latte),
     );
@@ -1291,7 +1523,13 @@ fn child() {
     ];
     let mut delayed_payload = build_payload(1, b"", delayed_installed_font);
     delayed_payload.font_selection_seq = seq_fira;
-    let chrome = stage_chrome(&mut model, &chrome, 16, &latte.roles, delayed_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        delayed_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1339,7 +1577,13 @@ fn child() {
     ];
     let mut discovery_payload = build_payload(1, b"", discovery_update);
     discovery_payload.font_selection_seq = seq_fira;
-    let chrome = stage_chrome(&mut model, &chrome, 17, &latte.roles, discovery_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        discovery_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1365,7 +1609,13 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     beam_custom_echo.font_selection_seq = seq_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 18, &latte.roles, beam_custom_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        beam_custom_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1394,7 +1644,13 @@ fn child() {
     ];
     let mut repeat_init = build_payload(1, b"", repeat_base.clone());
     repeat_init.font_selection_seq = seq_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 19, &latte.roles, repeat_init);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        repeat_init,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!WidgetExt::is_visible(&custom_entry));
@@ -1416,7 +1672,7 @@ fn child() {
     repeat_frame1_custom.font_options[0].selected = 0;
     let mut repeat_p1 = build_payload(1, b"", repeat_frame1_custom);
     repeat_p1.font_selection_seq = seq_r1;
-    let chrome = stage_chrome(&mut model, &chrome, 20, &latte.roles, repeat_p1);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p1);
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1430,7 +1686,7 @@ fn child() {
     repeat_frame2_named.font_options[1].selected = 1;
     let mut repeat_p2 = build_payload(1, b"", repeat_frame2_named);
     repeat_p2.font_selection_seq = seq_r2;
-    let chrome = stage_chrome(&mut model, &chrome, 21, &latte.roles, repeat_p2);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p2);
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1456,7 +1712,7 @@ fn child() {
     repeat_frame3_custom.font_options[0].selected = 0;
     let mut repeat_p3 = build_payload(1, b"", repeat_frame3_custom);
     repeat_p3.font_selection_seq = seq_r3;
-    let chrome = stage_chrome(&mut model, &chrome, 22, &latte.roles, repeat_p3);
+    let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, repeat_p3);
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1477,7 +1733,13 @@ fn child() {
     coalesced_custom.font_options[0].selected = 0;
     let mut coalesced_payload = build_payload(1, b"", coalesced_custom);
     coalesced_payload.font_selection_seq = seq_coal2;
-    let chrome = stage_chrome(&mut model, &chrome, 23, &latte.roles, coalesced_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        coalesced_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1494,7 +1756,13 @@ fn child() {
     post_coal_reply.font_options[1].selected = 1;
     let mut post_coal_payload = build_payload(1, b"", post_coal_reply);
     post_coal_payload.font_selection_seq = seq_after_coal;
-    let chrome = stage_chrome(&mut model, &chrome, 24, &latte.roles, post_coal_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        post_coal_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(dropdown.selected(), 1);
@@ -1512,7 +1780,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        25,
+        &mut frame_seq,
         &latte.roles,
         custom_settled_payload,
     );
@@ -1550,7 +1818,13 @@ fn child() {
     earlier_blur_frame.font_options[0].selected = 0;
     let mut earlier_blur_payload = build_payload(1, b"", earlier_blur_frame);
     earlier_blur_payload.font_selection_seq = seq_c_base;
-    let chrome = stage_chrome(&mut model, &chrome, 26, &latte.roles, earlier_blur_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        earlier_blur_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1564,7 +1838,13 @@ fn child() {
     delayed_named_reply.font_options[1].selected = 1;
     let mut delayed_named_payload = build_payload(1, b"", delayed_named_reply);
     delayed_named_payload.font_selection_seq = seq_b1;
-    let chrome = stage_chrome(&mut model, &chrome, 27, &latte.roles, delayed_named_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        delayed_named_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(
@@ -1590,7 +1870,13 @@ fn child() {
     final_custom_reply.font_options[0].selected = 0;
     let mut final_custom_payload = build_payload(1, b"", final_custom_reply);
     final_custom_payload.font_selection_seq = seq_b2;
-    let chrome = stage_chrome(&mut model, &chrome, 28, &latte.roles, final_custom_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        final_custom_payload,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(WidgetExt::is_visible(&custom_entry));
@@ -1706,7 +1992,13 @@ fn child() {
         sample_appearance(14, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     selection_only_frame.font_selection_seq = seq_reselect;
-    let chrome = stage_chrome(&mut model, &chrome, 29, &latte.roles, selection_only_frame);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        selection_only_frame,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1722,7 +2014,13 @@ fn child() {
     );
     late_focus_echo.font_selection_seq = seq_reselect;
     late_focus_echo.appearance.custom_font_focused = 1;
-    let chrome = stage_chrome(&mut model, &chrome, 30, &latte.roles, late_focus_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        late_focus_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1737,7 +2035,13 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     late_blur_echo.font_selection_seq = seq_reselect;
-    let chrome = stage_chrome(&mut model, &chrome, 31, &latte.roles, late_blur_echo);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        late_blur_echo,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(
@@ -1776,13 +2080,7 @@ fn child() {
             sample_appearance(size_pt, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
         );
         replay.appearance.custom_font_focused = focused_byte;
-        let chrome = stage_chrome(
-            &mut model,
-            &chrome,
-            32 + seq_offset as u32,
-            &latte.roles,
-            replay,
-        );
+        let chrome = stage_chrome(&mut model, &chrome, &mut frame_seq, &latte.roles, replay);
         surface.present(&chrome);
         flush_events();
         assert!(
@@ -1799,7 +2097,7 @@ fn child() {
     let chrome = stage_chrome(
         &mut model,
         &chrome,
-        36,
+        &mut frame_seq,
         &latte.roles,
         build_payload(1, b"", no_fonts_appearance),
     );
@@ -1844,7 +2142,13 @@ fn child() {
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     hidden_payload.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 37, &latte.roles, hidden_payload);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        hidden_payload,
+    );
     surface.present(&chrome);
     flush_events();
 
@@ -1866,7 +2170,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 38, &latte.roles, reopen_custom);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        reopen_custom,
+    );
     surface.present(&chrome);
     flush_events();
     custom_entry.grab_focus();
@@ -1889,7 +2199,13 @@ fn child() {
         ),
     );
     cancel_hide.visible = 0;
-    let chrome = stage_chrome(&mut model, &chrome, 39, &latte.roles, cancel_hide);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        cancel_hide,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!surface.owns_input());
@@ -1899,7 +2215,13 @@ fn child() {
         b"",
         sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b""),
     );
-    let chrome = stage_chrome(&mut model, &chrome, 40, &latte.roles, named_reopen);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        named_reopen,
+    );
     surface.present(&chrome);
     flush_events();
     assert!(!WidgetExt::is_visible(&custom_entry));
@@ -1926,9 +2248,581 @@ fn child() {
         sample_appearance(13, 1, 1, b"", OnboardingCustomFontStatus::Empty, b""),
     );
     fresh_custom_reply.font_selection_seq = seq_reopen_custom;
-    let chrome = stage_chrome(&mut model, &chrome, 41, &latte.roles, fresh_custom_reply);
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &latte.roles,
+        fresh_custom_reply,
+    );
     surface.present(&chrome);
     flush_events();
     assert_eq!(custom_entry.text().as_str(), "");
     assert!(window_focus_inside(&window, &custom_entry));
+
+    // 10. Step 3 AI and models: Apple Intelligence omitted, plugins/restart hint, OAuth waiting,
+    //     Save key disabled while empty, gateway collapsed with existing guidance, truthful footnote.
+    let ai_waiting = sample_ai_section();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_waiting, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    let ai_labels = visible_labels(&root);
+    assert!(
+        ai_labels
+            .iter()
+            .all(|l| !l.label().as_str().contains("Apple Intelligence")),
+        "Apple Intelligence row must be completely omitted on Linux GTK4"
+    );
+    assert!(
+        ai_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("claude detected")),
+        "detected CLI badge must render"
+    );
+    assert!(
+        ai_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("Saved for next launch")),
+        "ADR-0003 next-launch restart hint must render for changed plugins"
+    );
+    assert!(
+        ai_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("Waiting for browser sign-in")),
+        "OAuth waiting status must render"
+    );
+    assert!(
+        ai_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("credentials.json")
+                && l.label().as_str().contains("oauth.json")),
+        "config preview footnote must name both credentials.json and oauth.json"
+    );
+    assert!(
+        ai_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("config.exs")
+                && l.label().as_str().contains("/model")),
+        "existing gateway guidance must point to config.exs and /model even while collapsed"
+    );
+
+    let save_key_btn = find_button_by_label(&root, "Save key");
+    assert!(
+        !save_key_btn.is_sensitive(),
+        "Save key must be disabled while PasswordEntry is empty"
+    );
+    let api_pw = find_password_entry_by_placeholder(&root, "API key");
+    EditableExt::set_text(&api_pw, "sk-ant-demo-secret");
+    flush_events();
+    assert!(
+        save_key_btn.is_sensitive(),
+        "Save key must enable when PasswordEntry has text"
+    );
+
+    // Focus isolation on PasswordEntry: shortcuts pass through; Esc blurs without cancelling.
+    api_pw.grab_focus();
+    flush_events();
+    sent_actions.borrow_mut().clear();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::j, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::BackSpace, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::g, gdk::ModifierType::CONTROL_MASK),
+        Some(glib::Propagation::Proceed)
+    );
+    assert!(
+        sent_actions.borrow().is_empty(),
+        "wizard shortcuts must not fire while PasswordEntry holds focus"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Stop)
+    );
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingAiInputFocus { focused: false }),
+        "Esc inside PasswordEntry emits blur focus intent without cancelling wizard"
+    );
+    assert!(
+        !sent_actions.borrow().iter().any(|a| matches!(
+            a,
+            GuiAction::SurfaceAction { action_id, .. } if action_id == b"skip" || action_id == b"cancel"
+        )),
+        "first Esc inside PasswordEntry must not dismiss onboarding"
+    );
+
+    // Submitting Save key sends write-only action and clears local PasswordEntry.
+    sent_actions.borrow_mut().clear();
+    save_key_btn.emit_clicked();
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingApiKeySave {
+                provider_id: b"anthropic".to_vec(),
+                api_key: b"sk-ant-demo-secret".to_vec(),
+            }),
+        "Save key must emit write-only OnboardingApiKeySave"
+    );
+    assert!(
+        api_pw.text().is_empty(),
+        "PasswordEntry must clear immediately after Save key"
+    );
+    assert!(!save_key_btn.is_sensitive());
+
+    // Tab and Shift+Tab always proceed for keyboard traversal.
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::ISO_Left_Tab, gdk::ModifierType::SHIFT_MASK),
+        Some(glib::Propagation::Proceed)
+    );
+
+    // OAuth action button preserves keyboard focus across Sign in -> Waiting (Cancel) -> Failed (Retry sign-in).
+    let mut ai_oauth_idle = sample_ai_section();
+    ai_oauth_idle.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Idle,
+        error: Vec::new(),
+        status_label: b"Not connected".to_vec(),
+        action_label: b"Sign in".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_idle.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let sign_in_btn = find_button_by_label(&root, "Sign in");
+    sign_in_btn.grab_focus();
+    flush_events();
+    assert!(window_focus_inside(&window, &sign_in_btn));
+    sent_actions.borrow_mut().clear();
+    assert!(sign_in_btn.activate());
+    wait_for_action(&sent_actions, &GuiAction::OnboardingOauthStart);
+
+    let mut ai_oauth_waiting = ai_oauth_idle.clone();
+    ai_oauth_waiting.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Waiting,
+        error: Vec::new(),
+        status_label: b"Waiting for browser sign-in\xe2\x80\xa6".to_vec(),
+        action_label: b"Cancel".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_waiting, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let cancel_oauth_btn = find_button_by_label(&root, "Cancel");
+    assert!(
+        window_focus_inside(&window, &cancel_oauth_btn),
+        "activating Sign in must keep focus on Cancel in Waiting state"
+    );
+
+    let mut ai_oauth_failed = ai_oauth_idle;
+    ai_oauth_failed.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Failed,
+        error: b"Browser sign-in timed out. Try again.".to_vec(),
+        status_label: b"Sign-in failed".to_vec(),
+        action_label: b"Retry sign-in".to_vec(),
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_oauth_failed, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let retry_oauth_focus_btn = find_button_by_label(&root, "Retry sign-in");
+    assert!(
+        window_focus_inside(&window, &retry_oauth_focus_btn),
+        "transitioning Waiting -> Failed must keep focus on Retry sign-in"
+    );
+
+    // 11. OAuth failed banner + Retry sign-in; Gateway verifying & failed + local token submission.
+    let mut ai_failed = sample_ai_section();
+    ai_failed.oauth = OnboardingOauthState {
+        status: OnboardingOauthStatus::Failed,
+        error: b"Browser sign-in timed out. Try again.".to_vec(),
+        status_label: b"Sign-in failed".to_vec(),
+        action_label: b"Retry sign-in".to_vec(),
+    };
+    ai_failed.gateway.expanded = 1;
+    ai_failed.gateway.name = b"acme".to_vec();
+    ai_failed.gateway.base_url = b"https://llm.acme.internal/v1".to_vec();
+    ai_failed.gateway.verify_status = OnboardingGatewayVerifyStatus::Verifying;
+    ai_failed.gateway.can_verify = 0;
+
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    let verifying_labels = visible_labels(&root);
+    assert!(
+        verifying_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("Browser sign-in timed out")),
+        "OAuth failure banner must render inline"
+    );
+    assert!(
+        verifying_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("GET https://llm.acme.internal/v1/models")),
+        "gateway verifying progress URL must render"
+    );
+
+    let retry_oauth_btn = find_button_by_label(&root, "Retry sign-in");
+    sent_actions.borrow_mut().clear();
+    retry_oauth_btn.emit_clicked();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingOauthStart),
+        "Retry sign-in must start a fresh OAuth attempt"
+    );
+
+    // Focus isolation on gateway Entry.
+    let gw_name_entry = find_entry_by_placeholder(&root, "work");
+    gw_name_entry.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::j, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    surface.route_key_press(gdk::Key::Escape, gdk::ModifierType::empty());
+
+    // Gateway failed + Retry verify submits local bearer token immediately before Verify.
+    ai_failed.gateway.verify_status = OnboardingGatewayVerifyStatus::Failed;
+    ai_failed.gateway.verify_error = b"HTTPS required for bearer token.".to_vec();
+    ai_failed.gateway.can_verify = 1;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_failed.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+
+    assert!(
+        visible_labels(&root)
+            .iter()
+            .any(|l| l.label().as_str().contains("HTTPS required")),
+        "gateway failure error banner must render"
+    );
+    let gw_token_pw = find_password_entry_by_placeholder(&root, "Bearer token");
+    let retry_verify_btn = all_widgets(&root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|btn| {
+            btn.child().is_some_and(|c| {
+                visible_labels(&c)
+                    .iter()
+                    .any(|l| l.label().as_str() == "Retry verify")
+            })
+        })
+        .expect("Retry verify button exists");
+    // Verify button starts disabled with empty token + has_token == 0, enables on paste, and submits cleanly.
+    assert!(
+        !retry_verify_btn.is_sensitive(),
+        "Verify must stay disabled when local token is empty and has_token == 0"
+    );
+    EditableExt::set_text(&gw_token_pw, "draft-bearer-tok");
+    flush_events();
+    assert!(
+        retry_verify_btn.is_sensitive(),
+        "Verify must enable immediately when a local token is entered"
+    );
+
+    sent_actions.borrow_mut().clear();
+    retry_verify_btn.emit_clicked();
+    assert_eq!(
+        *sent_actions.borrow(),
+        vec![
+            GuiAction::OnboardingGatewayUpdate(OnboardingGatewayUpdate::SetToken {
+                token: b"draft-bearer-tok".to_vec(),
+            }),
+            GuiAction::OnboardingGatewayVerify,
+        ],
+        "local gateway token must be sent immediately before verify"
+    );
+    assert!(gw_token_pw.text().is_empty());
+
+    // Editing gateway URL clears any staged local bearer token.
+    EditableExt::set_text(&gw_token_pw, "stale-url-token");
+    flush_events();
+    let gw_url_entry = find_entry_by_placeholder(&root, "https://");
+    EditableExt::set_text(&gw_url_entry, "https://other.acme.internal/v1");
+    flush_events();
+    assert!(
+        gw_token_pw.text().is_empty(),
+        "changing gateway URL must clear staged local bearer token"
+    );
+
+    // 12. Gateway verified state shows discovered model toggle & manual model settings,
+    //     and preserves keyboard focus across plugin and model toggle frame updates.
+    let mut ai_verified = ai_failed.clone();
+    ai_verified.gateway.base_url = b"https://other.acme.internal/v1".to_vec();
+    ai_verified.gateway.verify_status = OnboardingGatewayVerifyStatus::Verified;
+    ai_verified.gateway.verify_error = Vec::new();
+    ai_verified.gateway.discovered_models = vec![OnboardingGatewayModel {
+        id: b"llama-3.3-70b".to_vec(),
+        selected: 1,
+        tools: 1,
+        context_window: 131_072,
+        max_output: 16_384,
+    }];
+    ai_verified.gateway.manual_models = vec![OnboardingGatewayModel {
+        id: b"custom-coder".to_vec(),
+        selected: 1,
+        tools: 0,
+        context_window: 64_000,
+        max_output: 8_192,
+    }];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_verified.clone(), OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let verified_labels = visible_labels(&root);
+    assert!(
+        verified_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("llama-3.3-70b")),
+        "discovered gateway model must render"
+    );
+    assert!(
+        verified_labels
+            .iter()
+            .any(|l| l.label().as_str().contains("custom-coder")),
+        "manual gateway model must render"
+    );
+
+    // Focus preservation on plugin toggle (Space -> BEAM confirms frame update -> focus stays -> Tab proceeds).
+    let claude_btn = find_button_by_label(&root, "Added");
+    claude_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    let mut ai_plugin_toggled = ai_verified.clone();
+    ai_plugin_toggled.plugins[0].selected = 0;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_plugin_toggled, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let claude_btn_after = find_button_by_label(&root, "+ Add");
+    assert!(
+        claude_btn_after.has_focus() || claude_btn_after.is_focus(),
+        "focus must remain on plugin toggle button after BEAM confirms update"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+
+    // Focus preservation on discovered-model toggle (Space -> BEAM confirms frame update -> focus stays -> Tab proceeds).
+    let find_model_btn = || {
+        all_widgets(&root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|btn| {
+                btn.has_css_class("minga-onboarding-ai-model-row")
+                    && btn.child().is_some_and(|c| {
+                        visible_labels(&c)
+                            .iter()
+                            .any(|l| l.label().as_str() == "llama-3.3-70b")
+                    })
+            })
+            .expect("llama-3.3-70b model button exists")
+    };
+    let model_btn = find_model_btn();
+    model_btn.grab_focus();
+    flush_events();
+    assert_eq!(
+        surface.route_key_press(gdk::Key::space, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+    let mut ai_model_toggled = ai_verified;
+    ai_model_toggled.gateway.discovered_models[0].selected = 0;
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_model_toggled, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    let model_btn_after = find_model_btn();
+    assert!(
+        model_btn_after.has_focus() || model_btn_after.is_focus(),
+        "focus must remain on discovered-model toggle button after BEAM confirms update"
+    );
+    assert_eq!(
+        surface.route_key_press(gdk::Key::Tab, gdk::ModifierType::empty()),
+        Some(glib::Propagation::Proceed)
+    );
+
+    // 13. Copy button swaps to `Copied ✓` in `done` green class and reverts after 1.5 s.
+    let copy_btn = find_button_by_label(&root, "Copy");
+    copy_btn.emit_clicked();
+    flush_events();
+    assert_eq!(copy_btn.label().as_deref(), Some("Copied \u{2713}"));
+    assert!(copy_btn.has_css_class("minga-onboarding-copy-copied"));
+    let revert_deadline = Instant::now() + Duration::from_secs(3);
+    let context = glib::MainContext::default();
+    while copy_btn.label().as_deref() == Some("Copied \u{2713}") {
+        assert!(
+            Instant::now() < revert_deadline,
+            "Copy button must revert from Copied ✓ after 1.5 s"
+        );
+        context.iteration(true);
+    }
+    assert_eq!(copy_btn.label().as_deref(), Some("Copy"));
+    assert!(!copy_btn.has_css_class("minga-onboarding-copy-copied"));
+
+    // 14. Three-step Finish states: restart pending (saved_for_next_launch) and failed save.
+    let finish_restart = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Completed,
+        apply_outcome: OnboardingApplyOutcome::SavedForNextLaunch,
+        status_text: b"Setup saved for next launch".to_vec(),
+        restart_summary: b"Restart Minga to load Claude Code.".to_vec(),
+        can_open_home: 1,
+        ..OnboardingFinishResult::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_failed.clone(), finish_restart),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    assert!(
+        visible_labels(&root).iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Restart Minga to load Claude Code")),
+        "saved_for_next_launch restart summary must render"
+    );
+
+    let finish_failed = OnboardingFinishResult {
+        phase: OnboardingFinishPhase::Failed,
+        apply_outcome: OnboardingApplyOutcome::Pending,
+        status_text: b"Could not save setup".to_vec(),
+        recovery_text: b"Permission denied writing config.exs".to_vec(),
+        can_retry: 1,
+        can_open_home: 0,
+        can_continue_to_home: 0,
+        ..OnboardingFinishResult::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_failed.clone(), finish_failed),
+    );
+    surface.present(&chrome);
+    settle(&window);
+    let failed_labels = visible_labels(&root);
+    assert!(
+        failed_labels.iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Permission denied writing config.exs")),
+        "failed Finish recovery text must render"
+    );
+    let retry_btn = find_button_by_label(&root, "Retry failed");
+    assert!(retry_btn.is_visible());
+    sent_actions.borrow_mut().clear();
+    retry_btn.emit_clicked();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingRetryFailed),
+        "Retry failed button emits 0xAF"
+    );
+    assert!(
+        !find_button_by_label(&root, "Open Home").is_visible(),
+        "Open Home must remain hidden when save failed"
+    );
+
+    // 15. Closing/hiding onboarding clears both unsubmitted password entries before reopen.
+    EditableExt::set_text(&api_pw, "unsubmitted-api-key");
+    EditableExt::set_text(&gw_token_pw, "unsubmitted-gw-token");
+    flush_events();
+    let hidden_payload = GuiOnboarding {
+        visible: 0,
+        ..GuiOnboarding::default()
+    };
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        hidden_payload,
+    );
+    surface.present(&chrome);
+    flush_events();
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        &mut frame_seq,
+        &frappe.roles,
+        build_step3_payload(ai_failed, OnboardingFinishResult::default()),
+    );
+    surface.present(&chrome);
+    flush_events();
+    assert!(
+        api_pw.text().is_empty(),
+        "closing and reopening onboarding must clear unsubmitted API key"
+    );
+    assert!(
+        gw_token_pw.text().is_empty(),
+        "closing and reopening onboarding must clear unsubmitted gateway bearer token"
+    );
 }
