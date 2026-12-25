@@ -800,6 +800,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec confirm_concrete_folder(EditorState.t(), String.t(), WorkingFolder.t() | nil) ::
+          EditorState.t()
+  defp confirm_concrete_folder(state, session_id, folder) do
+    if concrete_working_folder?(folder),
+      do: EditorState.confirm_session_folder(state, session_id),
+      else: state
+  end
+
   @spec concrete_working_folder?(WorkingFolder.t() | nil) :: boolean()
   defp concrete_working_folder?({kind, path})
        when kind in [:project, :folder, :scratch] and is_binary(path),
@@ -1395,6 +1403,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error_with_folder, committed, reason} ->
         state
+        |> confirm_concrete_folder(session_id, committed)
         |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> EditorState.note_conversation_folder_event(session_id)
@@ -1658,7 +1667,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          |> NoticeWorkflow.publish_failure(message)
          |> MingaEditor.schedule_render(16)}
 
-      recorded == canonical ->
+      not EditorState.folder_unconfirmed?(state, session_id) and recorded == canonical ->
         message = format_post_commit_error(canonical, reason)
 
         {true,
@@ -1765,7 +1774,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     recorded = conversation_project_root(state, session_id)
 
     message =
-      if not stale_folder? and recorded == canonical do
+      if not stale_folder? and not EditorState.folder_unconfirmed?(state, session_id) and
+           recorded == canonical do
         success_message(canonical, created?, move_files?)
       else
         stale_watch_success_message(canonical, recorded, move_files?)
@@ -1803,7 +1813,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp watched_post_commit_message(state, session_id, canonical, stale_folder?, reason) do
     recorded = conversation_project_root(state, session_id)
 
-    if not stale_folder? and recorded == canonical do
+    if not stale_folder? and not EditorState.folder_unconfirmed?(state, session_id) and
+         recorded == canonical do
       format_post_commit_error(canonical, reason)
     else
       stale_post_commit_error(canonical, recorded, reason)
@@ -2005,7 +2016,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_superseded_folder_error(committed, reason)
 
     state
-    |> EditorState.confirm_session_folder(session_id)
+    |> confirm_concrete_folder(session_id, committed)
     |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> EditorState.note_conversation_folder_event(session_id)
@@ -3404,7 +3415,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         recorded = conversation_project_root(state, session_id)
 
         notice_state =
-          if folder_fresh? or recorded == committed_target do
+          if folder_fresh? or
+               (not EditorState.folder_unconfirmed?(state, session_id) and
+                  recorded == committed_target) do
             publish_early_exit_scratch_notice(state, committed_target, kind)
           else
             publish_stale_early_exit_scratch_notice(state, committed_target, recorded, kind)
@@ -3504,7 +3517,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     recorded = conversation_project_root(state, session_id)
 
     message =
-      if not stale_folder? and recorded == canonical do
+      if not stale_folder? and not EditorState.folder_unconfirmed?(state, session_id) and
+           recorded == canonical do
         success_message(canonical, created?, move_files?)
       else
         stale_watch_success_message(canonical, recorded, move_files?)

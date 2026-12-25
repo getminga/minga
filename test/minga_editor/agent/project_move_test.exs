@@ -9601,6 +9601,97 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert resolved_2.shell_runtime.state.notice.message ==
                "Moved scratch files to #{Project.collapse_home(canon_a2)}; chat remains in #{Project.collapse_home(canon_b2)}."
+
+      # Ordering C: {:committed_with_error, A, reason} arrives after old session announced A and
+      # restarted to new_3 holding B. Early publish must emit a provisional card (published? = false),
+      # NOT "Moved chat to A", and update accurately when new_3 reports B.
+      id_3 = "session-require-rep-err-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_3} = WorkingFolder.scratch(id_3)
+      proj_a3 = Path.join(dir, "req-rep-a3-#{System.unique_integer([:positive])}")
+      proj_b3 = Path.join(dir, "req-rep-b3-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_a3, ".git"))
+      File.mkdir_p!(Path.join(proj_b3, ".git"))
+      {:ok, canon_a3} = Minga.Project.Root.canonical_path(proj_a3)
+      {:ok, canon_b3} = Minga.Project.Root.canonical_path(proj_b3)
+      File.mkdir_p!(scratch_3)
+      File.write!(Path.join(scratch_3, "proto.ex"), "scratch")
+      on_exit(fn -> File.rm_rf(scratch_3) end)
+
+      old_3 =
+        spawn(fn ->
+          blocking_session_loop(parent, {:scratch, scratch_3}, :commit_then_collide_and_block)
+        end)
+
+      on_exit(fn -> send(old_3, :stop) end)
+
+      prompted_3 =
+        make_state(dir)
+        |> attach_session(id_3, old_3)
+        |> ConversationWorkflow.open(id_3)
+        |> ProjectMove.handle_tool_request(id_3, canon_a3, old_3)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_3}}} =
+               prompted_3.shell_runtime.state.modal
+
+      in_flight_3 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_3), ctx_3)
+      {ref_3, _epoch_3} = Map.fetch!(in_flight_3.agent_connection.project_move_requests, id_3)
+      assert_receive {:change_working_folder_blocked, _w3, {:project, ^canon_a3}}
+
+      announced_3 =
+        ProjectMove.working_folder_changed(in_flight_3, old_3, id_3, {:project, canon_a3})
+
+      new_3 = spawn(fn -> blocking_session_loop(parent, {:project, canon_b3}, false) end)
+      on_exit(fn -> send(new_3, :stop) end)
+
+      restarted_3 =
+        announced_3
+        |> Conversations.update(id_3, &Conversation.refresh_session_pid(&1, old_3, new_3))
+        |> ProjectMove.session_restarted(id_3, old_3, new_3, max_reconcile_retries: 0)
+
+      reconcile_msg_3 =
+        receive do
+          {:project_move_event,
+           {:session_restarted_reconciled, ^id_3, ^new_3, _, _, _, _, _} = msg} ->
+            msg
+        after
+          1_000 -> flunk("expected reconcile message for new_3")
+        end
+
+      send(old_3, :unblock_cwf)
+      after_err_3 = await_editor_move_event(restarted_3)
+
+      assert {:ok,
+              {_id, _mon, _src, ^canon_a3,
+               {:resolved, {:committed_with_error, ^canon_a3, _}, false}}} =
+               EditorState.fetch_scratch_transfer_watch(after_err_3, ref_3)
+
+      assert [%{title: provisional_err_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 after_err_3.feedback.notifications
+               ).items
+
+      assert provisional_err_title =~ "waiting to confirm chat folder"
+      refute provisional_err_title =~ "Moved chat"
+
+      resolved_3 = ProjectMove.receive_event(after_err_3, reconcile_msg_3)
+
+      refute EditorState.folder_unconfirmed?(resolved_3, id_3)
+      assert {:ok, %{project_root: ^canon_b3}} = Conversations.fetch(resolved_3, id_3)
+
+      assert [final_err_card_3] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 resolved_3.feedback.notifications
+               ).items
+
+      assert final_err_card_3.repeat_count == 1
+
+      assert final_err_card_3.title =~
+               "Earlier move to #{Project.collapse_home(canon_a3)} could not move scratch files"
+
+      assert final_err_card_3.title =~ "chat remains in #{Project.collapse_home(canon_b3)}"
+      refute final_err_card_3.title =~ "Moved chat"
+      refute final_err_card_3.title =~ "waiting to confirm chat folder"
     end
 
     test "retains accepted scratch transfer outcome across change_working_folder timeout and reports unmoved scratch when Session later commits",
