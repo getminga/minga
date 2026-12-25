@@ -332,6 +332,96 @@ defmodule Minga.Git.BackendOperationsTest do
                  %Minga.Git.StatusEntry{path: "new_dir/a.ex", status: :untracked, staged: false},
                  %Minga.Git.StatusEntry{path: "new_dir/b.ex", status: :untracked, staged: false}
                ] = Minga.Git.Repo.status(repo_pid)
+
+        # Ignored recent files under new_dir/ do not receive an untracked badge on Home.
+        home =
+          MingaEditor.State.Launchpad.new(
+            project_root: canonical_dir,
+            place: :project,
+            recents: ["new_dir/a.ex", "new_dir/ignored.tmp"],
+            projects: [],
+            events_registry: events_registry
+          )
+
+        assert %{branch: "main", changed: 2} = home.git
+        assert home.git_statuses == %{Path.join(canonical_dir, "new_dir/a.ex") => "?"}
+      after
+        if previous_backend,
+          do: Application.put_env(:minga, :git_module, previous_backend),
+          else: Application.delete_env(:minga, :git_module)
+      end
+    end
+
+    @tag :tmp_dir
+    test "lists untracked files for literal directory names starting with Git pathspec syntax", %{
+      tmp_dir: dir
+    } do
+      init_git_repo(dir)
+      File.write!(Path.join(dir, "tracked.ex"), "ok\n")
+      git_cmd(dir, ["add", "tracked.ex"])
+      git_cmd(dir, ["commit", "-m", "init"])
+
+      magic_dir = Path.join(dir, ":!magic_dir")
+      File.mkdir_p!(magic_dir)
+      File.write!(Path.join(magic_dir, "a.ex"), "a\n")
+
+      {:ok, canonical_dir} = Minga.Project.Root.canonical_path(dir)
+
+      assert {:ok, [":!magic_dir/a.ex"]} =
+               Minga.Git.System.untracked_files(canonical_dir, [":!magic_dir/"], [])
+    end
+
+    @tag :tmp_dir
+    test "preserves last complete entries and flags degraded when untracked directory expansion times out",
+         %{tmp_dir: dir} do
+      defmodule TimeoutUntrackedStub do
+        defdelegate root_for(path), to: Minga.Git.Stub
+        defdelegate status(git_root, opts), to: Minga.Git.Stub
+        defdelegate current_branch(git_root), to: Minga.Git.Stub
+        defdelegate ahead_behind(git_root), to: Minga.Git.Stub
+        defdelegate head_commit_with_time(git_root), to: Minga.Git.Stub
+        defdelegate stash_list(git_root), to: Minga.Git.Stub
+
+        def untracked_files(_git_root, _dirs, _opts),
+          do: {:error, "git ls-files failed: git command timed out after 2000ms"}
+      end
+
+      Minga.Git.Stub.set_root(dir, dir)
+      Minga.Git.Stub.set_branch(dir, "main")
+
+      initial_entry = %Minga.Git.StatusEntry{path: "tracked.ex", status: :modified, staged: false}
+      Minga.Git.Stub.set_status(dir, [initial_entry])
+
+      previous_backend = Application.get_env(:minga, :git_module)
+      Application.put_env(:minga, :git_module, TimeoutUntrackedStub)
+
+      try do
+        events_registry = :"timeout_expand_events_#{System.unique_integer([:positive])}"
+        start_supervised!({Minga.Events, name: events_registry})
+        {:ok, repo_pid} = Minga.Git.Repo.ensure_started(dir, nil, events_registry)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        on_exit(fn ->
+          if pid = Minga.Git.Repo.lookup(dir) do
+            DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+          end
+
+          Minga.Git.Stub.clear(dir)
+        end)
+
+        assert [^initial_entry] = Minga.Git.Repo.status(repo_pid)
+        assert {false, nil} = Minga.Git.Repo.degraded(repo_pid)
+
+        Minga.Git.Stub.set_status(dir, [
+          initial_entry,
+          %Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}
+        ])
+
+        Minga.Git.Repo.refresh(repo_pid)
+        :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+        assert [^initial_entry] = Minga.Git.Repo.status(repo_pid)
+        assert {true, :status_timeout} = Minga.Git.Repo.degraded(repo_pid)
       after
         if previous_backend,
           do: Application.put_env(:minga, :git_module, previous_backend),

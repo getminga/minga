@@ -1043,6 +1043,62 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert abs_recent_home.git_statuses == %{canonical_file => "M"}
   end
 
+  test "in-repo directory symlink resolves to its canonical subproject scope without dropping changes",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "inrepo-symlink-repo")
+    docs = Path.join(repo, "docs")
+    alias_dir = Path.join(repo, "alias")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs)
+    File.write!(Path.join(docs, "guide.md"), "# Guide\n")
+    File.ln_s!(docs, alias_dir)
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+
+    registry = :"inrepo_symlink_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(alias_dir, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/guide.md", status: :modified, staged: false}
+    ])
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [alias_dir, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: alias_dir,
+        place: :folder,
+        recents: ["guide.md"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert folder_home.root == alias_dir
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs,
+                      entries: [%Minga.Git.StatusEntry{path: "guide.md", status: :modified}]
+                    } = event}
+
+    updated = Launchpad.accept_git(folder_home, event)
+    assert updated.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+  end
+
   test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{
     tmp_dir: dir
   } do

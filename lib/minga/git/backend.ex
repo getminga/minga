@@ -35,7 +35,7 @@ defmodule Minga.Git.Backend do
               {:ok, [Minga.Git.status_entry()]} | {:error, String.t()}
 
   @callback untracked_files(git_root :: String.t(), dirs :: [String.t()], opts :: keyword()) ::
-              {:ok, [String.t()]} | :error
+              {:ok, [String.t()]} | {:error, String.t()}
   @optional_callbacks worktrees: 1,
                       review_baseline: 1,
                       head_commit_with_time: 1,

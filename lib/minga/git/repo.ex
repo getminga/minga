@@ -552,24 +552,25 @@ defmodule Minga.Git.Repo do
   defp normalize_project_scope(git_root, project_root) do
     expanded_project = Path.expand(project_root)
     expanded_git = Path.expand(git_root)
+    canonical_git = canonical_path(expanded_git)
 
-    cond do
-      same_directory?(expanded_project, expanded_git) ->
+    case Minga.Project.Root.canonical_path(expanded_project) do
+      {:ok, ^canonical_git} ->
         nil
 
-      path_under_root?(expanded_project, expanded_git) ->
-        expanded_project
-
-      true ->
-        canonical_project = canonical_path(expanded_project)
-        canonical_git = canonical_path(expanded_git)
+      {:ok, canonical_project} ->
         if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
+
+      {:error, _reason} ->
+        synthetic_project_scope(expanded_project, expanded_git)
     end
   end
 
-  @spec same_directory?(String.t(), String.t()) :: boolean()
-  defp same_directory?(a, b) do
-    a == b or canonical_path(a) == canonical_path(b)
+  @spec synthetic_project_scope(String.t(), String.t()) :: String.t() | nil
+  defp synthetic_project_scope(expanded_project, expanded_git) do
+    if expanded_project != expanded_git and path_under_root?(expanded_project, expanded_git),
+      do: expanded_project,
+      else: nil
   end
 
   @spec path_under_scope?(String.t(), String.t()) :: boolean()
@@ -844,19 +845,19 @@ defmodule Minga.Git.Repo do
 
   @spec fetch_status(String.t(), String.t() | nil, Profile.t()) :: status_result()
   defp fetch_status(git_root, project_root, %Profile{} = profile) do
-    case Git.status(git_root,
-           untracked_mode: profile.untracked_mode,
-           timeout_ms: profile.timeout_ms
-         ) do
-      {:ok, entries} ->
-        expanded = expand_untracked_dirs(entries, git_root, profile)
-        # A clean run clears any prior degraded flag.
-        %{
-          entries: {:ok, maybe_relativize_paths(expanded, git_root, project_root)},
-          degraded?: false,
-          degraded_reason: nil
-        }
-
+    with {:ok, entries} <-
+           Git.status(git_root,
+             untracked_mode: profile.untracked_mode,
+             timeout_ms: profile.timeout_ms
+           ),
+         {:ok, expanded} <- expand_untracked_dirs(entries, git_root, profile) do
+      # A clean run clears any prior degraded flag.
+      %{
+        entries: {:ok, maybe_relativize_paths(expanded, git_root, project_root)},
+        degraded?: false,
+        degraded_reason: nil
+      }
+    else
       {:error, reason} ->
         status_error_result(reason, profile)
     end
@@ -866,23 +867,27 @@ defmodule Minga.Git.Repo do
   # were trimmed while untracked files were in scope. We keep the previously
   # cached entries (handled in apply_refresh_result) and flag the cache degraded
   # so the UI shows it, rather than silently dropping untracked visibility.
-  @spec expand_untracked_dirs([StatusEntry.t()], String.t(), Profile.t()) :: [StatusEntry.t()]
-  defp expand_untracked_dirs(entries, _git_root, %Profile{sparse?: true}), do: entries
+  @spec expand_untracked_dirs([StatusEntry.t()], String.t(), Profile.t()) ::
+          {:ok, [StatusEntry.t()]} | {:error, String.t()}
+  defp expand_untracked_dirs(entries, _git_root, %Profile{sparse?: true}), do: {:ok, entries}
 
   defp expand_untracked_dirs(entries, git_root, %Profile{} = profile) do
     case Enum.split_with(entries, &untracked_dir_entry?/1) do
       {[], _rest} ->
-        entries
+        {:ok, entries}
 
       {dir_entries, non_dir_entries} ->
         dir_paths = Enum.map(dir_entries, & &1.path)
 
         case Git.untracked_files(git_root, dir_paths, timeout_ms: profile.timeout_ms) do
           {:ok, files} ->
-            merge_expanded_untracked_dirs(non_dir_entries, dir_entries, files)
+            {:ok, merge_expanded_untracked_dirs(non_dir_entries, dir_entries, files)}
 
-          :error ->
-            entries
+          :unsupported ->
+            {:ok, entries}
+
+          {:error, reason} ->
+            {:error, reason}
         end
     end
   end

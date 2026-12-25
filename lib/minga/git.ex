@@ -225,7 +225,8 @@ defmodule Minga.Git do
   @doc """
   Lists untracked, non-ignored relative file paths inside `dirs` for `git_root`.
   """
-  @spec untracked_files(String.t(), [String.t()], keyword()) :: {:ok, [String.t()]} | :error
+  @spec untracked_files(String.t(), [String.t()], keyword()) ::
+          {:ok, [String.t()]} | {:error, String.t()} | :unsupported
   def untracked_files(git_root, dirs, opts \\ [])
 
   def untracked_files(_git_root, [], _opts), do: {:ok, []}
@@ -236,7 +237,7 @@ defmodule Minga.Git do
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :untracked_files, 3),
       do: backend.untracked_files(git_root, dirs, opts),
-      else: :error
+      else: :unsupported
   end
 
   @doc """

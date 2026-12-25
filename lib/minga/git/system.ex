@@ -309,7 +309,8 @@ defmodule Minga.Git.System do
   end
 
   @impl true
-  @spec untracked_files(String.t(), [String.t()], keyword()) :: {:ok, [String.t()]} | :error
+  @spec untracked_files(String.t(), [String.t()], keyword()) ::
+          {:ok, [String.t()]} | {:error, String.t()}
   def untracked_files(_git_root, [], _opts), do: {:ok, []}
 
   def untracked_files(git_root, dirs, opts) when is_binary(git_root) and is_list(dirs) do
@@ -318,21 +319,26 @@ defmodule Minga.Git.System do
     case git_cmd(
            [
              "--no-optional-locks",
+             "--literal-pathspecs",
              "ls-files",
              "--others",
              "--exclude-standard",
              "-z",
-             "--" | dirs
+             "--"
+             | dirs
            ],
            cd: git_root,
            stderr_to_stdout: true,
            timeout_ms: timeout_ms
          ) do
-      {output, 0} -> {:ok, :binary.split(output, <<0>>, [:global, :trim_all])}
-      _error -> :error
+      {output, 0} ->
+        {:ok, :binary.split(output, <<0>>, [:global, :trim_all])}
+
+      {output, _status} ->
+        {:error, "git ls-files failed: #{String.trim(output)}"}
     end
   rescue
-    _ -> :error
+    e in [ErlangError, ArgumentError] -> {:error, "git ls-files error: #{Exception.message(e)}"}
   end
 
   @impl true
