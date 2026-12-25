@@ -3122,6 +3122,69 @@ defmodule Minga.Config.WriterTest do
       refute flushed =~ "set :tab_width, 6"
       assert WriterHistory.queued_edits(ledger, scope) == %{}
     end
+
+    test "repairing a malformed overlay preserves original acceptance sequence so pre-Finish overrides still clear" do
+      root = tmp_dir("writer-repair-preserve-persist-seq")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_path = Path.join(root, "gui.exs")
+      File.write!(gui_path, "use Minga.Config\nset :tab_width, (\n")
+      File.chmod!(gui_path, 0o600)
+      scope = gui_path
+
+      {:ok, writer} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_path,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      on_exit(fn -> if Process.alive?(writer), do: GenServer.stop(writer, :normal, 1_000) end)
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert :ok = Writer.persist(writer, :tab_width, 8)
+      started_seq = System.unique_integer([:monotonic, :positive])
+
+      # Post-Finish choice accepted after started_seq should still be preserved, while pre-Finish :theme clears.
+      assert :ok = Writer.persist(writer, :editing_model, :cua)
+
+      assert {:error, :unsupported_overlay} =
+               Writer.preflight_clear(writer, [:theme, :editing_model], gui_path)
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :tab_width, 6\nset :theme, :catppuccin_latte\n"
+      )
+
+      File.chmod!(gui_path, 0o600)
+
+      assert {:ok, preflight} =
+               Writer.preflight_clear(writer, [:theme, :editing_model], gui_path,
+                 started_seq: started_seq
+               )
+
+      assert preflight.expected_bytes =~ "set :tab_width, 8"
+      assert preflight.expected_bytes =~ "set :editing_model, :cua"
+      refute preflight.expected_bytes =~ "set :theme"
+
+      assert :ok =
+               Writer.clear_options(writer, [:theme, :editing_model],
+                 expected_target: preflight.target_info,
+                 expected_stamp: preflight.expected_stamp,
+                 expected_content_hash: preflight.expected_content_hash,
+                 expected_mode: 0o600,
+                 started_seq: started_seq,
+                 expected_writer_instance: preflight.writer_instance
+               )
+
+      cleared = File.read!(gui_path)
+      assert cleared =~ "set :tab_width, 8"
+      assert cleared =~ "set :editing_model, :cua"
+      refute cleared =~ "set :theme"
+    end
   end
 
   defp tmp_dir(prefix) do

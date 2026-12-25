@@ -23,12 +23,13 @@ defmodule MingaEditor.State.Onboarding do
   @type custom_font_status :: AppearanceSection.custom_font_status()
 
   @type rollback_snapshot :: %{
-          editing_model: :vim | :cua,
-          theme: atom(),
-          font_family: String.t(),
-          font_size: pos_integer(),
-          font_ligatures: boolean(),
-          font_size_override: pos_integer() | nil
+          required(:editing_model) => :vim | :cua,
+          required(:theme) => atom(),
+          required(:font_family) => String.t(),
+          required(:font_size) => pos_integer(),
+          required(:font_ligatures) => boolean(),
+          required(:font_size_override) => pos_integer() | nil,
+          optional(:preview_seqs) => %{atom() => pos_integer()}
         }
 
   @type first_run_facts :: %{

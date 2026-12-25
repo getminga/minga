@@ -521,6 +521,52 @@ defmodule MingaEditor.OnboardingTest do
         assert Enum.find(empty_model.keys.palette_items, &(&1.label == "Review")).key == ""
       end
     end
+
+    test "cancel and skip preserve newer live Options edits made outside Setup while reverting wizard-only previews" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+      assert {:ok, _} = Options.set(opts, :font_ligatures, true)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      st =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert Options.get(opts, :theme) == :astrodark
+      assert Options.get(opts, :font_size) == 15
+
+      # External Settings change after Setup opened (and after wizard preview) sets font_size to 17.
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+
+      # Toggling a different Setup control must not clobber the external font_size 17.
+      st = OnboardingCommands.set_font_ligatures(st, false)
+      assert Options.get(opts, :font_size) == 17
+      assert Options.get(opts, :font_ligatures) == false
+
+      cancelled = OnboardingCommands.cancel(st)
+      assert current_onboarding(cancelled) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+      assert Options.get(opts, :font_ligatures) == true
+
+      # Skip on :setup follows the same selective restore contract.
+      st2 =
+        open_setup(cancelled)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 19)
+      skipped = OnboardingCommands.skip(st2)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 19
+      assert skipped.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+    end
   end
 
   describe "gui_action decoding for 0x94..0xA2" do

@@ -95,6 +95,7 @@ defmodule Minga.Config.Writer do
           writer_instance: pos_integer(),
           key_versions: %{option_name() => pos_integer()},
           persist_versions: %{option_name() => pos_integer()},
+          queue_versions: %{option_name() => pos_integer()},
           history_ledger: WriterHistory.ledger(),
           history_scope: WriterHistory.scope(),
           timer: reference() | nil,
@@ -358,6 +359,7 @@ defmodule Minga.Config.Writer do
       writer_instance: System.unique_integer([:monotonic, :positive]),
       key_versions: %{},
       persist_versions: %{},
+      queue_versions: %{},
       history_ledger: history_ledger,
       history_scope: history_scope,
       timer: nil,
@@ -376,6 +378,7 @@ defmodule Minga.Config.Writer do
     dirty_values = Map.put(state.dirty_values, name, value)
     key_versions = Map.put(state.key_versions, name, next_seq)
     persist_versions = Map.put(state.persist_versions, name, next_seq)
+    queue_versions = Map.put(state.queue_versions, name, next_seq)
     WriterHistory.record_versions(state.history_ledger, state.history_scope, [name], next_seq)
 
     WriterHistory.record_persist_versions(
@@ -413,6 +416,7 @@ defmodule Minga.Config.Writer do
         pending_options: pending,
         key_versions: key_versions,
         persist_versions: persist_versions,
+        queue_versions: queue_versions,
         dirty?: true
     }
 
@@ -455,6 +459,11 @@ defmodule Minga.Config.Writer do
         Map.put(acc, name, next_seq)
       end)
 
+    queue_versions =
+      Enum.reduce(values, state.queue_versions, fn {name, _value}, acc ->
+        Map.put(acc, name, next_seq)
+      end)
+
     pending =
       if state.reloading? do
         WriterHistory.record_queued_pending_options(
@@ -484,6 +493,7 @@ defmodule Minga.Config.Writer do
         pending_options: pending,
         key_versions: key_versions,
         persist_versions: persist_versions,
+        queue_versions: queue_versions,
         dirty?: true
     }
 
@@ -697,7 +707,7 @@ defmodule Minga.Config.Writer do
 
   @spec retire_applied_pending_key(state(), option_name()) :: :ok
   defp retire_applied_pending_key(state, key) do
-    case Map.get(state.persist_versions, key) do
+    case Map.get(state.queue_versions, key) do
       seq when is_integer(seq) and seq > 0 ->
         WriterHistory.retire_queued_pending_options(
           state.history_ledger,
@@ -754,10 +764,10 @@ defmodule Minga.Config.Writer do
            load_error: load_error,
            loaded_revision: loaded_revision,
            blocked_config_paths: blocked_config_paths,
-           persist_versions: persist_versions
+           queue_versions: queue_versions
          } = state
        ) do
-    persisted_seqs = Map.take(persist_versions, Map.keys(dirty_values))
+    persisted_seqs = Map.take(queue_versions, Map.keys(dirty_values))
 
     with :ok <- verify_loaded_overlay(load_error),
          {:ok, target_info} <- inspect_target(path),
@@ -2604,7 +2614,7 @@ defmodule Minga.Config.Writer do
           | values: Map.merge(state.values, combined_dirty),
             dirty_values: combined_dirty,
             pending_options: combined_pending,
-            persist_versions: merge_restored_persist_versions(state, recovered_seqs)
+            queue_versions: merge_restored_queue_versions(state, recovered_seqs)
         }
 
         record_restored_edits_in_history(next_state)
@@ -3020,7 +3030,7 @@ defmodule Minga.Config.Writer do
           | values: combined_dirty,
             dirty_values: combined_dirty,
             pending_options: combined_pending,
-            persist_versions: merge_restored_persist_versions(state, recovered_seqs),
+            queue_versions: merge_restored_queue_versions(state, recovered_seqs),
             loaded_revision: :missing,
             loaded_target_path: target_path,
             loaded_identity: nil
@@ -3067,7 +3077,7 @@ defmodule Minga.Config.Writer do
               | values: Map.merge(disk_values, combined_dirty),
                 dirty_values: combined_dirty,
                 pending_options: combined_pending,
-                persist_versions: merge_restored_persist_versions(state, recovered_seqs),
+                queue_versions: merge_restored_queue_versions(state, recovered_seqs),
                 loaded_revision: revision,
                 loaded_target_path: target_path,
                 loaded_identity: disk_identity
@@ -3187,13 +3197,13 @@ defmodule Minga.Config.Writer do
     {:ok, combined_dirty, combined_pending, recovered_seqs}
   end
 
-  @spec merge_restored_persist_versions(state(), %{option_name() => pos_integer()}) ::
+  @spec merge_restored_queue_versions(state(), %{option_name() => pos_integer()}) ::
           %{option_name() => pos_integer()}
-  defp merge_restored_persist_versions(state, recovered_seqs) do
+  defp merge_restored_queue_versions(state, recovered_seqs) do
     active_keys = Map.keys(state.dirty_values) ++ pending_option_keys(state.pending_options)
-    active_local_versions = Map.take(state.persist_versions, active_keys)
+    active_local_versions = Map.take(state.queue_versions, active_keys)
 
-    state.persist_versions
+    state.queue_versions
     |> Map.merge(recovered_seqs)
     |> Map.merge(active_local_versions)
   end
@@ -3221,7 +3231,7 @@ defmodule Minga.Config.Writer do
 
   @spec record_restored_dirty_edit(state(), option_name(), term()) :: :ok
   defp record_restored_dirty_edit(state, key, value) do
-    seq = Map.get(state.persist_versions, key)
+    seq = Map.get(state.queue_versions, key)
 
     if is_integer(seq) and seq > 0 and
          WriterHistory.key_version(state.history_ledger, state.history_scope, key) <= seq do
@@ -3245,7 +3255,7 @@ defmodule Minga.Config.Writer do
 
   @spec record_single_pending_option(state(), Options.server(), option_name(), term()) :: :ok
   defp record_single_pending_option(state, server, key, value) do
-    seq = Map.get(state.persist_versions, key)
+    seq = Map.get(state.queue_versions, key)
 
     if is_integer(seq) and seq > 0 and
          WriterHistory.key_version(state.history_ledger, state.history_scope, key) <= seq do
@@ -3305,7 +3315,7 @@ defmodule Minga.Config.Writer do
           pos_integer()
         ) :: :ok
   defp retire_committed_clear_edits(state, pre_dirty_values, cleared_names, clear_seq) do
-    flushed_seqs = Map.take(state.persist_versions, Map.keys(pre_dirty_values))
+    flushed_seqs = Map.take(state.queue_versions, Map.keys(pre_dirty_values))
 
     WriterHistory.retire_queued_edit_versions(
       state.history_ledger,
@@ -3390,7 +3400,7 @@ defmodule Minga.Config.Writer do
           dirty_values: combined_dirty,
           pending_options: combined_pending,
           key_versions: Map.merge(merged_seqs, state.key_versions),
-          persist_versions: Map.merge(merged_seqs, state.persist_versions),
+          queue_versions: Map.merge(merged_seqs, state.queue_versions),
           dirty?: state.dirty? or combined_dirty != %{}
       }
 
@@ -4278,13 +4288,6 @@ defmodule Minga.Config.Writer do
       refresh_seq
     )
 
-    WriterHistory.record_persist_versions(
-      state.history_ledger,
-      state.history_scope,
-      live_keys,
-      refresh_seq
-    )
-
     if map_size(state.dirty_values) > 0 do
       WriterHistory.record_queued_edits(
         state.history_ledger,
@@ -4307,7 +4310,7 @@ defmodule Minga.Config.Writer do
     %{
       state
       | key_versions: Map.merge(state.key_versions, refresh_map),
-        persist_versions: Map.merge(state.persist_versions, refresh_map)
+        queue_versions: Map.merge(state.queue_versions, refresh_map)
     }
   end
 
