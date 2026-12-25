@@ -356,22 +356,36 @@ defmodule MingaEditor.Agent.ProjectMove do
     {{pending_move, retained_confirm}, state} =
       EditorState.clear_pending_project_move(state, session_id)
 
-    remaining_watches = reject_resync_watch(pending_watches, resync_entry)
+    retired_restart_entry = restart_to_resync_entry(restart_entry)
+    stop_restart_entry = if retired_restart_entry == nil, do: restart_entry, else: nil
+
+    remaining_watches =
+      pending_watches
+      |> reject_resync_watch(resync_entry)
+      |> reject_resync_watch(retired_restart_entry)
 
     state
     |> retire_unresolved_early_failure(session_id, early_entry)
     |> retire_unresolved_resync_failure(session_id, resync_entry)
-    |> publish_early_exit_stop_notice(early_entry, resync_entry)
+    |> publish_early_exit_stop_notice(early_entry, resync_entry || retired_restart_entry)
     |> publish_resync_stop_notice(session_id, early_entry, resync_entry)
+    |> publish_resync_stop_notice(session_id, early_entry, retired_restart_entry)
     |> publish_stopped_notice(
       session_id,
       open_confirm || retained_confirm,
       pending_move || preparing_input,
-      restart_entry,
+      stop_restart_entry,
       stop_in_flight,
       remaining_watches
     )
   end
+
+  @spec restart_to_resync_entry(term()) ::
+          {:retired_executing, reference(), String.t(), boolean()} | nil
+  defp restart_to_resync_entry({:retired_executing, ref, _source, target_path, move_files?}),
+    do: {:retired_executing, ref, target_path, move_files?}
+
+  defp restart_to_resync_entry(_other), do: nil
 
   @spec reject_resync_watch(
           [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}],
@@ -527,9 +541,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           pending_target() | nil,
           String.t() | nil,
-          {:retired_executing, reference(), WorkingFolder.t(), String.t(), boolean()}
-          | {:interrupted_prepare, reference(), String.t()}
-          | nil,
+          {:interrupted_prepare, reference(), String.t()} | nil,
           {:executing | :crash_reconciling, String.t(), boolean()} | nil,
           [{reference(), reference() | nil, WorkingFolder.t(), String.t(), :pending}]
         ) :: EditorState.t()
@@ -561,19 +573,6 @@ defmodule MingaEditor.Agent.ProjectMove do
        )
        when is_binary(canonical_path) do
     display = Project.collapse_home(canonical_path)
-    NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
-  end
-
-  defp publish_stopped_notice(
-         state,
-         _session_id,
-         nil,
-         nil,
-         {_tag, _ref, _src, target_path, _mf},
-         _stop_in_flight,
-         _watches
-       ) do
-    display = Project.collapse_home(target_path)
     NoticeWorkflow.publish(state, "Could not move chat to #{display}: the chat session ended.")
   end
 

@@ -7044,6 +7044,79 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b3.feedback.notifications).items ==
                []
 
+      # 2d. Replacement stops BEFORE its first folder read returns while original worker is still running!
+      id_b4 = "session-stop-before-first-read-#{System.unique_integer([:positive])}"
+      {:scratch, dir_b4} = scratch_b4 = WorkingFolder.scratch(id_b4)
+      File.mkdir_p!(dir_b4)
+      File.write!(Path.join(dir_b4, "proto.ex"), "defmodule ProtoStopBeforeRead do end")
+      on_exit(fn -> File.rm_rf(dir_b4) end)
+
+      old_b4 = spawn(fn -> blocking_session_loop(parent, scratch_b4, :block_cwf_success) end)
+      on_exit(fn -> send(old_b4, :stop) end)
+      target_b4 = Path.join(outside_base, "stop-before-first-read")
+      File.mkdir_p!(Path.join(target_b4, ".git"))
+      {:ok, canon_b4} = Minga.Project.Root.canonical_path(target_b4)
+
+      prompted_b4 =
+        %{
+          done_b3
+          | feedback: %{
+              done_b3.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id_b4, old_b4)
+        |> ConversationWorkflow.open(id_b4)
+        |> dispatch_editor_event(
+          {:agent_event, old_b4, {:move_to_project_requested, id_b4, target_b4, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b4}}} =
+               prompted_b4.shell_runtime.state.modal
+
+      in_flight_b4 = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b4), ctx_b4)
+      assert_receive {:change_working_folder_blocked, _worker_b4, {:project, ^canon_b4}}
+
+      new_b4 = spawn(fn -> blocking_session_loop(parent, scratch_b4, :block_reconcile_read) end)
+      on_exit(fn -> send(new_b4, :stop) end)
+
+      restarting_b4 =
+        in_flight_b4
+        |> Conversations.update(id_b4, &Conversation.refresh_session_pid(&1, old_b4, new_b4))
+        |> ProjectMove.session_restarted(id_b4, old_b4, new_b4)
+
+      assert_receive {:working_folder_blocked, _rec_b4}
+
+      # Stop replacement BEFORE its first working_folder read returns!
+      stopped_b4 =
+        dispatch_editor_event(
+          restarting_b4,
+          {:minga_event, :agent_session_stopped,
+           %SessionManager.SessionStoppedEvent{session_id: id_b4, pid: new_b4, reason: :normal}}
+        )
+
+      assert stopped_b4.shell_runtime.state.notice.message =~
+               "Could not confirm whether chat or scratch files moved to #{Project.collapse_home(target_b4)}"
+
+      assert [%{title: before_read_title}] =
+               MingaEditor.RenderModel.UI.NotificationsBuilder.build(
+                 stopped_b4.feedback.notifications
+               ).items
+
+      assert before_read_title =~
+               "Could not confirm whether chat or scratch files moved to #{Project.collapse_home(target_b4)}"
+
+      # Late worker outcome retires that correlated warning cleanly on success!
+      send(old_b4, :unblock_cwf)
+      done_b4 = await_editor_move_event(stopped_b4)
+
+      assert File.exists?(Path.join(canon_b4, "proto.ex"))
+      assert done_b4.shell_runtime.state.notice.message =~ "Moved chat and scratch files to"
+
+      assert MingaEditor.RenderModel.UI.NotificationsBuilder.build(done_b4.feedback.notifications).items ==
+               []
+
       # 3. :unmoved early check + exhausted resync -> stop replacement chat combines both in one card.
       id_c = "session-stop-exhaust-unmoved-#{System.unique_integer([:positive])}"
       {:scratch, dir_c} = scratch_c = WorkingFolder.scratch(id_c)
@@ -7058,9 +7131,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       prompted_c =
         %{
-          done_b3
+          done_b4
           | feedback: %{
-              done_b3.feedback
+              done_b4.feedback
               | notifications: MingaEditor.UI.NotificationCenter.new()
             }
         }
