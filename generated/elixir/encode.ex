@@ -481,6 +481,19 @@ defmodule Minga.Protocol.Encode do
   def encode_onboarding_apply_outcome(:saved_for_next_launch), do: 4
   def encode_onboarding_apply_outcome(_), do: 0
 
+  @spec encode_onboarding_mcp_mode(atom()) :: non_neg_integer()
+  def encode_onboarding_mcp_mode(:off), do: 0
+  def encode_onboarding_mcp_mode(:read_only), do: 1
+  def encode_onboarding_mcp_mode(:sessions), do: 2
+  def encode_onboarding_mcp_mode(_), do: 0
+
+  @spec encode_onboarding_mcp_harness_result(atom()) :: non_neg_integer()
+  def encode_onboarding_mcp_harness_result(:none), do: 0
+  def encode_onboarding_mcp_harness_result(:configured), do: 1
+  def encode_onboarding_mcp_harness_result(:failed), do: 2
+  def encode_onboarding_mcp_harness_result(:skipped), do: 3
+  def encode_onboarding_mcp_harness_result(_), do: 0
+
   @spec encode_agent_queue_action(atom()) :: non_neg_integer()
   def encode_agent_queue_action(:select), do: 0
   def encode_agent_queue_action(:remove), do: 1
@@ -1609,6 +1622,54 @@ defmodule Minga.Protocol.Encode do
       (fn value -> validate_uint!(command, [:can_retry | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_retry)),
       (fn value -> validate_uint!(command, [:can_open_home | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_open_home)),
       (fn value -> validate_uint!(command, [:can_continue_to_home | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_continue_to_home)),
+    ]
+  end
+
+  @spec encode_onboarding_mcp_harness(map()) :: iodata()
+  def encode_onboarding_mcp_harness(model), do: encode_onboarding_mcp_harness(model, :onboarding_mcp_harness, [])
+
+  @spec encode_onboarding_mcp_harness(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_mcp_harness(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:id | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+      (fn value -> validate_uint!(command, [:detected | path], value, 255); <<value::8>> end).(Map.fetch!(model, :detected)),
+      (fn value -> validate_uint!(command, [:selectable | path], value, 255); <<value::8>> end).(Map.fetch!(model, :selectable)),
+      (fn value -> validate_uint!(command, [:selected | path], value, 255); <<value::8>> end).(Map.fetch!(model, :selected)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:install_hint | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :install_hint)),
+      (fn value -> validate_uint!(command, [:result | path], value, 255); <<value::8>> end).(encode_onboarding_mcp_harness_result(Map.fetch!(model, :result))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:result_detail | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :result_detail)),
+    ]
+  end
+
+  @spec encode_onboarding_remote_host(map()) :: iodata()
+  def encode_onboarding_remote_host(model), do: encode_onboarding_remote_host(model, :onboarding_remote_host, [])
+
+  @spec encode_onboarding_remote_host(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_remote_host(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:id | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :id)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:display | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :display)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:host | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :host)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:user | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :user)),
+      (fn value -> validate_uint!(command, [:has_port | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_port)),
+      (fn value -> validate_uint!(command, [:port | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :port)),
+    ]
+  end
+
+  @spec encode_onboarding_integrations_section(map()) :: iodata()
+  def encode_onboarding_integrations_section(model), do: encode_onboarding_integrations_section(model, :onboarding_integrations_section, [])
+
+  @spec encode_onboarding_integrations_section(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_onboarding_integrations_section(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:mcp_mode | path], value, 255); <<value::8>> end).(encode_onboarding_mcp_mode(Map.fetch!(model, :mcp_mode))),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:mcp_summary | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :mcp_summary)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:harnesses | path], count, 255); [<<count::8>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_mcp_harness(value, command, [index | [:harnesses | path]]) end)] end).(Map.fetch!(model, :harnesses)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:remote_hosts | path], count, 65535); [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_onboarding_remote_host(value, command, [index | [:remote_hosts | path]]) end)] end).(Map.fetch!(model, :remote_hosts)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:remote_draft | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :remote_draft)),
+      (fn value -> validate_uint!(command, [:can_add_remote | path], value, 255); <<value::8>> end).(Map.fetch!(model, :can_add_remote)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:remote_error | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :remote_error)),
     ]
   end
 
@@ -3288,6 +3349,7 @@ defmodule Minga.Protocol.Encode do
       encode_onboarding_ai_section(Map.fetch!(model, :ai), command, [:ai | path]),
       encode_onboarding_finish_result(Map.fetch!(model, :finish), command, [:finish | path]),
       (fn value -> validate_uint!(command, [:font_selection_seq | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :font_selection_seq)),
+      encode_onboarding_integrations_section(Map.fetch!(model, :integrations), command, [:integrations | path]),
     ]
   end
 

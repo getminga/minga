@@ -120,7 +120,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       },
       ai: inactive_ai(),
       finish: inactive_finish(),
-      font_selection_seq: 0
+      font_selection_seq: 0,
+      integrations: inactive_integrations()
     }
   end
 
@@ -136,7 +137,8 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       nav: encode_nav(model.nav),
       ai: encode_ai(model.ai),
       finish: encode_finish(model.finish),
-      font_selection_seq: model.font_selection_seq
+      font_selection_seq: model.font_selection_seq,
+      integrations: inactive_integrations()
     }
   end
 
@@ -440,6 +442,19 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       can_retry: 0,
       can_open_home: 0,
       can_continue_to_home: 0
+    }
+  end
+
+  @spec inactive_integrations() :: map()
+  defp inactive_integrations do
+    %{
+      mcp_mode: :off,
+      mcp_summary: "",
+      harnesses: [],
+      remote_hosts: [],
+      remote_draft: "",
+      can_add_remote: 0,
+      remote_error: ""
     }
   end
 

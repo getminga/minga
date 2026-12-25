@@ -2436,6 +2436,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       can_continue_to_home: 0
     }
 
+    inactive_integrations = %{
+      mcp_mode: 0,
+      mcp_summary: "",
+      harnesses: [],
+      remote_hosts: [],
+      remote_draft: "",
+      can_add_remote: 0,
+      remote_error: ""
+    }
+
     hidden = %{
       visible: 0,
       step_index: 0,
@@ -2489,7 +2499,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       },
       ai: inactive_ai,
       finish: inactive_finish,
-      font_selection_seq: 0
+      font_selection_seq: 0,
+      integrations: inactive_integrations
     }
 
     keys_vim_macos = %{
@@ -2555,7 +2566,8 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
       },
       ai: inactive_ai,
       finish: inactive_finish,
-      font_selection_seq: 0
+      font_selection_seq: 0,
+      integrations: inactive_integrations
     }
 
     keys_cua_linux = %{
@@ -2865,6 +2877,117 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
         }
     }
 
+    steps_four_integrations = [
+      %{id: "keys", label: "Keys", subtitle: "Vim · SPC", completed: 1},
+      %{id: "appearance", label: "Appearance", subtitle: "Frappé · JetBrains 14", completed: 1},
+      %{id: "ai", label: "AI and models", subtitle: "Claude · Apple", completed: 1},
+      %{id: "integrations", label: "Integrations", subtitle: "MCP · Remote", completed: 0}
+    ]
+
+    integrations_step4_typical = %{
+      ai_restart_pending
+      | step_index: 3,
+        steps: steps_four_integrations,
+        header: %{ai_restart_pending.header | status_label: "4 of 4"},
+        integrations: %{
+          mcp_mode: 2,
+          mcp_summary: "Agents can read open buffers and manage editor sessions over MCP.",
+          harnesses: [
+            %{
+              id: "claude_code",
+              label: "Claude Code",
+              detected: 1,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 1,
+              result_detail: "Updated ~/.claude.json"
+            },
+            %{
+              id: "cursor_mcp",
+              label: "Cursor",
+              detected: 0,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 0,
+              result_detail: ""
+            },
+            %{
+              id: "missing_cli",
+              label: "Example CLI",
+              detected: 0,
+              selectable: 0,
+              selected: 0,
+              install_hint: "Install example-cli to enable automatic MCP setup.",
+              result: 3,
+              result_detail: "CLI not detected"
+            },
+            %{
+              id: "broken_harness",
+              label: "Broken Harness",
+              detected: 1,
+              selectable: 1,
+              selected: 1,
+              install_hint: "",
+              result: 2,
+              result_detail: "Permission denied writing harness config"
+            }
+          ],
+          remote_hosts: [
+            %{
+              id: "dev@box",
+              display: "dev@box",
+              host: "box",
+              user: "dev",
+              has_port: 0,
+              port: 0
+            },
+            %{
+              id: "dev@box:22",
+              display: "dev@box:22",
+              host: "box",
+              user: "dev",
+              has_port: 1,
+              port: 22
+            },
+            %{
+              id: "dev@box:2222",
+              display: "dev@box:2222",
+              host: "box",
+              user: "dev",
+              has_port: 1,
+              port: 2222
+            }
+          ],
+          remote_draft: "ops@staging:2222",
+          can_add_remote: 1,
+          remote_error: ""
+        },
+        finish: %{
+          phase: 2,
+          apply_outcome: 4,
+          status_text: "Configured 1 of 3 harnesses",
+          recovery_text: "Retry failed harnesses or continue to Home.",
+          restart_summary: "Restart Minga to activate MCP session access.",
+          can_retry: 1,
+          can_open_home: 1,
+          can_continue_to_home: 0
+        }
+    }
+
+    integrations_step4_invalid_remote = %{
+      integrations_step4_typical
+      | integrations: %{
+          integrations_step4_typical.integrations
+          | mcp_mode: 1,
+            mcp_summary: "Agents can inspect buffers in read-only mode.",
+            remote_draft: "dev@box:99999",
+            can_add_remote: 0,
+            remote_error: "Port must be between 1 and 65535."
+        }
+    }
+
     for {label, value} <- [
           {"hidden", hidden},
           {"keys_vim_macos", keys_vim_macos},
@@ -2873,7 +2996,9 @@ defmodule Minga.Test.ProtocolGolden.Messages.Surfaces do
           {"appearance_linux_custom_font", appearance_linux_custom_font},
           {"save_error_custom_theme", save_error_custom_theme},
           {"ai_restart_pending", ai_restart_pending},
-          {"ai_save_failed_home_disabled", ai_save_failed_home_disabled}
+          {"ai_save_failed_home_disabled", ai_save_failed_home_disabled},
+          {"integrations_step4_typical", integrations_step4_typical},
+          {"integrations_step4_invalid_remote", integrations_step4_invalid_remote}
         ] do
       Messages.documented_inbound(
         "gui_onboarding",
