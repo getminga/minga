@@ -5048,6 +5048,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert err_card_4.repeat_count == 1
       assert err_card_4.title =~ Project.collapse_home(canon_d1)
       assert err_card_4.title =~ "scratch files were not moved"
+      assert err_card_4.title =~ "chat remains in #{Project.collapse_home(canon_d2)}"
+      refute err_card_4.title =~ "Moved chat"
     end
 
     test "retains accepted scratch transfer intent across a worker crash and second restart before crash-reconcile completes",
@@ -8508,15 +8510,20 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(after_partial_a, id_2)
 
       assert after_partial_a.shell_runtime.state.notice.message =~
-               "Earlier move to #{Project.collapse_home(canon_2a)} failed after commit"
+               "Earlier move to #{Project.collapse_home(canon_2a)} could not move scratch files"
 
       assert after_partial_a.shell_runtime.state.notice.message =~
-               "chat remains in #{Project.collapse_home(canon_2)}."
+               "chat remains in #{Project.collapse_home(canon_2)}"
 
       refute after_partial_a.shell_runtime.state.notice.message =~ "Moved chat"
 
       assert [err_card_a] = after_partial_a.feedback.notifications.items
-      assert err_card_a.title =~ "Earlier move to #{Project.collapse_home(canon_2a)} failed"
+
+      assert err_card_a.title =~
+               "Earlier move to #{Project.collapse_home(canon_2a)} could not move scratch files"
+
+      assert err_card_a.title =~ "chat remains in #{Project.collapse_home(canon_2)}"
+      assert err_card_a.body =~ "already exists"
       refute err_card_a.title =~ "Moved chat"
 
       # 2b. Partial failure arrives BEFORE replacement read establishing different folder canon_2.
@@ -8573,24 +8580,130 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                       {:session_restarted_reconciled, ^id_3, ^new_3, {:project, ^canon_2}, _, _,
                        _, _}} = reconcile_3_msg
 
-      # Replacement read hasn't landed yet; buffered partial error arrives after Move 2's canon_2 folder event.
-      after_folder_3 =
-        dispatch_editor_event(
-          restarting_3,
-          {:agent_event, new_3, {:working_folder_changed, id_3, {:project, canon_2}}}
-        )
-
+      # 2b. Partial failure arrives BEFORE replacement read (without working_folder_changed) establishing canon_2.
       send(old_3, :unblock_cwf)
-      buffered_err_3 = await_editor_move_event(after_folder_3)
+      buffered_err_3 = await_editor_move_event(restarting_3)
+
+      assert [provisional_card] = buffered_err_3.feedback.notifications.items
+      assert provisional_card.title =~ "waiting to confirm chat folder"
+      refute provisional_card.title =~ "Moved chat"
+
       done_3 = dispatch_editor_event(buffered_err_3, reconcile_3_msg)
 
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done_3, id_3)
 
       assert [err_card_b] = done_3.feedback.notifications.items
       assert err_card_b.repeat_count == 1
-      assert err_card_b.title =~ "Earlier move to #{Project.collapse_home(canon_2b)} failed"
-      assert err_card_b.body =~ "chat remains in #{Project.collapse_home(canon_2)}."
+
+      assert err_card_b.title =~
+               "Earlier move to #{Project.collapse_home(canon_2b)} could not move scratch files"
+
+      assert err_card_b.title =~ "chat remains in #{Project.collapse_home(canon_2)}"
+      assert err_card_b.body =~ "already exists"
       refute err_card_b.title =~ "Moved chat"
+      refute err_card_b.title =~ "waiting to confirm chat folder"
+    end
+
+    test "stale early-exit scratch notice with folder_fresh? == false names earlier attempt and current chat folder",
+         %{tmp_dir: dir} do
+      %{state: base_state} = setup_two_scratch_conversations(dir)
+
+      outside_base =
+        Path.join(
+          System.tmp_dir!(),
+          "minga-project-move-stale-early-exit-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(outside_base)
+      {:ok, outside_base} = Minga.Project.Root.canonical_path(outside_base)
+      on_exit(fn -> File.rm_rf(outside_base) end)
+
+      parent = self()
+      id = "session-stale-early-exit-#{System.unique_integer([:positive])}"
+      {:scratch, dir_s} = scratch_s = WorkingFolder.scratch(id)
+      File.mkdir_p!(dir_s)
+      File.write!(Path.join(dir_s, "proto.ex"), "defmodule ProtoStaleEarlyExit do end")
+      on_exit(fn -> File.rm_rf(dir_s) end)
+
+      old_s = spawn(fn -> blocking_session_loop(parent, scratch_s, :commit_before_block) end)
+      on_exit(fn -> send(old_s, :stop) end)
+
+      target_a = Path.join(outside_base, "stale-early-first")
+      target_b = Path.join(outside_base, "stale-early-second")
+      File.mkdir_p!(Path.join(target_a, ".git"))
+      File.mkdir_p!(Path.join(target_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(target_b)
+
+      prompted =
+        %{
+          base_state
+          | feedback: %{
+              base_state.feedback
+              | notifications: MingaEditor.UI.NotificationCenter.new()
+            }
+        }
+        |> attach_session(id, old_s)
+        |> ConversationWorkflow.open(id)
+        |> dispatch_editor_event(
+          {:agent_event, old_s, {:move_to_project_requested, id, target_a, false}}
+        )
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_1}}} =
+               prompted.shell_runtime.state.modal
+
+      in_flight = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted), ctx_1)
+      assert_receive {:change_working_folder_blocked, _worker_1, {:project, ^canon_a}}
+      Process.exit(old_s, :kill)
+      after_exit = await_editor_move_event(in_flight)
+
+      assert {_ref_1, ^target_a, :unmoved} =
+               after_exit.agent_connection.early_exit_scratch_checks[id]
+
+      new_s =
+        start_session(
+          session_id: id,
+          provider_opts: [working_folder: {:project, canon_a}, project_root: canon_a]
+        )
+
+      restarted =
+        after_exit
+        |> Conversations.update(id, &Conversation.refresh_session_pid(&1, old_s, new_s))
+        |> ProjectMove.session_restarted(id, old_s, new_s)
+
+      assert_receive {:project_move_event,
+                      {:session_restarted_reconciled, ^id, ^new_s, {:project, ^canon_a}, _, _, _,
+                       _}} = reconcile_msg
+
+      # Move 2 (to target_b != target_a) completes before reconcile_msg is processed.
+      moved_b =
+        restarted
+        |> dispatch_editor_event(
+          {:agent_event, new_s, {:move_to_project_requested, id, target_b, true}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(moved_b, id)
+
+      # Deliver older reconcile_msg with folder_fresh? == false: keeps Scratch warning without claiming Moved chat to A.
+      done = dispatch_editor_event(moved_b, reconcile_msg)
+
+      assert done.agent_connection.early_exit_scratch_checks == %{}
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(done, id)
+      assert File.exists?(Path.join(dir_s, "proto.ex"))
+
+      expected_msg =
+        "Earlier move attempt to #{Project.collapse_home(canon_a)} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{Project.collapse_home(canon_b)}."
+
+      assert done.shell_runtime.state.notice.message == expected_msg
+      refute done.shell_runtime.state.notice.message =~ "Moved chat"
+
+      assert [card] = done.feedback.notifications.items
+      assert card.repeat_count == 1
+      assert card.title == expected_msg
+      refute card.title =~ "Moved chat"
     end
   end
 

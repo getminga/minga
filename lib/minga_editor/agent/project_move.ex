@@ -1449,19 +1449,38 @@ defmodule MingaEditor.Agent.ProjectMove do
          {:committed_with_error, canonical, reason}
        ) do
     stale_folder? = EditorState.watched_move_stale?(state, session_id, ref)
+    recorded = conversation_project_root(state, session_id)
 
-    message =
-      if stale_folder? do
-        stale_post_commit_error(canonical, conversation_project_root(state, session_id), reason)
-      else
-        format_post_commit_error(canonical, reason)
-      end
+    cond do
+      stale_folder? ->
+        message = stale_post_commit_error(canonical, recorded, reason)
 
-    {true,
-     state
-     |> NoticeWorkflow.publish(message)
-     |> NoticeWorkflow.publish_failure(message)
-     |> MingaEditor.schedule_render(16)}
+        {true,
+         state
+         |> NoticeWorkflow.publish(message)
+         |> NoticeWorkflow.publish_failure(message)
+         |> MingaEditor.schedule_render(16)}
+
+      recorded == canonical ->
+        message = format_post_commit_error(canonical, reason)
+
+        {true,
+         state
+         |> NoticeWorkflow.publish(message)
+         |> NoticeWorkflow.publish_failure(message)
+         |> MingaEditor.schedule_render(16)}
+
+      true ->
+        message = pending_post_commit_error(canonical, reason)
+
+        {false,
+         state
+         |> NoticeWorkflow.publish(message)
+         |> NoticeWorkflow.publish_failure(message, [],
+           id: unresolved_failure_id(session_id, ref)
+         )
+         |> MingaEditor.schedule_render(16)}
+    end
   end
 
   defp maybe_publish_watched_failure_early(state, _session_id, _ref, _target_path, _result),
@@ -1597,11 +1616,56 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec stale_post_commit_error(String.t(), String.t() | nil, move_error()) :: String.t()
+  defp stale_post_commit_error(canonical, recorded, {:collision, path}) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+
+    "Earlier move to #{display} could not move scratch files (chat remains in #{recorded_display}): #{Project.collapse_home(path)} already exists."
+  end
+
+  defp stale_post_commit_error(canonical, recorded, {:file_move_failed, path, reason}) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+
+    "Earlier move to #{display} could not move scratch files from #{Project.collapse_home(path)} (chat remains in #{recorded_display}): #{inspect(reason)}."
+  end
+
+  defp stale_post_commit_error(canonical, recorded, {:worker_crashed, reason}) do
+    display = Project.collapse_home(canonical)
+    recorded_display = recorded_location_display(recorded)
+
+    "Earlier move to #{display} failed after commit (chat remains in #{recorded_display}): move worker failed (#{inspect(reason)})."
+  end
+
   defp stale_post_commit_error(canonical, recorded, reason) do
     display = Project.collapse_home(canonical)
     recorded_display = recorded_location_display(recorded)
 
-    "Earlier move to #{display} failed after commit (#{format_error(reason)}); chat remains in #{recorded_display}."
+    "Earlier move to #{display} failed after commit (chat remains in #{recorded_display}): #{format_error(reason)}"
+  end
+
+  @spec pending_post_commit_error(String.t(), move_error()) :: String.t()
+  defp pending_post_commit_error(canonical, {:collision, path}) do
+    display = Project.collapse_home(canonical)
+
+    "Could not move scratch files for #{display} (waiting to confirm chat folder): #{Project.collapse_home(path)} already exists."
+  end
+
+  defp pending_post_commit_error(canonical, {:file_move_failed, path, reason}) do
+    display = Project.collapse_home(canonical)
+
+    "Could not move scratch files from #{Project.collapse_home(path)} for #{display} (waiting to confirm chat folder): #{inspect(reason)}."
+  end
+
+  defp pending_post_commit_error(canonical, {:worker_crashed, reason}) do
+    display = Project.collapse_home(canonical)
+    "Move worker failed for #{display} (waiting to confirm chat folder): #{inspect(reason)}."
+  end
+
+  defp pending_post_commit_error(canonical, reason) do
+    display = Project.collapse_home(canonical)
+
+    "Post-move cleanup failed for #{display} (waiting to confirm chat folder): #{format_error(reason)}"
   end
 
   @spec stale_watch_success_message(String.t(), String.t() | nil, boolean()) :: String.t()
@@ -2011,7 +2075,13 @@ defmodule MingaEditor.Agent.ProjectMove do
       |> retire_unresolved_early_failure(session_id, early_entry)
 
     {state, early_reported_ref} =
-      maybe_reconcile_early_exit_scratch(state, early_entry, committed)
+      maybe_reconcile_early_exit_scratch(
+        state,
+        session_id,
+        early_entry,
+        committed,
+        folder_fresh?
+      )
 
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     effective_entry = restart_entry || resync_to_restart_entry(resync_entry)
@@ -2129,7 +2199,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     case pop_resolved_watch(state, retired_ref) do
       {{:resolved, watch_result, published?}, state} ->
-        state = EditorState.put_pending_folder_resync(state, session_id, :folder_only)
+        state =
+          state
+          |> retire_unresolved_failure(session_id, retired_ref)
+          |> EditorState.put_pending_folder_resync(session_id, :folder_only)
 
         state =
           if published?,
@@ -2848,20 +2921,38 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec maybe_reconcile_early_exit_scratch(
           EditorState.t(),
+          String.t(),
           {reference(), String.t(), :unmoved | :unconfirmed} | nil,
-          WorkingFolder.t() | nil
+          WorkingFolder.t() | nil,
+          boolean()
         ) :: {EditorState.t(), reference() | nil}
-  defp maybe_reconcile_early_exit_scratch(state, {early_ref, early_target, kind}, committed) do
+  defp maybe_reconcile_early_exit_scratch(
+         state,
+         session_id,
+         {early_ref, early_target, kind},
+         committed,
+         folder_fresh?
+       ) do
     case committed_target_if_moved(committed, early_target) do
       committed_target when is_binary(committed_target) ->
-        {publish_early_exit_scratch_notice(state, committed_target, kind), early_ref}
+        recorded = conversation_project_root(state, session_id)
+
+        notice_state =
+          if folder_fresh? or recorded == committed_target do
+            publish_early_exit_scratch_notice(state, committed_target, kind)
+          else
+            publish_stale_early_exit_scratch_notice(state, committed_target, recorded, kind)
+          end
+
+        {notice_state, early_ref}
 
       nil ->
         {state, nil}
     end
   end
 
-  defp maybe_reconcile_early_exit_scratch(state, nil, _committed), do: {state, nil}
+  defp maybe_reconcile_early_exit_scratch(state, _session_id, nil, _committed, _folder_fresh?),
+    do: {state, nil}
 
   @spec maybe_publish_early_exit_unmoved_scratch(EditorState.t(), String.t() | nil) ::
           EditorState.t()
@@ -2870,6 +2961,36 @@ defmodule MingaEditor.Agent.ProjectMove do
        do: publish_early_exit_scratch_notice(state, committed_target, :unconfirmed)
 
   defp maybe_publish_early_exit_unmoved_scratch(state, _other), do: state
+
+  @spec publish_stale_early_exit_scratch_notice(
+          EditorState.t(),
+          String.t(),
+          String.t() | nil,
+          :unmoved | :unconfirmed
+        ) :: EditorState.t()
+  defp publish_stale_early_exit_scratch_notice(state, earlier_target, recorded, :unmoved) do
+    display = Project.collapse_home(earlier_target)
+    recorded_display = recorded_location_display(recorded)
+
+    message =
+      "Earlier move attempt to #{display} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{recorded_display}."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_stale_early_exit_scratch_notice(state, earlier_target, recorded, :unconfirmed) do
+    display = Project.collapse_home(earlier_target)
+    recorded_display = recorded_location_display(recorded)
+
+    message =
+      "Earlier move attempt to #{display} completed before restart, but scratch file transfer could not be confirmed after the chat session restarted; chat remains in #{recorded_display}."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
 
   @spec publish_early_exit_scratch_notice(
           EditorState.t(),
