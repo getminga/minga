@@ -495,6 +495,73 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert %{place: :project, root: ^canon_second} = done.workspace.launchpad
     end
 
+    test "late path edit while submitting is ignored so original creation and failure results still land",
+         %{tmp_dir: dir} do
+      outside =
+        Path.join(System.tmp_dir!(), "minga-late-edit-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      submitted_path = Path.join(outside, "submitted-app")
+
+      state = make_state(dir)
+
+      submitting =
+        state
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(submitted_path)
+        |> Launchpad.new_project_modal_submit()
+
+      {:new_project, %NewProjectPayload{attempt: attempt, submitting?: true}} =
+        submitting.shell_runtime.state.modal
+
+      after_late_edit =
+        Launchpad.new_project_modal_change(submitting, Path.join(outside, "late-edit"))
+
+      assert {:new_project,
+              %NewProjectPayload{
+                attempt: ^attempt,
+                submitting?: true,
+                path_text: ^submitted_path
+              }} = after_late_edit.shell_runtime.state.modal
+
+      done = await_event(after_late_edit)
+      {:ok, canonical} = Minga.Project.Root.canonical_path(submitted_path)
+
+      assert done.shell_runtime.state.modal == :none
+      assert canonical in Project.known_projects(state.interaction.project_server)
+      assert %{place: :project, root: ^canonical} = done.workspace.launchpad
+
+      assert done.shell_runtime.state.notice.message ==
+               "Created project: #{Project.collapse_home(canonical)}"
+
+      # Same protection for inline async failures after a late edit while submitting.
+      ro_dir = Path.join(dir, "late-edit-ro")
+      File.mkdir_p!(ro_dir)
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      blocked_path = Path.join(ro_dir, "blocked-after-late-edit")
+
+      submitting_fail =
+        %{state | frontend: %{state.frontend | backend: :gui}}
+        |> ProjectCommands.execute(:project_new)
+        |> Launchpad.new_project_modal_change(blocked_path)
+        |> Launchpad.new_project_modal_submit()
+        |> Launchpad.new_project_modal_change(Path.join(dir, "ignored-late-edit"))
+
+      failed = await_event(submitting_fail)
+      assert RenderCorrelation.scheduled?(failed.render.render_correlation)
+      assert_receive {:debounced_render, _identity}
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                path_text: ^blocked_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "Could not create"
+    end
+
     test "refuses ~, /, relative paths, and existing files", %{tmp_dir: dir} do
       state = make_state(dir)
       file = Path.join(dir, "not-a-dir")

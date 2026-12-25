@@ -1630,11 +1630,18 @@ defmodule MingaEditor.ProjectHomeTest do
       on_exit(fn -> File.chmod(ro_dir, 0o755) end)
       bad_path = Path.join(ro_dir, "blocked-app")
 
+      project_server =
+        start_supervised!(
+          {Minga.Project, name: nil, subscribe: false},
+          id: {:project, System.unique_integer([:positive])}
+        )
+
       editor =
         start_editor("hello\nworld",
           empty: false,
           editing_model: :cua,
-          rendering: :enabled
+          rendering: :enabled,
+          project_server: project_server
         )
 
       send_gui_action_sync(editor, {:execute_command, "project_new"})
@@ -1662,7 +1669,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
       assert edited_path == String.slice(bad_path, 0..-2//1)
 
-      # Submitting a valid new project closes the modal and opens the project's Home.
+      # Submitting a valid new project ignores a late GUI edit and opens Home.
       outside =
         Path.join(System.tmp_dir!(), "minga-live-new-proj-#{System.unique_integer([:positive])}")
 
@@ -1674,6 +1681,7 @@ defmodule MingaEditor.ProjectHomeTest do
 
       send_gui_action_sync(editor, {:new_project_modal_change, good_path})
       send_gui_action_sync(editor, :new_project_modal_submit)
+      send_gui_action_sync(editor, {:new_project_modal_change, Path.join(outside, "late-edit")})
 
       opened_home =
         wait_until(editor, fn state ->

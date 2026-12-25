@@ -208,7 +208,7 @@ defmodule MingaEditor.Commands.Launchpad do
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
-            state: %{modal: {:new_project, %NewProjectPayload{} = payload}}
+            state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
         path_text
