@@ -16564,8 +16564,11 @@ defmodule MingaAgent.Session do
   defp saved_selection_intent(%{provider: provider})
        when is_registered_external_provider(provider) do
     case Keyword.get(provider.opts, :model) do
-      model when is_binary(model) and model != "" -> %{"model" => model}
-      _default -> %{"provider" => provider.id, "provider_default" => true}
+      model when is_binary(model) and model != "" ->
+        %{"model" => model, "provider_default" => false}
+
+      _default ->
+        %{"provider" => provider.id, "provider_default" => true}
     end
   end
 
@@ -17472,7 +17475,7 @@ defmodule MingaAgent.Session do
          provider_name,
          _selection
        ) do
-    restored_model = restored_external_model_id(data, spec)
+    restored_model = restored_external_model_id(data, entry)
     saved_level = Map.get(data, :provider_thinking_level)
 
     {reported, resolved_model, suffix_level} =
@@ -17525,19 +17528,52 @@ defmodule MingaAgent.Session do
     )
   end
 
-  @spec restored_external_model_id(SessionStore.session_data(), MingaAgent.Provider.Spec.t()) ::
+  @spec restored_external_model_id(SessionStore.session_data(), ProviderRegistry.Entry.t()) ::
           String.t() | nil
-  defp restored_external_model_id(%{selection_intent: %{"provider_default" => true}}, _spec),
+  defp restored_external_model_id(%{selection_intent: %{"provider_default" => true}}, _entry),
     do: nil
 
-  defp restored_external_model_id(%{selection_intent: %{"model" => model}}, _spec)
+  defp restored_external_model_id(
+         %{selection_intent: %{"provider_default" => false, "model" => model}},
+         _entry
+       )
        when is_binary(model) and model != "",
        do: model
 
-  defp restored_external_model_id(%{model_name: model_name}, spec) do
-    if model_name in ["", AgentConfig.unconfigured_model(), spec.display_name],
-      do: nil,
-      else: model_name
+  defp restored_external_model_id(%{selection_intent: %{"model" => model}} = data, entry)
+       when is_binary(model) and model != "",
+       do: legacy_external_model_id(model, data, entry)
+
+  defp restored_external_model_id(%{model_name: model_name} = data, entry)
+       when is_binary(model_name) and model_name != "",
+       do: legacy_external_model_id(model_name, data, entry)
+
+  defp restored_external_model_id(_data, _entry), do: nil
+
+  @spec legacy_external_model_id(
+          String.t(),
+          SessionStore.session_data(),
+          ProviderRegistry.Entry.t()
+        ) :: String.t() | nil
+  defp legacy_external_model_id(model, data, %ProviderRegistry.Entry{spec: spec} = entry) do
+    saved_provider = Map.get(data, :provider_name)
+
+    placeholder? =
+      model in ["", AgentConfig.unconfigured_model(), spec.display_name, saved_provider]
+
+    cond do
+      not placeholder? -> model
+      reported_external_model?(entry, model) -> model
+      true -> nil
+    end
+  end
+
+  @spec reported_external_model?(ProviderRegistry.Entry.t(), String.t()) :: boolean()
+  defp reported_external_model?(entry, model) do
+    case resolve_reported(entry, model) do
+      {%{}, _id, _suffix} -> true
+      _unreported -> false
+    end
   end
 
   @spec external_unavailable_message(String.t(), term()) :: String.t()

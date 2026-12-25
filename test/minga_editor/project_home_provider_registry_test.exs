@@ -2641,6 +2641,52 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     defdelegate working_folder(pid), to: Minga.Test.ScriptedProvider
   end
 
+  defmodule ExplicitModelScriptedProvider do
+    @moduledoc false
+    @behaviour MingaAgent.Provider
+
+    @impl true
+    def start_link(opts) do
+      opts =
+        Keyword.put_new_lazy(opts, :owner, fn -> Keyword.get(opts, :subscriber) || self() end)
+
+      Minga.Test.ScriptedProvider.start_link(opts)
+    end
+
+    @impl true
+    defdelegate send_prompt(pid, request), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate abort(pid, request_id), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate new_session(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_state(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_available_models(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_commands(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate set_thinking_level(pid, level), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate cycle_thinking_level(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate cycle_model(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate set_model(pid, model), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate working_folder(pid), to: Minga.Test.ScriptedProvider
+  end
+
   test "provider-only choice on Home omits :model and :model_name on startup even when :agent_model is set",
        ctx do
     prev_model = Options.get(:agent_model)
@@ -2796,6 +2842,160 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert restored_conn.provider_id == ext_id
     assert restored_conn.provider_display_name == "Provider Restore Ext"
     assert restored_conn.provider_model_name == "Provider Restore Ext"
+  end
+
+  test "legacy provider-default records with display-label selection_intent restore without :model while real model IDs stay explicit" do
+    ext_id = "ext-legacy-restore-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+    explicit_id = "ext-explicit-restore-#{System.unique_integer([:positive])}"
+    explicit_source = {:extension, String.to_atom(explicit_id)}
+    store_dir = Path.join(Minga.Test.TempDir.create!(), "session-store")
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "Provider Restore Ext"
+      )
+
+    {:ok, explicit_reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: explicit_id,
+        source: explicit_source,
+        module: ExplicitModelScriptedProvider,
+        display_name: "Explicit Model Ext"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+    :ok = MingaAgent.ProviderRegistry.report_status(explicit_reporter, {:ready, "signed in"})
+
+    on_exit(fn ->
+      MingaAgent.ProviderRegistry.unregister_source(ext_source)
+      MingaAgent.ProviderRegistry.unregister_source(explicit_source)
+    end)
+
+    for {record_id, saved_label} <- [
+          {"legacy-current-label", "Provider Restore Ext"},
+          {"legacy-prior-label", "Old Display Label"}
+        ] do
+      assert :ok =
+               MingaAgent.SessionStore.save(
+                 %{
+                   id: record_id,
+                   timestamp: "2026-09-16T00:00:00Z",
+                   model_name: saved_label,
+                   provider_name: saved_label,
+                   provider_id: ext_id,
+                   model_selection: nil,
+                   selection_intent: %{"model" => saved_label},
+                   messages: [{:user, "legacy provider-default prompt"}],
+                   continuation: MingaAgent.Session.Continuation.new(),
+                   usage: %MingaAgent.TurnUsage{}
+                 },
+                 store_dir
+               )
+
+      restored =
+        start_supervised!(
+          {MingaAgent.Session,
+           provider: MingaAgent.Providers.Native,
+           persist?: true,
+           session_store_dir: store_dir,
+           hooks_enabled?: false,
+           provider_opts: [owner: self()]},
+          id: {:legacy_restore, record_id}
+        )
+
+      assert :ok = MingaAgent.Session.load_session(restored, record_id)
+      restored_state = :sys.get_state(restored)
+      assert restored_state.provider.id == ext_id
+      refute Keyword.has_key?(restored_state.provider.opts, :model)
+      stop_supervised!({:legacy_restore, record_id})
+    end
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: "legacy-explicit-model",
+                 timestamp: "2026-09-16T00:00:00Z",
+                 model_name: "explicit-model-1",
+                 provider_name: "Explicit Model Ext",
+                 provider_id: explicit_id,
+                 model_selection: nil,
+                 selection_intent: %{"model" => "explicit-model-1"},
+                 messages: [{:user, "legacy explicit prompt"}],
+                 continuation: MingaAgent.Session.Continuation.new(),
+                 usage: %MingaAgent.TurnUsage{}
+               },
+               store_dir
+             )
+
+    explicit_restored =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider: MingaAgent.Providers.Native,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [owner: self()]},
+        id: :legacy_explicit_restore
+      )
+
+    assert :ok = MingaAgent.Session.load_session(explicit_restored, "legacy-explicit-model")
+    assert :sys.get_state(explicit_restored).provider.opts[:model] == "explicit-model-1"
+    stop_supervised!(:legacy_explicit_restore)
+
+    # New explicit-model save records provider_default: false so even a model ID matching the
+    # provider's display label stays explicit across save/restore.
+    same_name_session =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider_id: explicit_id,
+         model_name: "Explicit Model Ext",
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [
+           owner: self(),
+           script: [
+             {:event, %MingaAgent.Event.AgentStart{}},
+             {:event, %MingaAgent.Event.TextDelta{delta: "Explicit reply"}},
+             {:event, %MingaAgent.Event.AgentEnd{}}
+           ]
+         ]},
+        id: :new_explicit_same_name_session
+      )
+
+    :ok = MingaAgent.Session.subscribe(same_name_session)
+    assert :ok = MingaAgent.Session.send_prompt(same_name_session, "Save explicit model")
+    assert_receive {:agent_event, ^same_name_session, {:status_changed, :idle}}
+
+    explicit_saved_id =
+      MingaAgent.Session.editor_snapshot(same_name_session).connection.target.session_id
+
+    assert {:ok, explicit_loaded} = MingaAgent.SessionStore.load(explicit_saved_id, store_dir)
+
+    assert explicit_loaded.selection_intent == %{
+             "model" => "Explicit Model Ext",
+             "provider_default" => false
+           }
+
+    stop_supervised!(:new_explicit_same_name_session)
+
+    same_name_restored =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider: MingaAgent.Providers.Native,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [owner: self()]},
+        id: :new_explicit_same_name_restored
+      )
+
+    assert :ok = MingaAgent.Session.load_session(same_name_restored, explicit_saved_id)
+    assert :sys.get_state(same_name_restored).provider.opts[:model] == "Explicit Model Ext"
   end
 
   test "explicit provider going unavailable between Home Submit and Session startup refuses start and recovers draft with remedy",
