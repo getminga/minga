@@ -135,7 +135,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          }
 
   @typep entry_fingerprint ::
-           {:regular, FileIdentity.t(), non_neg_integer(), binary()}
+           {:regular, FileIdentity.t(), non_neg_integer(), binary(), binary() | nil}
            | {:symlink, FileIdentity.t(), String.t()}
            | {:dir, FileIdentity.t(), non_neg_integer()}
 
@@ -10708,8 +10708,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_one_prestaged_item(
-         {:entry, src, staged_dst, {:regular, _src_id, size, sha} = src_fp,
-          {:regular, staged_id, _s_size, _s_sha}},
+         {:entry, src, staged_dst, {:regular, _src_id, size, sha, xattr} = src_fp,
+          {:regular, staged_id, _s_size, _s_sha, _s_xattr}},
          payload_dir,
          canonical,
          link_fn,
@@ -10717,7 +10717,7 @@ defmodule MingaEditor.Agent.ProjectMove do
        ) do
     final_dst = rebase_path(staged_dst, payload_dir, canonical)
 
-    case publish_copied_file(staged_dst, final_dst, staged_id, sha, size, link_fn) do
+    case publish_copied_file(staged_dst, final_dst, staged_id, sha, size, xattr, link_fn) do
       {:ok, dst_fp} ->
         {:ok, [{:entry, src, final_dst, src_fp, dst_fp} | published]}
 
@@ -11050,8 +11050,10 @@ defmodule MingaEditor.Agent.ProjectMove do
     src_id = FileIdentity.from_stat(src_stat)
 
     with {:ok, src_sha} <- sha256_file(src),
-         {:ok, dst_fp} <- copy_file_privately(src, dst, size, src_sha, mode, stage_ctx) do
-      src_fp = {:regular, src_id, size, src_sha}
+         {:ok, src_xattr} <- xattr_digest(src),
+         {:ok, dst_fp} <-
+           copy_file_privately(src, dst, size, src_sha, src_xattr, mode, stage_ctx) do
+      src_fp = {:regular, src_id, size, src_sha, src_xattr}
       {:ok, [{:entry, src, dst, src_fp, dst_fp} | staged]}
     else
       {:error, :eexist} -> {:error, {:collision, dst}, staged}
@@ -11064,10 +11066,95 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           non_neg_integer(),
           binary(),
+          binary() | nil,
           non_neg_integer(),
           stage_ctx()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp copy_file_privately(src, dst, expected_size, expected_sha, mode, stage_ctx) do
+  defp copy_file_privately(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
+    if darwin?() do
+      copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx)
+    else
+      copy_file_raw(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx)
+    end
+  end
+
+  @spec copy_file_darwin(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          binary(),
+          binary() | nil,
+          stage_ctx()
+        ) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp copy_file_darwin(src, dst, expected_size, expected_sha, expected_xattr, stage_ctx) do
+    tmp_name = "f-#{System.unique_integer([:positive, :monotonic])}"
+    tmp_file = Path.join(stage_ctx.stage_dir, tmp_name)
+
+    # Preserve macOS resource forks, extended attributes, ACLs, and mode as an independent copy inside 0o700 staging.
+    # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
+    case System.cmd("/bin/cp", ["-p", "--", src, tmp_file], stderr_to_stdout: true) do
+      {_output, 0} ->
+        verify_and_publish_darwin_copy(
+          tmp_file,
+          dst,
+          expected_size,
+          expected_sha,
+          expected_xattr,
+          stage_ctx.link_fn
+        )
+
+      {output, code} ->
+        _ = File.rm(tmp_file)
+        {:error, {:copy_failed, code, String.trim(output)}}
+    end
+  end
+
+  @spec verify_and_publish_darwin_copy(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          binary(),
+          binary() | nil,
+          link_fn()
+        ) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp verify_and_publish_darwin_copy(
+         tmp_file,
+         dst,
+         expected_size,
+         expected_sha,
+         expected_xattr,
+         link_fn
+       ) do
+    tmp_identity = stat_identity(tmp_file)
+
+    try do
+      with {:ok, %File.Stat{type: :regular, size: size} = stat} <- File.lstat(tmp_file),
+           tmp_id = FileIdentity.from_stat(stat),
+           :ok <- sync_readonly_file(tmp_file),
+           {:ok, sha} <- sha256_file(tmp_file),
+           {:ok, xattr} <- xattr_digest(tmp_file),
+           :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha),
+           :ok <- verify_copied_xattr_match(xattr, expected_xattr) do
+        publish_copied_file(tmp_file, dst, tmp_id, sha, size, xattr, link_fn)
+      else
+        {:ok, _other} -> {:error, {:destination_identity_mismatch, tmp_file}}
+        {:error, reason} -> {:error, reason}
+      end
+    after
+      remove_if_identity_matches(tmp_file, tmp_identity)
+    end
+  end
+
+  @spec copy_file_raw(
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          binary(),
+          binary() | nil,
+          non_neg_integer(),
+          stage_ctx()
+        ) :: {:ok, entry_fingerprint()} | {:error, term()}
+  defp copy_file_raw(src, dst, expected_size, expected_sha, expected_xattr, mode, stage_ctx) do
     tmp_name = "f-#{System.unique_integer([:positive, :monotonic])}"
     tmp_file = Path.join(stage_ctx.stage_dir, tmp_name)
 
@@ -11079,7 +11166,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           with {:ok, tmp_id} <- require_opened_identity(tmp_file, tmp_fd, opened_identity),
                {:ok, sha, size} <- copy_restrictive_and_chmod(src, tmp_file, tmp_fd, tmp_id, mode),
                :ok <- verify_copied_source_match(size, sha, expected_size, expected_sha) do
-            publish_copied_file(tmp_file, dst, tmp_id, sha, size, stage_ctx.link_fn)
+            publish_copied_file(
+              tmp_file,
+              dst,
+              tmp_id,
+              sha,
+              size,
+              expected_xattr,
+              stage_ctx.link_fn
+            )
           end
         after
           remove_if_identity_matches(tmp_file, opened_identity)
@@ -11096,15 +11191,16 @@ defmodule MingaEditor.Agent.ProjectMove do
           FileIdentity.t(),
           binary(),
           non_neg_integer(),
+          binary() | nil,
           link_fn()
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp publish_copied_file(private_file, dst, private_id, sha, size, link_fn) do
+  defp publish_copied_file(private_file, dst, private_id, sha, size, xattr, link_fn) do
     case link_fn.(private_file, dst) do
       :ok ->
-        build_copied_fingerprint(dst, private_id, sha, size)
+        build_copied_fingerprint(dst, private_id, sha, size, xattr)
 
       {:error, reason} when reason in [:enotsup, :eperm, :emlink] ->
-        publish_by_rename_if_absent(private_file, dst, private_id, sha, size)
+        publish_by_rename_if_absent(private_file, dst, private_id, sha, size, xattr)
 
       {:error, reason} ->
         {:error, reason}
@@ -11117,20 +11213,86 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t(),
           binary(),
-          non_neg_integer()
+          non_neg_integer(),
+          binary() | nil
         ) :: {:ok, entry_fingerprint()} | {:error, term()}
-  defp publish_by_rename_if_absent(private_file, dst, private_id, sha, size) do
+  defp publish_by_rename_if_absent(private_file, dst, private_id, sha, size, xattr) do
     case File.lstat(dst) do
       {:ok, _existing} ->
         {:error, :eexist}
 
       {:error, :enoent} ->
         with :ok <- File.rename(private_file, dst) do
-          build_copied_fingerprint(dst, private_id, sha, size)
+          build_copied_fingerprint(dst, private_id, sha, size, xattr)
         end
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @spec verify_copied_xattr_match(binary() | nil, binary() | nil) ::
+          :ok | {:error, :source_changed}
+  defp verify_copied_xattr_match(xattr, xattr), do: :ok
+  defp verify_copied_xattr_match(_xattr, _expected), do: {:error, :source_changed}
+
+  @spec sync_readonly_file(String.t()) :: :ok | {:error, term()}
+  defp sync_readonly_file(path) do
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        sync_result = :file.sync(fd)
+        close_result = :file.close(fd)
+
+        case {sync_result, close_result} do
+          {:ok, :ok} -> :ok
+          {:ok, {:error, close_err}} -> {:error, close_err}
+          {{:error, sync_err}, _} -> {:error, sync_err}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @spec darwin?() :: boolean()
+  defp darwin?, do: :os.type() == {:unix, :darwin}
+
+  @spec xattr_digest(String.t()) :: {:ok, binary() | nil} | {:error, term()}
+  defp xattr_digest(path) do
+    if darwin?(), do: read_darwin_xattr_digest(path), else: {:ok, nil}
+  end
+
+  @spec read_darwin_xattr_digest(String.t()) :: {:ok, binary()} | {:error, term()}
+  defp read_darwin_xattr_digest(path) do
+    # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
+    case System.cmd("/usr/bin/xattr", ["--", path], stderr_to_stdout: true) do
+      {output, 0} ->
+        names = output |> String.split("\n", trim: true) |> Enum.sort()
+        hash_darwin_xattrs(path, names, :crypto.hash_init(:sha256))
+
+      {output, code} ->
+        {:error, {:xattr_failed, code, String.trim(output)}}
+    end
+  end
+
+  @spec hash_darwin_xattrs(String.t(), [String.t()], :crypto.hash_state()) ::
+          {:ok, binary()} | {:error, term()}
+  defp hash_darwin_xattrs(_path, [], hash_state), do: {:ok, :crypto.hash_final(hash_state)}
+
+  defp hash_darwin_xattrs(path, [name | rest], hash_state) do
+    # minga:allow-blocking — runs inside the move worker Task, never on the Editor GenServer
+    case System.cmd("/usr/bin/xattr", ["-px", name, "--", path], stderr_to_stdout: true) do
+      {hex, 0} ->
+        updated =
+          hash_state
+          |> :crypto.hash_update(<<byte_size(name)::32>>)
+          |> :crypto.hash_update(name)
+          |> :crypto.hash_update(hex)
+
+        hash_darwin_xattrs(path, rest, updated)
+
+      {output, code} ->
+        {:error, {:xattr_failed, name, code, String.trim(output)}}
     end
   end
 
@@ -11228,13 +11390,19 @@ defmodule MingaEditor.Agent.ProjectMove do
     {:error, {:destination_identity_mismatch, path}}
   end
 
-  @spec build_copied_fingerprint(String.t(), FileIdentity.t(), binary(), non_neg_integer()) ::
+  @spec build_copied_fingerprint(
+          String.t(),
+          FileIdentity.t(),
+          binary(),
+          non_neg_integer(),
+          binary() | nil
+        ) ::
           {:ok, entry_fingerprint()} | {:error, term()}
-  defp build_copied_fingerprint(dst, expected_id, sha, size) do
+  defp build_copied_fingerprint(dst, expected_id, sha, size, xattr) do
     case File.lstat(dst) do
       {:ok, %File.Stat{type: :regular} = dst_stat} ->
         with :ok <- ensure_expected_identity(dst, dst_stat, expected_id) do
-          {:ok, {:regular, expected_id, size, sha}}
+          {:ok, {:regular, expected_id, size, sha, xattr}}
         end
 
       {:ok, _other} ->
@@ -11868,7 +12036,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec restore_retired_entry({String.t(), String.t(), entry_fingerprint()}) :: :ok | :error
-  defp restore_retired_entry({top_src, retired_path, {:regular, id, _size, _sha} = fp}) do
+  defp restore_retired_entry({top_src, retired_path, {:regular, id, _size, _sha, _xattr} = fp}) do
     with :ok <- require_fingerprint(retired_path, fp),
          :ok <- File.ln(retired_path, top_src),
          :ok <- verify_stat_identity(top_src, id),
@@ -12204,10 +12372,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec matches_fingerprint?(String.t(), entry_fingerprint()) :: boolean()
-  defp matches_fingerprint?(path, {:regular, identity, size, sha}) do
+  defp matches_fingerprint?(path, {:regular, identity, size, sha, expected_xattr}) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :regular, size: ^size} = stat} ->
-        FileIdentity.from_stat(stat) == identity and sha256_file(path) == {:ok, sha}
+        FileIdentity.from_stat(stat) == identity and
+          sha256_file(path) == {:ok, sha} and
+          (is_nil(expected_xattr) or xattr_digest(path) == {:ok, expected_xattr})
 
       _changed_or_missing ->
         false

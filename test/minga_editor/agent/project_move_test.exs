@@ -19205,5 +19205,53 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(draft) == "keep-in-scratch"
       refute File.exists?(new_target)
     end
+
+    test "preserves macOS resource fork and extended attributes across same-volume scratch promotion",
+         %{tmp_dir: dir} do
+      if :os.type() == {:unix, :darwin} do
+        session_id = "session-rsrc-fork-#{System.unique_integer([:positive])}"
+        {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+        on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+        src = Path.join(scratch_dir, "asset.txt")
+        File.write!(src, "main-data")
+        File.write!(src <> "/..namedfork/rsrc", "resource-fork-payload")
+        {_, 0} = System.cmd("/usr/bin/xattr", ["-w", "user.minga", "keep-me", "--", src])
+
+        target_dir = Path.join(dir, "rsrc-fork-target")
+        File.mkdir_p!(Path.join(target_dir, ".git"))
+        {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+        session =
+          start_session(
+            session_id: session_id,
+            provider_opts: [working_folder: scratch, project_root: scratch_dir]
+          )
+
+        clean_context = %{
+          displayed_pending?: false,
+          buffers: [],
+          events_registry: Minga.Events.default_registry(),
+          acquire_opts: [swap_dir: nil]
+        }
+
+        assert {:ok, ^canon_target, false, true} =
+                 ProjectMove.execute_move_io(
+                   session,
+                   scratch,
+                   {:existing, canon_target},
+                   true,
+                   session_id: session_id,
+                   review_context: clean_context
+                 )
+
+        dst = Path.join(canon_target, "asset.txt")
+        assert Session.working_folder(session) == {:project, canon_target}
+        assert File.read!(dst) == "main-data"
+        assert File.read!(dst <> "/..namedfork/rsrc") == "resource-fork-payload"
+        assert {"keep-me\n", 0} = System.cmd("/usr/bin/xattr", ["-p", "user.minga", "--", dst])
+        refute File.exists?(scratch_dir)
+      end
+    end
   end
 end
