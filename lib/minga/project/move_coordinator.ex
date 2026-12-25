@@ -38,19 +38,25 @@ defmodule Minga.Project.MoveCoordinator do
   end
 
   @doc "Runs `fun` while holding the per-destination serialization lock for `canonical`."
-  @spec with_lock(String.t(), (-> result), GenServer.server()) :: result when result: var
-  def with_lock(canonical, fun, server \\ __MODULE__)
+  @spec with_lock(String.t(), (-> result), GenServer.server(), timeout()) :: result
+        when result: var
+  def with_lock(canonical, fun, server \\ __MODULE__, timeout \\ 30_000)
       when is_binary(canonical) and is_function(fun, 0) do
     if server_available?(server) do
       lock_ref = make_ref()
 
-      case GenServer.call(server, {:acquire_lock, canonical, lock_ref, self()}, 30_000) do
-        :ok ->
-          try do
-            fun.()
-          after
-            release_lock(server, canonical, lock_ref)
-          end
+      try do
+        :ok = GenServer.call(server, {:acquire_lock, canonical, lock_ref, self()}, timeout)
+      catch
+        :exit, reason ->
+          GenServer.cast(server, {:cancel_lock, canonical, lock_ref})
+          :erlang.raise(:exit, reason, __STACKTRACE__)
+      end
+
+      try do
+        fun.()
+      after
+        release_lock(server, canonical, lock_ref)
       end
     else
       fun.()
@@ -154,7 +160,7 @@ defmodule Minga.Project.MoveCoordinator do
               {:begin_rollback, canonical, claim_ref, dir_identity(canonical), identity}
             ) == :proceed_rollback
           else
-            true
+            false
           end
 
         if proceed? do
@@ -166,6 +172,8 @@ defmodule Minga.Project.MoveCoordinator do
       end,
       server
     )
+  catch
+    :exit, _reason -> :retained
   end
 
   @impl true
@@ -298,6 +306,18 @@ defmodule Minga.Project.MoveCoordinator do
   end
 
   @impl true
+  @spec handle_cast(term(), state()) :: {:noreply, state()}
+  def handle_cast({:cancel_lock, canonical, lock_ref}, state) do
+    case Map.get(state.destinations, canonical) do
+      %{locked_by: ^lock_ref} ->
+        {:noreply, do_release_lock(state, canonical, lock_ref)}
+
+      _other ->
+        {:noreply, drop_waiter(state, canonical, lock_ref)}
+    end
+  end
+
+  @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()}
   def handle_info({:DOWN, mon_ref, :process, _pid, _reason}, state) do
     case Map.pop(state.monitors, mon_ref) do
@@ -382,13 +402,21 @@ defmodule Minga.Project.MoveCoordinator do
         state
 
       entry ->
-        waiters =
+        {removed, remaining} =
           entry.lock_waiters
           |> :queue.to_list()
-          |> Enum.reject(fn {_from, ref, _pid, _mon} -> ref == lock_ref end)
-          |> :queue.from_list()
+          |> Enum.split_with(fn {_from, ref, _pid, _mon} -> ref == lock_ref end)
 
-        put_or_prune_entry(state, canonical, %{entry | lock_waiters: waiters})
+        monitors =
+          Enum.reduce(removed, state.monitors, fn {_from, _ref, _pid, mon_ref}, acc ->
+            demonitor_ref(acc, mon_ref)
+          end)
+
+        put_or_prune_entry(
+          %{state | monitors: monitors},
+          canonical,
+          %{entry | lock_waiters: :queue.from_list(remaining)}
+        )
     end
   end
 
