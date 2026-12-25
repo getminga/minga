@@ -11,12 +11,15 @@ defmodule MingaEditor.Onboarding.FinishRunner do
   alias Minga.Config.Loader
   alias Minga.Config.OnboardingExtensions
   alias Minga.Config.OnboardingWriter
+  alias Minga.Log
   alias Minga.Config.Writer
   alias Minga.RenderModel.UI.Onboarding.FinishResult
   alias MingaAgent.Credentials
   alias MingaAgent.Credentials.Secret
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.ModelGateway
+  alias MingaEditor.Effects.OnboardingSave
+  alias MingaEditor.State.Onboarding
 
   @type gateway_commit :: %{
           gateway: ModelGateway.t(),
@@ -79,27 +82,24 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       with_setup_save_lock(config_path, fn ->
         with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
              {:ok, config_snap} <- snapshot_config(config_path),
-             {:ok, proposed_source} <- compute_proposed_source(config_snap, changes),
-             :ok <- write_config(config_path, config_snap, proposed_source),
-             {:ok, overlay_comp} <-
-               clear_overlay_or_rollback(
-                 overlay_keys,
-                 writer_server,
+             {:ok, saved_digest, clear_receipt} <-
+               run_onboarding_save(
                  config_path,
-                 config_snap,
-                 proposed_source,
-                 gui_settings_path
+                 gui_settings_path,
+                 changes,
+                 overlay_keys,
+                 writer_server
                ),
              {:ok, claimed_conn_id} <-
                claim_gateway_or_rollback(
                  gateway_commit,
                  cred_opts,
                  claim_gateway_fun,
-                 writer_server,
-                 overlay_comp,
                  config_path,
                  config_snap,
-                 proposed_source
+                 saved_digest,
+                 writer_server,
+                 clear_receipt
                ),
              :ok <-
                run_post_save_hook_or_rollback(
@@ -107,18 +107,22 @@ defmodule MingaEditor.Onboarding.FinishRunner do
                  gateway_commit,
                  claimed_conn_id,
                  cred_opts,
-                 writer_server,
-                 overlay_comp,
-                 %{path: config_path, snapshot: config_snap, written: proposed_source}
+                 %{
+                   config_path: config_path,
+                   config_snap: config_snap,
+                   saved_digest: saved_digest,
+                   writer_server: writer_server,
+                   clear_receipt: clear_receipt
+                 }
                ) do
-          {:ok, proposed_source}
+          {:ok, saved_digest}
         end
       end)
 
     case save_result do
-      {:ok, proposed_source} ->
-        saved_digest = :crypto.hash(:sha256, proposed_source)
+      {:ok, saved_digest} ->
         if is_function(on_saved_fun, 1), do: on_saved_fun.(saved_digest)
+        proposed_source = read_proposed_source(config_path)
 
         outcome =
           apply_after_save(
@@ -141,6 +145,14 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       {:error, message} ->
         result = save_failed_result(message, [])
         {{:error, result, result.recovery_text}, nil}
+    end
+  end
+
+  @spec read_proposed_source(String.t()) :: String.t()
+  defp read_proposed_source(config_path) do
+    case File.read(config_path) do
+      {:ok, bytes} -> bytes
+      {:error, _reason} -> ""
     end
   end
 
@@ -243,77 +255,37 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
   @spec snapshot_config(String.t()) :: {:ok, OnboardingWriter.snapshot()} | {:error, String.t()}
   defp snapshot_config(config_path) do
-    case OnboardingWriter.snapshot(config_path) do
-      {:ok, snap} -> {:ok, snap}
+    case OnboardingWriter.snapshot_with_target(config_path) do
+      {:ok, _target_info, snap} -> {:ok, snap}
       {:error, reason} -> {:error, OnboardingWriter.format_error(config_path, reason)}
     end
   end
 
-  @spec compute_proposed_source(OnboardingWriter.snapshot(), OnboardingWriter.managed_changes()) ::
-          {:ok, String.t()} | {:error, String.t()}
-  defp compute_proposed_source(:missing, changes) do
-    OnboardingWriter.plan_source(:missing, changes)
-  end
-
-  defp compute_proposed_source({:existing, bytes}, changes) do
-    case OnboardingWriter.plan_source(bytes, changes) do
-      {:ok, source} -> {:ok, source}
-      {:error, reason} -> {:error, OnboardingWriter.format_error("config.exs", reason)}
-    end
-  end
-
-  @spec write_config(String.t(), OnboardingWriter.snapshot(), String.t()) ::
-          :ok | {:error, String.t()}
-  defp write_config(config_path, config_snap, source) do
-    case OnboardingWriter.write_if_unchanged(config_path, config_snap, source) do
-      :ok ->
-        :ok
-
-      {:error, :concurrent_modification} ->
-        {:error,
-         "#{OnboardingWriter.display_path(config_path)} changed concurrently before Setup could write it. Reload and try again."}
-
-      {:error, reason} ->
-        {:error, OnboardingWriter.format_error(config_path, reason)}
-    end
-  end
-
-  @spec clear_overlay_or_rollback(
+  @spec run_onboarding_save(
+          String.t(),
+          String.t(),
+          OnboardingWriter.managed_changes(),
           [OnboardingWriter.managed_option_key()],
-          GenServer.server(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          String.t(),
-          String.t()
-        ) :: {:ok, Writer.overlay_compensation() | nil} | {:error, String.t(), [String.t()]}
-  defp clear_overlay_or_rollback(
-         [],
-         _writer_server,
-         _config_path,
-         _config_snap,
-         _written_source,
-         _gui_path
-       ),
-       do: {:ok, nil}
+          GenServer.server()
+        ) :: {:ok, binary(), Writer.clear_receipt() | nil} | {:error, String.t(), [String.t()]}
+  defp run_onboarding_save(config_path, gui_settings_path, changes, overlay_keys, writer_server) do
+    effect = %OnboardingSave{
+      config_path: config_path,
+      gui_settings_path: gui_settings_path,
+      draft: Map.get(changes, :options, %{}),
+      writer_server: writer_server,
+      started_seq: System.unique_integer([:monotonic, :positive]),
+      changes: changes,
+      overlay_keys: overlay_keys
+    }
 
-  defp clear_overlay_or_rollback(
-         overlay_keys,
-         writer_server,
-         config_path,
-         config_snap,
-         written_source,
-         gui_settings_path
-       ) do
-    case Writer.clear_options_with_compensation(writer_server, overlay_keys) do
-      {:ok, comp} ->
-        {:ok, comp}
+    case OnboardingSave.run_with_digest(effect) do
+      {:ok, %{config_digest: digest, clear_receipt: clear_receipt}} ->
+        {:ok, digest, clear_receipt}
 
-      {:error, reason} ->
-        rb_errors =
-          collect_rollback_errors([rollback_config(config_path, config_snap, written_source)])
-
-        msg = OnboardingWriter.format_error(gui_settings_path, reason)
-        {:error, append_rollback_errors(msg, rb_errors), rb_errors}
+      {:error, {:save_error, message}} ->
+        rb = if Onboarding.rollback_conflict_error?(message), do: [message], else: []
+        {:error, message, rb}
     end
   end
 
@@ -322,21 +294,21 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           keyword(),
           (Secret.t(), ModelGateway.t(), [String.t()], keyword() ->
              {:ok, String.t()} | {:error, term()}),
-          GenServer.server(),
-          Writer.overlay_compensation() | nil,
           String.t(),
           OnboardingWriter.snapshot(),
-          String.t()
+          binary(),
+          GenServer.server(),
+          Writer.clear_receipt() | nil
         ) :: {:ok, String.t() | nil} | {:error, String.t(), [String.t()]}
   defp claim_gateway_or_rollback(
          nil,
          _cred_opts,
          _claim_gateway_fun,
-         _writer_server,
-         _overlay_comp,
          _config_path,
          _config_snap,
-         _written_source
+         _saved_digest,
+         _writer_server,
+         _clear_receipt
        ),
        do: {:ok, nil}
 
@@ -344,11 +316,11 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          %{gateway: gateway, token: token, discovered_ids: ids},
          cred_opts,
          claim_gateway_fun,
-         writer_server,
-         overlay_comp,
          config_path,
          config_snap,
-         written_source
+         saved_digest,
+         writer_server,
+         clear_receipt
        ) do
     case claim_gateway_fun.(token, gateway, ids, cred_opts) do
       {:ok, connection_id} ->
@@ -357,8 +329,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       {:error, :already_exists} ->
         rb_errors =
           collect_rollback_errors([
-            rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap, written_source)
+            rollback_gui_overlay(writer_server, clear_receipt),
+            rollback_config(config_path, config_snap, saved_digest)
           ])
 
         msg =
@@ -369,8 +341,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
       {:error, reason} ->
         rb_errors =
           collect_rollback_errors([
-            rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap, written_source)
+            rollback_gui_overlay(writer_server, clear_receipt),
+            rollback_config(config_path, config_snap, saved_digest)
           ])
 
         msg = "Could not save gateway credential: #{inspect(reason)}"
@@ -383,18 +355,20 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           gateway_commit() | nil,
           String.t() | nil,
           keyword(),
-          GenServer.server(),
-          Writer.overlay_compensation() | nil,
-          %{path: String.t(), snapshot: OnboardingWriter.snapshot(), written: String.t()}
+          %{
+            config_path: String.t(),
+            config_snap: OnboardingWriter.snapshot(),
+            saved_digest: binary(),
+            writer_server: GenServer.server(),
+            clear_receipt: Writer.clear_receipt() | nil
+          }
         ) :: :ok | {:error, String.t(), [String.t()]}
   defp run_post_save_hook_or_rollback(
          nil,
          _gateway_commit,
          _connection_id,
          _cred_opts,
-         _writer_server,
-         _overlay_comp,
-         _config_tx
+         _tx
        ),
        do: :ok
 
@@ -403,9 +377,13 @@ defmodule MingaEditor.Onboarding.FinishRunner do
          gateway_commit,
          connection_id,
          cred_opts,
-         writer_server,
-         overlay_comp,
-         %{path: config_path, snapshot: config_snap, written: written_source}
+         %{
+           config_path: config_path,
+           config_snap: config_snap,
+           saved_digest: saved_digest,
+           writer_server: writer_server,
+           clear_receipt: clear_receipt
+         }
        )
        when is_function(hook, 0) do
     case hook.() do
@@ -416,8 +394,8 @@ defmodule MingaEditor.Onboarding.FinishRunner do
         rb_errors =
           collect_rollback_errors([
             rollback_gateway(gateway_commit, connection_id, cred_opts),
-            rollback_writer(writer_server, overlay_comp),
-            rollback_config(config_path, config_snap, written_source)
+            rollback_gui_overlay(writer_server, clear_receipt),
+            rollback_config(config_path, config_snap, saved_digest)
           ])
 
         msg = "Could not finish saving setup: #{inspect(reason)}"
@@ -425,35 +403,51 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     end
   end
 
-  @spec rollback_config(String.t(), OnboardingWriter.snapshot(), String.t()) ::
+  @spec rollback_config(String.t(), OnboardingWriter.snapshot(), binary()) ::
           :ok | {:error, String.t()}
-  defp rollback_config(config_path, config_snap, written_source) do
+  defp rollback_config(config_path, config_snap, saved_digest) do
     display = OnboardingWriter.display_path(config_path)
 
-    case OnboardingWriter.restore_if_matches(config_path, written_source, config_snap) do
-      :ok ->
-        :ok
+    case File.read(config_path) do
+      {:ok, current_bytes} ->
+        if :crypto.hash(:sha256, current_bytes) == saved_digest do
+          restore_config_snapshot(config_path, display, config_snap)
+        else
+          detail =
+            "#{display} changed concurrently during Finish; preserved the current file instead of overwriting it"
 
-      {:error, :concurrent_modification} ->
-        detail =
-          "#{display} changed concurrently during Finish; preserved the current file instead of overwriting it"
-
-        Minga.Log.warning(:config, "Rollback error: #{detail}")
-        {:error, detail}
+          Log.warning(:config, "Rollback error: #{detail}")
+          {:error, detail}
+        end
 
       {:error, reason} ->
         detail = "failed to roll back #{display}: #{inspect(reason)}"
-        Minga.Log.warning(:config, "Rollback error: #{detail}")
+        Log.warning(:config, "Rollback error: #{detail}")
         {:error, detail}
     end
   end
 
-  @spec rollback_writer(GenServer.server(), Writer.overlay_compensation() | nil) ::
+  @spec restore_config_snapshot(String.t(), String.t(), OnboardingWriter.snapshot()) ::
           :ok | {:error, String.t()}
-  defp rollback_writer(_writer_server, nil), do: :ok
+  defp restore_config_snapshot(config_path, display, config_snap) do
+    case OnboardingWriter.restore(config_path, config_snap) do
+      :ok ->
+        :ok
 
-  defp rollback_writer(writer_server, overlay_comp) do
-    case Writer.compensate_overlay(writer_server, overlay_comp) do
+      {:error, reason} ->
+        detail = "failed to roll back #{display}: #{inspect(reason)}"
+        Log.warning(:config, "Rollback error: #{detail}")
+        {:error, detail}
+    end
+  end
+
+  @spec rollback_gui_overlay(GenServer.server(), Writer.clear_receipt() | nil) ::
+          :ok | {:error, String.t()}
+  defp rollback_gui_overlay(_writer_server, nil), do: :ok
+  defp rollback_gui_overlay(_writer_server, %{noop?: true}), do: :ok
+
+  defp rollback_gui_overlay(writer_server, clear_receipt) do
+    case Writer.restore_cleared_overlay(writer_server, clear_receipt) do
       :ok ->
         :ok
 
@@ -708,14 +702,24 @@ defmodule MingaEditor.Onboarding.FinishRunner do
 
   @spec save_failed_result(String.t(), [String.t()]) :: FinishResult.t()
   defp save_failed_result(message, []) do
+    conflict? = Onboarding.rollback_conflict_error?(message)
+
     %FinishResult{
       phase: :failed,
       apply_outcome: :pending,
-      status_text: "Could not save configuration",
+      status_text:
+        if(conflict?,
+          do: "Save failed; rollback needs review",
+          else: "Could not save configuration"
+        ),
       recovery_text:
-        "#{message} Your previous config.exs and gui_settings.exs were preserved. Retry or cancel.",
+        if(conflict?,
+          do: message,
+          else:
+            "#{message} Your previous config.exs and gui_settings.exs were preserved. Retry or cancel."
+        ),
       restart_summary: "",
-      can_retry?: true,
+      can_retry?: not conflict?,
       can_open_home?: false,
       can_continue_to_home?: false
     }

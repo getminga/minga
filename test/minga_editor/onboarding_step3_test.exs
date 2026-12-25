@@ -934,25 +934,22 @@ defmodule MingaEditor.OnboardingStep3Test do
       st =
         OnboardingCommands.open(state(ctx),
           origin: :setup,
-          steps: [:keys, :appearance],
+          steps: [:keys, :appearance, :ai],
           config_path: config_path,
-          gui_settings_path: gui_path
+          gui_settings_path: gui_path,
+          probe_async?: false
         )
-        |> OnboardingCommands.select_step(:appearance)
+        |> OnboardingCommands.select_step(:ai)
         |> OnboardingCommands.set_theme(:astrodark)
 
       assert {:handled, st_key} = OnboardingInput.handle_key(st, 13, 0)
       assert Onboarding.finish_running?(current_onboarding(st_key))
-      assert_receive {:onboarding_finish_saved, key_ref, _key_digest, _key_snap}
-      assert key_ref == current_onboarding(st_key).finish_ref
       assert_receive {:onboarding_finish_result, ref, _outcome, _digest}
       assert ref == current_onboarding(st_key).finish_ref
 
       st_action = MingaEditor.Handlers.GuiActionHandler.dispatch(st, :onboarding_finish)
 
       assert Onboarding.finish_running?(current_onboarding(st_action))
-      assert_receive {:onboarding_finish_saved, act_ref, _act_digest, _act_snap}
-      assert act_ref == current_onboarding(st_action).finish_ref
       assert_receive {:onboarding_finish_result, ref2, _outcome2, _digest2}
       assert ref2 == current_onboarding(st_action).finish_ref
 
@@ -986,17 +983,6 @@ defmodule MingaEditor.OnboardingStep3Test do
       writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
       {:ok, gw} = ModelGateway.new("acme", base_url: "https://acme.example/v1")
 
-      # Direct Writer compensation test: unrelated :font_size queued AFTER clear_options survives rollback and flush.
-      assert {:ok, comp} = Writer.clear_options_with_compensation(writer, [:theme])
-      refute File.read!(gui_path) =~ "set :theme"
-      :ok = Writer.persist(writer, :font_size, 21)
-      assert :ok = Writer.compensate_overlay(writer, comp)
-      :ok = Writer.flush(writer)
-
-      content = File.read!(gui_path)
-      assert content =~ "set :theme, :astrodark"
-      assert content =~ "set :font_size, 21"
-
       # Surface rollback failure when restoring config.exs fails after a post-credential hook error.
       ro_dir = Path.join(dir, "readonly")
       File.mkdir_p!(ro_dir)
@@ -1006,6 +992,8 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       ro_writer =
         start_supervised!({Writer, name: nil, path: ro_gui, debounce_ms: 10_000}, id: :ro_writer)
+
+      assert is_pid(writer)
 
       assert {:error, _result, msg} =
                FinishRunner.run(
@@ -2474,19 +2462,20 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert current_onboarding(st_repeated).config_saved? == true
     end
 
-    test "OnboardingWriter.write_if_unchanged rejects concurrent modification without overwriting" do
+    test "OnboardingWriter.write_with_outcome rejects concurrent modification without overwriting" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
       File.write!(config_path, "use Minga.Config\nset :tab_width, 2\n")
 
-      {:ok, snap} = Minga.Config.OnboardingWriter.snapshot(config_path)
+      {:ok, _target_info, snap} = Minga.Config.OnboardingWriter.snapshot_with_target(config_path)
       File.write!(config_path, "use Minga.Config\nset :tab_width, 8\n")
 
-      assert {:error, :concurrent_modification} =
-               Minga.Config.OnboardingWriter.write_if_unchanged(
-                 config_path,
-                 snap,
-                 "use Minga.Config\nset :tab_width, 4\n"
+      assert {:error, :write_target_changed} =
+               Minga.Config.OnboardingWriter.write_with_outcome(
+                 %{font_size: 16},
+                 path: config_path,
+                 mode: :managed,
+                 expected_snapshot: snap
                )
 
       assert File.read!(config_path) =~ "set :tab_width, 8"

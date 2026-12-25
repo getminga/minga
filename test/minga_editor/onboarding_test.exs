@@ -172,7 +172,9 @@ defmodule MingaEditor.OnboardingTest do
                current_onboarding(st).rollback_snapshot.font_size
 
       # Two consecutive relative increments from 13 pt (mixing menu zoom and stepper) save 15 pt on Finish.
-      writer = start_supervised!({Writer, name: nil})
+      writer =
+        start_supervised!({Writer, name: nil, path: current_onboarding(st).gui_settings_path})
+
       st = OnboardingCommands.set_font_size(st, 13)
       st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
       st = GuiActionHandler.dispatch(st, {:font_size_adjust, :increase})
@@ -180,7 +182,7 @@ defmodule MingaEditor.OnboardingTest do
       config_path = current_onboarding(st).config_path
 
       _st =
-        OnboardingCommands.finish(st, writer_server: writer, loader_server: nil, async?: false)
+        OnboardingCommands.finish(%{st | effect_scheduler: nil}, writer_server: writer)
 
       assert File.read!(config_path) =~ "Elixir.Minga.Config.set(:font_size, 15)"
 
@@ -1091,6 +1093,104 @@ defmodule MingaEditor.OnboardingTest do
         assert Enum.find(empty_model.keys.palette_items, &(&1.label == "Review")).key == ""
       end
     end
+
+    test "cancel and skip preserve newer live Options edits made outside Setup while reverting wizard-only previews" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+      assert {:ok, _} = Options.set(opts, :font_ligatures, true)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      st =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert Options.get(opts, :theme) == :astrodark
+      assert Options.get(opts, :font_size) == 15
+
+      # External Settings change after Setup opened (and after wizard preview) sets font_size to 17.
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+
+      # Toggling a different Setup control must not clobber the external font_size 17.
+      st = OnboardingCommands.set_font_ligatures(st, false)
+      assert Options.get(opts, :font_size) == 17
+      assert Options.get(opts, :font_ligatures) == false
+
+      cancelled = OnboardingCommands.cancel(st)
+      assert current_onboarding(cancelled) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+      assert Options.get(opts, :font_ligatures) == true
+
+      # Skip on :setup follows the same selective restore contract.
+      st2 =
+        open_setup(cancelled)
+        |> OnboardingCommands.set_theme(:astrodark)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 19)
+      skipped = OnboardingCommands.skip(st2)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 19
+      assert skipped.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+    end
+
+    test "cancel and skip preserve latest external Settings baseline even when the same control is previewed again in Setup" do
+      ctx = start_home_editor()
+      opts = start_supervised!({Options, name: nil})
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+      assert {:ok, _} = Options.set(opts, :theme, :catppuccin_frappe)
+
+      base = state(ctx)
+      base = %{base | interaction: %{base.interaction | options_server: opts}}
+
+      # Case 1: 13 -> preview 15 -> external 17 -> preview 19 -> cancel -> reverts to 17 (not 13).
+      st1 =
+        open_setup(base)
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 17)
+      st1 = OnboardingCommands.set_font_size(st1, 19)
+      assert Options.get(opts, :font_size) == 19
+
+      cancelled1 = OnboardingCommands.cancel(st1)
+      assert current_onboarding(cancelled1) == nil
+      assert Options.get(opts, :font_size) == 17
+      assert cancelled1.appearance.font_size_override == nil
+      assert Options.get(opts, :theme) == :catppuccin_frappe
+
+      # Case 2: 17 -> preview 19 -> external 21 -> cancel -> keeps newer 21.
+      st2 =
+        open_setup(cancelled1)
+        |> OnboardingCommands.set_font_size(19)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 21)
+
+      cancelled2 = OnboardingCommands.cancel(st2)
+      assert current_onboarding(cancelled2) == nil
+      assert Options.get(opts, :font_size) == 21
+      assert cancelled2.appearance.font_size_override == nil
+
+      # Case 3: Skip on :setup after re-previewing the same externally edited control -> restores 23.
+      assert {:ok, _} = Options.set(opts, :font_size, 13)
+
+      st3 =
+        open_setup(cancelled2)
+        |> OnboardingCommands.set_font_size(15)
+
+      assert {:ok, _} = Options.set(opts, :font_size, 23)
+      st3 = OnboardingCommands.set_font_size(st3, 25)
+      skipped = OnboardingCommands.skip(st3)
+      assert current_onboarding(skipped) == nil
+      assert Options.get(opts, :font_size) == 23
+      assert skipped.appearance.font_size_override == nil
+    end
   end
 
   describe "gui_action decoding for 0x94..0xA2" do
@@ -1162,6 +1262,7 @@ defmodule MingaEditor.OnboardingTest do
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
     dir = Path.join(System.tmp_dir!(), "minga-onboarding-test-#{suffix}")
     File.mkdir_p!(dir)
+    File.chmod!(dir, 0o755)
     on_exit(fn -> File.rm_rf(dir) end)
     dir
   end

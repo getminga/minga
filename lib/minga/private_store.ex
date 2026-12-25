@@ -227,13 +227,16 @@ defmodule Minga.PrivateStore do
   defp await_owner_command(port, owner, owner_ref) do
     receive do
       {:write, bytes} ->
-        with :ok <- send_chunks(port, bytes),
-             :ok <- send_packet(port, <<2>>),
-             {:ok, reply} <- recv_packet(port, owner_ref) do
-          send(owner, {self(), interpret_commit_reply(reply)})
-        else
-          {:error, reason} -> send(owner, {self(), {:error, reason}})
-        end
+        result =
+          with :ok <- send_chunks(port, bytes),
+               :ok <- send_packet(port, <<2>>),
+               {:ok, reply} <- recv_packet(port, owner_ref) do
+            interpret_commit_reply(reply)
+          else
+            {:error, reason} -> drain_helper_error(port, reason)
+          end
+
+        send(owner, {self(), result})
 
       :abort ->
         _ = send_packet(port, <<4>>)
@@ -245,6 +248,15 @@ defmodule Minga.PrivateStore do
     end
 
     :ok
+  end
+
+  @spec drain_helper_error(port(), term()) :: {:error, term()}
+  defp drain_helper_error(port, fallback_reason) do
+    receive do
+      {^port, {:data, <<"E", reason::binary>>}} -> {:error, map_error(reason)}
+    after
+      50 -> {:error, fallback_reason}
+    end
   end
 
   @spec interpret_commit_reply(binary()) :: :ok | {:error, term()}

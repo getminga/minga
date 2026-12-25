@@ -1,5 +1,5 @@
 defmodule Minga.PrivateStoreTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Minga.FileLock
   alias Minga.PrivateStore

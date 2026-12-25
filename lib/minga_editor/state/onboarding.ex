@@ -52,7 +52,8 @@ defmodule MingaEditor.State.Onboarding do
           required(:font_size) => pos_integer(),
           required(:font_ligatures) => boolean(),
           required(:font_size_override) => pos_integer() | nil,
-          optional(:agent_model) => String.t() | nil
+          optional(:agent_model) => String.t() | nil,
+          optional(:preview_seqs) => %{atom() => pos_integer()}
         }
 
   @type first_run_facts :: %{
@@ -89,6 +90,8 @@ defmodule MingaEditor.State.Onboarding do
           custom_font_status: custom_font_status(),
           font_size: pos_integer(),
           font_ligatures?: boolean(),
+          saving?: boolean(),
+          save_request_id: reference() | nil,
           save_error: String.t(),
           # AI input focus isolation
           ai_input_focused?: boolean(),
@@ -176,6 +179,8 @@ defmodule MingaEditor.State.Onboarding do
             custom_font_status: :empty,
             font_size: 13,
             font_ligatures?: true,
+            saving?: false,
+            save_request_id: nil,
             save_error: "",
             ai_input_focused?: false,
             initial_plugins: MapSet.new(),
@@ -362,6 +367,8 @@ defmodule MingaEditor.State.Onboarding do
       custom_font_status: compute_font_status(custom_text, available_fonts),
       font_size: clamped_size,
       font_ligatures?: snapshot.font_ligatures,
+      saving?: false,
+      save_request_id: nil,
       save_error: "",
       initial_plugins: initial_plugins,
       selected_plugins: initial_plugins,
@@ -383,6 +390,78 @@ defmodule MingaEditor.State.Onboarding do
       gateway_has_existing?: MapSet.size(existing_gateways) > 0,
       gateway_existing_names: existing_gateways
     }
+  end
+
+  @doc "Returns true when a save or FinishRunner execution is currently in flight."
+  @spec saving?(t()) :: boolean()
+  def saving?(%__MODULE__{saving?: saving?} = state), do: saving? or finish_running?(state)
+
+  @doc "Marks the wizard as actively saving for `request_id` and clears any stale error."
+  @spec begin_save(t(), reference() | nil) :: t()
+  def begin_save(%__MODULE__{} = state, request_id \\ nil)
+      when is_reference(request_id) or is_nil(request_id) do
+    running = %FinishResult{
+      phase: :running,
+      apply_outcome: :pending,
+      status_text: "Saving setup...",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry?: false,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+
+    %{state | saving?: true, save_request_id: request_id, save_error: "", finish: running}
+  end
+
+  @doc "Ends an in-flight save with an inline error message and mirrors it into `finish`."
+  @spec finish_save_error(t(), String.t()) :: t()
+  def finish_save_error(%__MODULE__{} = state, message) when is_binary(message) do
+    conflict? = rollback_conflict_error?(message)
+
+    result = %FinishResult{
+      phase: :failed,
+      apply_outcome: :pending,
+      status_text: if(conflict?, do: "Save failed; rollback needs review", else: "Save failed"),
+      recovery_text: message,
+      restart_summary: "",
+      can_retry?: not conflict?,
+      can_open_home?: false,
+      can_continue_to_home?: false
+    }
+
+    %{state | saving?: false, save_request_id: nil, save_error: message, finish: result}
+  end
+
+  @doc "Clears the saving flag without modifying `save_error`."
+  @spec clear_saving(t()) :: t()
+  def clear_saving(%__MODULE__{finish: %FinishResult{phase: :running}, finish_ref: nil} = state) do
+    %{state | saving?: false, save_request_id: nil, finish: %FinishResult{}}
+  end
+
+  def clear_saving(%__MODULE__{} = state) do
+    %{state | saving?: false, save_request_id: nil}
+  end
+
+  @doc "Returns true when a save error reports an incomplete or ambiguous rollback conflict."
+  @spec rollback_conflict_error?(String.t()) :: boolean()
+  def rollback_conflict_error?(message) when is_binary(message) do
+    String.contains?(message, "incomplete rollback") or
+      String.contains?(message, "Recovery:") or
+      String.contains?(message, "left in place")
+  end
+
+  @doc "Returns true when Finish should run through the shared Step 3 `FinishRunner` rather than the pure Slice 1 `OnboardingSave` path."
+  @spec step3_finish?(t(), keyword()) :: boolean()
+  def step3_finish?(%__MODULE__{steps: steps}, opts) do
+    :ai in steps or
+      Keyword.has_key?(opts, :loader_server) or
+      Keyword.has_key?(opts, :hold_finish_result?) or
+      Keyword.has_key?(opts, :reload_fun) or
+      Keyword.has_key?(opts, :restart_reason_fun) or
+      Keyword.has_key?(opts, :claim_gateway_fun) or
+      Keyword.has_key?(opts, :after_credential_hook) or
+      Keyword.has_key?(opts, :on_saved_fun)
   end
 
   @doc "Returns true while Finish is actively running (locking navigation and duplicate submissions)."
@@ -1439,7 +1518,7 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Clears any inline save error message."
   @spec clear_save_error(t()) :: t()
   def clear_save_error(%__MODULE__{} = state) do
-    %{state | save_error: ""}
+    %{state | saving?: false, save_request_id: nil, save_error: ""}
   end
 
   @doc "Returns the display status text for `custom_font_status`."
