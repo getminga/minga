@@ -343,16 +343,7 @@ defmodule MingaAgent.Credentials do
 
     result =
       with :ok <- ensure_directory(Path.dirname(path)) do
-        with_credentials_lock(fn ->
-          with {:ok, target} <- credential_write_target(path, 0),
-               {:ok, existing} <- read_credentials_file(target),
-               false <- gateway_entry_exists?(existing, id) do
-            replace_credentials_file(target, :json.format(put_gateway_env(existing, id, env)))
-          else
-            true -> {:error, :already_exists}
-            {:error, _reason} = error -> error
-          end
-        end)
+        with_credentials_lock(fn -> claim_gateway_entry(path, id, env) end)
       end
 
     case result do
@@ -362,6 +353,18 @@ defmodule MingaAgent.Credentials do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  @spec claim_gateway_entry(String.t(), String.t(), map()) :: :ok | {:error, term()}
+  defp claim_gateway_entry(path, id, env) do
+    with {:ok, target} <- credential_write_target(path, 0),
+         {:ok, existing} <- read_credentials_file(target),
+         false <- gateway_entry_exists?(existing, id) do
+      replace_credentials_file(target, :json.format(put_gateway_env(existing, id, env)))
+    else
+      true -> {:error, :already_exists}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -395,26 +398,28 @@ defmodule MingaAgent.Credentials do
     opts
     |> acquire_stored_credentials()
     |> Map.get("routes")
-    |> case do
-      routes when is_map(routes) ->
-        routes
-        |> Map.keys()
-        |> Enum.flat_map(fn
-          route_id when is_binary(route_id) ->
-            case ModelGateway.name_from_route_id(route_id) do
-              {:ok, name} -> [name]
-              :error -> []
-            end
+    |> extract_gateway_route_names()
+  end
 
-          _other ->
-            []
-        end)
-        |> MapSet.new()
+  @spec extract_gateway_route_names(term()) :: MapSet.t(String.t())
+  defp extract_gateway_route_names(routes) when is_map(routes) do
+    routes
+    |> Map.keys()
+    |> Enum.flat_map(&gateway_name_from_key/1)
+    |> MapSet.new()
+  end
 
-      _missing ->
-        MapSet.new()
+  defp extract_gateway_route_names(_missing), do: MapSet.new()
+
+  @spec gateway_name_from_key(term()) :: [String.t()]
+  defp gateway_name_from_key(route_id) when is_binary(route_id) do
+    case ModelGateway.name_from_route_id(route_id) do
+      {:ok, name} -> [name]
+      :error -> []
     end
   end
+
+  defp gateway_name_from_key(_other), do: []
 
   @doc "Returns BEAM-masked summaries for API keys stored in `credentials.json`, never returning raw secrets."
   @spec saved_api_key_summaries(keyword()) :: [{provider(), String.t()}]
