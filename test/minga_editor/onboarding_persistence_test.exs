@@ -4401,6 +4401,144 @@ defmodule MingaEditor.OnboardingPersistenceTest do
     end
   end
 
+  describe "first-run Home composer focus" do
+    test "completing first-run setup with CUA focuses the Home composer for immediate typing" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      opts = start_supervised!({Options, name: nil})
+
+      ctx =
+        start_editor("",
+          empty: true,
+          options_server: opts,
+          home: [place: :outside, git: nil],
+          rendering: :disabled
+        )
+
+      refute state(ctx).workspace.launchpad.composer_focused?
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+      end)
+
+      # Live preview during onboarding must not focus the Home composer before Finish commits.
+      refute state(ctx).workspace.launchpad.composer_focused?
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.finish(st, writer_server: writer)
+      end)
+
+      await_onboarding_closed(ctx.editor)
+
+      finished = state(ctx)
+      assert current_onboarding(finished) == nil
+      assert finished.interaction.editing_model == :cua
+      assert finished.workspace.launchpad.composer_focused?
+
+      send_keys_sync(ctx, "hello 1j")
+      assert state(ctx).workspace.launchpad.composer_text == "hello 1j"
+    end
+
+    test "completing first-run setup with Vim leaves Home in list navigation with i available" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      opts = start_supervised!({Options, name: nil})
+
+      ctx =
+        start_editor("",
+          empty: true,
+          options_server: opts,
+          home: [place: :outside, git: nil],
+          rendering: :disabled
+        )
+
+      initial_focused_id = state(ctx).workspace.launchpad.focused_id
+      refute state(ctx).workspace.launchpad.composer_focused?
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:vim)
+        |> OnboardingCommands.finish(writer_server: writer)
+      end)
+
+      await_onboarding_closed(ctx.editor)
+
+      finished = state(ctx)
+      assert current_onboarding(finished) == nil
+      assert finished.interaction.editing_model == :vim
+      refute finished.workspace.launchpad.composer_focused?
+
+      send_keys_sync(ctx, "j")
+      after_j = state(ctx)
+      refute after_j.workspace.launchpad.composer_focused?
+      assert after_j.workspace.launchpad.composer_text == ""
+      assert after_j.workspace.launchpad.focused_id != initial_focused_id
+
+      send_keys_sync(ctx, "ihello")
+      after_i = state(ctx)
+      assert after_i.workspace.launchpad.composer_focused?
+      assert after_i.workspace.launchpad.composer_text == "hello"
+    end
+
+    test "skipping or failing save after previewing CUA leaves Home in list navigation" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      opts = start_supervised!({Options, name: nil})
+      gated_writer = start_gated_writer(self(), gui_path)
+
+      ctx =
+        start_editor("",
+          empty: true,
+          options_server: opts,
+          home: [place: :outside, git: nil],
+          rendering: :disabled
+        )
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.open(st,
+          origin: :first_run,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_editing_model(:cua)
+        |> OnboardingCommands.finish(writer_server: gated_writer)
+      end)
+
+      assert_receive {:clear_options_called, ^gated_writer}
+      send(gated_writer, {:reply_clear, {:error, :eacces}})
+
+      await_onboarding_save_idle(ctx.editor)
+
+      failed = state(ctx)
+      assert %Onboarding{saving?: false, save_error: error} = current_onboarding(failed)
+      assert error != ""
+      refute failed.workspace.launchpad.composer_focused?
+
+      Minga.Test.Call.replace_state(ctx.editor, fn st ->
+        OnboardingCommands.skip(st)
+      end)
+
+      skipped = state(ctx)
+      assert current_onboarding(skipped) == nil
+      assert skipped.interaction.editing_model == :vim
+      refute skipped.workspace.launchpad.composer_focused?
+    end
+  end
+
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
 
   defp sync_state(ctx), do: %{state(ctx) | effect_scheduler: nil}
@@ -4988,6 +5126,19 @@ defmodule MingaEditor.OnboardingPersistenceTest do
   defp await_onboarding_closed(editor) do
     scheduler = Minga.Test.Call.state(editor).effect_scheduler
     wait_until_effect_idle(editor, scheduler)
+  end
+
+  defp await_onboarding_save_idle(editor) do
+    scheduler = Minga.Test.Call.state(editor).effect_scheduler
+
+    if MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.OnboardingSave) do
+      _ = :sys.get_state(scheduler)
+      _ = :sys.get_state(editor)
+      await_onboarding_save_idle(editor)
+    else
+      _ = :sys.get_state(editor)
+      :ok
+    end
   end
 
   defp wait_until_effect_idle(editor, scheduler) do

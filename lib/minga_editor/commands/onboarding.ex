@@ -22,6 +22,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaAgent.Providers.Apple
   alias MingaEditor.AgentLifecycle
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Commands.Launchpad, as: LaunchpadCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Effects.OnboardingSave
@@ -36,6 +37,7 @@ defmodule MingaEditor.Commands.Onboarding do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Appearance
   alias MingaEditor.State.Interaction
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Onboarding
   alias MingaEditor.UI.Theme
 
@@ -907,9 +909,13 @@ defmodule MingaEditor.Commands.Onboarding do
     effective_theme = safe_option(opts, :theme, nil)
 
     state =
-      if effective_model in [:vim, :cua],
-        do: EditorState.set_editing_model(state, effective_model),
-        else: state
+      if effective_model in [:vim, :cua] do
+        state
+        |> EditorState.set_editing_model(effective_model)
+        |> apply_committed_home_focus(effective_model)
+      else
+        state
+      end
 
     state = put_font_size_override(state, nil)
     state = apply_effective_theme(state, effective_theme)
@@ -1943,9 +1949,13 @@ defmodule MingaEditor.Commands.Onboarding do
       if loader_ran?, do: safe_option(opts, :theme, nil), else: Map.get(draft, :theme)
 
     state =
-      if effective_model in [:vim, :cua],
-        do: EditorState.set_editing_model(state, effective_model),
-        else: state
+      if effective_model in [:vim, :cua] do
+        state
+        |> EditorState.set_editing_model(effective_model)
+        |> apply_committed_home_focus(effective_model)
+      else
+        state
+      end
 
     state = put_font_size_override(state, nil)
 
@@ -2062,6 +2072,7 @@ defmodule MingaEditor.Commands.Onboarding do
     state =
       state
       |> EditorState.set_editing_model(editing_model)
+      |> apply_committed_home_focus(editing_model)
       |> put_font_size_override(nil)
 
     state =
@@ -2072,6 +2083,15 @@ defmodule MingaEditor.Commands.Onboarding do
 
     Startup.send_font_config(state)
     EditorState.reset_frontend_render_state(state)
+  end
+
+  @spec apply_committed_home_focus(state(), :vim | :cua) :: state()
+  defp apply_committed_home_focus(state, editing_model) do
+    if Launchpad.default_composer_focused?(editing_model) do
+      LaunchpadCommands.focus_composer(state)
+    else
+      state
+    end
   end
 
   @spec option_changed_since?(Options.server(), OnboardingWriter.managed_key(), integer() | nil) ::
