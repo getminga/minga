@@ -333,7 +333,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     state = flush_resolved_scratch_watches(state, session_id)
     pending_watches = pending_watches_for_session(state, session_id)
 
-    {_early_target, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
+    {early_entry, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
     {restart_entry, state} = EditorState.pop_restart_pending_project_move(state, session_id)
     {open_confirm, state} = dismiss_open_confirm_for_session(state, session_id)
     preparing_input = preparing_move_input(state, session_id)
@@ -341,14 +341,43 @@ defmodule MingaEditor.Agent.ProjectMove do
     {{pending_move, retained_confirm}, state} =
       EditorState.clear_pending_project_move(state, session_id)
 
-    publish_stopped_notice(
-      state,
+    state
+    |> publish_early_exit_stop_notice(early_entry)
+    |> publish_stopped_notice(
       open_confirm || retained_confirm,
       pending_move || preparing_input,
       restart_entry,
       stop_in_flight,
       pending_watches
     )
+  end
+
+  @spec publish_early_exit_stop_notice(
+          EditorState.t(),
+          {reference(), String.t(), :unmoved | :unconfirmed} | nil
+        ) :: EditorState.t()
+  defp publish_early_exit_stop_notice(state, nil), do: state
+
+  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unmoved}) do
+    display = Project.collapse_home(early_target)
+
+    message =
+      "Scratch files for #{display} were not moved before the chat session ended and remain in Scratch."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_early_exit_stop_notice(state, {_ref, early_target, :unconfirmed}) do
+    display = Project.collapse_home(early_target)
+
+    message =
+      "Scratch file transfer for #{display} could not be confirmed before the chat session ended."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
   end
 
   @spec pending_watches_for_session(EditorState.t(), String.t()) :: [
@@ -981,7 +1010,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, canonical, created?, move_files?} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref, canonical)
+        |> maybe_clear_stale_early_exit_scratch_check(session_id, ref, canonical, move_files?)
         |> EditorState.note_conversation_folder_event(session_id)
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
         |> register_and_maybe_activate_project(session_id, canonical)
@@ -991,7 +1020,6 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:committed_with_error, canonical, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(session_id, ref, canonical)
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
           activate_if_active?: true
@@ -1002,11 +1030,6 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:error_with_folder, committed, reason} ->
         state
         |> EditorState.finish_project_move(session_id, ref)
-        |> EditorState.clear_stale_early_exit_scratch_check(
-          session_id,
-          ref,
-          working_folder_path(committed)
-        )
         |> EditorState.note_conversation_folder_event(session_id)
         |> reconcile_committed_folder(session_id, committed, activate_if_active?: true)
         |> NoticeWorkflow.publish(format_error(reason))
@@ -1216,10 +1239,10 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
-         {:ok, canonical, _created?, _move_files?}
+         {:ok, canonical, _created?, move_files?}
        ) do
     state
-    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil, canonical)
+    |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
     |> EditorState.note_conversation_folder_event(session_id)
     |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
     |> register_project_only(canonical)
@@ -1236,7 +1259,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_post_commit_error(canonical, reason)
 
     state
-    |> EditorState.clear_stale_early_exit_scratch_check(session_id, nil, canonical)
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, WorkingFolder.at(canonical),
       activate_if_active?: false
@@ -1256,11 +1278,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_superseded_folder_error(committed, reason)
 
     state
-    |> EditorState.clear_stale_early_exit_scratch_check(
-      session_id,
-      nil,
-      working_folder_path(committed)
-    )
     |> EditorState.note_conversation_folder_event(session_id)
     |> reconcile_committed_folder(session_id, committed, activate_if_active?: false)
     |> NoticeWorkflow.publish(message)
@@ -1791,14 +1808,39 @@ defmodule MingaEditor.Agent.ProjectMove do
           :unmoved | :unconfirmed
         ) :: EditorState.t()
   defp handle_matching_early_exit_folder(state, session_id, early_ref, committed_target, kind) do
-    {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
-
     if newer_in_flight_move_to?(state, session_id, early_ref, committed_target) do
       state
     else
+      {_popped, state} = EditorState.pop_early_exit_scratch_check(state, session_id)
       publish_early_exit_scratch_notice(state, committed_target, kind)
     end
   end
+
+  @spec maybe_clear_stale_early_exit_scratch_check(
+          EditorState.t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil,
+          boolean()
+        ) :: EditorState.t()
+  defp maybe_clear_stale_early_exit_scratch_check(
+         state,
+         session_id,
+         ref,
+         committed_path,
+         true
+       ),
+       do:
+         EditorState.clear_stale_early_exit_scratch_check(state, session_id, ref, committed_path)
+
+  defp maybe_clear_stale_early_exit_scratch_check(
+         state,
+         _session_id,
+         _ref,
+         _committed_path,
+         false
+       ),
+       do: state
 
   @spec newer_in_flight_move_to?(EditorState.t(), String.t(), reference(), String.t()) ::
           boolean()
@@ -1811,13 +1853,6 @@ defmodule MingaEditor.Agent.ProjectMove do
         false
     end
   end
-
-  @spec working_folder_path(WorkingFolder.t() | nil) :: String.t() | nil
-  defp working_folder_path({kind, path})
-       when kind in [:project, :folder] and is_binary(path),
-       do: path
-
-  defp working_folder_path(_other), do: nil
 
   @spec maybe_reconcile_early_exit_scratch(
           EditorState.t(),
