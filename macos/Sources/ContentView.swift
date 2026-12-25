@@ -511,6 +511,7 @@ struct TitleBarContent: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityIdentifier("workspace-semantic-title")
+                .anatomyPart("titleBar.semanticTitle", text: semanticTitle)
         }
     }
 }
@@ -649,14 +650,28 @@ public struct ContentView<EditorSurface: View>: View {
         StatusBarView.height + bottomDrawerHeight + 18
     }
 
+    static func titlePresentation(
+        focusedFile: GUIFileIdentity?,
+        onboardingVisible: Bool,
+        chromeTitle: String
+    ) -> (focusedFile: GUIFileIdentity?, navigationTitle: String) {
+        if onboardingVisible {
+            return (nil, chromeTitle)
+        }
+        return (focusedFile, focusedFile?.accessibilityName ?? chromeTitle)
+    }
+
     public var body: some View {
         let metrics: GUIFramePresentationMetrics = gui.presentationMetrics
         let shellInput: ShellHostInput = gui.shellInput
         let editorInput: EditorHostInput = gui.editorInput
         let editorOverlayInput: EditorOverlayHostInput = gui.editorOverlayInput
         let windowOverlayInput: WindowOverlayHostInput = gui.windowOverlayInput
-        let focusedFile: GUIFileIdentity? = gui.focusedFileIdentity
-        let navTitle: String = focusedFile?.accessibilityName ?? chrome.title
+        let titleInfo = Self.titlePresentation(
+            focusedFile: gui.focusedFileIdentity,
+            onboardingVisible: windowOverlayInput.onboardingState.visible,
+            chromeTitle: chrome.title
+        )
         let colorScheme: ColorScheme = chrome.backgroundIsDark ? .dark : .light
 
         return ZStack {
@@ -666,7 +681,8 @@ public struct ContentView<EditorSurface: View>: View {
                     shellInput: shellInput,
                     editorInput: editorInput,
                     editorOverlayInput: editorOverlayInput,
-                    focusedFile: focusedFile
+                    focusedFile: titleInfo.focusedFile,
+                    onboardingVisible: windowOverlayInput.onboardingState.visible
                 )
             }
             WindowOverlayHost(input: windowOverlayInput, metrics: metrics) { input in
@@ -683,7 +699,7 @@ public struct ContentView<EditorSurface: View>: View {
                 actMenuOverlay(editorBounds: editorBounds, windowOverlayInput: windowOverlayInput, metrics: metrics)
             }
         }
-        .navigationTitle(navTitle)
+        .navigationTitle(titleInfo.navigationTitle)
         .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(colorScheme)
     }
@@ -694,7 +710,8 @@ public struct ContentView<EditorSurface: View>: View {
         shellInput: ShellHostInput,
         editorInput: EditorHostInput,
         editorOverlayInput: EditorOverlayHostInput,
-        focusedFile: GUIFileIdentity?
+        focusedFile: GUIFileIdentity?,
+        onboardingVisible: Bool
     ) -> some View {
         ShellFramePresentationHost(metrics: metrics) {
             VStack(spacing: 0) {
@@ -721,7 +738,7 @@ public struct ContentView<EditorSurface: View>: View {
                     }
                 }
                 StatusBarHost(input: shellInput) { input in
-                    statusBar(input)
+                    statusBar(input, onboardingVisible: onboardingVisible)
                 }
             }
         }
@@ -1348,10 +1365,11 @@ public struct ContentView<EditorSurface: View>: View {
 
     // MARK: - Status Bar (full window width)
 
-    private func statusBar(_ input: ShellHostInput) -> some View {
+    private func statusBar(_ input: ShellHostInput, onboardingVisible: Bool) -> some View {
         StatusBarView(
             state: input.statusBarState,
             feedbackState: input.feedbackState,
+            onboardingVisible: onboardingVisible,
             sendAction: translatedAction(FrontendActionComposition.outbound)
         )
     }
@@ -1429,6 +1447,7 @@ public struct ContentView<EditorSurface: View>: View {
 
         OnboardingView(
             state: input.onboardingState,
+            statusBarState: gui.statusBarState,
             sendAction: translatedAction(FrontendActionComposition.outbound)
         )
         .padding(.top, chrome.titleBarHeight)

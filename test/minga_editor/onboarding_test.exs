@@ -775,15 +775,142 @@ defmodule MingaEditor.OnboardingTest do
       assert Enum.all?(gtk4_cua_keys, &(not String.contains?(&1, "⌘")))
     end
 
-    test "Appearance sample_lines include >=, |>, !=, and -> ligature operators" do
-      joined =
-        Onboarding.sample_lines()
-        |> Enum.flat_map(& &1.tokens)
-        |> Enum.map_join("", & &1.text)
+    test "Appearance sample_lines include complete 6-line retry.ex with >=, |>, !=, and -> operators" do
+      lines = Onboarding.sample_lines()
+      assert Enum.map(lines, & &1.line_number) == [41, 42, 43, 44, 45, 46]
+      assert Enum.map(lines, & &1.twist_kind) == [:none, :head, :body, :last, :none, :none]
 
-      for operator <- [">=", "|>", "!=", "->"] do
-        assert String.contains?(joined, operator), "expected #{operator} in #{inspect(joined)}"
-      end
+      line_texts =
+        Enum.map(lines, fn line ->
+          Enum.map_join(line.tokens, "", & &1.text)
+        end)
+
+      assert line_texts == [
+               "def classify(status, headers) when status >= 429 do",
+               "  headers |> retry_after_ms() |> case do",
+               "    {:ok, ms} when ms != 0 -> {:retry_in, ms}",
+               "    :none -> {:backoff, jitter()}",
+               "  end",
+               "end"
+             ]
+    end
+
+    test "window title and modeline show Setup, Welcome, and step count while onboarding is open" do
+      ctx = start_home_editor()
+      st = open_setup(state(ctx))
+
+      assert MingaEditor.Title.format_gui(st) == "minga · Setup"
+
+      input = MingaEditor.RenderPipeline.Input.from_editor_state(st)
+      assert MingaEditor.Title.format_gui(input) == "minga · Setup"
+
+      data1 = MingaEditor.StatusBar.Data.from_state(st)
+
+      segs1 =
+        MingaEditor.Shell.Traditional.Modeline.gui_segments(
+          MingaEditor.StatusBar.Data.to_modeline_data(data1)
+        )
+
+      assert Enum.any?(
+               segs1.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.map(segs1.right, &{&1.id, &1.text}) == [{:position, "1 of 2"}]
+
+      st2 = OnboardingCommands.select_step(st, "appearance")
+      data2 = MingaEditor.StatusBar.Data.from_state(st2)
+
+      segs2 =
+        MingaEditor.Shell.Traditional.Modeline.gui_segments(
+          MingaEditor.StatusBar.Data.to_modeline_data(data2)
+        )
+
+      assert Enum.any?(
+               segs2.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.map(segs2.right, &{&1.id, &1.text}) == [{:position, "2 of 2"}]
+    end
+
+    test "opening :setup from a file sets Setup title, restores file title on cancel, and preserves global alerts" do
+      dir = Path.join(tmp_dir(), "example")
+      file_path = Path.join(dir, "retry.ex")
+      config_path = Path.join(dir, "config.exs")
+      ctx = start_editor("hello\n", file_path: file_path)
+      base_state = state(ctx)
+      file_title = MingaEditor.Title.format_gui(base_state)
+      assert file_title == "retry.ex — example"
+
+      failure = Minga.Config.LoadFailure.new(config_path, "syntax error", nil, "unexpected token")
+
+      alerted = %{
+        base_state
+        | feedback: %{base_state.feedback | config_problem: {failure, nil}}
+      }
+
+      st = open_setup(alerted)
+      assert MingaEditor.Title.format_gui(st) == "minga · Setup"
+
+      data = MingaEditor.StatusBar.Data.from_state(st)
+
+      # Ensure a pending task needing attention survives StatusBar.Data.from_state -> Modeline.gui_segments.
+      modeline_data =
+        data
+        |> MingaEditor.StatusBar.Data.to_modeline_data()
+        |> Map.put(:session_agents, %{needs_you_count: 1})
+
+      segs = MingaEditor.Shell.Traditional.Modeline.gui_segments(modeline_data)
+
+      assert Enum.any?(segs.left, &(&1.id == :needs_you and &1.text == "1 needs you"))
+
+      assert Enum.any?(
+               segs.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "config: defaults"))
+      assert Enum.map(segs.right, &{&1.id, &1.text}) == [{:position, "1 of 2"}]
+
+      cancelled = OnboardingCommands.cancel(st)
+      assert MingaEditor.Title.format_gui(cancelled) == file_title
+    end
+
+    test "opening :setup preserves persistent parser and remote-host failures in the modeline" do
+      ctx = start_home_editor()
+      base_state = state(ctx)
+
+      feedback =
+        MingaEditor.State.Feedback.report_remote_upgrade_required(
+          base_state.feedback,
+          "dev-gpu",
+          :api_mismatch
+        )
+
+      degraded = %{
+        base_state
+        | parser: %{base_state.parser | parser_status: :unavailable},
+          feedback: feedback
+      }
+
+      st = open_setup(degraded)
+      data = MingaEditor.StatusBar.Data.from_state(st)
+
+      segs =
+        MingaEditor.Shell.Traditional.Modeline.gui_segments(
+          MingaEditor.StatusBar.Data.to_modeline_data(data)
+        )
+
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "Parser failed"))
+      assert Enum.any?(segs.left, &(&1.id == :problem and &1.text == "dev-gpu: upgrade required"))
+
+      assert Enum.any?(
+               segs.left,
+               &(&1.id == :filename and &1.text == "Welcome" and is_nil(&1.icon))
+             )
+
+      assert Enum.map(segs.right, &{&1.id, &1.text}) == [{:position, "1 of 2"}]
     end
 
     test "Vim preview omits unbound commands instead of inventing default chords and reflects custom bindings" do

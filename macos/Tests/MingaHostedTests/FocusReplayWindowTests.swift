@@ -2360,6 +2360,222 @@ struct FocusReplayWindowTests {
         #expect(actions.snapshot().contains(.fontSizeAdjust(direction: 0x00)))
     }
 
+    @MainActor @Observable final class OnboardingTitleChromeBox {
+        var chrome: WindowChrome
+        init(_ chrome: WindowChrome) { self.chrome = chrome }
+    }
+
+    @Test("Opening onboarding with a focused file shows Setup in both title bar and window title, then restores on exit")
+    func onboardingOverridesFocusedFileTitleAndRestores() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_window_title")
+        defer { application.close() }
+
+        struct HostedTitleRoot: View {
+            let gui: GUIState
+            let box: OnboardingTitleChromeBox
+            var body: some View {
+                ContentView(
+                    gui: gui,
+                    encoder: { nil },
+                    editorGeometry: { .preview },
+                    chrome: box.chrome,
+                    onAgentChatVisibleChange: { _ in }
+                ) {
+                    Color.clear
+                }
+            }
+        }
+
+        let gui = GUIState()
+        let file = GUIFileIdentity(basename: "retry.ex", directory: "lib/minga_agent", isFocused: true)
+        _ = gui.presentFocusedFile(file)
+        let box = OnboardingTitleChromeBox(WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let controller = NSHostingController(rootView: HostedTitleRoot(gui: gui, box: box))
+        let host = controller.view
+        window.contentViewController = controller
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.contentViewController = nil
+            window.close()
+        }
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        func hasRenderedPart(_ name: String, text: String? = nil) -> Bool {
+            recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
+        }
+
+        try await waitUntil("initial file title on window") {
+            window.title.contains("retry.ex") && hasRenderedPart("titleBar.basename", text: "retry.ex")
+        }
+
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+        box.chrome = WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+
+        try await waitUntil("onboarding Setup title in title bar and window title (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            window.title == "minga · Setup"
+                && !hasRenderedPart("titleBar.basename")
+                && hasRenderedPart("titleBar.semanticTitle", text: "minga · Setup")
+        }
+
+        gui.onboardingState.hide()
+        box.chrome = WindowChrome(isFullScreen: false, title: "retry.ex — minga_agent", backgroundIsDark: true)
+
+        try await waitUntil("restored file title after onboarding exit (window.title=\(window.title), parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            window.title.contains("retry.ex")
+                && hasRenderedPart("titleBar.basename", text: "retry.ex")
+                && !hasRenderedPart("titleBar.semanticTitle")
+        }
+    }
+
+    @Test("Wide and narrow short onboarding windows expose persistent status to VoiceOver and keep controls reachable")
+    func onboardingNarrowWindowExposesOverflowWarnings() async throws {
+        let application = try await FocusTestApplicationScope("onboarding_narrow_overflow_warnings")
+        defer { application.close() }
+
+        let context = try FocusReplayWindowContext(
+            chrome: WindowChrome(isFullScreen: false, title: "minga · Setup", backgroundIsDark: true)
+        )
+        defer { context.close() }
+        let gui = context.gui
+        let editor = context.editor
+        let host = context.host
+        let window = context.window
+        window.setContentSize(NSSize(width: 1200, height: 700))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 1200, height: 700))
+        try await context.waitUntilAttached()
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        func seg(_ id: Int, _ text: String, kind: String, compact: String? = nil, state: SpineState? = nil, label: String = "", icon: String = "") -> Wire.StatusBarSegment {
+            Wire.StatusBarSegment(
+                id: id, kind: kind, text: text,
+                fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 0,
+                command: "", drop: 0, compact: compact,
+                state: state, key: "", label: label, icon: icon, detail: ""
+            )
+        }
+
+        gui.statusBarState.modelineLeftSegments = [
+            seg(0, "NORMAL", kind: "mode", label: "Normal mode"),
+            seg(1, "1 needs you", kind: "needs_you", compact: "1", state: .needsYou, label: "1 agent needs you"),
+            seg(2, "Welcome", kind: "filename", label: "Welcome"),
+            seg(3, "config: defaults", kind: "problem", label: "Config did not load", icon: "problem"),
+            seg(4, "elixir-ls failed", kind: "problem", compact: "LSP failed", label: "elixir-ls failed", icon: "problem"),
+            seg(5, "Parser failed", kind: "problem", label: "Parser failed", icon: "problem"),
+            seg(6, "dev-gpu: upgrade required", kind: "problem", state: .failed, label: "dev-gpu: upgrade required", icon: "problem")
+        ]
+        gui.statusBarState.modelineRightSegments = [
+            seg(7, "1 of 2", kind: "position", label: "Step 1 of 2")
+        ]
+        gui.onboardingState.update(snapshot: PreviewFixtures.onboardingSnapshot(stepIndex: 0))
+
+        func waitUntil(timeoutIterations: Int = 100, _ message: String = "", sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+            for _ in 0..<timeoutIterations {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(predicate(), "\(message)", sourceLocation: sourceLocation)
+        }
+
+        func hasPart(_ name: String, text: String? = nil) -> Bool {
+            recorder.frames.contains { $0.name == name && (text == nil || $0.text == text) }
+        }
+
+        func findAccessibilityView(in view: NSView, identifier: String) -> NSView? {
+            if view.accessibilityIdentifier() == identifier { return view }
+            for sub in view.subviews {
+                if let found = findAccessibilityView(in: sub, identifier: identifier) { return found }
+            }
+            return nil
+        }
+
+        // 1. Wide window: all warnings fit in the modeline, yet VoiceOver still reads step count + every warning on the wizard side.
+        #expect(StatusBarView.onboardingOverflowSegments(for: gui.statusBarState, width: 1200).isEmpty)
+        try await waitUntil("wide onboarding exposes status summary to VoiceOver") {
+            guard let summaryView = findAccessibilityView(in: host, identifier: "onboarding.statusSummary"),
+                  let label = summaryView.accessibilityLabel() else { return false }
+            return label.contains("Step 1 of 2")
+                && label.contains("1 needs you")
+                && label.contains("config: defaults")
+                && label.contains("elixir-ls failed")
+                && label.contains("Parser failed")
+                && label.contains("dev-gpu: upgrade required")
+        }
+
+        // 2. Narrow, short window with extra failing hosts: step count stays visible, More stays hidden,
+        // overflow warnings expand inside the scrollable body, and the pinned footer stays inside window bounds.
+        gui.statusBarState.modelineLeftSegments.append(contentsOf: [
+            seg(8, "gpu-east-1: upgrade required", kind: "problem", state: .failed, label: "gpu-east-1: upgrade required", icon: "problem"),
+            seg(9, "gpu-west-2: upgrade required", kind: "problem", state: .failed, label: "gpu-west-2: upgrade required", icon: "problem"),
+            seg(10, "gpu-central-3: upgrade required", kind: "problem", state: .failed, label: "gpu-central-3: upgrade required", icon: "problem")
+        ])
+        window.setContentSize(NSSize(width: 420, height: 460))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: 420, height: 460))
+
+        try await waitUntil("step count kept, More hidden, and Setup warning toggle mounted (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            hasPart("modeline.segment", text: "position: 1 of 2")
+                && hasPart("onboarding.statusWarningsToggle", text: "Show ›")
+                && !hasPart("modeline.control", text: "More ›")
+        }
+
+        let expectedOverflow = StatusBarView.onboardingOverflowSegments(for: gui.statusBarState, width: 420)
+        #expect(!expectedOverflow.isEmpty)
+        #expect(!expectedOverflow.contains { $0.text == "1 of 2" })
+
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+            isARepeat: false, keyCode: 48
+        ))
+        // Step 1 controls: 2 editing model cards, Next, 2 steps, Skip, then statusWarnings.
+        for _ in 0..<7 {
+            #expect(editor.focusPolicy.handleModalKeyDown(tabEvent))
+        }
+        let spaceEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: 49
+        ))
+        #expect(editor.focusPolicy.handleModalKeyDown(spaceEvent))
+
+        try await waitUntil("overflow warnings expanded inside scrollable body while footer and body stay reachable (parts=\(recorder.frames.map { "\($0.name)=\($0.text)" }))") {
+            guard hasPart("onboarding.statusWarningsToggle", text: "Hide"),
+                  expectedOverflow.allSatisfy({ hasPart("onboarding.statusWarning", text: $0.text) }),
+                  let footer = recorder.frames.first(where: { $0.name == "onboarding.footer" }),
+                  let body = recorder.frames.first(where: { $0.name == "onboarding.body" }) else {
+                return false
+            }
+            return footer.frame.height > 0 && footer.frame.maxY <= 460 && body.frame.height > 0
+        }
+    }
+
     enum NarrowSwitcherCase: CaseIterable, Sendable {
         case ordinary, manyFiles, longTitleAndPrefix
     }

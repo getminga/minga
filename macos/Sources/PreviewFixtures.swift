@@ -616,13 +616,32 @@ public enum PreviewFixtures {
                 OnboardingToken(text: "do", tone: 16),
             ]),
             OnboardingConfigPreviewLine(lineNumber: 42, isActiveStep: true, twistKind: 2, tokens: [
-                OnboardingToken(text: "  headers |> retry_after_ms()", tone: 22),
+                OnboardingToken(text: "  headers ", tone: 24),
+                OnboardingToken(text: "|> ", tone: 22),
+                OnboardingToken(text: "retry_after_ms()", tone: 17),
+                OnboardingToken(text: " |> ", tone: 22),
+                OnboardingToken(text: "case ", tone: 16),
+                OnboardingToken(text: "do", tone: 16),
             ]),
             OnboardingConfigPreviewLine(lineNumber: 43, isActiveStep: true, twistKind: 3, tokens: [
-                OnboardingToken(text: "  {:ok, ms} when ms != 0 -> {:retry_in, ms}", tone: 19),
+                OnboardingToken(text: "    {:ok, ms} ", tone: 24),
+                OnboardingToken(text: "when ", tone: 16),
+                OnboardingToken(text: "ms ", tone: 24),
+                OnboardingToken(text: "!= ", tone: 22),
+                OnboardingToken(text: "0 ", tone: 20),
+                OnboardingToken(text: "-> ", tone: 22),
+                OnboardingToken(text: "{:retry_in, ms}", tone: 19),
             ]),
             OnboardingConfigPreviewLine(lineNumber: 44, isActiveStep: true, twistKind: 4, tokens: [
-                OnboardingToken(text: "  :none -> {:backoff, jitter()}", tone: 23),
+                OnboardingToken(text: "    :none ", tone: 23),
+                OnboardingToken(text: "-> ", tone: 22),
+                OnboardingToken(text: "{:backoff, jitter()}", tone: 19),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 45, isActiveStep: true, twistKind: 0, tokens: [
+                OnboardingToken(text: "  end", tone: 16),
+            ]),
+            OnboardingConfigPreviewLine(lineNumber: 46, isActiveStep: true, twistKind: 0, tokens: [
+                OnboardingToken(text: "end", tone: 16),
             ]),
         ]
         let appearance = OnboardingAppearanceSection(
@@ -654,19 +673,19 @@ public enum PreviewFixtures {
                 OnboardingToken(text: "use", tone: 16),
                 OnboardingToken(text: " Minga.Config", tone: 27),
             ]),
-            OnboardingConfigPreviewLine(lineNumber: 2, isActiveStep: !isAppearance, twistKind: 2, tokens: [
+            OnboardingConfigPreviewLine(lineNumber: 2, isActiveStep: !isAppearance, twistKind: 0, tokens: [
                 OnboardingToken(text: "set", tone: 16),
                 OnboardingToken(text: " :editing_model", tone: 23),
                 OnboardingToken(text: ", ", tone: 25),
                 OnboardingToken(text: isCUA ? ":cua" : ":vim", tone: 23),
             ]),
-            OnboardingConfigPreviewLine(lineNumber: 3, isActiveStep: isAppearance, twistKind: 3, tokens: [
+            OnboardingConfigPreviewLine(lineNumber: 3, isActiveStep: isAppearance, twistKind: 0, tokens: [
                 OnboardingToken(text: "set", tone: 16),
                 OnboardingToken(text: " :theme", tone: 23),
                 OnboardingToken(text: ", ", tone: 25),
                 OnboardingToken(text: ":\(theme)", tone: 23),
             ]),
-            OnboardingConfigPreviewLine(lineNumber: 4, isActiveStep: isAppearance, twistKind: 4, tokens: [
+            OnboardingConfigPreviewLine(lineNumber: 4, isActiveStep: isAppearance, twistKind: 0, tokens: [
                 OnboardingToken(text: "set", tone: 16),
                 OnboardingToken(text: " :font_size", tone: 23),
                 OnboardingToken(text: ", ", tone: 25),

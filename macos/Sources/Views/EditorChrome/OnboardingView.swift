@@ -34,19 +34,54 @@ public struct OnboardingView: View {
     public static let nerdFontFamily: String = "Symbols Nerd Font Mono"
 
     public let state: OnboardingState
+    public let statusBarState: StatusBarState?
     public let sendAction: ViewActionHandler<Action>?
 
     @Environment(\.themeColors) private var theme
     @Environment(\.editorFocusPolicy) private var focusPolicy
     @State private var didReportFonts = false
+    @State private var showOverflowWarnings = false
     @State private var hoveredChoiceID: UInt8?
     @State private var hoveredThemeID: String?
     @State private var keyboard = OnboardingKeyboardController()
     @State private var accessibilityAnchorBox = OnboardingAccessibilityAnchorBox()
 
-    public init(state: OnboardingState, sendAction: ViewActionHandler<Action>?) {
+    public init(
+        state: OnboardingState,
+        statusBarState: StatusBarState? = nil,
+        sendAction: ViewActionHandler<Action>?
+    ) {
         self.state = state
+        self.statusBarState = statusBarState
         self.sendAction = sendAction
+    }
+
+    /// Builds a VoiceOver summary containing the Setup step count and all active persistent
+    /// status segments (`needs_you`, `problem`, `mcp`) regardless of whether they fit or overflow.
+    public static func accessibleStatusSummary(header: OnboardingHeader, statusBarState: StatusBarState?) -> String {
+        var parts: [String] = []
+        let step = header.statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !step.isEmpty {
+            parts.append("Step \(step)")
+        } else if let pos = statusBarState?.modelineRightSegments.first(where: { $0.kind == "position" }),
+                  !pos.text.isEmpty {
+            parts.append("Step \(pos.text)")
+        }
+        if let left = statusBarState?.modelineLeftSegments {
+            for segment in left where segment.kind == "needs_you" || segment.kind == "problem" || segment.kind == "mcp" {
+                let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = segment.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty || !label.isEmpty else { continue }
+                if label.isEmpty || label == text {
+                    parts.append(text)
+                } else if text.isEmpty {
+                    parts.append(label)
+                } else {
+                    parts.append("\(text): \(label)")
+                }
+            }
+        }
+        return parts.joined(separator: ". ")
     }
 
     /// Discovers installed monospace font families on macOS using `NSFontManager`, sorted case-insensitively.
@@ -94,6 +129,14 @@ public struct OnboardingView: View {
                     let isNarrow = paneWidth < OnboardingMetrics.collapseWidth
                     let availableInner = max(0, paneWidth - OnboardingMetrics.shellPaddingH * 2)
                     let contentWidth = min(availableInner, OnboardingMetrics.maxWidth)
+                    let overflowWarnings = statusBarState.map {
+                        StatusBarView.onboardingOverflowSegments(for: $0, width: paneWidth)
+                    } ?? []
+                    let _ = keyboard.syncOverflowWarnings(hasWarnings: !overflowWarnings.isEmpty) {
+                        showOverflowWarnings.toggle()
+                    }
+
+                    let statusSummary = Self.accessibleStatusSummary(header: header, statusBarState: statusBarState)
 
                     VStack(spacing: 0) {
                         OnboardingHeaderZone(
@@ -114,7 +157,15 @@ public struct OnboardingView: View {
                                 }
                             }
                             ScrollView(.vertical) {
-                                Group {
+                                VStack(alignment: .leading, spacing: Spacing.lg) {
+                                    if !overflowWarnings.isEmpty {
+                                        OnboardingOverflowWarningsBanner(
+                                            overflowWarnings: overflowWarnings,
+                                            showOverflowWarnings: $showOverflowWarnings,
+                                            keyboard: keyboard
+                                        )
+                                    }
+
                                     if activeStepID == "appearance" {
                                         OnboardingAppearanceStepView(
                                             appearance: appearance,
@@ -143,7 +194,7 @@ public struct OnboardingView: View {
                                 .padding(.bottom, OnboardingMetrics.bodyPaddingBottom)
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
-                            .scrollIndicators(.never)
+                            .scrollIndicators(.automatic)
                             .onChange(of: keyboard.focusedControl) { _, target in
                                 if let target, target.isBodyControl {
                                     scrollProxy.scrollTo(target, anchor: .center)
@@ -168,15 +219,29 @@ public struct OnboardingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(theme.roleColor(.surface))
                     .background {
-                        OnboardingAccessibilityAnchor(
-                            box: accessibilityAnchorBox,
-                            label: "\(Voice.welcome) setup"
-                        ) { view in
-                            if state.visible {
-                                keyboard.register(on: focusPolicy, accessibilityTarget: view)
+                        ZStack {
+                            OnboardingAccessibilityAnchor(
+                                box: accessibilityAnchorBox,
+                                label: "\(Voice.welcome) setup"
+                            ) { view in
+                                if state.visible {
+                                    keyboard.register(on: focusPolicy, accessibilityTarget: view)
+                                }
+                            }
+                            if !statusSummary.isEmpty {
+                                OnboardingStatusAccessibilityElement(label: statusSummary)
+                                    .frame(width: 1, height: 1)
                             }
                         }
                         .allowsHitTesting(false)
+                    }
+                    .onChange(of: overflowWarnings.isEmpty) { _, isEmpty in
+                        if isEmpty {
+                            showOverflowWarnings = false
+                            if keyboard.focusedControl == .statusWarnings {
+                                keyboard.focusedControl = nil
+                            }
+                        }
                     }
                     .anatomyPart("onboarding.shell")
                 }
@@ -212,6 +277,7 @@ public struct OnboardingView: View {
             reportAvailableFontsIfNeeded()
         } else {
             didReportFonts = false
+            showOverflowWarnings = false
             keyboard.focusedControl = nil
             keyboard.unregister(from: focusPolicy)
         }
@@ -250,12 +316,13 @@ final class OnboardingKeyboardController {
         case next
         case step(String)
         case skip
+        case statusWarnings
 
         var isBodyControl: Bool {
             switch self {
             case .editingModel, .theme, .ligatures, .fontPicker,
                  .fontSizeDecrease, .fontSizeField, .fontSizeIncrease,
-                 .customFontField, .copyConfigPreview:
+                 .customFontField, .copyConfigPreview, .statusWarnings:
                 return true
             case .back, .next, .step, .skip:
                 return false
@@ -270,6 +337,8 @@ final class OnboardingKeyboardController {
     @ObservationIgnored private let handlerID = UUID()
     @ObservationIgnored private var state: OnboardingState?
     @ObservationIgnored private var sendAction: ViewActionHandler<OnboardingView.Action>?
+    @ObservationIgnored private var hasOverflowWarnings: Bool = false
+    @ObservationIgnored private var toggleStatusWarnings: (() -> Void)?
     @ObservationIgnored var openFontMenu: (() -> Void)?
     @ObservationIgnored private var pendingMoves = PendingMoves()
 
@@ -301,6 +370,11 @@ final class OnboardingKeyboardController {
     func sync(state: OnboardingState, sendAction: ViewActionHandler<OnboardingView.Action>?) {
         self.state = state
         self.sendAction = sendAction
+    }
+
+    func syncOverflowWarnings(hasWarnings: Bool, toggle: @escaping () -> Void) {
+        hasOverflowWarnings = hasWarnings
+        toggleStatusWarnings = toggle
     }
 
     func reconcilePendingMoves(appearance: OnboardingAppearanceSection?) {
@@ -373,6 +447,9 @@ final class OnboardingKeyboardController {
         }
         if !nav.skipLabel.isEmpty {
             controls.append(.skip)
+        }
+        if hasOverflowWarnings {
+            controls.append(.statusWarnings)
         }
         return controls
     }
@@ -489,6 +566,9 @@ final class OnboardingKeyboardController {
             return true
         case .skip:
             sendAction?(nav.skipLabel == "Cancel" ? .cancel : .skip)
+            return true
+        case .statusWarnings:
+            toggleStatusWarnings?()
             return true
         }
     }
@@ -613,6 +693,25 @@ private struct OnboardingAccessibilityAnchor: NSViewRepresentable {
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
         // Box holds only a weak reference to `view`.
+    }
+}
+
+/// Non-visual VoiceOver element exposing the wizard step count and all active persistent
+/// modeline warnings at every window width, even when the shell behind Setup is hidden.
+private struct OnboardingStatusAccessibilityElement: NSViewRepresentable {
+    let label: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.staticText)
+        view.setAccessibilityIdentifier("onboarding.statusSummary")
+        view.setAccessibilityLabel(label)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.setAccessibilityLabel(label)
     }
 }
 
@@ -766,6 +865,80 @@ private struct OnboardingHeaderZone: View {
         WordmarkFont.isAvailable
             ? Font.custom(WordmarkFont.postScriptName, fixedSize: size)
             : Font.system(size: size, design: .serif).italic()
+    }
+}
+
+private struct OnboardingOverflowWarningsBanner: View {
+    let overflowWarnings: [Wire.StatusBarSegment]
+    @Binding var showOverflowWarnings: Bool
+    let keyboard: OnboardingKeyboardController
+
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        let count = overflowWarnings.count
+        let summary = count == 1
+            ? "1 status item hidden by window width"
+            : "\(count) status items hidden by window width"
+        let actionText = showOverflowWarnings ? "Hide" : "Show ›"
+
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            Button {
+                showOverflowWarnings.toggle()
+            } label: {
+                HStack(spacing: Spacing.md) {
+                    StateMark(state: .failed, color: theme.roleColor(.failure))
+                        .frame(width: Typography.Step.body.rawValue, height: Typography.Step.body.rawValue)
+                    Text(summary)
+                        .font(Typography.font(.small, weight: .medium))
+                        .foregroundStyle(theme.roleColor(.failure))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Text(actionText)
+                        .font(Typography.font(.small, weight: .semibold))
+                        .foregroundStyle(theme.roleColor(.text))
+                        .fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor(isEnabled: true)
+            .id(OnboardingKeyboardController.Control.statusWarnings)
+            .accessibilityIdentifier("onboarding.statusWarningsToggle")
+            .accessibilityLabel("\(summary). \(showOverflowWarnings ? "Hide details" : "Show details")")
+            .onboardingFocusRing(active: keyboard.focusedControl == .statusWarnings, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+            .anatomyPart("onboarding.statusWarningsToggle", text: actionText, font: .small)
+
+            if showOverflowWarnings {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    ForEach(Array(overflowWarnings.enumerated()), id: \.offset) { _, segment in
+                        let detail = segment.label.isEmpty || segment.label == segment.text
+                            ? segment.text
+                            : "\(segment.text): \(segment.label)"
+                        Text(detail)
+                            .font(Typography.font(.small))
+                            .foregroundStyle(theme.roleColor(.text))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .anatomyPart("onboarding.statusWarning", text: segment.text, font: .small)
+                    }
+                }
+                .padding(.top, Spacing.xs)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("onboarding.statusWarningsList")
+            }
+        }
+        .padding(.horizontal, OnboardingMetrics.stepPaddingH)
+        .padding(.vertical, OnboardingMetrics.stepPaddingV)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            theme.roleColor(.failure).opacity(OnboardingMetrics.errorFillOpacity),
+            in: RoundedRectangle(cornerRadius: Radius.lg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.lg)
+                .stroke(theme.roleColor(.failure).opacity(OnboardingMetrics.errorBorderOpacity), lineWidth: Spacing.pixel)
+        )
     }
 }
 
@@ -1576,7 +1749,7 @@ struct OnboardingFontCard: View {
                         keyboard.advanceFocus(backward: backward)
                     }
                 )
-                .frame(width: Spacing.section, height: Typography.Step.heading.rawValue)
+                .frame(width: OnboardingMetrics.stepperValueWidth, height: Typography.Step.heading.rawValue)
 
                 Text(verbatim: "pt")
                     .font(Typography.font(.small))
@@ -2221,7 +2394,7 @@ struct OnboardingCodeSampleCard: View {
         let isTwisted = line.twistKind != 0
         let sample = metrics
 
-        return HStack(spacing: Spacing.sm) {
+        return HStack(spacing: Spacing.xs) {
             Text(verbatim: "\(line.lineNumber)")
                 .font(Typography.font(.small, design: .monospaced))
                 .foregroundStyle(theme.roleColor(.textMuted))
@@ -2244,7 +2417,7 @@ struct OnboardingCodeSampleCard: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, Spacing.md)
+        .padding(.horizontal, Spacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: sample.lineHeight)
         .background(isTwisted ? theme.roleColor(.minga).opacity(OnboardingMetrics.activeLineFillOpacity) : Color.clear)
@@ -2334,24 +2507,25 @@ private struct OnboardingConfigPreviewCard: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let hasTwist = lines.contains { $0.twistKind != 0 }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Spacing.md) {
                 Text(verbatim: "config.exs")
                     .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(theme.roleColor(.textMuted))
+                    .foregroundStyle(theme.roleColor(.text))
                 Spacer(minLength: 0)
                 Button {
                     sendAction?(.copyConfigPreview)
                 } label: {
                     Text("Copy")
                         .font(Typography.font(.small, weight: .medium))
-                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .foregroundStyle(theme.roleColor(.text))
                         .padding(.horizontal, Spacing.md)
                         .frame(height: OnboardingMetrics.compactButtonHeight)
                         .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.md))
                         .overlay(
                             RoundedRectangle(cornerRadius: Radius.md)
-                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.subtleBorderOpacity), lineWidth: Spacing.pixel)
+                                .stroke(theme.roleColor(.border).opacity(OnboardingMetrics.unselectedBorderOpacity), lineWidth: Spacing.pixel)
                         )
                 }
                 .buttonStyle(.plain)
@@ -2377,13 +2551,15 @@ private struct OnboardingConfigPreviewCard: View {
                             .foregroundStyle(theme.roleColor(.textMuted))
                             .frame(width: OnboardingMetrics.codeGutterLineNumberWidth, alignment: .trailing)
 
-                        OnboardingTwistMark(
-                            kind: line.twistKind,
-                            primary: theme.roleColor(.minga),
-                            shade: theme.roleColor(.mingaShade),
-                            cutout: theme.roleColor(.surfaceBar)
-                        )
-                        .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+                        if hasTwist {
+                            OnboardingTwistMark(
+                                kind: line.twistKind,
+                                primary: theme.roleColor(.minga),
+                                shade: theme.roleColor(.mingaShade),
+                                cutout: theme.roleColor(.surfaceBar)
+                            )
+                            .frame(width: OnboardingMetrics.twistGutterWidth, height: OnboardingMetrics.codeLineHeight)
+                        }
 
                         OnboardingLigatureText(
                             tokens: line.tokens,
@@ -2427,22 +2603,45 @@ private struct OnboardingFooterZone: View {
     @Environment(\.themeColors) private var theme
 
     var body: some View {
+        let showBack = nav.canBack && !nav.backLabel.isEmpty
         HStack(spacing: Spacing.lg) {
-            HStack(spacing: OnboardingMetrics.hintGroupGap) {
-                if !nav.footerMoveKey.isEmpty {
-                    HStack(spacing: Spacing.xs) {
-                        OnboardingShortcutLabel(chord: nav.footerMoveKey, color: theme.roleColor(.text))
-                        Text(nav.footerMoveLabel)
-                            .font(Typography.font(.small))
+            if showBack {
+                Button {
+                    sendAction?(.back)
+                } label: {
+                    HStack(spacing: Spacing.md) {
+                        Text(nav.backLabel)
+                            .font(Typography.font(.body, weight: .medium))
                             .foregroundStyle(theme.roleColor(.textMuted))
+                        if !nav.backKey.isEmpty {
+                            OnboardingShortcutLabel(chord: nav.backKey, color: theme.roleColor(.textMuted))
+                        }
                     }
+                    .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
+                    .frame(height: OnboardingMetrics.secondaryButtonHeight)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.md))
                 }
-                if !nav.footerNextKey.isEmpty {
-                    HStack(spacing: Spacing.xs) {
-                        OnboardingShortcutLabel(chord: nav.footerNextKey, color: theme.roleColor(.text))
-                        Text(nav.footerNextLabel)
-                            .font(Typography.font(.small))
-                            .foregroundStyle(theme.roleColor(.textMuted))
+                .buttonStyle(.plain)
+                .pointingHandCursor(isEnabled: true)
+                .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
+                .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
+            } else {
+                HStack(spacing: OnboardingMetrics.hintGroupGap) {
+                    if !nav.footerMoveKey.isEmpty {
+                        HStack(spacing: Spacing.xs) {
+                            OnboardingShortcutLabel(chord: nav.footerMoveKey, color: theme.roleColor(.text))
+                            Text(nav.footerMoveLabel)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                        }
+                    }
+                    if !nav.footerNextKey.isEmpty {
+                        HStack(spacing: Spacing.xs) {
+                            OnboardingShortcutLabel(chord: nav.footerNextKey, color: theme.roleColor(.text))
+                            Text(nav.footerNextLabel)
+                                .font(Typography.font(.small))
+                                .foregroundStyle(theme.roleColor(.textMuted))
+                        }
                     }
                 }
             }
@@ -2450,28 +2649,6 @@ private struct OnboardingFooterZone: View {
             Spacer(minLength: 0)
 
             HStack(spacing: Spacing.md) {
-                if nav.canBack && !nav.backLabel.isEmpty {
-                    Button {
-                        sendAction?(.back)
-                    } label: {
-                        HStack(spacing: Spacing.md) {
-                            Text(nav.backLabel)
-                                .font(Typography.font(.body, weight: .medium))
-                                .foregroundStyle(theme.roleColor(.textMuted))
-                            if !nav.backKey.isEmpty {
-                                OnboardingShortcutLabel(chord: nav.backKey, color: theme.roleColor(.textMuted))
-                            }
-                        }
-                        .padding(.horizontal, OnboardingMetrics.secondaryButtonPaddingH)
-                        .frame(height: OnboardingMetrics.secondaryButtonHeight)
-                        .contentShape(RoundedRectangle(cornerRadius: Radius.md))
-                    }
-                    .buttonStyle(.plain)
-                    .pointingHandCursor(isEnabled: true)
-                    .onboardingFocusRing(active: keyboard.focusedControl == .back, cornerRadius: Radius.md, color: theme.roleColor(.focus))
-                    .anatomyPart("onboarding.back", text: nav.backLabel, font: .body)
-                }
-
                 Button {
                     if isFinalStep {
                         sendAction?(.finish)
