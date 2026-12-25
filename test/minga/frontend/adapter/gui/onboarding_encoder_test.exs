@@ -196,7 +196,7 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert bytes1 != bytes2
   end
 
-  test "to_wire/1 supplies inactive ai and finish defaults with zero raw secret keys" do
+  test "to_wire/1 supplies inactive ai, finish, and integrations defaults with zero raw secret keys" do
     for model <- [
           Onboarding.hidden(),
           %Onboarding{visible?: true, step_index: 0}
@@ -252,6 +252,16 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
                can_continue_to_home: 0
              }
 
+      assert wire.integrations == %{
+               mcp_mode: :off,
+               mcp_summary: "",
+               harnesses: [],
+               remote_hosts: [],
+               remote_draft: "",
+               can_add_remote: 0,
+               remote_error: ""
+             }
+
       assert_no_raw_secret_keys(wire)
     end
   end
@@ -276,6 +286,56 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert save_failed["expected"]["Finish"]["CanOpenHome"] == 0
     assert save_failed["expected"]["Finish"]["CanContinueToHome"] == 0
     assert_no_raw_secret_keys(save_failed["expected"])
+  end
+
+  test "golden Step 4 fixtures preserve distinct remote host ports and harness states" do
+    typical = golden_entry("gui_onboarding.integrations_step4_typical")
+    assert typical["expected"]["StepIndex"] == 3
+    assert length(typical["expected"]["Steps"]) == 4
+
+    integrations = typical["expected"]["Integrations"]
+    assert integrations["McpMode"] == 2
+    assert integrations["CanAddRemote"] == 1
+    assert integrations["RemoteError"] == ""
+
+    harnesses = integrations["Harnesses"]
+    assert length(harnesses) == 4
+
+    assert Enum.find(harnesses, &(&1["ID"] == "cursor_mcp")) == %{
+             "Detected" => 0,
+             "ID" => "cursor_mcp",
+             "InstallHint" => "",
+             "Label" => "Cursor",
+             "Result" => 0,
+             "ResultDetail" => "",
+             "Selectable" => 1,
+             "Selected" => 1
+           }
+
+    missing_cli = Enum.find(harnesses, &(&1["ID"] == "missing_cli"))
+    assert missing_cli["Detected"] == 0
+    assert missing_cli["Selectable"] == 0
+    assert missing_cli["InstallHint"] != ""
+    assert missing_cli["Result"] == 3
+
+    failed = Enum.find(harnesses, &(&1["ID"] == "broken_harness"))
+    assert failed["Result"] == 2
+    assert failed["ResultDetail"] != ""
+
+    hosts = integrations["RemoteHosts"]
+
+    assert Enum.map(hosts, &{&1["ID"], &1["HasPort"], &1["Port"]}) == [
+             {"dev@box", 0, 0},
+             {"dev@box:22", 1, 22},
+             {"dev@box:2222", 1, 2222}
+           ]
+
+    invalid = golden_entry("gui_onboarding.integrations_step4_invalid_remote")
+    assert invalid["expected"]["Integrations"]["McpMode"] == 1
+    assert invalid["expected"]["Integrations"]["CanAddRemote"] == 0
+    assert invalid["expected"]["Integrations"]["RemoteError"] != ""
+    assert_no_raw_secret_keys(typical["expected"])
+    assert_no_raw_secret_keys(invalid["expected"])
   end
 
   test "encodes active ai and finish sections without raw secrets" do
