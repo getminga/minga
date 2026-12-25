@@ -234,7 +234,9 @@ defmodule MingaEditor.State.Launchpad do
       |> Map.new()
 
     composer_focused? =
-      Keyword.get_lazy(opts, :composer_focused?, fn -> editing_model == :cua end)
+      Keyword.get_lazy(opts, :composer_focused?, fn ->
+        default_composer_focused?(editing_model)
+      end)
 
     canonical_root = if(root, do: canonical(root))
     canonical_projects = Map.new(projects, &{&1, canonical(&1)})
@@ -339,6 +341,10 @@ defmodule MingaEditor.State.Launchpad do
       {:find_file, "Find a file"}
     ]
   end
+
+  @doc "Returns whether `*home*` focuses the prompt composer by default for `editing_model`."
+  @spec default_composer_focused?(:vim | :cua) :: boolean()
+  def default_composer_focused?(editing_model), do: editing_model == :cua
 
   @doc "Focuses the prompt composer, clearing pending `gg` and active list focus."
   @spec focus_composer(t()) :: t()
