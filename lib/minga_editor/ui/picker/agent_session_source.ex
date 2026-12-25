@@ -10,11 +10,11 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   alias Minga.Distribution.ConnectionManager
   alias Minga.Core.Plural
   alias Minga.Design.Tokens
-  alias Minga.Log.LocalTime
   alias MingaEditor.Remote.SessionClient
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Empty
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.SwitcherSections
 
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -53,15 +53,16 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
       |> Enum.split_with(&archived_recovery?/1)
 
     origin = saved_origin(ctx)
+    now = System.os_time(:second)
 
     if archive_view?(ctx) do
       [
         archive_navigation(ctx, :recent)
-        | merge_candidates(local_candidates(ctx, :archived), archived, origin)
+        | merge_candidates(local_candidates(ctx, :archived, now), archived, origin, now)
       ]
     else
-      local_candidates(ctx, :recent)
-      |> merge_candidates(recent, origin)
+      local_candidates(ctx, :recent, now)
+      |> merge_candidates(recent, origin, now)
       |> maybe_add_archive_navigation(archived, ctx)
     end
   end
@@ -158,8 +159,8 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp legacy_import_failure_message(_reason),
     do: "Could not import legacy agent history. The original record remains unchanged."
 
-  @spec conversation_candidates(Context.t(), :recent | :archived) :: [Item.t()]
-  defp conversation_candidates(ctx, view) do
+  @spec conversation_candidates(Context.t(), :recent | :archived, integer()) :: [Item.t()]
+  defp conversation_candidates(ctx, view, now) do
     task_states = Map.new(ctx.tasks, fn %{id: id, state: state} -> {id, state} end)
 
     for {id, %Conversation{session: session}} <- ctx.conversations,
@@ -172,7 +173,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
        %Item{
          id: {id, {:live, session}},
          label: format_label(meta),
-         description: format_desc(meta),
+         description: format_desc(meta, now),
          search_text: meta.first_prompt || "",
          annotation: live_annotation(meta, task_state),
          active: session == ctx.agent_session
@@ -216,18 +217,18 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     :exit, _ -> :error
   end
 
-  @spec remote_candidates() :: [Item.t()]
-  defp remote_candidates do
+  @spec remote_candidates(integer()) :: [Item.t()]
+  defp remote_candidates(now) do
     ConnectionManager.connected_nodes()
     |> Enum.filter(fn {_server_name, _node, status} -> status == :connected end)
-    |> Enum.flat_map(&remote_sessions_for_node/1)
+    |> Enum.flat_map(&remote_sessions_for_node(&1, now))
   end
 
-  @spec remote_sessions_for_node({String.t(), node(), atom()}) :: [Item.t()]
-  defp remote_sessions_for_node({server_name, remote_node, _status}) do
+  @spec remote_sessions_for_node({String.t(), node(), atom()}, integer()) :: [Item.t()]
+  defp remote_sessions_for_node({server_name, remote_node, _status}, now) do
     case SessionClient.list_sessions(remote_node) do
       {:ok, sessions} ->
-        Enum.map(sessions, &remote_session_item(server_name, &1))
+        Enum.map(sessions, &remote_session_item(server_name, &1, now))
 
       {:error, reason} ->
         Minga.Log.warning(
@@ -240,9 +241,9 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   end
 
   @doc false
-  @spec remote_session_item(String.t(), MingaAgent.RemoteAPI.session_info(), LocalTime.zone()) ::
+  @spec remote_session_item(String.t(), MingaAgent.RemoteAPI.session_info(), integer()) ::
           Item.t()
-  def remote_session_item(server_name, info, zone \\ LocalTime.zone())
+  def remote_session_item(server_name, info, now \\ System.os_time(:second))
 
   def remote_session_item(
         server_name,
@@ -252,7 +253,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
           token: token,
           details: {:available, meta}
         },
-        zone
+        now
       ) do
     %Item{
       id:
@@ -260,7 +261,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
          {:remote, server_name, session_id, remote_pid, token}},
       label:
         "[#{server_name}] #{truncate_prompt(Map.get(meta, :title) || Map.get(meta, :first_prompt) || session_id)}",
-      description: remote_description(meta, zone),
+      description: remote_description(meta, now),
       annotation: meta |> Map.fetch!(:status) |> Atom.to_string()
     }
   end
@@ -273,7 +274,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
           token: token,
           details: {:unavailable, reason}
         },
-        _zone
+        _now
       ) do
     %Item{
       id:
@@ -286,9 +287,9 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     }
   end
 
-  @spec remote_description(MingaAgent.RemoteAPI.SessionInfo.metadata(), LocalTime.zone()) ::
+  @spec remote_description(MingaAgent.RemoteAPI.SessionInfo.metadata(), integer()) ::
           String.t()
-  defp remote_description(meta, zone) do
+  defp remote_description(meta, now) do
     provider = Map.fetch!(meta, :provider_name)
     model = Map.fetch!(meta, :model_name)
     message_count = Map.fetch!(meta, :message_count)
@@ -302,7 +303,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
     case Map.fetch!(meta, :created_at) do
       nil -> description
-      %DateTime{} = at -> "#{description} · #{LocalTime.format(at, "%b %d %H:%M", zone)}"
+      %DateTime{} = at -> "#{description} · #{format_relative_age(at, now)}"
     end
   end
 
@@ -346,29 +347,34 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
   defp insert_control([], control), do: [control]
   defp insert_control([first | rest], control), do: [first, control | rest]
 
-  @spec local_candidates(Context.t(), :recent | :archived) :: [Item.t()]
-  defp local_candidates(ctx, view) do
+  @spec local_candidates(Context.t(), :recent | :archived, integer()) :: [Item.t()]
+  defp local_candidates(ctx, view, now) do
     if persisted_only?(ctx) do
       []
     else
-      conversations = conversation_candidates(ctx, view)
-      if view == :recent, do: conversations ++ remote_candidates(), else: conversations
+      conversations = conversation_candidates(ctx, view, now)
+      if view == :recent, do: conversations ++ remote_candidates(now), else: conversations
     end
   end
 
-  @spec merge_candidates([Item.t()], [SessionStore.recovery_entry()], saved_origin() | nil) ::
+  @spec merge_candidates(
+          [Item.t()],
+          [SessionStore.recovery_entry()],
+          saved_origin() | nil,
+          integer()
+        ) ::
           [Item.t()]
-  defp merge_candidates([], entries, origin),
-    do: Enum.map(entries, &recovery_candidate(&1, origin))
+  defp merge_candidates([], entries, origin, now),
+    do: Enum.map(entries, &recovery_candidate(&1, origin, now))
 
-  defp merge_candidates(live, [], _origin), do: live
+  defp merge_candidates(live, [], _origin, _now), do: live
 
-  defp merge_candidates(live, entries, origin) do
+  defp merge_candidates(live, entries, origin, now) do
     live_ids = MapSet.new(live, fn %Item{id: {id, _}} -> id end)
 
     disk =
       for entry <- entries, not MapSet.member?(live_ids, recovery_id(entry)) do
-        recovery_candidate(entry, origin)
+        recovery_candidate(entry, origin, now)
       end
 
     live ++ disk
@@ -389,22 +395,23 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   defp saved_origin(_context), do: nil
 
-  @spec recovery_candidate(SessionStore.recovery_entry(), saved_origin() | nil) :: Item.t()
-  defp recovery_candidate({:conversation, meta}, origin) do
+  @spec recovery_candidate(SessionStore.recovery_entry(), saved_origin() | nil, integer()) ::
+          Item.t()
+  defp recovery_candidate({:conversation, meta}, origin, now) do
     %Item{
       id: {meta.id, {disk_candidate_kind(meta.continuation_kind), origin}},
       label: archive_label(meta.archived?, disk_label(meta)),
-      description: disk_description(meta),
+      description: disk_description(meta, now),
       annotation: format_turn_count(meta.turn_count),
       search_text: "#{meta.preview} #{meta.recent_messages}"
     }
   end
 
-  defp recovery_candidate({:draft_only, id, timestamp}, origin) do
+  defp recovery_candidate({:draft_only, id, timestamp}, origin, now) do
     %Item{
       id: {id, {:draft_only, origin}},
       label: "Unsent session draft",
-      description: "No session yet · #{format_disk_timestamp(timestamp)}"
+      description: "No session yet · #{format_disk_timestamp(timestamp, now)}"
     }
   end
 
@@ -432,8 +439,8 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
 
   defp disk_label(meta), do: meta.title
 
-  @spec disk_description(SessionStore.session_meta()) :: String.t()
-  defp disk_description(meta) do
+  @spec disk_description(SessionStore.session_meta(), integer()) :: String.t()
+  defp disk_description(meta, now) do
     continuation =
       case meta.continuation_kind do
         :lossless -> nil
@@ -447,7 +454,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
       continuation,
       format_model_name(meta.provider_name, meta.model_name),
       format_turn_count(meta.turn_count),
-      format_disk_timestamp(meta.last_message_at)
+      format_disk_timestamp(meta.last_message_at, now)
     ]
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" · ")
@@ -476,9 +483,9 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     end
   end
 
-  @spec format_desc(Session.metadata()) :: String.t()
-  defp format_desc(meta) do
-    time = LocalTime.format(meta.last_message_at, "%H:%M")
+  @spec format_desc(Session.metadata(), integer()) :: String.t()
+  defp format_desc(meta, now) do
+    age = format_relative_age(meta.last_message_at, now)
 
     cost =
       if meta.cost > 0 do
@@ -490,7 +497,7 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
       format_turn_count(meta.turn_count),
       Plural.count(meta.message_count, "msg", "msgs"),
       cost,
-      time
+      age
     ]
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join(" · ")
@@ -549,13 +556,17 @@ defmodule MingaEditor.UI.Picker.AgentSessionSource do
     end
   end
 
-  @spec format_disk_timestamp(String.t()) :: String.t()
-  defp format_disk_timestamp(timestamp) do
+  @spec format_disk_timestamp(String.t(), integer()) :: String.t()
+  defp format_disk_timestamp(timestamp, now) do
     case DateTime.from_iso8601(timestamp) do
-      {:ok, dt, _offset} -> LocalTime.format(dt, "%b %d %H:%M")
+      {:ok, dt, _offset} -> format_relative_age(dt, now)
       _ -> timestamp
     end
   end
+
+  @spec format_relative_age(DateTime.t(), integer()) :: String.t()
+  defp format_relative_age(%DateTime{} = dt, now),
+    do: SwitcherSections.age(DateTime.to_unix(dt, :second), now)
 
   @spec format_turn_count(non_neg_integer()) :: String.t()
   defp format_turn_count(1), do: "1 turn"

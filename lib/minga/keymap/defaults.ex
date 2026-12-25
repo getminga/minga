@@ -149,8 +149,8 @@ defmodule Minga.Keymap.Defaults do
     {~k(o s), :sidebar_picker, "Sidebars"},
 
     # ── Agent (SPC a): global keys across views; mode-local actions live under SPC m
-    {~k('), :agent_session_history, "Switch agent"},
-    {~k(a a), :agent_session_history, "Switch agent"},
+    {~k('), :agent_session_history, "Sessions"},
+    {~k(a a), :agent_session_history, "Sessions"},
     {~k(a l), :agent_tasks, "Agents"},
     {~k(a i), :agent_inspect_subagent, "Inspect subagent"},
     {~k(a n), :agent_new_session, "New agent"},

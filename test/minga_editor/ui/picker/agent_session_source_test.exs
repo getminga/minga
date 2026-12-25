@@ -48,10 +48,10 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
     }
 
     info = SessionInfo.new("session-8", self(), "token", metadata)
-    item = AgentSessionSource.remote_session_item("build-host", info)
+    item = AgentSessionSource.remote_session_item("build-host", info, DateTime.to_unix(now) + 120)
 
     assert item.label == "[build-host] Fix parser"
-    assert item.description == "openai/gpt-real · 4 msgs · Sep 14 17:30"
+    assert item.description == "openai/gpt-real · 4 msgs · 2 min"
     assert item.annotation == "thinking"
   end
 
@@ -330,6 +330,56 @@ defmodule MingaEditor.UI.Picker.AgentSessionSourceTest do
 
     assert Enum.map(items, & &1.label) == ["Waiting approval", "Working newer"]
     assert Enum.map(items, & &1.annotation) == ["needs you", "working"]
+  end
+
+  @tag :tmp_dir
+  test "sessions at the same clock time on different days show distinct relative ages", %{
+    tmp_dir: dir
+  } do
+    now = DateTime.utc_now()
+    one_hour_ago = DateTime.add(now, -3_600, :second)
+    yesterday_same_time = DateTime.add(one_hour_ago, -86_400, :second)
+
+    s_today =
+      stub_session(%SessionMetadata{
+        id: "today-session",
+        title: "Today session",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: one_hour_ago,
+        last_message_at: one_hour_ago,
+        status: :idle,
+        cost: 0.0
+      })
+
+    s_yesterday =
+      stub_session(%SessionMetadata{
+        id: "yesterday-session",
+        title: "Yesterday session",
+        model_name: "Claude Sonnet 4.6",
+        provider_name: "anthropic",
+        created_at: yesterday_same_time,
+        last_message_at: yesterday_same_time,
+        status: :idle,
+        cost: 0.0
+      })
+
+    conversations = %{
+      "today-session" =>
+        Conversation.new("today-session", UIState.new()) |> Conversation.attach(s_today),
+      "yesterday-session" =>
+        Conversation.new("yesterday-session", UIState.new()) |> Conversation.attach(s_yesterday)
+    }
+
+    context = %{
+      picker_context(dir, false)
+      | conversations: conversations,
+        picker_ui: %{context: %{session_store_dir: dir}}
+    }
+
+    [today_item, yesterday_item] = AgentSessionSource.candidates(context)
+    assert String.ends_with?(today_item.description, " · 1 h")
+    assert String.ends_with?(yesterday_item.description, " · 1 d")
   end
 
   defp stub_session(metadata) do

@@ -92,7 +92,7 @@ Global agent keys stay flat under `SPC a` with `SPC a x` for buffer context. Swi
 
 ```
 SPC a  Agent
-  a  Switch agent       l  Agents                 t  New background agent
+  a  Sessions           l  Agents                 t  New background agent
   i  Inspect subagent   s  Stop                   n  New agent
   v  Agent split        ?  Ask about this         e  Rewrite selection
   r  Review changes     y  Keep change            d  Reject change
