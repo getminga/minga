@@ -1,7 +1,10 @@
 defmodule Minga.Config.OnboardingWriterTest do
-  use ExUnit.Case, async: true
+  # Spawns the real minga-atomic-save executable through a Port during write and restore tests.
+  use ExUnit.Case, async: false
 
   import Bitwise, only: [band: 2]
+
+  @moduletag timeout: 30_000
 
   alias Minga.Config.OnboardingWriter
 
@@ -1385,6 +1388,60 @@ defmodule Minga.Config.OnboardingWriterTest do
 
       assert :ambiguous ==
                OnboardingWriter.verify_written_config(path, snap3, intended3, :worker_lost)
+    end
+
+    test "verify_committed_config_target/2 recovers receipt for original target when config symlink moved" do
+      root = tmp_dir("onboarding-retarget-intended")
+      target_a = Path.join(root, "config_a.exs")
+      target_b = Path.join(root, "config_b.exs")
+      link = Path.join(root, "config.exs")
+      original_a = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      stale_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
+
+      File.write!(target_a, original_a)
+      File.write!(target_b, stale_b)
+      File.chmod!(target_a, 0o600)
+      File.chmod!(target_b, 0o600)
+      File.ln_s!(target_a, link)
+
+      assert {:ok, snap} = OnboardingWriter.snapshot(link)
+
+      assert {:error, {:write_outcome_unconfirmed, intended}} =
+               OnboardingWriter.write_with_outcome(%{theme: :astrodark},
+                 path: link,
+                 mode: :managed,
+                 expected_snapshot: snap,
+                 write_fn: fn target_info, bytes, stat, opts ->
+                   :ok =
+                     Minga.Config.Writer.write_target_preserving(target_info, bytes, stat, opts)
+
+                   File.rm!(link)
+                   File.ln_s!(target_b, link)
+                   {:error, :write_outcome_unconfirmed}
+                 end
+               )
+
+      assert {_, _, _, :regular} = intended.staged_identity
+
+      assert :ambiguous ==
+               OnboardingWriter.verify_written_config(link, snap, intended, :worker_lost)
+
+      assert {:ok, recovered_receipt} =
+               OnboardingWriter.verify_committed_config_target(snap, intended)
+
+      assert recovered_receipt.target_path == intended.target_path
+      assert recovered_receipt.staged_identity == intended.staged_identity
+
+      {restore_target, restore_snap, restore_receipt} =
+        OnboardingWriter.original_target_rollback_spec(snap, recovered_receipt)
+
+      assert :ok =
+               OnboardingWriter.restore(restore_target, restore_snap,
+                 expected_receipt: restore_receipt
+               )
+
+      assert File.read!(target_a) == original_a
+      assert File.read!(target_b) == stale_b
     end
   end
 

@@ -438,12 +438,28 @@ defmodule MingaEditor.Effects.OnboardingSave do
         {:error, {:save_error, OnboardingWriter.format_error(ctx.config_path, reason)}}
 
       :ambiguous ->
+        reconcile_ambiguous_config_write(reason, ctx, intended)
+    end
+  end
+
+  @spec reconcile_ambiguous_config_write(
+          term(),
+          save_context(),
+          OnboardingWriter.intended_revision()
+        ) :: {:error, {:save_error, String.t()}}
+  defp reconcile_ambiguous_config_write(reason, ctx, intended) do
+    case OnboardingWriter.verify_committed_config_target(ctx.snapshot, intended) do
+      {:ok, target_receipt} ->
+        restore_retargeted_config(ctx, target_receipt, :write_target_changed)
+
+      :error ->
         {:error,
          {:save_error,
           OnboardingWriter.format_ambiguous_config_error(
             ctx.config_path,
             ctx.gui_settings_path,
-            reason
+            reason,
+            intended.target_path
           )}}
     end
   end
@@ -746,9 +762,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
         )
 
       :error ->
-        if outcome_kind == :committed and
-             OnboardingWriter.verify_written_receipt(ctx.config_path, receipt) == :ok do
-          rollback_config(ctx, receipt, :write_target_changed)
+        if outcome_kind == :committed do
+          config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
+          gui_target = ctx.gui_preflight.target_info.target_path
+
+          compensate_diverged_pair_with_gui_comp(
+            ctx,
+            receipt,
+            {:committed_unverified, gui_target},
+            config_status,
+            {:error, :write_target_changed}
+          )
         else
           {:error,
            {:save_error,
@@ -833,8 +857,19 @@ defmodule MingaEditor.Effects.OnboardingSave do
           :ok | {:error, term()}
         ) :: {:error, {:save_error, String.t()}}
   defp compensate_diverged_pair(ctx, receipt, clear_receipt, config_status, gui_status) do
-    config_comp = compensate_config_target(ctx, receipt)
     gui_comp = compensate_overlay_target(ctx, clear_receipt)
+    compensate_diverged_pair_with_gui_comp(ctx, receipt, gui_comp, config_status, gui_status)
+  end
+
+  @spec compensate_diverged_pair_with_gui_comp(
+          save_context(),
+          OnboardingWriter.write_receipt() | nil,
+          OnboardingWriter.pair_gui_comp(),
+          :ok | {:error, term()},
+          :ok | {:error, term()}
+        ) :: {:error, {:save_error, String.t()}}
+  defp compensate_diverged_pair_with_gui_comp(ctx, receipt, gui_comp, config_status, gui_status) do
+    config_comp = compensate_config_target(ctx, receipt)
 
     Minga.Log.warning(
       :config,
@@ -863,6 +898,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
   @spec summarize_gui_comp(OnboardingWriter.pair_gui_comp()) :: String.t()
   defp summarize_gui_comp(:not_written), do: "not_written"
   defp summarize_gui_comp(:unconfirmed_commit), do: "unconfirmed_commit"
+
+  defp summarize_gui_comp({:committed_unverified, target_path}),
+    do: "committed_unverified(#{target_path})"
+
   defp summarize_gui_comp({:restored, target_path}), do: "restored(#{target_path})"
 
   defp summarize_gui_comp({status_tag, target_path, reason}) do

@@ -66,6 +66,7 @@ defmodule Minga.Config.OnboardingWriter do
   @type pair_gui_comp ::
           :not_written
           | :unconfirmed_commit
+          | {:committed_unverified, String.t()}
           | {:restored, String.t()}
           | {:not_restored, String.t(), term()}
           | {:ambiguous, String.t(), term()}
@@ -709,6 +710,33 @@ defmodule Minga.Config.OnboardingWriter do
         :ambiguous
     end
   end
+
+  @doc "Reconciles `intended.target_path` directly against `snapshot` using `intended.staged_identity` when the active link moved."
+  @spec verify_committed_config_target(snapshot(), intended_revision()) ::
+          {:ok, write_receipt()} | :error
+  def verify_committed_config_target(
+        snapshot,
+        %{target_path: target_path, staged_identity: {_, _, _, _}} = intended
+      )
+      when is_binary(target_path) do
+    direct_snapshot = original_target_snapshot(snapshot, target_path)
+    direct_intended = %{intended | requested_path: target_path, symlink?: false}
+
+    case verify_written_config(target_path, direct_snapshot, direct_intended, :committed) do
+      {:committed, receipt} -> {:ok, receipt}
+      _other -> :error
+    end
+  end
+
+  def verify_committed_config_target(_snapshot, _intended), do: :error
+
+  @spec original_target_snapshot(snapshot(), String.t()) :: snapshot()
+  defp original_target_snapshot({:existing, %{target_path: target_path} = entry}, target_path) do
+    {:existing, %{entry | symlink?: false}}
+  end
+
+  defp original_target_snapshot({:missing_target, target_path}, target_path), do: :missing
+  defp original_target_snapshot(snapshot, _target_path), do: snapshot
 
   @spec classify_config_target(
           Writer.target_info(),
@@ -1550,6 +1578,10 @@ defmodule Minga.Config.OnboardingWriter do
     "#{bounded_display_path(target)} could not be confirmed (#{error_detail(reason)})."
   end
 
+  defp describe_unrestored_comp({:committed_unverified, target}, _gui_display) do
+    "#{bounded_display_path(target)} clear committed before verification failed."
+  end
+
   defp describe_unrestored_comp(:unconfirmed_commit, gui_display) do
     "#{gui_display} clear could not be confirmed."
   end
@@ -1610,6 +1642,7 @@ defmodule Minga.Config.OnboardingWriter do
   @spec comp_unrestored_target(pair_config_comp() | pair_gui_comp()) :: String.t() | nil
   defp comp_unrestored_target({:not_restored, target, _snap, _reason}), do: target
   defp comp_unrestored_target({:ambiguous, target, _snap, _reason}), do: target
+  defp comp_unrestored_target({:committed_unverified, target}), do: target
   defp comp_unrestored_target({:not_restored, target, _reason}), do: target
   defp comp_unrestored_target({:ambiguous, target, _reason}), do: target
   defp comp_unrestored_target(_other), do: nil
@@ -1672,16 +1705,30 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @doc "Returns an actionable message when config.exs outcome is unconfirmed or a concurrent edit collided during the config write."
-  @spec format_ambiguous_config_error(String.t(), String.t(), term()) :: String.t()
-  def format_ambiguous_config_error(config_path, gui_settings_path, reason)
+  @spec format_ambiguous_config_error(String.t(), String.t(), term(), String.t() | nil) ::
+          String.t()
+  def format_ambiguous_config_error(
+        config_path,
+        gui_settings_path,
+        reason,
+        original_target_path \\ nil
+      )
       when is_binary(config_path) and is_binary(gui_settings_path) do
     config_display = bounded_display_path(config_path)
     gui_display = bounded_display_path(gui_settings_path)
     detail = error_detail(reason)
 
-    cap_wire_error(
-      "Could not confirm #{config_display} (#{detail}); #{gui_display} was not updated. Recovery: review #{config_display} and preserve any newer changes before re-running :setup."
-    )
+    if is_binary(original_target_path) and original_target_path != config_path do
+      target_display = bounded_display_path(original_target_path)
+
+      cap_wire_error(
+        "Could not confirm #{config_display} (#{detail}); #{gui_display} was not updated. Recovery: inspect original target #{target_display} and #{config_display} and preserve any newer changes before re-running :setup."
+      )
+    else
+      cap_wire_error(
+        "Could not confirm #{config_display} (#{detail}); #{gui_display} was not updated. Recovery: review #{config_display} and preserve any newer changes before re-running :setup."
+      )
+    end
   end
 
   @doc "Returns an actionable message when the GUI settings writer exited with an unverified overlay state while config was updated."

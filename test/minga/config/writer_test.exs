@@ -1,7 +1,10 @@
 defmodule Minga.Config.WriterTest do
-  use ExUnit.Case, async: true
+  # Spawns the real minga-atomic-save executable through a Port during clear, flush, and preflight checks.
+  use ExUnit.Case, async: false
 
   import Bitwise, only: [band: 2]
+
+  @moduletag timeout: 30_000
 
   alias Minga.Config.Writer
   alias Minga.Test.Call
@@ -1153,6 +1156,72 @@ defmodule Minga.Config.WriterTest do
                  :worker_lost,
                  :missing
                )
+    end
+
+    test "restore_cleared_overlay preserves queued pre-clear edits and newer in-memory edits without losing restored options" do
+      root = tmp_dir("writer-restore-pending-edits")
+
+      # Subcase A: Queue wrap: true BEFORE clear_options([:theme]), then restore clear_receipt and flush.
+      # Restored :theme AND acknowledged :wrap change must both survive on disk.
+      gui1 = Path.join(root, "gui1.exs")
+      original1 = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui1, original1)
+      File.chmod!(gui1, 0o600)
+
+      writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w_p1)
+      assert :ok = Writer.persist(writer1, :wrap, true)
+      token1 = make_ref()
+      assert :ok = Writer.clear_options(writer1, [:theme], commit_observer: {self(), token1})
+      assert_receive {:clear_receipt, ^token1, receipt1}
+      assert receipt1.pre_dirty_values == %{wrap: true}
+
+      assert :ok = Writer.restore_cleared_overlay(writer1, receipt1)
+      assert File.read!(gui1) == original1
+      assert Writer.pending?(writer1)
+      assert :ok = Writer.flush(writer1)
+
+      flushed1 = File.read!(gui1)
+      assert flushed1 =~ "set :theme, :catppuccin_latte"
+      assert flushed1 =~ "set :wrap, true"
+
+      # Subcase B: Clear [:theme], queue newer in-memory tab_width: 4 before restore_cleared_overlay, then flush.
+      # Restored :theme AND newer :tab_width edit must both survive on disk.
+      gui2 = Path.join(root, "gui2.exs")
+      original2 = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(gui2, original2)
+      File.chmod!(gui2, 0o600)
+
+      writer2 = start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w_p2)
+      token2 = make_ref()
+      assert :ok = Writer.clear_options(writer2, [:theme], commit_observer: {self(), token2})
+      assert_receive {:clear_receipt, ^token2, receipt2}
+
+      assert :ok = Writer.persist(writer2, :tab_width, 4)
+      assert :ok = Writer.restore_cleared_overlay(writer2, receipt2)
+      assert File.read!(gui2) == original2
+      assert Writer.pending?(writer2)
+      assert :ok = Writer.flush(writer2)
+
+      flushed2 = File.read!(gui2)
+      assert flushed2 =~ "set :theme, :catppuccin_latte"
+      assert flushed2 =~ "set :tab_width, 4"
+
+      # Subcase C: Originally missing overlay with wrap: true queued before clear_options ->
+      # restore_cleared_overlay deletes the created file and requeues wrap: true for subsequent flush.
+      gui3 = Path.join(root, "gui3.exs")
+      writer3 = start_supervised!({Writer, name: nil, path: gui3, debounce_ms: 10_000}, id: :w_p3)
+      assert :ok = Writer.persist(writer3, :wrap, true)
+      token3 = make_ref()
+      assert :ok = Writer.clear_options(writer3, [:theme], commit_observer: {self(), token3})
+      assert_receive {:clear_receipt, ^token3, receipt3}
+      assert receipt3.created?
+      refute receipt3.pre_exists?
+
+      assert :ok = Writer.restore_cleared_overlay(writer3, receipt3)
+      refute File.exists?(gui3)
+      assert Writer.pending?(writer3)
+      assert :ok = Writer.flush(writer3)
+      assert File.read!(gui3) =~ "set :wrap, true"
     end
   end
 

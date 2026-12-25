@@ -47,7 +47,9 @@ defmodule Minga.Config.Writer do
           bytes: binary() | nil,
           staged_identity: FileIdentity.t() | nil,
           pre_exists?: boolean(),
-          pre_original_bytes: binary() | nil
+          pre_original_bytes: binary() | nil,
+          pre_dirty_values: %{option_name() => term()},
+          pre_pending_options: %{Options.server() => %{option_name() => term()}}
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type loaded_revision ::
@@ -291,8 +293,12 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:clear_options, names, opts}, _from, state) do
-    remaining = Map.drop(state.values, names)
-    pending_options = drop_pending_options(state.pending_options, names)
+    clear_plan = %{
+      remaining: Map.drop(state.values, names),
+      dirty_values: Map.drop(state.dirty_values, names),
+      pending_options: drop_pending_options(state.pending_options, names)
+    }
+
     expected_target = Keyword.get(opts, :expected_target)
 
     native_opts =
@@ -322,8 +328,7 @@ defmodule Minga.Config.Writer do
         current_stamp,
         current_hash,
         original_bytes,
-        remaining,
-        pending_options,
+        clear_plan,
         native_opts,
         state
       )
@@ -350,16 +355,7 @@ defmodule Minga.Config.Writer do
 
   def handle_call({:restore_cleared_overlay, clear_receipt, opts}, _from, state) do
     same_target? = writer_targets_path?(state.path, clear_receipt.target_path)
-
-    if same_target? and state.dirty? do
-      {:reply, {:error, :write_target_changed}, state}
-    else
-      handle_overlay_restore_call(clear_receipt, opts, same_target?, state)
-    end
-  end
-
-  def handle_call({:sync_restored_overlay, _clear_receipt}, _from, %{dirty?: true} = state) do
-    {:reply, :ok, state}
+    handle_overlay_restore_call(clear_receipt, opts, same_target?, state)
   end
 
   def handle_call({:sync_restored_overlay, clear_receipt}, _from, state) do
@@ -949,7 +945,9 @@ defmodule Minga.Config.Writer do
          bytes: nil,
          staged_identity: nil,
          pre_exists?: false,
-         pre_original_bytes: nil
+         pre_original_bytes: nil,
+         pre_dirty_values: %{},
+         pre_pending_options: %{}
        }}
     else
       :ambiguous
@@ -1140,7 +1138,9 @@ defmodule Minga.Config.Writer do
       bytes: bytes,
       staged_identity: staged_identity,
       pre_exists?: pre_target.exists?,
-      pre_original_bytes: original_bytes
+      pre_original_bytes: original_bytes,
+      pre_dirty_values: %{},
+      pre_pending_options: %{}
     }
   end
 
@@ -1263,8 +1263,11 @@ defmodule Minga.Config.Writer do
           WriteTarget.stamp() | nil,
           binary() | nil,
           binary() | nil,
-          %{option_name() => term()},
-          %{Options.server() => %{option_name() => term()}},
+          %{
+            remaining: %{option_name() => term()},
+            dirty_values: %{option_name() => term()},
+            pending_options: %{Options.server() => %{option_name() => term()}}
+          },
           keyword(),
           state()
         ) :: {:reply, :ok | {:error, term()}, state()}
@@ -1273,8 +1276,7 @@ defmodule Minga.Config.Writer do
          _current_stamp,
          _current_hash,
          _original_bytes,
-         remaining,
-         pending_options,
+         %{remaining: remaining, pending_options: pending_options},
          native_opts,
          state
        )
@@ -1294,7 +1296,9 @@ defmodule Minga.Config.Writer do
             bytes: nil,
             staged_identity: nil,
             pre_exists?: false,
-            pre_original_bytes: nil
+            pre_original_bytes: nil,
+            pre_dirty_values: %{},
+            pre_pending_options: %{}
           })
 
           {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
@@ -1312,8 +1316,7 @@ defmodule Minga.Config.Writer do
          current_stamp,
          current_hash,
          original_bytes,
-         remaining,
-         pending_options,
+         %{remaining: remaining, pending_options: pending_options},
          native_opts,
          state
        )
@@ -1332,7 +1335,9 @@ defmodule Minga.Config.Writer do
           bytes: original_bytes,
           staged_identity: nil,
           pre_exists?: true,
-          pre_original_bytes: original_bytes
+          pre_original_bytes: original_bytes,
+          pre_dirty_values: %{},
+          pre_pending_options: %{}
         })
 
         {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
@@ -1347,8 +1352,11 @@ defmodule Minga.Config.Writer do
          _current_stamp,
          _current_hash,
          original_bytes,
-         remaining,
-         pending_options,
+         %{
+           remaining: remaining,
+           dirty_values: pre_dirty_values,
+           pending_options: pending_options
+         },
          native_opts,
          state
        ) do
@@ -1373,7 +1381,9 @@ defmodule Minga.Config.Writer do
           bytes: written_bytes,
           staged_identity: staged_identity,
           pre_exists?: target_info.exists?,
-          pre_original_bytes: original_bytes
+          pre_original_bytes: original_bytes,
+          pre_dirty_values: pre_dirty_values,
+          pre_pending_options: pending_options
         })
 
         next_state =
@@ -1406,6 +1416,7 @@ defmodule Minga.Config.Writer do
             target_info: target_info,
             original_bytes: original_bytes,
             remaining: remaining,
+            pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
@@ -1420,6 +1431,7 @@ defmodule Minga.Config.Writer do
             target_info: target_info,
             original_bytes: original_bytes,
             remaining: remaining,
+            pre_dirty_values: pre_dirty_values,
             pending_options: pending_options,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
@@ -1443,6 +1455,7 @@ defmodule Minga.Config.Writer do
             target_info: target_info(),
             original_bytes: binary() | nil,
             remaining: %{option_name() => term()},
+            pre_dirty_values: %{option_name() => term()},
             pending_options: %{Options.server() => %{option_name() => term()}},
             native_opts: keyword(),
             previous_revision: loaded_revision(),
@@ -1455,6 +1468,7 @@ defmodule Minga.Config.Writer do
            target_info: target_info,
            original_bytes: original_bytes,
            remaining: remaining,
+           pre_dirty_values: pre_dirty_values,
            pending_options: pending_options,
            native_opts: native_opts,
            previous_revision: previous_revision,
@@ -1490,7 +1504,9 @@ defmodule Minga.Config.Writer do
           bytes: expected_bytes,
           staged_identity: staged_identity,
           pre_exists?: target_info.exists?,
-          pre_original_bytes: original_bytes
+          pre_original_bytes: original_bytes,
+          pre_dirty_values: pre_dirty_values,
+          pre_pending_options: pending_options
         })
 
         next_state =
@@ -1822,31 +1838,39 @@ defmodule Minga.Config.Writer do
   defp revision_matches_clear_receipt?(_loaded_revision, _clear_receipt), do: false
 
   @spec sync_restored_overlay_state(state(), clear_receipt()) :: state()
-  defp sync_restored_overlay_state(state, %{pre_exists?: false, created?: true}) do
-    %{
+  defp sync_restored_overlay_state(state, %{pre_exists?: false, created?: true} = clear_receipt) do
+    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+
+    next_state = %{
       state
-      | values: %{},
-        dirty_values: %{},
-        pending_options: %{},
-        dirty?: false,
+      | values: combined_dirty,
+        dirty_values: combined_dirty,
+        pending_options: combined_pending,
         loaded_revision: :missing
     }
+
+    finish_reconciled_timer(next_state, combined_dirty != %{})
   end
 
   defp sync_restored_overlay_state(
          state,
-         %{target_path: target_path, pre_exists?: true, pre_original_bytes: original_bytes}
+         %{target_path: target_path, pre_exists?: true, pre_original_bytes: original_bytes} =
+           clear_receipt
        )
        when is_binary(original_bytes) do
     case parse_strict_overlay_values(original_bytes) do
-      {:ok, values} ->
-        %{
+      {:ok, disk_values} ->
+        {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+
+        next_state = %{
           state
-          | values: values,
-            dirty_values: %{},
-            dirty?: false,
+          | values: Map.merge(disk_values, combined_dirty),
+            dirty_values: combined_dirty,
+            pending_options: combined_pending,
             loaded_revision: capture_written_revision(target_path, original_bytes)
         }
+
+        finish_reconciled_timer(next_state, combined_dirty != %{})
 
       {:error, _reason} ->
         state
@@ -1854,6 +1878,21 @@ defmodule Minga.Config.Writer do
   end
 
   defp sync_restored_overlay_state(state, _clear_receipt), do: state
+
+  @spec merge_restored_pending_edits(state(), clear_receipt()) ::
+          {%{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
+  defp merge_restored_pending_edits(state, clear_receipt) do
+    pre_dirty = Map.get(clear_receipt, :pre_dirty_values, %{})
+    pre_pending = Map.get(clear_receipt, :pre_pending_options, %{})
+    combined_dirty = Map.merge(pre_dirty, state.dirty_values)
+
+    combined_pending =
+      Map.merge(pre_pending, state.pending_options, fn _server, pre_vals, cur_vals ->
+        Map.merge(pre_vals, cur_vals)
+      end)
+
+    {combined_dirty, combined_pending}
+  end
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::
           :ok | {:error, :write_target_changed}
