@@ -400,7 +400,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
         name = truncate_utf8(Path.basename(path), @max_label_bytes)
         age = visit_age(Map.get(visits, path))
         extra = Map.get(file_meta, path, %{})
-        candidates = candidate_paths(path, home)
+        candidates = Launchpad.expanded_candidate_paths(path, home.root, home.canonical_root)
         live_git_status = first_match(candidates, home.git_statuses, "")
         live_line_hint = format_line_hint(first_match(candidates, recent_locations, nil))
         live_pinned? = Enum.any?(candidates, &MapSet.member?(pinned_paths, &1))
@@ -495,47 +495,6 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       items: items
     }
   end
-
-  @spec candidate_paths(String.t(), Launchpad.t()) :: [String.t()]
-  defp candidate_paths(path, %Launchpad{root: root, canonical_root: canonical_root}) do
-    candidates =
-      case Path.type(path) do
-        :absolute ->
-          expanded = Path.expand(path)
-
-          swapped =
-            swap_root_prefix(expanded, root, canonical_root) ++
-              swap_root_prefix(expanded, canonical_root, root)
-
-          [expanded | swapped] ++ [path]
-
-        _relative ->
-          [
-            if(is_binary(root), do: Path.expand(path, root)),
-            if(is_binary(canonical_root) and canonical_root != root,
-              do: Path.expand(path, canonical_root)
-            ),
-            path
-          ]
-      end
-
-    candidates |> Enum.filter(&is_binary/1) |> Enum.uniq()
-  end
-
-  @spec swap_root_prefix(String.t(), String.t() | nil, String.t() | nil) :: [String.t()]
-  defp swap_root_prefix(path, from_root, to_root)
-       when is_binary(from_root) and is_binary(to_root) and from_root != to_root do
-    expanded_from = Path.expand(from_root)
-    prefix = if expanded_from == "/", do: "/", else: expanded_from <> "/"
-
-    if String.starts_with?(path, prefix) do
-      [Path.expand(String.replace_prefix(path, expanded_from, ""), to_root)]
-    else
-      []
-    end
-  end
-
-  defp swap_root_prefix(_path, _from_root, _to_root), do: []
 
   @spec first_match([String.t()], map(), term()) :: term()
   defp first_match(candidates, map, default) when map_size(map) > 0 do

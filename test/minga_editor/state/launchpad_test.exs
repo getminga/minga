@@ -860,4 +860,30 @@ defmodule MingaEditor.State.LaunchpadTest do
     assert updated.git == %{branch: "main", changed: 0}
     assert updated.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
   end
+
+  test "accept_git/2 filters recent statuses to visible recents and handles 2,500 entries quickly" do
+    entries =
+      for i <- 1..2_500 do
+        path = if i == 1_234, do: "lib/target.ex", else: "lib/other_#{i}.ex"
+        %Minga.Git.StatusEntry{path: path, status: :modified, staged: false}
+      end
+
+    event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: entries
+    }
+
+    lp = home(recents: ["lib/target.ex"])
+
+    {elapsed_us, updated} = :timer.tc(fn -> Launchpad.accept_git(lp, event) end)
+
+    assert updated.git == %{branch: "main", changed: 2_500}
+    assert updated.git_statuses == %{"/work/minga/lib/target.ex" => "M"}
+    assert updated.git_status_roots == %{"/work/minga/lib/target.ex" => "/work/minga"}
+    assert elapsed_us < 100_000
+  end
 end

@@ -373,6 +373,92 @@ defmodule Minga.Git.TrackerTest do
       assert is_pid(Tracker.lookup(buf, table))
     end
 
+    test "opening a nested-repo file while a parent project is active keeps nested entries intact",
+         %{
+           events_registry: events_registry,
+           root: parent
+         } do
+      nested = Path.join(parent, "nested")
+      nested_lib = Path.join(nested, "lib")
+      File.mkdir_p!(nested_lib)
+      File.write!(Path.join(parent, "mix.exs"), "defmodule Parent.MixProject, do: nil\n")
+      nested_file = Path.join(nested_lib, "child.ex")
+      File.write!(nested_file, "defmodule Child, do: nil\n")
+
+      {:ok, canonical_parent} = Root.canonical_path(parent)
+      {:ok, canonical_nested} = Root.canonical_path(nested)
+      {:ok, canonical_file} = Root.canonical_path(nested_file)
+
+      entry = %Minga.Git.StatusEntry{path: "lib/child.ex", status: :modified, staged: false}
+      GitStub.set_root(canonical_nested, canonical_nested)
+      GitStub.set_root(nested, canonical_nested)
+      GitStub.set_branch(canonical_nested, "topic")
+      GitStub.set_status(canonical_nested, [entry])
+      GitStub.set_head(canonical_nested, "lib/child.ex", "defmodule Child, do: :old\n")
+
+      project =
+        start_supervised!(
+          {Minga.Project,
+           name: nil,
+           subscribe: false,
+           command_frecency: %{},
+           startup_directory: canonical_parent,
+           file_find_module: Minga.Project.SlowFileFind},
+          id: make_ref()
+        )
+
+      nested_tracker = :"nested_tracker_#{System.unique_integer([:positive])}"
+      nested_table = :"nested_tracker_table_#{System.unique_integer([:positive])}"
+
+      start_supervised!(
+        {Tracker,
+         name: nested_tracker,
+         events_registry: events_registry,
+         registry_table: nested_table,
+         project_server: project},
+        id: nested_tracker
+      )
+
+      on_exit(fn ->
+        GitStub.clear(canonical_nested)
+        GitStub.clear(nested)
+
+        if pid = Repo.lookup(canonical_nested) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+      end)
+
+      buf =
+        start_supervised!(
+          {BufferProcess,
+           content: "defmodule Child, do: nil\n",
+           file_path: canonical_file,
+           events_registry: events_registry},
+          id: make_ref()
+        )
+
+      Events.broadcast(
+        :buffer_opened,
+        %Events.BufferEvent{buffer: buf, path: canonical_file},
+        events_registry
+      )
+
+      flush_tracker(nested_tracker)
+      assert Tracker.tracked?(buf, nested_table)
+
+      repo_pid = Repo.lookup(canonical_nested)
+      assert is_pid(repo_pid)
+      :ok = Repo.await_refresh(repo_pid)
+
+      assert {:ok,
+              %Minga.Git.Repo.StatusSnapshot{
+                git_root: ^canonical_nested,
+                entry_base_path: ^canonical_nested,
+                branch: "topic",
+                entries: [^entry]
+              }} = Repo.resident_status_for_path(canonical_file)
+    end
+
     test "no-op for untracked buffer", %{events_registry: events_registry, tracker: tracker} do
       buf = start_supervised!({BufferProcess, content: "hello", events_registry: events_registry})
 

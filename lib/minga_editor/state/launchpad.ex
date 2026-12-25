@@ -601,24 +601,14 @@ defmodule MingaEditor.State.Launchpad do
     scope_canonical = canonical(scope_root)
     git_canonical = canonical(event.git_root)
 
-    {git, header_updated?, root_git_root} =
+    {git, root_git_root} =
       case header_git_update(home, event, scope_root, scope_canonical, git_canonical) do
-        {:ok, updated_git} ->
-          {updated_git, true, event.git_root}
-
-        :ignore ->
-          {home.git, false, home.root_git_root}
+        {:ok, updated_git} -> {updated_git, event.git_root}
+        :ignore -> {home.git, home.root_git_root}
       end
 
     {git_statuses, git_status_roots} =
-      update_git_statuses(
-        home,
-        event,
-        header_updated?,
-        scope_root,
-        scope_canonical,
-        git_canonical
-      )
+      update_git_statuses(home, event, scope_root, scope_canonical, git_canonical)
 
     {project_git, project_git_roots} =
       Enum.reduce(home.projects, {home.project_git, home.project_git_roots}, fn proj_root,
@@ -860,42 +850,28 @@ defmodule MingaEditor.State.Launchpad do
           {git() | nil, %{String.t() => String.t()}, %{String.t() => String.t()},
            String.t() | nil}
   defp git_of(:project, root, canonical_root, recents, registry) when is_binary(root) do
-    {git, statuses, status_roots, root_git_root} =
+    {git, root_git_root} =
       case resident_git_status(root) do
         {:ok, %{branch: branch} = snapshot} when is_binary(branch) ->
           seed_header_git(root, canonical_root, snapshot, registry)
 
         :not_tracked ->
           request_git_status(root, registry)
-          {nil, %{}, %{}, nil}
+          {nil, nil}
 
         _pending_or_no_branch ->
-          {nil, %{}, %{}, nil}
+          {nil, nil}
       end
 
     {statuses, status_roots} =
-      seed_recent_git_statuses(
-        recents,
-        root,
-        canonical_root,
-        {statuses, status_roots},
-        root_git_root,
-        registry
-      )
+      seed_recent_git_statuses(recents, root, canonical_root, registry)
 
     {git, statuses, status_roots, root_git_root}
   end
 
   defp git_of(:folder, root, canonical_root, recents, registry) when is_binary(root) do
     {statuses, status_roots} =
-      seed_recent_git_statuses(
-        recents,
-        root,
-        canonical_root,
-        {%{}, %{}},
-        nil,
-        registry
-      )
+      seed_recent_git_statuses(recents, root, canonical_root, registry)
 
     {nil, statuses, status_roots, nil}
   end
@@ -903,8 +879,7 @@ defmodule MingaEditor.State.Launchpad do
   defp git_of(_place, _root, _canonical_root, _recents, _registry), do: {nil, %{}, %{}, nil}
 
   @spec seed_header_git(String.t(), String.t() | nil, map(), Minga.Events.registry()) ::
-          {git() | nil, %{String.t() => String.t()}, %{String.t() => String.t()},
-           String.t() | nil}
+          {git() | nil, String.t() | nil}
   defp seed_header_git(root, canonical_root, snapshot, registry) do
     scope_root = Map.get(snapshot, :entry_base_path) || snapshot.git_root || root
     scope_canonical = canonical(scope_root)
@@ -912,20 +887,12 @@ defmodule MingaEditor.State.Launchpad do
 
     if owns_git_target?(root, canonical_root, nil, snapshot.git_root, git_canonical) do
       case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
-        {:ok, git} ->
-          statuses = git_statuses_from_entries(snapshot.entries, scope_root)
-
-          {statuses, status_roots} =
-            merge_header_event_statuses({%{}, %{}}, statuses, snapshot.git_root, git_canonical)
-
-          {git, statuses, status_roots, snapshot.git_root}
-
-        :ignore ->
-          {nil, %{}, %{}, nil}
+        {:ok, git} -> {git, snapshot.git_root}
+        :ignore -> {nil, nil}
       end
     else
       request_git_status(root, registry)
-      {nil, %{}, %{}, nil}
+      {nil, nil}
     end
   end
 
@@ -933,92 +900,47 @@ defmodule MingaEditor.State.Launchpad do
           [String.t()],
           String.t(),
           String.t() | nil,
-          {%{String.t() => String.t()}, %{String.t() => String.t()}},
-          String.t() | nil,
           Minga.Events.registry()
         ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp seed_recent_git_statuses([], _root, _canonical_root, acc, _header_git_root, _registry),
-    do: acc
+  defp seed_recent_git_statuses([], _root, _canonical_root, _registry), do: {%{}, %{}}
 
-  defp seed_recent_git_statuses(
-         recents,
-         root,
-         canonical_root,
-         {statuses, status_roots},
-         header_git_root,
-         registry
-       ) do
+  defp seed_recent_git_statuses(recents, root, canonical_root, registry) do
+    candidate_lists = Enum.map(recents, &recent_candidates(&1, root, canonical_root))
+
+    all_targets =
+      candidate_lists
+      |> List.flatten()
+      |> MapSet.new()
+
     state = %{
-      statuses: statuses,
-      status_roots: status_roots,
+      statuses: %{},
+      status_roots: %{},
+      all_targets: all_targets,
       repo_cache: %{},
       requested: MapSet.new()
     }
 
     final =
-      Enum.reduce(recents, state, fn recent, acc ->
-        seed_one_recent_git(recent, root, canonical_root, header_git_root, registry, acc)
+      Enum.reduce(candidate_lists, state, fn candidates, acc ->
+        seed_one_recent_git(candidates, root, canonical_root, registry, acc)
       end)
 
     {final.statuses, final.status_roots}
   end
 
   @spec seed_one_recent_git(
-          String.t(),
-          String.t(),
-          String.t() | nil,
-          String.t() | nil,
-          Minga.Events.registry(),
-          map()
-        ) :: map()
-  defp seed_one_recent_git(recent, root, canonical_root, header_git_root, registry, acc) do
-    candidates = recent_candidates(recent, root, canonical_root)
-    primary = List.first(candidates)
-
-    if is_binary(primary) do
-      seed_recent_candidates(
-        candidates,
-        primary,
-        root,
-        canonical_root,
-        header_git_root,
-        registry,
-        acc
-      )
-    else
-      acc
-    end
-  end
-
-  @spec seed_recent_candidates(
           [String.t()],
           String.t(),
-          String.t(),
-          String.t() | nil,
           String.t() | nil,
           Minga.Events.registry(),
           map()
         ) :: map()
-  defp seed_recent_candidates(
-         candidates,
-         primary,
-         root,
-         canonical_root,
-         header_git_root,
-         registry,
-         acc
-       ) do
-    case resident_git_status(primary) do
-      {:ok, %{git_root: file_git_root} = snapshot} ->
-        apply_recent_snapshot(
-          candidates,
-          primary,
-          snapshot,
-          file_git_root,
-          header_git_root,
-          registry,
-          acc
-        )
+  defp seed_one_recent_git([], _root, _canonical_root, _registry, acc), do: acc
+
+  defp seed_one_recent_git([primary | _] = candidates, root, canonical_root, registry, acc) do
+    case find_resident_candidate_status(candidates) do
+      {:ok, cand, %{git_root: file_git_root} = snapshot} ->
+        apply_recent_snapshot(candidates, cand, snapshot, file_git_root, registry, acc)
 
       :not_tracked ->
         maybe_request_nested_git(
@@ -1034,34 +956,32 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
+  @spec find_resident_candidate_status([String.t()]) ::
+          {:ok, String.t(), Minga.Git.Repo.status_snapshot()} | :pending | :not_tracked
+  defp find_resident_candidate_status(candidates) do
+    Enum.reduce_while(candidates, :not_tracked, fn cand, acc ->
+      case resident_git_status(cand) do
+        {:ok, snapshot} -> {:halt, {:ok, cand, snapshot}}
+        :pending -> {:cont, :pending}
+        :not_tracked -> {:cont, acc}
+      end
+    end)
+  end
+
   @spec apply_recent_snapshot(
           [String.t()],
           String.t(),
           map(),
           String.t(),
-          String.t() | nil,
           Minga.Events.registry(),
           map()
         ) :: map()
-  defp apply_recent_snapshot(
-         candidates,
-         primary,
-         snapshot,
-         file_git_root,
-         header_git_root,
-         registry,
-         acc
-       ) do
+  defp apply_recent_snapshot(candidates, primary, snapshot, file_git_root, registry, acc) do
     primary_canonical = canonical(primary)
     git_canonical = canonical(file_git_root)
 
     if owns_git_target?(primary, primary_canonical, nil, file_git_root, git_canonical) do
-      if is_binary(header_git_root) and
-           same_root?(file_git_root, git_canonical, header_git_root, canonical(header_git_root)) do
-        acc
-      else
-        merge_recent_snapshot_statuses(candidates, snapshot, file_git_root, acc)
-      end
+      merge_recent_snapshot_statuses(candidates, snapshot, file_git_root, acc)
     else
       maybe_request_nested_git(
         Path.dirname(primary),
@@ -1100,7 +1020,7 @@ defmodule MingaEditor.State.Launchpad do
         {cached, acc}
 
       :error ->
-        computed = git_statuses_from_entries(entries, scope_root)
+        computed = git_statuses_from_entries(entries, scope_root, acc.all_targets)
         {computed, %{acc | repo_cache: Map.put(acc.repo_cache, git_root, computed)}}
     end
   end
@@ -1150,19 +1070,11 @@ defmodule MingaEditor.State.Launchpad do
   @spec update_git_statuses(
           t(),
           Minga.Events.GitStatusEvent.t(),
-          boolean(),
           String.t(),
           String.t(),
           String.t()
         ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp update_git_statuses(
-         home,
-         event,
-         header_updated?,
-         scope_root,
-         scope_canonical,
-         git_canonical
-       ) do
+  defp update_git_statuses(home, event, scope_root, scope_canonical, git_canonical) do
     {statuses, status_roots} =
       drop_owned_git_statuses(
         home.git_statuses,
@@ -1173,29 +1085,21 @@ defmodule MingaEditor.State.Launchpad do
         scope_canonical
       )
 
-    event_statuses = git_statuses_from_entries(event.entries, scope_root)
+    owned_targets =
+      owned_recent_candidates(
+        home,
+        status_roots,
+        event.git_root,
+        git_canonical,
+        scope_root,
+        scope_canonical
+      )
 
-    {statuses, status_roots} =
-      if header_updated? do
-        merge_header_event_statuses(
-          {statuses, status_roots},
-          event_statuses,
-          event.git_root,
-          git_canonical
-        )
-      else
-        {statuses, status_roots}
-      end
+    matched = git_statuses_from_entries(event.entries, scope_root, owned_targets)
 
-    apply_recent_event_statuses(
-      home,
-      {statuses, status_roots},
-      event_statuses,
-      event.git_root,
-      git_canonical,
-      scope_root,
-      scope_canonical
-    )
+    Enum.reduce(matched, {statuses, status_roots}, fn {path, code}, {s_acc, r_acc} ->
+      {Map.put(s_acc, path, code), Map.put(r_acc, path, event.git_root)}
+    end)
   end
 
   @spec drop_owned_git_statuses(
@@ -1230,128 +1134,93 @@ defmodule MingaEditor.State.Launchpad do
     end)
   end
 
-  @spec merge_header_event_statuses(
-          {%{String.t() => String.t()}, %{String.t() => String.t()}},
-          %{String.t() => String.t()},
-          String.t(),
-          String.t()
-        ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp merge_header_event_statuses(
-         {statuses, status_roots},
-         event_statuses,
-         git_root,
-         git_canonical
-       ) do
-    Enum.reduce(event_statuses, {statuses, status_roots}, fn {path, code}, {s_acc, r_acc} ->
-      owner = Map.get(r_acc, path)
-
-      if owns_git_target?(path, canonical(path), owner, git_root, git_canonical) do
-        {Map.put(s_acc, path, code), Map.put(r_acc, path, git_root)}
-      else
-        {s_acc, r_acc}
-      end
-    end)
-  end
-
-  @spec apply_recent_event_statuses(
+  @spec owned_recent_candidates(
           t(),
-          {%{String.t() => String.t()}, %{String.t() => String.t()}},
           %{String.t() => String.t()},
           String.t(),
           String.t(),
           String.t(),
           String.t()
-        ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp apply_recent_event_statuses(%__MODULE__{root: nil}, acc, _es, _gr, _gc, _sr, _sc), do: acc
+        ) :: MapSet.t(String.t())
+  defp owned_recent_candidates(%__MODULE__{root: nil}, _sr, _gr, _gc, _sc_r, _sc_c),
+    do: MapSet.new()
 
-  defp apply_recent_event_statuses(
+  defp owned_recent_candidates(%__MODULE__{recents: []}, _sr, _gr, _gc, _sc_r, _sc_c),
+    do: MapSet.new()
+
+  defp owned_recent_candidates(
          %__MODULE__{root: root, canonical_root: canonical_root, recents: recents},
-         acc,
-         event_statuses,
+         status_roots,
          git_root,
          git_canonical,
          scope_root,
          scope_canonical
        ) do
-    Enum.reduce(recents, acc, fn recent, inner ->
-      recent
-      |> recent_candidates(root, canonical_root)
-      |> apply_candidates_event_status(
-        inner,
-        event_statuses,
-        git_root,
-        git_canonical,
-        scope_root,
-        scope_canonical
-      )
-    end)
-  end
-
-  @spec apply_candidates_event_status(
-          [String.t()],
-          {%{String.t() => String.t()}, %{String.t() => String.t()}},
-          %{String.t() => String.t()},
-          String.t(),
-          String.t(),
-          String.t(),
-          String.t()
-        ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp apply_candidates_event_status(
-         candidates,
-         acc,
-         event_statuses,
-         git_root,
-         git_canonical,
-         scope_root,
-         scope_canonical
-       ) do
-    Enum.reduce(candidates, acc, fn cand, {s_acc, r_acc} ->
+    recents
+    |> Enum.flat_map(&recent_candidates(&1, root, canonical_root))
+    |> Enum.reduce(MapSet.new(), fn cand, acc ->
       cand_canonical = canonical(cand)
-      owner = Map.get(r_acc, cand)
+      owner = Map.get(status_roots, cand)
 
       if owns_git_target?(cand, cand_canonical, owner, git_root, git_canonical) and
            path_in_git_root?(cand, cand_canonical, scope_root, scope_canonical) do
-        put_if_present({s_acc, r_acc}, cand, event_statuses, git_root)
+        MapSet.put(acc, cand)
       else
-        {s_acc, r_acc}
+        acc
       end
     end)
   end
 
-  @spec put_if_present(
-          {%{String.t() => String.t()}, %{String.t() => String.t()}},
-          String.t(),
-          %{String.t() => String.t()},
-          String.t()
-        ) :: {%{String.t() => String.t()}, %{String.t() => String.t()}}
-  defp put_if_present({s_acc, r_acc}, cand, event_statuses, git_root) do
-    case Map.fetch(event_statuses, cand) do
-      {:ok, code} -> {Map.put(s_acc, cand, code), Map.put(r_acc, cand, git_root)}
-      :error -> {s_acc, r_acc}
-    end
+  @doc "Returns expanded and root-swapped candidate paths for a recent path without filesystem calls."
+  @spec expanded_candidate_paths(String.t(), String.t() | nil, String.t() | nil) :: [String.t()]
+  def expanded_candidate_paths(path, root, canonical_root) when is_binary(path) do
+    candidates =
+      case Path.type(path) do
+        :absolute ->
+          expanded = Path.expand(path)
+
+          swapped =
+            swap_root_prefix(expanded, root, canonical_root) ++
+              swap_root_prefix(expanded, canonical_root, root)
+
+          [expanded | swapped] ++ [path]
+
+        _relative ->
+          [
+            if(is_binary(root), do: Path.expand(path, root)),
+            if(is_binary(canonical_root) and canonical_root != root,
+              do: Path.expand(path, canonical_root)
+            ),
+            path
+          ]
+      end
+
+    candidates |> Enum.filter(&is_binary/1) |> Enum.uniq()
   end
 
   @spec recent_candidates(String.t(), String.t(), String.t() | nil) :: [String.t()]
   defp recent_candidates(recent, root, canonical_root) do
-    base_paths =
-      case Path.type(recent) do
-        :absolute ->
-          [Path.expand(recent)]
-
-        _relative ->
-          [
-            Path.expand(recent, root),
-            if(is_binary(canonical_root) and canonical_root != root,
-              do: Path.expand(recent, canonical_root)
-            )
-          ]
-          |> Enum.reject(&is_nil/1)
-      end
-
-    base_paths
+    recent
+    |> expanded_candidate_paths(root, canonical_root)
+    |> Enum.reject(&(&1 == recent and Path.type(recent) != :absolute))
     |> Enum.flat_map(&[&1, canonical(&1)])
     |> Enum.uniq()
   end
+
+  @spec swap_root_prefix(String.t(), String.t() | nil, String.t() | nil) :: [String.t()]
+  defp swap_root_prefix(path, from_root, to_root)
+       when is_binary(from_root) and is_binary(to_root) and from_root != to_root do
+    expanded_from = Path.expand(from_root)
+    prefix = if expanded_from == "/", do: "/", else: expanded_from <> "/"
+
+    if String.starts_with?(path, prefix) do
+      [Path.expand(String.replace_prefix(path, expanded_from, ""), to_root)]
+    else
+      []
+    end
+  end
+
+  defp swap_root_prefix(_path, _from_root, _to_root), do: []
 
   @spec nearest_dot_git_dir(String.t(), String.t()) :: String.t() | nil
   defp nearest_dot_git_dir(dir, stop_root) do
@@ -1607,21 +1476,37 @@ defmodule MingaEditor.State.Launchpad do
     expanded_path == expanded_root or String.starts_with?(expanded_path, prefix)
   end
 
-  @spec git_statuses_from_entries(term(), String.t()) :: %{String.t() => String.t()}
-  defp git_statuses_from_entries(entries, base) when is_list(entries) and is_binary(base) do
-    entries
-    |> Enum.reduce(%{}, fn
-      %{path: path, status: status}, acc when is_binary(path) ->
-        abs_path = Path.expand(path, base)
-        merge_git_status(acc, abs_path, status)
+  @spec git_statuses_from_entries(term(), String.t(), MapSet.t(String.t()) | nil) ::
+          %{String.t() => String.t()}
+  defp git_statuses_from_entries(entries, base, targets \\ nil)
 
-      _other, acc ->
-        acc
-    end)
-    |> Map.new(fn {abs_path, status} -> {abs_path, git_status_code(status)} end)
+  defp git_statuses_from_entries(entries, base, targets)
+       when is_list(entries) and is_binary(base) do
+    if targets != nil and MapSet.size(targets) == 0 do
+      %{}
+    else
+      entries
+      |> Enum.reduce(%{}, &reduce_git_entry(&1, &2, base, targets))
+      |> Map.new(fn {abs_path, status} -> {abs_path, git_status_code(status)} end)
+    end
   end
 
-  defp git_statuses_from_entries(_entries, _base), do: %{}
+  defp git_statuses_from_entries(_entries, _base, _targets), do: %{}
+
+  @spec reduce_git_entry(term(), %{String.t() => atom()}, String.t(), MapSet.t(String.t()) | nil) ::
+          %{String.t() => atom()}
+  defp reduce_git_entry(%{path: path, status: status}, acc, base, targets)
+       when is_binary(path) do
+    abs_path = Path.expand(path, base)
+
+    if targets == nil or MapSet.member?(targets, abs_path) do
+      merge_git_status(acc, abs_path, status)
+    else
+      acc
+    end
+  end
+
+  defp reduce_git_entry(_other, acc, _base, _targets), do: acc
 
   @spec merge_git_status(%{String.t() => atom()}, String.t(), atom()) :: %{String.t() => atom()}
   defp merge_git_status(acc, abs_path, status) do

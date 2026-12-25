@@ -597,6 +597,107 @@ defmodule Minga.Git.RepoTest do
       assert Task.await(repo, wait_timeout()) == :ok
     end
 
+    test "tracked_git_root_for_path finds the longest matching root without copying Registry snapshot values",
+         %{tmp_dir: dir} do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(nested)
+
+      huge_snapshot = %StatusSnapshot{
+        git_root: nested,
+        entry_base_path: nested,
+        entries: [
+          %StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+        ],
+        branch: "topic"
+      }
+
+      test_pid = self()
+
+      parent_task =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, parent, :parent_value)
+          send(test_pid, {:registered, parent, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      nested_task =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, nested, huge_snapshot)
+          send(test_pid, {:registered, nested, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      parent_pid = parent_task.pid
+      nested_pid = nested_task.pid
+      assert_receive {:registered, ^parent, ^parent_pid}
+      assert_receive {:registered, ^nested, ^nested_pid}
+
+      tracer =
+        Task.async(fn ->
+          receive do
+            {:trace, _, :return_from, {Registry, :select, 2}, selected} -> selected
+          end
+        end)
+
+      trace = :trace.session_create(:repo_select_trace, tracer.pid, [])
+
+      try do
+        assert 1 =
+                 :trace.function(
+                   trace,
+                   {Registry, :select, 2},
+                   [{:_, [], [{:return_trace}]}],
+                   [:global]
+                 )
+
+        assert 1 = :trace.process(trace, self(), true, [:call])
+        assert Repo.tracked_git_root_for_path(Path.join(nested, "lib/a.ex")) == nested
+
+        ref = :erlang.trace_delivered(self())
+        assert_receive {:trace_delivered, _, ^ref}
+
+        selected = Task.await(tracer, wait_timeout())
+        assert Enum.all?(selected, fn entry -> tuple_size(entry) == 2 end)
+        assert Enum.member?(selected, {nested, nested_pid})
+      after
+        :trace.session_destroy(trace)
+        send(parent_pid, :stop)
+        send(nested_pid, :stop)
+        assert Task.await(parent_task, wait_timeout()) == :ok
+        assert Task.await(nested_task, wait_timeout()) == :ok
+      end
+    end
+
+    test "ignores an outside project_root so nested repository entries stay intact", %{
+      tmp_dir: dir
+    } do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(nested)
+
+      events_registry = start_events_registry()
+      GitStub.set_root(nested, nested)
+      GitStub.set_branch(nested, "topic")
+      entry = %StatusEntry{path: "lib/nested.ex", status: :modified, staged: false}
+      GitStub.set_status(nested, [entry])
+
+      on_exit(fn -> GitStub.clear(nested) end)
+
+      repo = start_repo(nested, project_root: parent, events_registry: events_registry)
+      Repo.await_refresh(repo)
+
+      assert {:ok,
+              %StatusSnapshot{git_root: ^nested, entry_base_path: ^nested, entries: [^entry]}} =
+               Repo.resident_status_for_path(Path.join(nested, "lib/nested.ex"))
+    end
+
     test "clears the degraded flag once status succeeds again", %{tmp_dir: dir} do
       events_registry = start_events_registry()
       GitStub.set_root(dir, dir)

@@ -97,7 +97,8 @@ defmodule Minga.Git.Tracker do
            bindings: %{pid() => binding()},
            repo_buffer_counts: %{String.t() => pos_integer()},
            events_registry: Events.registry(),
-           registry_table: atom()
+           registry_table: atom(),
+           project_server: GenServer.server()
          }
 
   @impl true
@@ -105,6 +106,7 @@ defmodule Minga.Git.Tracker do
   def init(opts) do
     events_registry = Keyword.get(opts, :events_registry, Events.default_registry())
     registry_table = Keyword.get(opts, :registry_table, @registry_table)
+    project_server = Keyword.get(opts, :project_server, Minga.Project)
 
     :ets.new(registry_table, [
       :named_table,
@@ -125,7 +127,8 @@ defmodule Minga.Git.Tracker do
        bindings: %{},
        repo_buffer_counts: %{},
        events_registry: events_registry,
-       registry_table: registry_table
+       registry_table: registry_table,
+       project_server: project_server
      }}
   end
 
@@ -268,7 +271,7 @@ defmodule Minga.Git.Tracker do
               canonical_target: target,
               initial_content: content}
            ) do
-      ensure_repo(git_root, state.events_registry)
+      ensure_repo(git_root, state.project_server, state.events_registry)
       :ets.insert(state.registry_table, {buffer_pid, git_pid})
       GitBuffer.observe(git_pid, buffer_pid, observation, :cached_head)
 
@@ -316,14 +319,9 @@ defmodule Minga.Git.Tracker do
     }
   end
 
-  @spec ensure_repo(String.t(), Events.registry()) :: :ok
-  defp ensure_repo(git_root, events_registry) do
-    project_root =
-      try do
-        Minga.Project.root()
-      catch
-        :exit, _ -> nil
-      end
+  @spec ensure_repo(String.t(), GenServer.server(), Events.registry()) :: :ok
+  defp ensure_repo(git_root, project_server, events_registry) do
+    project_root = scoped_project_root(current_project_root(project_server), git_root)
 
     case Git.Repo.ensure_started(git_root, project_root, events_registry) do
       {:ok, _pid} ->
@@ -339,6 +337,43 @@ defmodule Minga.Git.Tracker do
         )
 
         :ok
+    end
+  end
+
+  @spec current_project_root(GenServer.server()) :: String.t() | nil
+  defp current_project_root(project_server) do
+    Minga.Project.root(project_server)
+  catch
+    :exit, _ -> nil
+  end
+
+  @spec scoped_project_root(String.t() | nil, String.t()) :: String.t() | nil
+  defp scoped_project_root(nil, _git_root), do: nil
+
+  defp scoped_project_root(project_root, git_root) do
+    expanded_project = Path.expand(project_root)
+    expanded_git = Path.expand(git_root)
+
+    if path_under_root?(expanded_project, expanded_git) do
+      expanded_project
+    else
+      canonical_project = canonical_path(expanded_project)
+      canonical_git = canonical_path(expanded_git)
+      if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
+    end
+  end
+
+  @spec path_under_root?(String.t(), String.t()) :: boolean()
+  defp path_under_root?(path, root) do
+    prefix = if root == "/", do: "/", else: root <> "/"
+    path == root or String.starts_with?(path, prefix)
+  end
+
+  @spec canonical_path(String.t()) :: String.t()
+  defp canonical_path(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      _error -> path
     end
   end
 

@@ -210,11 +210,11 @@ defmodule Minga.Git.Repo do
     end
   end
 
-  @doc "Returns the longest tracked git root containing `path` directly from Registry ETS without calling any repo process."
+  @doc "Returns the longest tracked git root containing `path` directly from Registry ETS without calling any repo process or copying cached snapshots."
   @spec tracked_git_root_for_path(String.t()) :: String.t() | nil
   def tracked_git_root_for_path(path) when is_binary(path) do
-    case tracked_repo_entry_for_path(path) do
-      {git_root, _pid, _value} -> git_root
+    case tracked_repo_for_path(path) do
+      {git_root, _pid} -> git_root
       nil -> nil
     end
   end
@@ -284,7 +284,7 @@ defmodule Minga.Git.Repo do
   @spec init(keyword()) :: {:ok, t()}
   def init(opts) do
     git_root = Keyword.fetch!(opts, :git_root)
-    project_root = Keyword.get(opts, :project_root)
+    project_root = normalize_project_scope(git_root, Keyword.get(opts, :project_root))
     events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
 
     Minga.Events.subscribe(:buffer_saved, events_registry)
@@ -424,23 +424,49 @@ defmodule Minga.Git.Repo do
 
   @spec tracked_repo_for_path(String.t()) :: {String.t(), pid()} | nil
   defp tracked_repo_for_path(path) do
-    case tracked_repo_entry_for_path(path) do
-      {git_root, pid, _value} -> {git_root, pid}
-      nil -> nil
+    if services_running?() do
+      path = Path.expand(path)
+
+      @registry
+      |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+      |> Stream.filter(fn {git_root, pid} ->
+        is_binary(git_root) and path_under_root?(path, git_root) and Process.alive?(pid)
+      end)
+      |> Enum.max_by(fn {git_root, _pid} -> byte_size(git_root) end, fn -> nil end)
     end
   end
 
   @spec tracked_repo_entry_for_path(String.t()) :: {String.t(), pid(), term()} | nil
   defp tracked_repo_entry_for_path(path) do
-    if services_running?() do
-      path = Path.expand(path)
+    with {git_root, pid} <- tracked_repo_for_path(path),
+         [{^pid, value}] <- Registry.lookup(@registry, git_root) do
+      {git_root, pid, value}
+    else
+      _missing -> nil
+    end
+  end
 
-      @registry
-      |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
-      |> Stream.filter(fn {git_root, pid, _value} ->
-        is_binary(git_root) and path_under_root?(path, git_root) and Process.alive?(pid)
-      end)
-      |> Enum.max_by(fn {git_root, _pid, _value} -> byte_size(git_root) end, fn -> nil end)
+  @spec normalize_project_scope(String.t(), String.t() | nil) :: String.t() | nil
+  defp normalize_project_scope(_git_root, nil), do: nil
+
+  defp normalize_project_scope(git_root, project_root) do
+    expanded_project = Path.expand(project_root)
+    expanded_git = Path.expand(git_root)
+
+    if path_under_root?(expanded_project, expanded_git) do
+      expanded_project
+    else
+      canonical_project = canonical_path(expanded_project)
+      canonical_git = canonical_path(expanded_git)
+      if path_under_root?(canonical_project, canonical_git), do: canonical_project, else: nil
+    end
+  end
+
+  @spec canonical_path(String.t()) :: String.t()
+  defp canonical_path(path) do
+    case Minga.Project.Root.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      _error -> path
     end
   end
 
