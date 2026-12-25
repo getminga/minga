@@ -1131,9 +1131,9 @@ defmodule Minga.Buffer.Process do
 
   @doc "Replaces the entire buffer content, pushing the old content onto the undo stack."
   @spec replace_content(GenServer.server(), String.t(), BufState.edit_source()) ::
-          :ok | {:error, :read_only}
+          :ok | {:error, :read_only | :stopped}
   def replace_content(server, new_content, source \\ :user)
-      when is_binary(new_content) and source in [:user, :agent, :lsp, :recovery] do
+      when is_binary(new_content) and is_undo_source(source) do
     GenServer.call(server, {:replace_content, new_content, source})
   end
 
@@ -3833,7 +3833,9 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:replace_content, new_content, source}, _from, state) do
-    {:reply, :ok, replace_content_state(state, new_content, source)}
+    task_fenced_reply(state, source, fn ->
+      {:reply, :ok, replace_content_state(state, new_content, source)}
+    end)
   end
 
   def handle_call(

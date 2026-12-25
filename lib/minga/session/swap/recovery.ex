@@ -410,7 +410,7 @@ defmodule Minga.Session.Swap.Recovery do
             on_unreadable
           )
         end)
-        |> format_unreviewed_result()
+        |> format_unreviewed_result(on_unreadable)
 
       {:error, :enoent} ->
         {:ok, []}
@@ -420,9 +420,17 @@ defmodule Minga.Session.Swap.Recovery do
     end
   end
 
-  @spec format_unreviewed_result({:ok, map()} | {:error, term()}) ::
+  @spec format_unreviewed_result({:ok, map()} | {:error, term()}, :skip | :halt) ::
           {:ok, [String.t()]} | {:error, term()}
-  defp format_unreviewed_result({:ok, latest}) do
+  defp format_unreviewed_result({:ok, latest}, :halt) do
+    if Enum.any?(latest, fn {_path, {meta, _no_text}} -> meta[:review] == :invalid end) do
+      {:error, :invalid_review}
+    else
+      format_unreviewed_result({:ok, latest}, :skip)
+    end
+  end
+
+  defp format_unreviewed_result({:ok, latest}, :skip) do
     files =
       latest
       |> Enum.flat_map(&unreviewed_path/1)
@@ -431,7 +439,7 @@ defmodule Minga.Session.Swap.Recovery do
     {:ok, files}
   end
 
-  defp format_unreviewed_result({:error, _reason} = error), do: error
+  defp format_unreviewed_result({:error, _reason} = error, _on_unreadable), do: error
 
   @doc "Whether `path` is inside the project at `root`, both resolved through symlinks, as a `{:project, root}` scope decides."
   @spec in_project?(String.t(), String.t()) :: boolean()
@@ -463,12 +471,16 @@ defmodule Minga.Session.Swap.Recovery do
   defp collect_in_scope(swap_path, latest, own_pid, owner_alive?, scope, on_unreadable) do
     case Swap.read(swap_path) do
       {:ok, %{path: path} = meta, content} ->
-        updated =
-          if in_scope?(path, scope),
-            do: keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?),
-            else: latest
-
-        {:cont, {:ok, updated}}
+        collect_scoped_record(
+          meta,
+          path,
+          content,
+          latest,
+          own_pid,
+          owner_alive?,
+          scope,
+          on_unreadable
+        )
 
       {:error, :enoent} ->
         {:cont, {:ok, latest}}
@@ -480,6 +492,47 @@ defmodule Minga.Session.Swap.Recovery do
         {:halt, {:error, reason}}
     end
   end
+
+  @spec collect_scoped_record(
+          Swap.metadata(),
+          String.t(),
+          binary(),
+          map(),
+          integer(),
+          owner_check(),
+          scope(),
+          :skip | :halt
+        ) :: {:cont, {:ok, map()}} | {:halt, {:error, term()}}
+  defp collect_scoped_record(
+         meta,
+         path,
+         content,
+         latest,
+         own_pid,
+         owner_alive?,
+         scope,
+         on_unreadable
+       ) do
+    if in_scope?(path, scope) do
+      if on_unreadable == :halt and invalid_eligible_revision?(meta, own_pid, owner_alive?) do
+        {:halt, {:error, :invalid_review}}
+      else
+        {:cont, {:ok, keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?)}}
+      end
+    else
+      {:cont, {:ok, latest}}
+    end
+  end
+
+  @spec invalid_eligible_revision?(Swap.metadata(), integer(), owner_check()) :: boolean()
+  defp invalid_eligible_revision?(
+         %{revision: {:invalid, _}, os_pid: pid} = meta,
+         own_pid,
+         owner_alive?
+       ),
+       do: pid == own_pid or not owner_alive?.(meta)
+
+  defp invalid_eligible_revision?(_meta, _own_pid, _owner_alive?), do: false
 
   @spec keep_newer(map(), String.t(), {:ok, Swap.metadata(), binary()}, integer(), owner_check()) ::
           map()

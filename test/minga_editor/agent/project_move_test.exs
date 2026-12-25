@@ -3456,6 +3456,109 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == {:project, canon_source}
     end
 
+    test "truncated review frame in a valid swap record fails closed for moves while preserving best-effort callers",
+         %{tmp_dir: dir} do
+      session_id = "session-trunc-review-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "trunc-review-source")
+      other_proj = Path.join(dir, "trunc-review-other")
+      target_proj = Path.join(dir, "trunc-review-target")
+      swap_dir = Path.join(dir, "trunc-review-swap")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(other_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      File.mkdir_p!(swap_dir)
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_other} = Minga.Project.Root.canonical_path(other_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      events = :"project_move_trunc_review_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events})
+
+      intact_file = Path.join(canon_source, "intact.ex")
+      damaged_file = Path.join(canon_source, "damaged_review.ex")
+      other_damaged_file = Path.join(canon_other, "other_damaged.ex")
+
+      save_closed_minga_edit(intact_file, session_id, swap_dir, events)
+      save_closed_minga_edit(damaged_file, session_id, swap_dir, events)
+      save_closed_minga_edit(other_damaged_file, session_id, swap_dir, events)
+
+      # Truncate only the review frame tail of damaged_file and other_damaged_file so
+      # Swap.read/1 still returns {:ok, %{review: :invalid, ...}, content}.
+      for file <- [damaged_file, other_damaged_file] do
+        [swap_path] = Minga.Session.Swap.paths_for_file(file, swap_dir: swap_dir)
+        bytes = File.read!(swap_path)
+        File.write!(swap_path, binary_part(bytes, 0, byte_size(bytes) - 4))
+
+        assert {:ok, %{path: ^file, review: :invalid}, _content} =
+                 Minga.Session.Swap.read(swap_path)
+      end
+
+      # Best-effort ReviewIndex callers keep intact files visible.
+      assert Recovery.unreviewed_files(swap_dir: swap_dir, scope: {:project, canon_source}) ==
+               [intact_file]
+
+      # Strict move inventory fails closed for the damaged source scope, while an out-of-scope
+      # damaged review frame does not taint an unrelated clean project.
+      assert {:error, :invalid_review} =
+               Recovery.unreviewed_files_result(
+                 swap_dir: swap_dir,
+                 scope: {:project, canon_source}
+               )
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: events,
+        acquire_opts: [swap_dir: swap_dir]
+      }
+
+      assert {:error, {:review_unavailable, "trunc-review-source"}} =
+               ProjectMove.check_open_eligibility(session_id, session, context)
+
+      assert {:error, {:review_unavailable, "trunc-review-source"}} =
+               ProjectMove.prepare_move(session_id, session, canon_target, :tool, context)
+
+      assert {:error, {:review_unavailable, "trunc-review-source"}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 review_context: context
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # A clean project with no damaged records in its own scope still moves cleanly even when
+      # another project's swap record has review: :invalid.
+      clean_proj = Path.join(dir, "trunc-review-clean")
+      File.mkdir_p!(Path.join(clean_proj, ".git"))
+      {:ok, canon_clean} = Minga.Project.Root.canonical_path(clean_proj)
+
+      clean_session =
+        start_session(
+          session_id: "clean-#{session_id}",
+          provider_opts: [working_folder: {:project, canon_clean}, project_root: canon_clean]
+        )
+
+      assert {:ok, ^canon_target, false, false} =
+               ProjectMove.execute_move_io(
+                 clean_session,
+                 {:project, canon_clean},
+                 {:existing, canon_target},
+                 false,
+                 session_id: "clean-#{session_id}",
+                 review_context: context
+               )
+    end
+
     test "keeps target directory intact on Session timeout and reconciles delayed commits vs expired moves",
          %{tmp_dir: dir} do
       session_id = "session-timeout-#{System.unique_integer([:positive])}"
@@ -4536,6 +4639,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  "FirstFinal",
                  "Blocked",
                  EditSource.minga(session_id, "step-3")
+               )
+
+      assert {:error, :stopped} =
+               BufferProcess.replace_content(
+                 buf_1,
+                 "# replaced content\n",
+                 EditSource.minga(session_id, "step-4")
                )
 
       send(buf_2, :proceed_second_buffer)
