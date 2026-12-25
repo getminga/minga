@@ -754,6 +754,29 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
     assert len <= EmptyState.max_payload_bytes()
   end
 
+  test "clamps diagnostic and open-file counts above 65,535 so Home frames encode without rejecting" do
+    file_a = "/work/minga/lib/a.ex"
+    proj_a = "/work/minga"
+
+    recent_home = home(recents: [file_a])
+    recent_ctx = ctx(recent_home)
+    recent_ctx = put_in(recent_ctx.intent.frame.home_file_errors, %{file_a => 65_536})
+
+    recent_model = EmptyStateBuilder.build(recent_ctx)
+    assert [%{filename: "a.ex", error_count: 65_535}] = section(recent_model, :recent).items
+    {recent_cmd, _caches} = EmptyStateEncoder.encode(recent_model, Caches.new())
+    assert is_binary(recent_cmd)
+
+    outside_home = home(project_root: nil, place: :outside, projects: [proj_a])
+    outside_ctx = ctx(outside_home)
+    outside_ctx = put_in(outside_ctx.intent.frame.home_open_files, %{proj_a => 65_536})
+
+    outside_model = EmptyStateBuilder.build(outside_ctx)
+    assert [%{open_files_count: 65_535}] = section(outside_model, :projects).items
+    {outside_cmd, _caches} = EmptyStateEncoder.encode(outside_model, Caches.new())
+    assert is_binary(outside_cmd)
+  end
+
   describe "empty_list/4" do
     test "builds the anatomy with each action's key from the live keymap and its command as the id" do
       list =

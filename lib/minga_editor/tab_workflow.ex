@@ -18,6 +18,7 @@ defmodule MingaEditor.TabWorkflow do
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
   alias MingaEditor.UI.Picker.AgentChecklistSource
@@ -65,26 +66,39 @@ defmodule MingaEditor.TabWorkflow do
     |> ShellWorkflow.ensure_available()
     |> TaskReviewWorkflow.clear_open()
     |> EditorState.show_home()
-    |> snapshot_buffer_cursors()
+    |> collect_buffer_cursors_async()
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
   end
 
-  @spec snapshot_buffer_cursors(EditorState.t()) :: EditorState.t()
-  defp snapshot_buffer_cursors(%EditorState{} = state) do
-    entries =
-      for {pid, source} <- state.buffer_lifecycle.file_identities.by_pid,
-          path = source_path(source),
-          is_binary(path),
-          line = safe_buffer_cursor_line(pid),
-          is_integer(line),
-          do: {path, line}
+  @spec collect_buffer_cursors_async(EditorState.t()) :: EditorState.t()
+  defp collect_buffer_cursors_async(
+         %EditorState{workspace: %{launchpad: %Launchpad{snapshot_ref: home_ref}}} = state
+       )
+       when is_reference(home_ref) do
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      editor = self()
 
-    EditorState.record_recent_cursors(state, entries)
+      for {pid, {:local, %{path: path}}} <- state.buffer_lifecycle.file_identities.by_pid,
+          is_pid(pid) and is_binary(path) do
+        spawn_cursor_snapshot_task(editor, home_ref, pid, path)
+      end
+    end
+
+    state
   end
 
-  @spec source_path(MingaEditor.State.BufferLifecycle.FileIdentities.source()) :: String.t() | nil
-  defp source_path({:local, %{path: path}}), do: path
-  defp source_path({:named, _label, path}), do: path
+  defp collect_buffer_cursors_async(state), do: state
+
+  @spec spawn_cursor_snapshot_task(pid(), reference(), pid(), String.t()) :: :ok
+  defp spawn_cursor_snapshot_task(editor, home_ref, pid, path) do
+    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+      if line = safe_buffer_cursor_line(pid) do
+        send(editor, {:home_cursor_snapshot, home_ref, path, line})
+      end
+    end)
+
+    :ok
+  end
 
   @spec safe_buffer_cursor_line(pid()) :: non_neg_integer() | nil
   defp safe_buffer_cursor_line(pid) when is_pid(pid) do

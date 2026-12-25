@@ -30,6 +30,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   @max_meta_bytes 64
   @max_snippet_bytes 160
   @max_string8_bytes 255
+  @max_u16 65_535
+  @max_u32 4_294_967_295
   @focused_id_budget_placeholder String.duplicate("x", @max_string8_bytes)
 
   @typedoc """
@@ -162,7 +164,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       path: truncate_utf8(display_path(home.root || home.launch_directory), @max_path_bytes),
       project_icon: if(home.place == :project, do: "minga", else: ""),
       git_branch: truncate_utf8(git_branch, @max_title_bytes),
-      git_changed_count: git_changed_count,
+      git_changed_count: clamp_u32(git_changed_count),
       last_commit_age: truncate_utf8(last_commit_age, 32),
       folder_note: truncate_utf8(folder_note, @max_string8_bytes),
       needs_you_count: 0,
@@ -220,8 +222,8 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       base_model
       | focused_id: focused_id,
         composer_text: clamp_utf8(home.composer_text, EmptyState.max_composer_bytes()),
-        needs_you_count: needs_you_count,
-        working_count: working_count,
+        needs_you_count: clamp_u16(needs_you_count),
+        working_count: clamp_u16(working_count),
         sections: sections
     }
   end
@@ -422,7 +424,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           line_hint: truncate_utf8(Map.get(extra, :line_hint, live_line_hint), 32),
           pinned?: Map.get(extra, :pinned?, live_pinned?),
           minga_edit?: Map.get(extra, :minga_edit?, live_minga_edit?),
-          error_count: Map.get(extra, :error_count, live_error_count)
+          error_count: clamp_u16(Map.get(extra, :error_count, live_error_count))
         }
       end)
 
@@ -477,11 +479,11 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           jump_key: Integer.to_string(i),
           icon_kind: :project,
           unsaved_recovery?: unsaved?,
-          needs_you_count: Map.get(extra, :needs_you_count, needs_you),
-          working_count: Map.get(extra, :working_count, working),
+          needs_you_count: clamp_u16(Map.get(extra, :needs_you_count, needs_you)),
+          working_count: clamp_u16(Map.get(extra, :working_count, working)),
           branch: truncate_utf8(Map.get(extra, :branch, live_branch), 64),
-          changed_count: Map.get(extra, :changed_count, live_changed),
-          open_files_count: Map.get(extra, :open_files_count, live_open_files),
+          changed_count: clamp_u32(Map.get(extra, :changed_count, live_changed)),
+          open_files_count: clamp_u16(Map.get(extra, :open_files_count, live_open_files)),
           recency_label: truncate_utf8(Map.get(extra, :recency_label, age), 32)
         }
       end)
@@ -595,7 +597,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
       id: :recent_chats,
       title: "Recent chats",
       empty: chats_empty_copy(home.place),
-      active_count: active_count,
+      active_count: clamp_u16(active_count),
       items: items
     }
   end
@@ -841,6 +843,14 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp bounded_id(nil), do: nil
   defp bounded_id(id) when is_binary(id) and byte_size(id) <= @max_string8_bytes, do: id
   defp bounded_id(_id), do: nil
+
+  @spec clamp_u16(term()) :: non_neg_integer()
+  defp clamp_u16(n) when is_integer(n), do: n |> max(0) |> min(@max_u16)
+  defp clamp_u16(_other), do: 0
+
+  @spec clamp_u32(term()) :: non_neg_integer()
+  defp clamp_u32(n) when is_integer(n), do: n |> max(0) |> min(@max_u32)
+  defp clamp_u32(_other), do: 0
 
   @spec truncate_utf8(String.t(), pos_integer()) :: String.t()
   defp truncate_utf8(text, max_bytes) when is_binary(text) and byte_size(text) <= max_bytes,

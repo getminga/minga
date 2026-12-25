@@ -1938,6 +1938,21 @@ defmodule MingaEditor do
       ),
       do: {:noreply, schedule_render(state, 16)}
 
+  def handle_info({:home_cursor_snapshot, home_ref, path, line}, state)
+      when is_reference(home_ref) and is_binary(path) and is_integer(line) and line >= 0 do
+    if match?(%MingaEditor.State.Launchpad{snapshot_ref: ^home_ref}, state.workspace.launchpad) do
+      state = MingaEditor.State.record_recent_cursors(state, [{path, line}])
+
+      if MingaEditor.Input.EmptyState.showing_home?(state) do
+        {:noreply, schedule_render(state, 16)}
+      else
+        {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info({:minga_event, event, payload} = msg, state) do
     {:noreply, state |> EventDispatcher.dispatch(event, payload, msg) |> observe_input_focus()}
   end

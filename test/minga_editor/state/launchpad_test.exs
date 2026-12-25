@@ -353,6 +353,168 @@ defmodule MingaEditor.State.LaunchpadTest do
                "/mono/apps/a" => %{branch: "main", changed: 1}
              }
     end
+
+    test "repository-wide GitStatusEvent filters changed counts per monorepo parent and sibling project" do
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b", "/mono/apps/c"]
+        )
+
+      repo_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+          %Minga.Git.StatusEntry{path: "apps/a/two.ex", status: :untracked, staged: false},
+          %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :modified, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(outside, repo_event)
+
+      assert updated.project_git == %{
+               "/mono" => %{branch: "main", changed: 3},
+               "/mono/apps/a" => %{branch: "main", changed: 2},
+               "/mono/apps/b" => %{branch: "main", changed: 1},
+               "/mono/apps/c" => %{branch: "main", changed: 0}
+             }
+    end
+  end
+
+  describe "monorepo seeding from cached Git.Repo" do
+    test "repository-wide Git.Repo seeds filtered counts for parent and sibling rows", %{
+      tmp_dir: dir
+    } do
+      mono = Path.join(dir, "mono")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      app_c = Path.join(mono, "apps/c")
+      for p <- [mono, app_a, app_b, app_c], do: File.mkdir_p!(p)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_branch(mono, "main")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/a/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :untracked, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(mono)
+      end)
+
+      outside =
+        Launchpad.new(project_root: nil, place: :outside, projects: [mono, app_a, app_b, app_c])
+
+      assert outside.project_git == %{
+               mono => %{branch: "main", changed: 3},
+               app_a => %{branch: "main", changed: 2},
+               app_b => %{branch: "main", changed: 1},
+               app_c => %{branch: "main", changed: 0}
+             }
+    end
+
+    test "subproject-scoped Git.Repo seeds only the scoped project, leaving parent and sibling counts unknown",
+         %{tmp_dir: dir} do
+      mono = Path.join(dir, "mono-sub")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_branch(mono, "feat/sub")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :modified, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono, app_a)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(mono)
+      end)
+
+      outside = Launchpad.new(project_root: nil, place: :outside, projects: [mono, app_a, app_b])
+
+      assert outside.project_git == %{
+               app_a => %{branch: "feat/sub", changed: 1}
+             }
+    end
+  end
+
+  test "Launchpad.new reads resident Git status without waiting on a stalled Git.Repo process", %{
+    tmp_dir: dir
+  } do
+    refreshed_proj = Path.join(dir, "refreshed-stalled")
+    uninitialized_proj = Path.join(dir, "pending-stalled")
+    File.mkdir_p!(refreshed_proj)
+    File.mkdir_p!(uninitialized_proj)
+
+    Minga.Git.Stub.set_root(refreshed_proj, refreshed_proj)
+    Minga.Git.Stub.set_branch(refreshed_proj, "main")
+
+    Minga.Git.Stub.set_status(refreshed_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(refreshed_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    :sys.suspend(repo_pid)
+
+    test_pid = self()
+
+    pending_pid =
+      spawn_link(fn ->
+        {:ok, _} = Registry.register(Minga.Git.Repo.Registry, uninitialized_proj, nil)
+        send(test_pid, {:pending_registered, self()})
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    assert_receive {:pending_registered, ^pending_pid}
+
+    on_exit(fn ->
+      if Process.alive?(repo_pid), do: :sys.resume(repo_pid)
+
+      if pid = Minga.Git.Repo.lookup(refreshed_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(refreshed_proj)
+      send(pending_pid, :stop)
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: nil,
+        place: :outside,
+        projects: [refreshed_proj, uninitialized_proj]
+      )
+
+    assert lp.project_git == %{
+             refreshed_proj => %{branch: "main", changed: 1}
+           }
   end
 
   test "Launchpad.new finds cached Git.Repo status through a symlinked project path", %{

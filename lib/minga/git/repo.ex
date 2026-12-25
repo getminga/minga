@@ -186,12 +186,28 @@ defmodule Minga.Git.Repo do
   @doc "Returns cached status for the tracked repo containing `path`, without shelling out to git. Answers `:not_tracked` when the git services are not running."
   @spec cached_status_for_path(String.t()) :: {:ok, status_snapshot()} | :not_tracked
   def cached_status_for_path(path) when is_binary(path) do
-    case tracked_repo_for_path(path) do
+    case tracked_repo_entry_for_path(path) do
       nil -> :not_tracked
-      {_git_root, pid} -> {:ok, status_snapshot(pid)}
+      {_git_root, _pid, %StatusSnapshot{} = snapshot} -> {:ok, snapshot}
+      {_git_root, pid, _uninitialized} -> {:ok, status_snapshot(pid)}
     end
   catch
     :exit, _ -> :not_tracked
+  end
+
+  @doc """
+  Returns the last published status for the tracked repo containing `path` directly from ETS without calling the repo process.
+
+  Returns `{:ok, snapshot}` once the repo has refreshed, `:pending` when a live repo process is registered without a published snapshot yet, or `:not_tracked`.
+  """
+  @spec resident_status_for_path(String.t()) ::
+          {:ok, status_snapshot()} | :pending | :not_tracked
+  def resident_status_for_path(path) when is_binary(path) do
+    case tracked_repo_entry_for_path(path) do
+      {_git_root, _pid, %StatusSnapshot{} = snapshot} -> {:ok, snapshot}
+      {_git_root, _pid, _uninitialized} -> :pending
+      nil -> :not_tracked
+    end
   end
 
   @doc "Returns cached entries, their path base, and branch metadata in one read."
@@ -399,15 +415,23 @@ defmodule Minga.Git.Repo do
 
   @spec tracked_repo_for_path(String.t()) :: {String.t(), pid()} | nil
   defp tracked_repo_for_path(path) do
+    case tracked_repo_entry_for_path(path) do
+      {git_root, pid, _value} -> {git_root, pid}
+      nil -> nil
+    end
+  end
+
+  @spec tracked_repo_entry_for_path(String.t()) :: {String.t(), pid(), term()} | nil
+  defp tracked_repo_entry_for_path(path) do
     if services_running?() do
       path = Path.expand(path)
 
       @registry
-      |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
-      |> Stream.filter(fn {git_root, pid} ->
+      |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
+      |> Stream.filter(fn {git_root, pid, _value} ->
         is_binary(git_root) and path_under_root?(path, git_root) and Process.alive?(pid)
       end)
-      |> Enum.max_by(fn {git_root, _pid} -> byte_size(git_root) end, fn -> nil end)
+      |> Enum.max_by(fn {git_root, _pid, _value} -> byte_size(git_root) end, fn -> nil end)
     end
   end
 
@@ -578,6 +602,8 @@ defmodule Minga.Git.Repo do
         degraded_reason: result.status.degraded_reason
     }
 
+    publish_registry_snapshot(state)
+
     changed =
       entries != old_entries or branch != old_branch or
         ahead != old_ahead or behind != old_behind or
@@ -602,6 +628,16 @@ defmodule Minga.Git.Repo do
     end
 
     state
+  end
+
+  @spec publish_registry_snapshot(t()) :: :ok
+  defp publish_registry_snapshot(state) do
+    if services_running?() do
+      snapshot = StatusSnapshot.new(cached_status_fields(state))
+      _ = Registry.update_value(@registry, state.git_root, fn _previous -> snapshot end)
+    end
+
+    :ok
   end
 
   @spec refresh_path?(String.t()) :: boolean()

@@ -122,6 +122,10 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
 
     send_keys_sync(ctx, "<Space>ph")
 
+    wait_until(ctx, fn state ->
+      state.buffer_lifecycle.recent_cursors[canonical_a] == 11
+    end)
+
     state = editor_state(ctx)
     assert %Launchpad{overrides: %{}} = state.workspace.launchpad
 
@@ -215,6 +219,154 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     model = EmptyStateBuilder.build(build_ctx)
     recent = Enum.find(model.sections, &(&1.id == :recent))
     assert [%{filename: "a.ex", line_hint: "Ln 12"}] = recent.items
+  end
+
+  test "opening Home does not wait on a stalled background buffer and still updates the active buffer line",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "stalled-bg")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..20, "\n", &"line_#{&1}")
+    file_a = Path.join(root, "lib/a.ex")
+    file_b = Path.join(root, "lib/b.ex")
+    File.write!(file_a, lines <> "\n")
+    File.write!(file_b, lines <> "\n")
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_a = Path.join(canonical_root, "lib/a.ex")
+    canonical_b = Path.join(canonical_root, "lib/b.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex", "lib/b.ex"]})
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_b)
+    bg_buffer = editor_state(ctx).workspace.buffers.active
+
+    :ok = MingaEditor.open_file(ctx.editor, canonical_a)
+    :ok = Minga.Project.record_file(project, canonical_a)
+    _ = Minga.Project.recent_visits(project)
+
+    send_keys_sync(ctx, "12G")
+
+    :sys.suspend(bg_buffer)
+    on_exit(fn -> if Process.alive?(bg_buffer), do: :sys.resume(bg_buffer) end)
+
+    send_keys_sync(ctx, "<Space>ph")
+    assert %Launchpad{} = editor_state(ctx).workspace.launchpad
+
+    wait_until(ctx, fn state ->
+      state.buffer_lifecycle.recent_cursors[canonical_a] == 11
+    end)
+  end
+
+  test "named remote buffer cursor does not leak into local recent file line hints",
+       %{tmp_dir: tmp} do
+    root = Path.join(tmp, "remote-collision")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.write!(Path.join(root, "mix.exs"), "defmodule P.MixProject, do: nil\n")
+
+    lines = Enum.map_join(1..30, "\n", &"line_#{&1}")
+    file_a = Path.join(root, "lib/a.ex")
+    File.write!(file_a, lines <> "\n")
+    {:ok, canonical_root} = Minga.Project.Root.canonical_path(root)
+    canonical_a = Path.join(canonical_root, "lib/a.ex")
+
+    project =
+      start_supervised!(
+        {Minga.Project,
+         name: nil,
+         subscribe: false,
+         command_frecency: %{},
+         startup_directory: canonical_root,
+         file_find_module: Minga.Project.SlowFileFind},
+        id: make_ref()
+      )
+
+    %{rebuild_pid: worker} = Call.state(project)
+    :ok = Minga.Project.SlowFileFind.complete(worker, {:ok, ["mix.exs", "lib/a.ex"]})
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: canonical_root,
+        project_server: project,
+        rendering: :disabled
+      )
+
+    remote_buffer =
+      start_supervised!(
+        {BufferProcess, file_path: canonical_a, storage: {:remote, node(), canonical_a}},
+        id: make_ref()
+      )
+
+    Minga.Buffer.move_to(remote_buffer, {24, 0})
+
+    :ok = Minga.Project.record_file(project, canonical_a)
+    _ = Minga.Project.recent_visits(project)
+
+    Call.replace_state(ctx.editor, fn state ->
+      state
+      |> MingaEditor.Handlers.BufferRegistry.add_buffer(remote_buffer)
+      |> put_in(
+        [
+          Access.key!(:workspace),
+          Access.key!(:windows),
+          Access.key!(:map),
+          state.workspace.windows.active,
+          Access.key!(:cursor)
+        ],
+        {24, 0}
+      )
+    end)
+
+    send_keys_sync(ctx, "<Space>ph")
+    state = editor_state(ctx)
+    assert state.buffer_lifecycle.recent_cursors == %{}
+
+    input = Input.from_editor_state(state)
+
+    build_ctx = %MingaEditor.Frontend.Emit.Context{
+      intent: input.intent,
+      workspace: input.workspace,
+      windows: input.windows,
+      layout: input.layout,
+      font_registry: input.font_registry,
+      title: "Minga"
+    }
+
+    model = EmptyStateBuilder.build(build_ctx)
+    recent = Enum.find(model.sections, &(&1.id == :recent))
+    assert [%{filename: "a.ex", line_hint: ""}] = recent.items
+
+    # Closing the named remote buffer must not leak its cursor into local recent_cursors either.
+    Call.replace_state(ctx.editor, fn s ->
+      %{active_id: nil, tabs: [%{id: tab_id} | _]} = s.shell_runtime.state.tab_bar
+
+      s
+      |> MingaEditor.TabWorkflow.switch(tab_id)
+      |> BufferManagement.execute(:kill_buffer)
+    end)
+
+    assert editor_state(ctx).buffer_lifecycle.recent_cursors == %{}
   end
 
   defp initial_state(buffer, tmp) do

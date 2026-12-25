@@ -69,6 +69,7 @@ defmodule MingaEditor.State.Launchpad do
           composer_text: String.t(),
           pending_g?: boolean(),
           waiting: MapSet.t(String.t()),
+          snapshot_ref: reference() | nil,
           overrides: home_overrides()
         }
 
@@ -89,6 +90,7 @@ defmodule MingaEditor.State.Launchpad do
             composer_text: "",
             pending_g?: false,
             waiting: MapSet.new(),
+            snapshot_ref: nil,
             overrides: %{}
 
   @known_home_actions [
@@ -149,21 +151,27 @@ defmodule MingaEditor.State.Launchpad do
     composer_focused? =
       Keyword.get_lazy(opts, :composer_focused?, fn -> editing_model == :cua end)
 
+    canonical_root = if(root, do: canonical(root))
+    canonical_projects = Map.new(projects, &{&1, canonical(&1)})
+
     {git, git_statuses} =
       resolve_initial_git(
         opts,
         place,
         root,
+        canonical_root,
         Keyword.get(opts, :events_registry, Minga.Events.default_registry())
       )
 
     project_git =
-      Keyword.get_lazy(opts, :project_git, fn -> project_git_of(projects) end)
+      Keyword.get_lazy(opts, :project_git, fn ->
+        project_git_of(projects, canonical_projects)
+      end)
 
     home = %__MODULE__{
       place: place,
       root: root,
-      canonical_root: if(root, do: canonical(root)),
+      canonical_root: canonical_root,
       launch_directory: Keyword.get_lazy(opts, :launch_directory, &launch_directory/0),
       git: git,
       git_statuses: git_statuses,
@@ -171,10 +179,11 @@ defmodule MingaEditor.State.Launchpad do
       recent_visits: visits |> Enum.take(@max_rows) |> Map.new(),
       project_visits: project_visits |> Enum.take(@max_rows) |> Map.new(),
       projects: projects,
-      canonical_projects: Map.new(projects, &{&1, canonical(&1)}),
+      canonical_projects: canonical_projects,
       project_git: project_git,
       composer_focused?: composer_focused?,
       composer_text: Keyword.get(opts, :composer_text, "") |> clamp_composer_text(),
+      snapshot_ref: Keyword.get_lazy(opts, :snapshot_ref, &make_ref/0),
       overrides: overrides
     }
 
@@ -575,21 +584,21 @@ defmodule MingaEditor.State.Launchpad do
     scope_canonical = canonical(scope_root)
 
     {git, git_statuses} =
-      if is_binary(home.root) and
-           path_in_git_root?(home.root, home.canonical_root, scope_root, scope_canonical) do
-        {git_facts(event), git_statuses_from_entries(event.entries, scope_root)}
-      else
-        {home.git, home.git_statuses}
+      case header_git_update(home, event, scope_root, scope_canonical) do
+        {:ok, updated_git} ->
+          {updated_git, git_statuses_from_entries(event.entries, scope_root)}
+
+        :ignore ->
+          {home.git, home.git_statuses}
       end
 
     project_git =
       Enum.reduce(home.projects, home.project_git, fn proj_root, acc ->
         proj_canonical = Map.get(home.canonical_projects, proj_root)
 
-        if path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
-          Map.put(acc, proj_root, git_facts(event))
-        else
-          acc
+        case project_git_facts(proj_root, proj_canonical, event, scope_root, scope_canonical) do
+          {:ok, facts} -> Map.put(acc, proj_root, facts)
+          :ignore -> acc
         end
       end)
 
@@ -597,6 +606,20 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   def accept_git(%__MODULE__{} = home, _event), do: home
+
+  @spec header_git_update(t(), map(), String.t(), String.t()) :: {:ok, git()} | :ignore
+  defp header_git_update(%__MODULE__{root: root}, _event, _scope_root, _scope_canonical)
+       when not is_binary(root),
+       do: :ignore
+
+  defp header_git_update(
+         %__MODULE__{root: root, canonical_root: canonical_root},
+         event,
+         scope_root,
+         scope_canonical
+       ) do
+    project_git_facts(root, canonical_root, event, scope_root, scope_canonical)
+  end
 
   @type task :: {String.t(), MingaEditor.Agent.Tasks.Entry.t(), String.t() | nil}
 
@@ -696,14 +719,19 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec resolve_initial_git(keyword(), place(), String.t() | nil, Minga.Events.registry()) ::
-          {git() | nil, %{String.t() => String.t()}}
-  defp resolve_initial_git(opts, place, root, registry) do
+  @spec resolve_initial_git(
+          keyword(),
+          place(),
+          String.t() | nil,
+          String.t() | nil,
+          Minga.Events.registry()
+        ) :: {git() | nil, %{String.t() => String.t()}}
+  defp resolve_initial_git(opts, place, root, canonical_root, registry) do
     if Keyword.has_key?(opts, :git) do
       git = Keyword.get(opts, :git)
       {git, explicit_git_statuses(opts, git, root)}
     else
-      git_of(place, root, registry)
+      git_of(place, root, canonical_root, registry)
     end
   end
 
@@ -723,56 +751,150 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_of(place(), String.t() | nil, Minga.Events.registry()) ::
+  @spec git_of(place(), String.t() | nil, String.t() | nil, Minga.Events.registry()) ::
           {git() | nil, %{String.t() => String.t()}}
-  defp git_of(:project, root, registry) do
-    case cached_git_status(root) do
-      {:ok, %{branch: branch} = facts} when is_binary(branch) ->
-        base = Map.get(facts, :entry_base_path) || Map.get(facts, :git_root) || root
-        {git_facts(facts), git_statuses_from_entries(facts.entries, base)}
+  defp git_of(:project, root, canonical_root, registry) when is_binary(root) do
+    case resident_git_status(root) do
+      {:ok, %{branch: branch} = snapshot} when is_binary(branch) ->
+        scope_root = Map.get(snapshot, :entry_base_path) || snapshot.git_root || root
+        scope_canonical = canonical(scope_root)
+
+        case project_git_facts(root, canonical_root, snapshot, scope_root, scope_canonical) do
+          {:ok, git} -> {git, git_statuses_from_entries(snapshot.entries, scope_root)}
+          :ignore -> {nil, %{}}
+        end
 
       :not_tracked ->
         request_git_status(root, registry)
-
         {nil, %{}}
 
-      _pending ->
+      _pending_or_no_branch ->
         {nil, %{}}
     end
   end
 
-  defp git_of(_place, _root, _registry), do: {nil, %{}}
+  defp git_of(_place, _root, _canonical_root, _registry), do: {nil, %{}}
 
-  @spec project_git_of([String.t()]) :: %{String.t() => git()}
-  defp project_git_of([]), do: %{}
+  @spec project_git_of([String.t()], %{String.t() => String.t()}) :: %{String.t() => git()}
+  defp project_git_of([], _canonical_projects), do: %{}
 
-  defp project_git_of(projects) do
-    Enum.reduce(projects, %{}, fn root, acc ->
-      case cached_git_status(root) do
-        {:ok, %{branch: branch} = facts} when is_binary(branch) ->
-          Map.put(acc, root, git_facts(facts))
-
-        _other ->
-          acc
-      end
+  defp project_git_of(projects, canonical_projects) do
+    Enum.reduce(projects, %{}, fn proj_root, acc ->
+      proj_canonical = Map.get(canonical_projects, proj_root)
+      put_resident_project_git(acc, proj_root, proj_canonical)
     end)
   end
 
-  @spec cached_git_status(String.t()) ::
-          {:ok, Minga.Git.Repo.status_snapshot()} | :not_tracked
-  defp cached_git_status(root) do
-    case Minga.Git.Repo.cached_status_for_path(root) do
+  @spec put_resident_project_git(%{String.t() => git()}, String.t(), String.t() | nil) ::
+          %{String.t() => git()}
+  defp put_resident_project_git(acc, proj_root, proj_canonical) do
+    with {:ok, %{branch: branch} = snapshot} when is_binary(branch) <-
+           resident_git_status(proj_root),
+         scope_root when is_binary(scope_root) <-
+           Map.get(snapshot, :entry_base_path) || Map.get(snapshot, :git_root),
+         scope_canonical = canonical(scope_root),
+         {:ok, facts} <-
+           project_git_facts(proj_root, proj_canonical, snapshot, scope_root, scope_canonical) do
+      Map.put(acc, proj_root, facts)
+    else
+      _unavailable -> acc
+    end
+  end
+
+  @spec resident_git_status(String.t()) ::
+          {:ok, Minga.Git.Repo.status_snapshot()} | :pending | :not_tracked
+  defp resident_git_status(root) do
+    case Minga.Git.Repo.resident_status_for_path(root) do
       {:ok, _snapshot} = ok ->
         ok
+
+      :pending ->
+        :pending
 
       :not_tracked ->
         canonical_root = canonical(root)
 
         if canonical_root != Path.expand(root),
-          do: Minga.Git.Repo.cached_status_for_path(canonical_root),
+          do: Minga.Git.Repo.resident_status_for_path(canonical_root),
           else: :not_tracked
     end
   end
+
+  @spec project_git_facts(
+          String.t(),
+          String.t() | nil,
+          map(),
+          String.t(),
+          String.t()
+        ) :: {:ok, git()} | :ignore
+  defp project_git_facts(
+         proj_root,
+         proj_canonical,
+         %{branch: branch} = snapshot,
+         scope_root,
+         scope_canonical
+       )
+       when is_binary(branch) and is_binary(scope_root) do
+    if path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
+      changed =
+        scoped_changed_count(
+          snapshot.entries,
+          proj_root,
+          proj_canonical,
+          scope_root,
+          scope_canonical
+        )
+
+      {:ok, build_git_facts(branch, changed, Map.get(snapshot, :last_commit_at))}
+    else
+      :ignore
+    end
+  end
+
+  defp project_git_facts(_proj_root, _proj_canonical, _snapshot, _scope_root, _scope_canonical),
+    do: :ignore
+
+  @spec scoped_changed_count(
+          term(),
+          String.t(),
+          String.t() | nil,
+          String.t(),
+          String.t()
+        ) :: non_neg_integer()
+  defp scoped_changed_count(entries, proj_root, proj_canonical, scope_root, scope_canonical)
+       when is_list(entries) do
+    if same_root?(proj_root, proj_canonical, scope_root, scope_canonical) do
+      length(entries)
+    else
+      Enum.count(
+        entries,
+        &entry_in_root?(&1, scope_root, scope_canonical, proj_root, proj_canonical)
+      )
+    end
+  end
+
+  defp scoped_changed_count(_entries, _proj_root, _proj_canonical, _scope_root, _scope_canonical),
+    do: 0
+
+  @spec same_root?(String.t(), String.t() | nil, String.t(), String.t()) :: boolean()
+  defp same_root?(left, left_canonical, right, right_canonical) do
+    Path.expand(left) == Path.expand(right) or
+      (is_binary(left_canonical) and left_canonical == right_canonical)
+  end
+
+  @spec entry_in_root?(term(), String.t(), String.t(), String.t(), String.t() | nil) ::
+          boolean()
+  defp entry_in_root?(%{path: entry_path}, scope_root, scope_canonical, proj_root, proj_canonical)
+       when is_binary(entry_path) do
+    expanded = Path.expand(entry_path, scope_root)
+    canonical_entry = Path.expand(entry_path, scope_canonical)
+
+    under_git_root?(expanded, proj_root) or
+      (is_binary(proj_canonical) and under_git_root?(canonical_entry, proj_canonical))
+  end
+
+  defp entry_in_root?(_entry, _scope_root, _scope_canonical, _proj_root, _proj_canonical),
+    do: false
 
   @spec path_in_git_root?(String.t(), String.t() | nil, String.t(), String.t()) :: boolean()
   defp path_in_git_root?(path, canonical_path, git_root, canonical_git_root) do
@@ -862,9 +984,9 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec git_facts(map()) :: git()
-  defp git_facts(%{branch: branch, entries: entries, last_commit_at: at}) do
-    facts = %{branch: branch, changed: length(entries)}
+  @spec build_git_facts(String.t(), non_neg_integer(), integer() | nil) :: git()
+  defp build_git_facts(branch, changed, at) do
+    facts = %{branch: branch, changed: changed}
     if is_integer(at), do: Map.put(facts, :last_commit_at, at), else: facts
   end
 

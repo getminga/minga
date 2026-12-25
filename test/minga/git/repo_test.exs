@@ -556,6 +556,47 @@ defmodule Minga.Git.RepoTest do
                {:ok, {true, :status_timeout}}
     end
 
+    test "resident_status_for_path reads refreshed snapshots without calling a suspended repo process",
+         %{tmp_dir: dir} do
+      events_registry = start_events_registry()
+      GitStub.set_root(dir, dir)
+      GitStub.set_branch(dir, "main")
+      entry = %StatusEntry{path: "lib/foo.ex", status: :modified, staged: false}
+      GitStub.set_status(dir, [entry])
+      on_exit(fn -> GitStub.clear(dir) end)
+
+      repo = start_repo(dir, events_registry: events_registry)
+      Repo.await_refresh(repo)
+
+      :sys.suspend(repo)
+      on_exit(fn -> if Process.alive?(repo), do: :sys.resume(repo) end)
+
+      assert {:ok, %StatusSnapshot{branch: "main", entries: [^entry]}} =
+               Repo.resident_status_for_path(Path.join(dir, "lib/foo.ex"))
+    end
+
+    test "resident_status_for_path returns :pending when registered without a published snapshot",
+         %{tmp_dir: dir} do
+      test_pid = self()
+
+      repo =
+        Task.async(fn ->
+          {:ok, _} = Registry.register(Minga.Git.Repo.Registry, dir, nil)
+          send(test_pid, {:registered, self()})
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      repo_pid = repo.pid
+      assert_receive {:registered, ^repo_pid}
+      assert Repo.resident_status_for_path(Path.join(dir, "lib/foo.ex")) == :pending
+
+      send(repo_pid, :stop)
+      assert Task.await(repo, wait_timeout()) == :ok
+    end
+
     test "clears the degraded flag once status succeeds again", %{tmp_dir: dir} do
       events_registry = start_events_registry()
       GitStub.set_root(dir, dir)

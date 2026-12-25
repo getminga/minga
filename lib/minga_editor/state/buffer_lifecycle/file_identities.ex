@@ -74,6 +74,15 @@ defmodule MingaEditor.State.BufferLifecycle.FileIdentities do
     end
   end
 
+  @doc "Returns the local filesystem path for a locally backed buffer, or nil for named/remote or unknown buffers."
+  @spec local_path(t(), pid()) :: String.t() | nil
+  def local_path(%__MODULE__{by_pid: by_pid}, pid) do
+    case Map.get(by_pid, pid) do
+      {:local, %{path: path}} -> path
+      _other -> nil
+    end
+  end
+
   @doc "Returns whether a tracked path belongs to a named remote buffer, not a local file."
   @spec remote_path?(t(), pid()) :: boolean()
   def remote_path?(%__MODULE__{by_pid: by_pid}, pid),
