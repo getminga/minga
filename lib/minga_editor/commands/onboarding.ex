@@ -327,24 +327,47 @@ defmodule MingaEditor.Commands.Onboarding do
         state
 
       %Onboarding{} = onboarding ->
-        if Interaction.onboarding_save?(state.interaction) do
-          state
-        else
-          draft = Onboarding.draft_options(onboarding)
-
-          request =
-            OnboardingSave.request(
-              onboarding.config_path,
-              onboarding.gui_settings_path,
-              draft,
-              writer_server,
-              config_write_opts
-            )
-
-          dispatch_finish(state, onboarding, request)
-        end
+        finish_when_idle(state, onboarding, writer_server, config_write_opts)
     end)
   end
+
+  @spec finish_when_idle(state(), Onboarding.t(), GenServer.server(), keyword()) :: state()
+  defp finish_when_idle(state, onboarding, writer_server, config_write_opts) do
+    cond do
+      Interaction.onboarding_save?(state.interaction) ->
+        state
+
+      quit_in_progress?(state) ->
+        put_onboarding(
+          state,
+          Onboarding.set_save_error(
+            onboarding,
+            "Quit in progress. Cancel quit or wait for it to finish before saving setup."
+          )
+        )
+
+      true ->
+        draft = Onboarding.draft_options(onboarding)
+
+        request =
+          OnboardingSave.request(
+            onboarding.config_path,
+            onboarding.gui_settings_path,
+            draft,
+            writer_server,
+            config_write_opts
+          )
+
+        dispatch_finish(state, onboarding, request)
+    end
+  end
+
+  @spec quit_in_progress?(state()) :: boolean()
+  defp quit_in_progress?(%{session: %{application_quit: app_quit, pending_quit: pending}}) do
+    app_quit != :idle or pending != nil
+  end
+
+  defp quit_in_progress?(_state), do: false
 
   @spec dispatch_finish(state(), Onboarding.t(), MingaEditor.Effect.Request.t()) :: state()
   defp dispatch_finish(%EditorState{effect_scheduler: nil} = state, onboarding, request) do

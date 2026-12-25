@@ -2064,7 +2064,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         state = MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
         %{state | session: SessionState.request_quit(state.session, prompt)}
 
-      :none ->
+      tag when tag in [:none, :onboarding, :new_project] ->
         %{state | session: SessionState.request_quit(state.session, prompt)}
     end
   end
