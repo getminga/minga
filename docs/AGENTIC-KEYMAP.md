@@ -396,7 +396,7 @@ These apply while the composer is not focused.
 | `gb` | Go back to the source line, after `SPC a W` brought you here |
 | `↩` | Expand or fold a focused activity rail; otherwise focus the composer |
 | `i`, `a`, `A` | Focus the composer |
-| `s` | Switch agent |
+| `s` | Sessions |
 | `Tab` | Open the agent's review |
 | `⌘.` | Stop the agent's turn on macOS; the queue is kept (`SPC a s` everywhere) |
 | `r` | Retry or set up a provider, when the agent failed to start |

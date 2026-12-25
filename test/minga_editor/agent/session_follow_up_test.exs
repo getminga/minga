@@ -151,7 +151,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         |> MingaEditor.Shell.Traditional.Workflow.install_agent_ui(ui)
         |> Conversations.open_in_split(id)
 
-      {legacy, path, bytes} = legacy_record()
+      {legacy, path, bytes, prompt} = legacy_record()
       choice = saved_choice(state, legacy)
       assert %Item{id: {^legacy, {:legacy_import, {^id, ^session}}}} = choice
       pending = AgentSessionSource.on_select(choice, state)
@@ -183,14 +183,14 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       copy_id =
         SessionStore.list_recoverable()
         |> Enum.find_value(fn
-          {:conversation, %{id: copy, title: ^legacy}} when copy != legacy -> copy
+          {:conversation, %{id: copy, title: ^prompt}} when copy != legacy -> copy
           _unrelated -> nil
         end)
 
       assert is_binary(copy_id)
       on_exit(fn -> SessionStore.delete(copy_id) end)
       assert {:ok, %{messages: messages}} = SessionStore.load(copy_id)
-      assert {:user, "legacy prompt"} in messages
+      assert {:user, prompt} in messages
 
       if completion == :at_origin, do: assert(Conversations.focused_id(imported) == copy_id)
     end
@@ -2320,6 +2320,7 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
 
   defp legacy_record do
     id = unique_id("legacy")
+    prompt = "legacy prompt #{id}"
     dir = SessionStore.sessions_dir()
     File.mkdir_p!(dir)
     path = Path.join(dir, id <> ".json")
@@ -2333,12 +2334,12 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
         "title" => id,
         "model_name" => "test-model",
         "provider_name" => "native",
-        "messages" => [%{"type" => "user", "text" => "legacy prompt"}],
+        "messages" => [%{"type" => "user", "text" => prompt}],
         "usage" => %{}
       })
 
     File.write!(path, bytes)
-    {id, path, bytes}
+    {id, path, bytes, prompt}
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)

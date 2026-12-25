@@ -2645,7 +2645,7 @@ defmodule MingaEditor.Commands.Agent do
     {:agent_start_search, "Start agent search", :scope_start_search},
     {:agent_next_search_match, "Next agent search match", :scope_next_search_match},
     {:agent_prev_search_match, "Previous agent search match", :scope_prev_search_match},
-    {:agent_session_switcher, "Switch agent", :scope_session_switcher},
+    {:agent_session_switcher, "Sessions", :scope_session_switcher},
     {:agent_close, "Return to editor", :scope_close},
     {:agent_provenance_return, "Return to provenance source line", :scope_provenance_return},
     {:agent_dismiss_or_noop, "Dismiss agent or no-op", :scope_dismiss_or_noop},
@@ -2784,7 +2784,7 @@ defmodule MingaEditor.Commands.Agent do
       },
       %Minga.Command{
         name: :agent_session_history,
-        description: "Switch agent",
+        description: "Sessions",
         requires_buffer: false,
         execute: &MingaEditor.UI.Picker.AgentSessionSource.open/1
       }
