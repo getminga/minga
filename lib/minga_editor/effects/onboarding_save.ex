@@ -10,7 +10,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Writer
   alias Minga.Core.FileIdentity
-  alias Minga.Project.WriteTarget
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
@@ -67,15 +66,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
          {:ok, config_target_info, snapshot} <- snapshot_config(config_path),
          :ok <-
            reject_shared_target(config_target_info, gui_preflight.target_info, gui_settings_path) do
-      pre_clear_stamp =
-        case gui_preflight.target_info do
-          %{exists?: true, stat: %File.Stat{type: :regular} = stat} ->
-            WriteTarget.regular_stamp(stat)
-
-          _other ->
-            nil
-        end
-
       commit_with_rollback(
         config_path,
         snapshot,
@@ -83,7 +73,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
         writer_server,
         gui_settings_path,
         gui_preflight,
-        pre_clear_stamp,
         keys
       )
     end
@@ -272,7 +261,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
           GenServer.server(),
           String.t(),
           Writer.preflight_result(),
-          WriteTarget.stamp() | nil,
           [OnboardingWriter.managed_key()]
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp commit_with_rollback(
@@ -282,7 +270,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          gui_settings_path,
          gui_preflight,
-         pre_clear_stamp,
          keys
        ) do
     case OnboardingWriter.write_with_receipt(draft,
@@ -301,7 +288,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
           writer_server,
           gui_settings_path,
           gui_preflight,
-          pre_clear_stamp,
           keys
         )
     end
@@ -314,7 +300,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
           GenServer.server(),
           String.t(),
           Writer.preflight_result(),
-          WriteTarget.stamp() | nil,
           [OnboardingWriter.managed_key()]
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp clear_settings_or_rollback(
@@ -324,7 +309,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          gui_settings_path,
          gui_preflight,
-         pre_clear_stamp,
          keys
        ) do
     commit_token = make_ref()
@@ -334,6 +318,8 @@ defmodule MingaEditor.Effects.OnboardingSave do
         writer_server,
         keys,
         expected_target: gui_preflight.target_info,
+        expected_stamp: gui_preflight.expected_stamp,
+        expected_content_hash: gui_preflight.expected_content_hash,
         commit_observer: {self(), commit_token}
       )
 
@@ -350,22 +336,36 @@ defmodule MingaEditor.Effects.OnboardingSave do
           snapshot,
           receipt,
           gui_settings_path,
-          gui_preflight,
-          pre_clear_stamp
+          gui_preflight
         )
 
-      {:error, reason} ->
-        drain_commit_observer(commit_token)
-
-        handle_clear_failure(
-          reason,
+      {:error, :write_outcome_unconfirmed} ->
+        resolve_unconfirmed_clear(
+          commit_token,
+          :write_outcome_unconfirmed,
           config_path,
           snapshot,
           receipt,
           gui_settings_path,
-          gui_preflight,
-          pre_clear_stamp
+          gui_preflight
         )
+
+      {:error, :noproc} ->
+        drain_commit_observer(commit_token)
+
+        reconcile_unconfirmed_clear(
+          :noproc,
+          :noproc,
+          config_path,
+          snapshot,
+          receipt,
+          gui_settings_path,
+          gui_preflight
+        )
+
+      {:error, reason} ->
+        drain_commit_observer(commit_token)
+        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
     end
   end
 
@@ -376,8 +376,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.snapshot(),
           OnboardingWriter.write_receipt() | nil,
           String.t(),
-          Writer.preflight_result(),
-          WriteTarget.stamp() | nil
+          Writer.preflight_result()
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp resolve_writer_exit(
          commit_token,
@@ -386,8 +385,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
          snapshot,
          receipt,
          gui_settings_path,
-         gui_preflight,
-         pre_clear_stamp
+         gui_preflight
        ) do
     case take_commit_participant(commit_token) do
       nil ->
@@ -405,8 +403,55 @@ defmodule MingaEditor.Effects.OnboardingSave do
           snapshot,
           receipt,
           gui_settings_path,
-          gui_preflight,
-          pre_clear_stamp
+          gui_preflight
+        )
+    end
+  end
+
+  @spec resolve_unconfirmed_clear(
+          reference(),
+          term(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          OnboardingWriter.write_receipt() | nil,
+          String.t(),
+          Writer.preflight_result()
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp resolve_unconfirmed_clear(
+         commit_token,
+         reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         gui_preflight
+       ) do
+    case take_commit_participant(commit_token) do
+      nil ->
+        drain_commit_observer(commit_token)
+
+        reconcile_unconfirmed_clear(
+          :worker_lost,
+          reason,
+          config_path,
+          snapshot,
+          receipt,
+          gui_settings_path,
+          gui_preflight
+        )
+
+      worker ->
+        status = await_participant_outcome(commit_token, worker)
+        drain_commit_observer(commit_token)
+
+        resolve_participant_status(
+          status,
+          reason,
+          config_path,
+          snapshot,
+          receipt,
+          gui_settings_path,
+          gui_preflight
         )
     end
   end
@@ -421,7 +466,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   @spec await_participant_outcome(reference(), pid()) ::
-          :committed | :aborted | {:refused, term()} | {:unconfirmed, term()}
+          :committed
+          | :aborted
+          | {:refused, term()}
+          | {:unconfirmed, Writer.unconfirmed_outcome()}
   defp await_participant_outcome(commit_token, worker) do
     ref = Process.monitor(worker)
 
@@ -431,7 +479,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           outcome_status
 
         {:DOWN, ^ref, :process, ^worker, _reason} ->
-          {:unconfirmed, :write_outcome_unconfirmed}
+          {:unconfirmed, :worker_lost}
       end
 
     Process.demonitor(ref, [:flush])
@@ -449,14 +497,16 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   @spec resolve_participant_status(
-          :committed | :aborted | {:refused, term()} | {:unconfirmed, term()},
+          :committed
+          | :aborted
+          | {:refused, term()}
+          | {:unconfirmed, Writer.unconfirmed_outcome()},
           term(),
           String.t(),
           OnboardingWriter.snapshot(),
           OnboardingWriter.write_receipt() | nil,
           String.t(),
-          Writer.preflight_result(),
-          WriteTarget.stamp() | nil
+          Writer.preflight_result()
         ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
   defp resolve_participant_status(
          :committed,
@@ -465,8 +515,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
          _snapshot,
          _receipt,
          _gui_settings_path,
-         _gui_preflight,
-         _pre_clear_stamp
+         _gui_preflight
        ),
        do: {:ok, :committed}
 
@@ -477,8 +526,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
          snapshot,
          receipt,
          gui_settings_path,
-         _gui_preflight,
-         _pre_clear_stamp
+         _gui_preflight
        ) do
     rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
   end
@@ -490,84 +538,66 @@ defmodule MingaEditor.Effects.OnboardingSave do
          snapshot,
          receipt,
          gui_settings_path,
-         _gui_preflight,
-         _pre_clear_stamp
+         _gui_preflight
        ) do
     rollback_config(config_path, snapshot, receipt, gui_settings_path, refusal_reason)
   end
 
   defp resolve_participant_status(
-         {:unconfirmed, unconfirmed_reason},
-         _reason,
-         config_path,
-         snapshot,
-         receipt,
-         gui_settings_path,
-         gui_preflight,
-         pre_clear_stamp
-       ) do
-    handle_clear_failure(
-      unconfirmed_reason,
-      config_path,
-      snapshot,
-      receipt,
-      gui_settings_path,
-      gui_preflight,
-      pre_clear_stamp
-    )
-  end
-
-  @spec handle_clear_failure(
-          term(),
-          String.t(),
-          OnboardingWriter.snapshot(),
-          OnboardingWriter.write_receipt() | nil,
-          String.t(),
-          Writer.preflight_result(),
-          WriteTarget.stamp() | nil
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  defp handle_clear_failure(
+         {:unconfirmed, outcome_kind},
          reason,
          config_path,
          snapshot,
          receipt,
          gui_settings_path,
-         gui_preflight,
-         pre_clear_stamp
+         gui_preflight
        ) do
-    if ambiguous_clear_error?(reason) do
-      case Writer.verify_cleared_overlay(
-             gui_settings_path,
-             gui_preflight.target_info,
-             pre_clear_stamp,
-             gui_preflight.expected_bytes,
-             reason
-           ) do
-        :committed ->
-          {:ok, :committed}
-
-        :not_committed ->
-          rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
-
-        :ambiguous ->
-          {:error,
-           {:save_error,
-            OnboardingWriter.format_ambiguous_settings_error(
-              config_path,
-              gui_settings_path,
-              reason
-            )}}
-      end
-    else
-      rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
-    end
+    reconcile_unconfirmed_clear(
+      outcome_kind,
+      reason,
+      config_path,
+      snapshot,
+      receipt,
+      gui_settings_path,
+      gui_preflight
+    )
   end
 
-  @spec ambiguous_clear_error?(term()) :: boolean()
-  defp ambiguous_clear_error?(:write_outcome_unconfirmed), do: true
-  defp ambiguous_clear_error?(:noproc), do: true
-  defp ambiguous_clear_error?({:writer_exited, _reason}), do: true
-  defp ambiguous_clear_error?(_reason), do: false
+  @spec reconcile_unconfirmed_clear(
+          Writer.unconfirmed_outcome(),
+          term(),
+          String.t(),
+          OnboardingWriter.snapshot(),
+          OnboardingWriter.write_receipt() | nil,
+          String.t(),
+          Writer.preflight_result()
+        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+  defp reconcile_unconfirmed_clear(
+         outcome_kind,
+         reason,
+         config_path,
+         snapshot,
+         receipt,
+         gui_settings_path,
+         gui_preflight
+       ) do
+    case Writer.verify_cleared_overlay(gui_settings_path, gui_preflight, outcome_kind) do
+      :committed ->
+        {:ok, :committed}
+
+      :not_committed ->
+        rollback_config(config_path, snapshot, receipt, gui_settings_path, reason)
+
+      :ambiguous ->
+        {:error,
+         {:save_error,
+          OnboardingWriter.format_ambiguous_settings_error(
+            config_path,
+            gui_settings_path,
+            reason
+          )}}
+    end
+  end
 
   @spec rollback_config(
           String.t(),

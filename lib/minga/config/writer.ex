@@ -30,8 +30,11 @@ defmodule Minga.Config.Writer do
   @type preflight_result :: %{
           target_info: target_info(),
           expected_bytes: binary(),
-          write_needed?: boolean()
+          write_needed?: boolean(),
+          expected_stamp: WriteTarget.stamp() | nil,
+          expected_content_hash: binary() | nil
         }
+  @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
@@ -190,12 +193,15 @@ defmodule Minga.Config.Writer do
       with :ok <- verify_loaded_overlay(state.load_error),
            :ok <- verify_expected_path(state.path, expected_path),
            {:ok, target_info} <- inspect_target(state.path),
-           :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes) do
+           :ok <- check_clear_preflight(target_info, write_needed?, expected_bytes),
+           {:ok, expected_stamp, expected_hash} <- capture_target_revision(target_info) do
         {:ok,
          %{
            target_info: target_info,
            expected_bytes: expected_bytes,
-           write_needed?: write_needed?
+           write_needed?: write_needed?,
+           expected_stamp: expected_stamp,
+           expected_content_hash: expected_hash
          }}
       end
 
@@ -211,11 +217,11 @@ defmodule Minga.Config.Writer do
     remaining = Map.drop(state.values, names)
     pending_options = drop_pending_options(state.pending_options, names)
     expected_target = Keyword.get(opts, :expected_target)
-    native_opts = Keyword.take(opts, [:commit_observer])
+    native_opts = Keyword.take(opts, [:commit_observer, :expected_stamp, :expected_content_hash])
 
     with :ok <- verify_loaded_overlay(state.load_error),
          {:ok, target_info} <- inspect_target(state.path),
-         :ok <- verify_expected_clear_target(target_info, expected_target) do
+         :ok <- verify_expected_clear_target(target_info, expected_target, opts) do
       perform_clear_options(target_info, remaining, pending_options, native_opts, state)
     else
       {:error, reason} ->
@@ -371,43 +377,32 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @doc "Verifies whether `gui_settings_path` on disk committed exact `expected_bytes` while preserving target identity."
-  @spec verify_cleared_overlay(
-          String.t(),
-          target_info(),
-          WriteTarget.stamp() | nil,
-          binary(),
-          term()
-        ) :: :committed | :not_committed | :ambiguous
-  def verify_cleared_overlay(
-        gui_settings_path,
-        expected_target,
-        pre_clear_stamp,
-        expected_bytes,
-        clear_reason
-      )
-      when is_binary(gui_settings_path) and is_binary(expected_bytes) do
+  @doc "Verifies whether `gui_settings_path` on disk committed exact `expected_bytes` or matches the preflight revision."
+  @spec verify_cleared_overlay(String.t(), preflight_result(), unconfirmed_outcome()) ::
+          :committed | :not_committed | :ambiguous
+  def verify_cleared_overlay(gui_settings_path, gui_preflight, outcome_kind)
+      when is_binary(gui_settings_path) and is_map(gui_preflight) and
+             outcome_kind in [:noproc, :helper_terminated, :worker_lost] do
     case inspect_target(gui_settings_path) do
       {:ok, %{exists?: false} = current} ->
-        classify_missing_overlay(current, expected_target, pre_clear_stamp, clear_reason)
+        classify_missing_overlay(current, gui_preflight.target_info, outcome_kind)
 
       {:ok, %{exists?: true} = current} ->
-        classify_existing_overlay(
-          current,
-          expected_target,
-          pre_clear_stamp,
-          expected_bytes,
-          clear_reason
-        )
+        classify_existing_overlay(current, gui_preflight, outcome_kind)
 
       {:error, _reason} ->
         :ambiguous
     end
   end
 
-  @spec classify_missing_overlay(target_info(), target_info(), WriteTarget.stamp() | nil, term()) ::
+  @spec classify_missing_overlay(target_info(), target_info(), unconfirmed_outcome()) ::
           :not_committed | :ambiguous
-  defp classify_missing_overlay(current, expected_target, nil, :noproc) do
+  defp classify_missing_overlay(
+         current,
+         %{exists?: false} = expected_target,
+         outcome_kind
+       )
+       when outcome_kind in [:noproc, :helper_terminated] do
     if current.target_path == expected_target.target_path and
          current.symlink? == expected_target.symlink? do
       :not_committed
@@ -416,31 +411,19 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp classify_missing_overlay(_current, _expected_target, _pre_clear_stamp, _clear_reason),
-    do: :ambiguous
+  defp classify_missing_overlay(_current, _expected_target, _outcome_kind), do: :ambiguous
 
-  @spec classify_existing_overlay(
-          target_info(),
-          target_info(),
-          WriteTarget.stamp() | nil,
-          binary(),
-          term()
-        ) :: :committed | :not_committed | :ambiguous
-  defp classify_existing_overlay(
-         current,
-         expected_target,
-         pre_clear_stamp,
-         expected_bytes,
-         clear_reason
-       ) do
-    with :ok <- check_target_place(current, expected_target),
+  @spec classify_existing_overlay(target_info(), preflight_result(), unconfirmed_outcome()) ::
+          :committed | :not_committed | :ambiguous
+  defp classify_existing_overlay(current, gui_preflight, outcome_kind) do
+    with :ok <- check_target_place(current, gui_preflight.target_info),
          {:ok, content} <- File.read(current.target_path) do
       decide_existing_overlay(
         WriteTarget.regular_stamp(current.stat),
-        pre_clear_stamp,
+        :crypto.hash(:sha256, content),
         content,
-        expected_bytes,
-        clear_reason
+        gui_preflight,
+        outcome_kind
       )
     else
       _mismatch -> :ambiguous
@@ -456,25 +439,33 @@ defmodule Minga.Config.Writer do
 
   @spec decide_existing_overlay(
           WriteTarget.stamp(),
-          WriteTarget.stamp() | nil,
           binary(),
           binary(),
-          term()
+          preflight_result(),
+          unconfirmed_outcome()
         ) :: :committed | :not_committed | :ambiguous
   defp decide_existing_overlay(
          current_stamp,
-         pre_clear_stamp,
+         current_hash,
          content,
-         expected_bytes,
-         clear_reason
+         %{
+           expected_bytes: expected_bytes,
+           expected_stamp: pre_stamp,
+           expected_content_hash: pre_hash
+         },
+         outcome_kind
        ) do
-    stamp_advanced? = pre_clear_stamp == nil or current_stamp != pre_clear_stamp
+    stamp_advanced? = pre_stamp == nil or current_stamp != pre_stamp
+
+    matches_preflight? =
+      pre_stamp != nil and current_stamp == pre_stamp and pre_hash != nil and
+        current_hash == pre_hash
 
     cond do
       stamp_advanced? and content == expected_bytes ->
         :committed
 
-      clear_reason == :noproc and pre_clear_stamp != nil and current_stamp == pre_clear_stamp ->
+      matches_preflight? and outcome_kind in [:noproc, :helper_terminated] ->
         :not_committed
 
       true ->
@@ -596,29 +587,40 @@ defmodule Minga.Config.Writer do
   defp verify_loaded_overlay(nil), do: :ok
   defp verify_loaded_overlay(reason), do: {:error, reason}
 
-  @spec verify_expected_clear_target(target_info(), target_info() | nil) ::
-          :ok | {:error, :write_target_changed}
-  defp verify_expected_clear_target(_target_info, nil), do: :ok
+  @spec capture_target_revision(target_info()) ::
+          {:ok, WriteTarget.stamp() | nil, binary() | nil} | {:error, term()}
+  defp capture_target_revision(%{exists?: false}), do: {:ok, nil, nil}
 
-  defp verify_expected_clear_target(current, expected) do
-    if current.target_path == expected.target_path and
-         current.symlink? == expected.symlink? and
-         current.exists? == expected.exists? and
-         identity_matches?(expected.exists?, expected.stat, current.stat) do
-      :ok
+  defp capture_target_revision(%{
+         exists?: true,
+         target_path: target_path,
+         stat: %File.Stat{} = stat
+       }) do
+    stamp = WriteTarget.regular_stamp(stat)
+
+    with {:ok, bytes} <- File.read(target_path),
+         {:ok, ^stamp} <- WriteTarget.file_stamp(target_path) do
+      {:ok, stamp, :crypto.hash(:sha256, bytes)}
     else
-      {:error, :write_target_changed}
+      {:ok, _changed} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  @spec identity_matches?(boolean(), File.Stat.t() | nil, File.Stat.t() | nil) :: boolean()
-  defp identity_matches?(false, _expected_stat, _current_stat), do: true
+  @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::
+          :ok | {:error, :write_target_changed}
+  defp verify_expected_clear_target(_target_info, nil, _opts), do: :ok
 
-  defp identity_matches?(true, %File.Stat{} = expected_stat, %File.Stat{} = current_stat) do
-    FileIdentity.from_stat(expected_stat) == FileIdentity.from_stat(current_stat)
+  defp verify_expected_clear_target(current, expected, opts) do
+    verify_current_target_matches(
+      current,
+      expected.target_path,
+      expected.symlink?,
+      expected.exists?,
+      expected.stat,
+      opts
+    )
   end
-
-  defp identity_matches?(_exists?, _expected_stat, _current_stat), do: false
 
   @spec verify_expected_path(String.t(), String.t() | nil) :: :ok | {:error, term()}
   defp verify_expected_path(_state_path, nil), do: :ok
