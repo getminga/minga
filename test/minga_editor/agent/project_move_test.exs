@@ -1932,6 +1932,144 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       end
     end
 
+    test "queues a concurrent tool move started while prompt move is executing when a turn starts before preparation returns",
+         %{tmp_dir: dir} do
+      session_id = "session-prompt-concurrent-busy-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "concurrent-busy-source")
+      proj_a = Path.join(dir, "concurrent-busy-a")
+      proj_b = Path.join(dir, "concurrent-busy-b")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+      parent = self()
+
+      session =
+        spawn(fn -> deferred_cwf_session_loop(parent, {:project, canon_source}, 0, nil) end)
+
+      on_exit(fn -> send(session, :stop) end)
+
+      state_0 =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+
+      # Start :prompt Move A and hold its :change_working_folder reply while keeping snapshot/active? responsive.
+      send(session, :hold_next_cwf)
+
+      state_executing_a =
+        state_0
+        |> ProjectMove.submit_target(canon_a)
+        |> await_event()
+
+      assert_receive {:cwf_held, {:project, ^canon_a}}
+
+      # While idle, tool Move B starts preparing concurrently with started_while_in_flight?: true.
+      state_preparing_b =
+        ProjectMove.handle_tool_request(state_executing_a, session_id, canon_b, false)
+
+      assert_receive {:project_move_event,
+                      {:prepared, attempt_b, ^session_id, ^canon_b, :tool, {:ready, _, _}} =
+                        ready_b}
+
+      assert attempt_b.started_while_in_flight? == true
+
+      # A turn starts before ready_b is delivered -> Move B queues instead of being dropped.
+      busy_before_ready =
+        Conversations.update(
+          state_preparing_b,
+          session_id,
+          &Conversation.set_status(&1, :thinking)
+        )
+
+      after_ready_b = ProjectMove.receive_event(busy_before_ready, ready_b)
+
+      assert ProjectMove.pending_tool_moves(after_ready_b) == %{session_id => canon_b}
+
+      # Release Move A so it completes in canon_a while the chat is still busy.
+      send(session, :release_held_cwf)
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_a, :prompt, {:ok, ^canon_a, false, false}} =
+                        moved_a}
+
+      after_move_a = ProjectMove.receive_event(after_ready_b, moved_a)
+
+      assert GenServer.call(session, :working_folder) == {:project, canon_a}
+      assert ProjectMove.pending_tool_moves(after_move_a) == %{session_id => canon_b}
+
+      # Once the turn finishes and goes idle, queued Move B drains and completes in canon_b.
+      final_state =
+        after_move_a
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+        |> await_move_ok(session_id)
+
+      assert GenServer.call(session, :working_folder) == {:project, canon_b}
+      assert final_state.workspace.file_tree.project_root == canon_b
+      assert ProjectMove.pending_tool_moves(final_state) == %{}
+    end
+
+    defp deferred_cwf_session_loop(owner, folder, seq, hold) do
+      receive do
+        :hold_next_cwf ->
+          deferred_cwf_session_loop(owner, folder, seq, :arm)
+
+        :release_held_cwf ->
+          case hold do
+            {from, new_folder, receipt?} ->
+              next_seq = seq + 1
+              reply = if receipt?, do: {:ok, {:committed, next_seq}}, else: :ok
+              GenServer.reply(from, reply)
+              deferred_cwf_session_loop(owner, new_folder, next_seq, nil)
+
+            _other ->
+              deferred_cwf_session_loop(owner, folder, seq, nil)
+          end
+
+        {:"$gen_call", from, :active?} ->
+          GenServer.reply(from, false)
+          deferred_cwf_session_loop(owner, folder, seq, hold)
+
+        {:"$gen_call", from, :move_eligibility_fence} ->
+          GenServer.reply(from, {:ok, {folder, seq}})
+          deferred_cwf_session_loop(owner, folder, seq, hold)
+
+        {:"$gen_call", from, :working_folder} ->
+          GenServer.reply(from, folder)
+          deferred_cwf_session_loop(owner, folder, seq, hold)
+
+        {:"$gen_call", from, {:working_folder_snapshot, _token}} ->
+          GenServer.reply(from, {folder, seq, :not_committed})
+          deferred_cwf_session_loop(owner, folder, seq, hold)
+
+        {:"$gen_call", from, :working_folder_snapshot} ->
+          GenServer.reply(from, {folder, seq})
+          deferred_cwf_session_loop(owner, folder, seq, hold)
+
+        {:"$gen_call", from, cwf_msg}
+        when is_tuple(cwf_msg) and elem(cwf_msg, 0) == :change_working_folder ->
+          {new_folder, before_commit, receipt?} = normalize_blocking_cwf(cwf_msg)
+
+          if hold == :arm do
+            send(owner, {:cwf_held, new_folder})
+            deferred_cwf_session_loop(owner, folder, seq, {from, new_folder, receipt?})
+          else
+            run_before_commit(before_commit)
+            next_seq = seq + 1
+            reply = if receipt?, do: {:ok, {:committed, next_seq}}, else: :ok
+            GenServer.reply(from, reply)
+            deferred_cwf_session_loop(owner, new_folder, next_seq, hold)
+          end
+
+        :stop ->
+          :ok
+      end
+    end
+
     test "resumes a queued approved tool move when manual compaction settles without a turn status change",
          %{tmp_dir: dir} do
       options = start_supervised!({Minga.Config.Options, name: nil})
@@ -14928,6 +15066,73 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert {:ok, %Conversation{project_root: ^canon_c}} =
                Conversations.fetch(after_external, session_id)
+    end
+
+    test "duplicate working_folder_changed for already-settled Move A arriving while Move B is executing does not poison confirmed_folder_seqs",
+         %{tmp_dir: dir} do
+      session_id = "session-dup-wfc-while-executing-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "dup-wfc-source")
+      proj_a = Path.join(dir, "dup-wfc-a")
+      proj_b = Path.join(dir, "dup-wfc-b")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+
+      parent = self()
+
+      session =
+        spawn(fn -> deferred_cwf_session_loop(parent, {:project, canon_source}, 0, nil) end)
+
+      on_exit(fn -> send(session, :stop) end)
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+
+      # Move A completes to proj_a (commit_seq = 1), holding its working_folder_changed(canon_a).
+      after_move_a =
+        state_0
+        |> ProjectMove.submit_target(canon_a)
+        |> await_event()
+        |> await_event()
+
+      assert after_move_a.workspace.file_tree.project_root == canon_a
+
+      # Start Move B to proj_b and hold its :change_working_folder reply while snapshot still returns canon_a at seq 1.
+      send(session, :hold_next_cwf)
+
+      executing_b =
+        after_move_a
+        |> ProjectMove.submit_target(canon_b)
+        |> await_event()
+
+      assert_receive {:cwf_held, {:project, ^canon_b}}
+
+      {ref_b, ^session, _mon, _src, ^canon_b, false, :executing} =
+        executing_b.agent_connection.in_flight_project_moves[session_id]
+
+      attempt_seq_b = executing_b.agent_connection.project_move_attempt_seqs[ref_b]
+      assert is_integer(attempt_seq_b)
+
+      # Deliver the delayed Move A working_folder_changed(canon_a) while Move B is still executing:
+      # Session returns {canon_a, 1} == current_seq, so confirmed_folder_seqs must not jump past attempt_seq_b.
+      after_dup_wfc =
+        executing_b
+        |> ProjectMove.working_folder_changed(session, session_id, {:project, canon_a})
+        |> await_event()
+
+      assert Map.get(after_dup_wfc.agent_connection.confirmed_folder_seqs, session_id, 0) <
+               attempt_seq_b
+
+      refute EditorState.watched_move_stale?(after_dup_wfc, session_id, ref_b)
+
+      # Release Move B and verify it completes cleanly in proj_b.
+      send(session, :release_held_cwf)
+
+      final_state = await_event(after_dup_wfc)
+      assert GenServer.call(session, :working_folder) == {:project, canon_b}
+      assert final_state.workspace.file_tree.project_root == canon_b
     end
 
     test "never deletes the destination directory when moving an empty scratch directory into itself by direct path or symlink",

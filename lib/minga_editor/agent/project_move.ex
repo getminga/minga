@@ -1073,20 +1073,58 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           pid(),
           String.t(),
-          WorkingFolder.t()
+          WorkingFolder.t(),
+          boolean()
         ) :: EditorState.t()
-  defp apply_confirmed_working_folder_changed(state, session_pid, session_id, folder) do
+  defp apply_confirmed_working_folder_changed(
+         state,
+         session_pid,
+         session_id,
+         folder,
+         record_seq? \\ true
+       ) do
     activate? = not Map.has_key?(pending_tool_moves(state), session_id)
 
     state
     |> EditorState.confirm_session_folder(session_id)
     |> EditorState.note_conversation_folder_event(session_id)
-    |> record_working_folder_changed_seq(session_id, session_pid, folder)
+    |> maybe_record_working_folder_changed_seq(session_id, session_pid, folder, record_seq?)
     |> retire_confirmed_chat_only_watches_for_folder(session_id, folder)
     |> reconcile_committed_folder(session_id, folder, activate_if_active?: activate?)
     |> resolve_folder_with_retained_checks(session_id, folder)
     |> MingaEditor.schedule_render(16)
   end
+
+  @spec maybe_record_working_folder_changed_seq(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          WorkingFolder.t(),
+          boolean()
+        ) :: EditorState.t()
+  defp maybe_record_working_folder_changed_seq(state, session_id, session_pid, folder, true),
+    do: record_working_folder_changed_seq(state, session_id, session_pid, folder)
+
+  defp maybe_record_working_folder_changed_seq(state, _session_id, _session_pid, _folder, false),
+    do: state
+
+  @spec already_settled_at_folder?(EditorState.t(), String.t(), WorkingFolder.t()) :: boolean()
+  defp already_settled_at_folder?(state, session_id, observed_folder) do
+    not EditorState.folder_unconfirmed?(state, session_id) and
+      not EditorState.has_pending_folder_resync?(state, session_id) and
+      not EditorState.has_early_exit_scratch_check?(state, session_id) and
+      same_recorded_folder?(conversation_project_root(state, session_id), observed_folder)
+  end
+
+  @spec same_recorded_folder?(String.t() | nil, WorkingFolder.t()) :: boolean()
+  defp same_recorded_folder?(path, {:project, dir}) when is_binary(path),
+    do: same_canonical_target?(path, dir)
+
+  defp same_recorded_folder?(path, {:folder, dir}) when is_binary(path),
+    do: same_canonical_target?(path, dir)
+
+  defp same_recorded_folder?(nil, {:scratch, _dir}), do: true
+  defp same_recorded_folder?(_recorded, _folder), do: false
 
   @spec same_working_folder?(WorkingFolder.t(), WorkingFolder.t()) :: boolean()
   defp same_working_folder?({kind_a, path_a}, {kind_b, path_b})
@@ -1543,10 +1581,23 @@ defmodule MingaEditor.Agent.ProjectMove do
         commit_seq > current_seq ->
           state
           |> put_committed_sequence(session_id, session_pid, commit_seq)
-          |> apply_confirmed_working_folder_changed(session_pid, session_id, observed_folder)
+          |> apply_confirmed_working_folder_changed(
+            session_pid,
+            session_id,
+            observed_folder,
+            true
+          )
 
-        commit_seq == current_seq and same_working_folder?(observed_folder, event_folder) ->
-          apply_confirmed_working_folder_changed(state, session_pid, session_id, observed_folder)
+        commit_seq == current_seq and same_working_folder?(observed_folder, event_folder) and
+            not (current_seq > 0 and
+                     already_settled_at_folder?(state, session_id, observed_folder)) ->
+          apply_confirmed_working_folder_changed(
+            state,
+            session_pid,
+            session_id,
+            observed_folder,
+            current_seq == 0
+          )
 
         true ->
           state
@@ -1839,16 +1890,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     cond do
       conversation_busy?(state, session_id) ->
-        handle_busy_move(
-          state,
-          session_id,
-          attempt.session,
-          elem(target, 1),
-          origin,
-          attempt.ref,
-          attempt.idle_gen,
-          Map.get(attempt, :attempt_epoch, 0)
-        )
+        queue_concurrent_prompt_busy_move(state, attempt, session_id, elem(target, 1))
 
       unreviewed_edits?(state, session_id, canon_prefixes || source) ->
         state
@@ -1883,22 +1925,13 @@ defmodule MingaEditor.Agent.ProjectMove do
          attempt,
          session_id,
          _input,
-         origin,
+         _origin,
          {:prompt_scratch_confirm, pending}
        ) do
     pending = Map.put_new(pending, :request_id, attempt.ref)
 
     if conversation_busy?(state, session_id) do
-      handle_busy_move(
-        state,
-        session_id,
-        attempt.session,
-        elem(pending.target, 1),
-        origin,
-        attempt.ref,
-        attempt.idle_gen,
-        Map.get(attempt, :attempt_epoch, 0)
-      )
+      queue_concurrent_prompt_busy_move(state, attempt, session_id, elem(pending.target, 1))
     else
       state
       |> present_or_retain_confirm(pending, notify_if_blocked?: true)
@@ -1911,19 +1944,10 @@ defmodule MingaEditor.Agent.ProjectMove do
          attempt,
          session_id,
          input,
-         origin,
+         _origin,
          {:error, :session_busy}
        ) do
-    handle_busy_move(
-      state,
-      session_id,
-      attempt.session,
-      input,
-      origin,
-      attempt.ref,
-      attempt.idle_gen,
-      Map.get(attempt, :attempt_epoch, 0)
-    )
+    queue_concurrent_prompt_busy_move(state, attempt, session_id, input)
   end
 
   defp handle_prompt_in_flight_concurrent_prepared(
@@ -1937,6 +1961,22 @@ defmodule MingaEditor.Agent.ProjectMove do
     state
     |> NoticeWorkflow.publish(format_error(reason))
     |> MingaEditor.schedule_render(16)
+  end
+
+  @spec queue_concurrent_prompt_busy_move(
+          EditorState.t(),
+          move_attempt(),
+          String.t(),
+          String.t()
+        ) :: EditorState.t()
+  defp queue_concurrent_prompt_busy_move(state, attempt, session_id, target_path) do
+    if Map.has_key?(pending_tool_moves(state), session_id) do
+      state
+    else
+      state
+      |> supersede_pending_move(session_id, attempt.ref)
+      |> put_pending_tool_move(session_id, target_path)
+    end
   end
 
   @spec handle_in_flight_concurrent_prepared(
