@@ -456,7 +456,12 @@ defmodule MingaEditor.State.Onboarding do
         tokens: [
           %Token{text: "def ", tone: :syntax_keyword},
           %Token{text: "classify", tone: :syntax_function},
-          %Token{text: "(status, headers)", tone: :syntax_variable}
+          %Token{text: "(status, headers) ", tone: :syntax_variable},
+          %Token{text: "when ", tone: :syntax_keyword},
+          %Token{text: "status ", tone: :syntax_variable},
+          %Token{text: ">= ", tone: :syntax_operator},
+          %Token{text: "429 ", tone: :syntax_number},
+          %Token{text: "do", tone: :syntax_keyword}
         ]
       },
       %ConfigPreviewLine{
@@ -464,7 +469,12 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :head,
         tokens: [
-          %Token{text: "  headers |> retry_after_ms()", tone: :syntax_operator}
+          %Token{text: "  headers ", tone: :syntax_variable},
+          %Token{text: "|> ", tone: :syntax_operator},
+          %Token{text: "retry_after_ms()", tone: :syntax_function},
+          %Token{text: " |> ", tone: :syntax_operator},
+          %Token{text: "case ", tone: :syntax_keyword},
+          %Token{text: "do", tone: :syntax_keyword}
         ]
       },
       %ConfigPreviewLine{
@@ -472,7 +482,13 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :body,
         tokens: [
-          %Token{text: "  {:ok, ms} when ms != 0 -> {:retry_in, ms}", tone: :syntax_string}
+          %Token{text: "    {:ok, ms} ", tone: :syntax_variable},
+          %Token{text: "when ", tone: :syntax_keyword},
+          %Token{text: "ms ", tone: :syntax_variable},
+          %Token{text: "!= ", tone: :syntax_operator},
+          %Token{text: "0 ", tone: :syntax_number},
+          %Token{text: "-> ", tone: :syntax_operator},
+          %Token{text: "{:retry_in, ms}", tone: :syntax_string}
         ]
       },
       %ConfigPreviewLine{
@@ -480,7 +496,25 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :last,
         tokens: [
-          %Token{text: "  :none -> {:backoff, jitter()}", tone: :syntax_constant}
+          %Token{text: "    :none ", tone: :syntax_constant},
+          %Token{text: "-> ", tone: :syntax_operator},
+          %Token{text: "{:backoff, jitter()}", tone: :syntax_string}
+        ]
+      },
+      %ConfigPreviewLine{
+        line_number: 45,
+        is_active_step?: true,
+        twist_kind: :none,
+        tokens: [
+          %Token{text: "  end", tone: :syntax_keyword}
+        ]
+      },
+      %ConfigPreviewLine{
+        line_number: 46,
+        is_active_step?: true,
+        twist_kind: :none,
+        tokens: [
+          %Token{text: "end", tone: :syntax_keyword}
         ]
       }
     ]

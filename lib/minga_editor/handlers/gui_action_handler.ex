@@ -64,6 +64,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
 
@@ -138,6 +139,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                :scroll_to_line,
                :scroll_to_visual_rank
              ],
+      do: state
+
+  def dispatch(
+        %{shell_runtime: %{state: %{modal: {:new_project, %NewProjectPayload{}}}}} = state,
+        action,
+        _opts
+      )
+      when not is_service_action(action) and
+             not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
+                    (is_tuple(action) and
+                       elem(action, 0) in [
+                         :config_update,
+                         :new_project_modal_change,
+                         :space_leader_gesture,
+                         :text_commit,
+                         :font_size_adjust,
+                         :notification_dismiss
+                       ])),
       do: state
 
   def dispatch(state, {:git_stage_all, panel_id}, opts) do
@@ -630,6 +649,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   @min_font_size 8
   @max_font_size 72
+
+  defp dispatch_action(
+         %{
+           shell_runtime: %{
+             state: %{modal: {:onboarding, %MingaEditor.State.Onboarding{} = onboarding}}
+           }
+         } = state,
+         {:font_size_adjust, direction}
+       ) do
+    target =
+      case direction do
+        :increase -> onboarding.font_size + 1
+        :decrease -> onboarding.font_size - 1
+        :reset -> onboarding.rollback_snapshot.font_size
+      end
+
+    Commands.Onboarding.set_font_size(state, target)
+  end
 
   defp dispatch_action(%MingaEditor.State{} = state, {:font_size_adjust, direction}) do
     options_server = state.interaction.options_server

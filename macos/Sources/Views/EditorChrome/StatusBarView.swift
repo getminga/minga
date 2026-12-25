@@ -31,13 +31,20 @@ public struct StatusBarView: View {
         case reviewUseAgentVersion(generation: UInt32, itemID: String)
     }
 
-    public init(state: StatusBarState, feedbackState: FeedbackState? = nil, sendAction: ViewActionHandler<Action>?) {
+    public init(
+        state: StatusBarState,
+        feedbackState: FeedbackState? = nil,
+        onboardingVisible: Bool = false,
+        sendAction: ViewActionHandler<Action>?
+    ) {
         self.state = state
         self.feedbackState = feedbackState
+        self.onboardingVisible = onboardingVisible
         self.sendAction = sendAction
     }
     public let state: StatusBarState
     public var feedbackState: FeedbackState?
+    public var onboardingVisible: Bool = false
     @Environment(\.themeColors) private var theme
 
     public let sendAction: ViewActionHandler<Action>?
@@ -88,23 +95,48 @@ public struct StatusBarView: View {
         return ModelineMetrics.textWidth("Actions…") + 2 * Spacing.md
     }
 
+    /// Returns modeline segments that overflow at `width` while onboarding owns the window,
+    /// using the exact same fitting pass as `StatusBarView`.
+    public static func onboardingOverflowSegments(for state: StatusBarState, width: CGFloat) -> [Wire.StatusBarSegment] {
+        guard width > 0 else { return [] }
+        return StatusBarView(state: state, onboardingVisible: true, sendAction: nil)
+            .rowFit(width: width)
+            .overflowSegments
+    }
+
     /// The fitted row reserves the last recovery route before falling back to More.
-    func rowFit(width: CGFloat) -> (segments: ModelineFit.Result, echo: CGFloat, moreTarget: String?) {
+    func rowFit(width: CGFloat) -> (segments: ModelineFit.Result, echo: CGFloat, moreTarget: String?, overflowSegments: [Wire.StatusBarSegment]) {
         let budget = max(0, width - 2 * Self.sideInset - pendingWidth(in: width))
         let essentialBudget = max(0, budget - noticeMinimumWidth)
         let full = fittedSegments(width: width)
-        let moreWidth = ModelineMetrics.textWidth("More ›") + Spacing.md
+        let moreWidth = onboardingVisible ? 0 : ModelineMetrics.textWidth("More ›") + Spacing.md
         let overflow = full.width(gap: Spacing.md, measure: ModelineMetrics.width) > essentialBudget
             || ModelineMetrics.textWidth(state.pendingKeys, monospaced: true) > width / 3
         let protected = full.left.filter { $0.segment.kind == "mode" || $0.segment.kind == "needs_you" }
         let protectedWidth = protected.reduce(CGFloat(0)) { $0 + ModelineMetrics.width($1.segment, compact: $1.compact) }
             + CGFloat(max(0, protected.count - 1)) * Spacing.md
-        let combined = overflow && noticeMinimumWidth > 0 && essentialBudget - moreWidth < protectedWidth
-        let fitted = overflow ? full.prefix(width: max(0, (combined ? budget : essentialBudget) - moreWidth), gap: Spacing.md, measure: ModelineMetrics.width) : full
+        let combined = !onboardingVisible && overflow && noticeMinimumWidth > 0 && essentialBudget - moreWidth < protectedWidth
+        let fitted = overflow
+            ? full.prefix(
+                width: max(0, (combined ? budget : essentialBudget) - moreWidth),
+                gap: Spacing.md,
+                reserveRight: onboardingVisible,
+                measure: ModelineMetrics.width
+            )
+            : full
         let available = max(0, budget - fitted.width(gap: Spacing.md, measure: ModelineMetrics.width) - (overflow ? moreWidth : 0))
         let echo = combined ? 0 : min(echoWidth(in: width), available)
-        let target = combined ? state.messageActions.first.map { "inspect_modeline_notice:" + $0.id } : overflow ? "inspect_modeline" : nil
-        return (fitted, echo, target)
+        let target: String?
+        let overflowSegments: [Wire.StatusBarSegment]
+        if onboardingVisible {
+            target = nil
+            let keptIDs = Set((fitted.left + fitted.right).map(\.id))
+            overflowSegments = (full.left + full.right).compactMap { keptIDs.contains($0.id) ? nil : $0.segment }
+        } else {
+            target = combined ? state.messageActions.first.map { "inspect_modeline_notice:" + $0.id } : overflow ? "inspect_modeline" : nil
+            overflowSegments = []
+        }
+        return (fitted, echo, target, overflowSegments)
     }
 
     /// The left cluster at the leading inset, the echo text between, then pending keys and the right cluster at the trailing inset.

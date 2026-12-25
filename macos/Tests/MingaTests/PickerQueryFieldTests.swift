@@ -343,4 +343,77 @@ struct PickerQueryFieldTests {
     @MainActor func windowDragSuppression() {
         #expect(PickerNSTextField().mouseDownCanMoveWindow == false)
     }
+
+    @Test("modal fallback gating preserves Edit commands in separate native fields while gating covered editor commands")
+    @MainActor func modalGatingPreservesSeparateNativeFields() throws {
+        let encoder = SpyEncoder()
+        let settingsWindow = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 320, height: 80),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        settingsWindow.isReleasedWhenClosed = false
+        defer { settingsWindow.close() }
+        let searchField = NSTextField(frame: NSRect(x: 20, y: 20, width: 280, height: 24))
+        searchField.stringValue = "find me"
+        settingsWindow.contentView = NSView(frame: settingsWindow.contentLayoutRect)
+        settingsWindow.contentView?.addSubview(searchField)
+        try #require(settingsWindow.makeFirstResponder(searchField))
+        let settingsFieldEditor = try #require(settingsWindow.firstResponder as? NSTextView)
+
+        let undoManager = try #require(settingsFieldEditor.undoManager)
+        undoManager.removeAllActions()
+        undoManager.groupsByEvent = false
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(withTarget: settingsFieldEditor) { _ in }
+        undoManager.endUndoGrouping()
+
+        // While modal owns editor input (fallbackAllowed/fallbackAvailable = false for non-paste),
+        // native text fields in another window still route and validate Edit commands natively.
+        for command in NativeTextCommandRouter.Command.allCases where command != .redo {
+            let available = NativeMenuTextRouter.isAvailable(
+                command,
+                encoder: encoder,
+                fallbackAvailable: command == .paste,
+                responder: settingsFieldEditor
+            ) { selector, responder in
+                NSApp.target(forAction: selector, to: responder, from: nil)
+            }
+            #expect(available, "Expected \(command.rawValue) to stay available in Settings field")
+        }
+
+        NativeMenuTextRouter.route(
+            .selectAll,
+            encoder: encoder,
+            fallbackAllowed: false,
+            responder: settingsFieldEditor
+        ) { selector, target in
+            target.tryToPerform(selector, with: nil)
+        } fallback: { _ in
+            Issue.record("Native field Select All must not fall back to the BEAM")
+        }
+        #expect(settingsFieldEditor.selectedRange() == NSRange(location: 0, length: settingsFieldEditor.string.utf16.count))
+        #expect(encoder.actions.isEmpty)
+
+        // When the covered editor view is first responder, non-paste fallbacks are blocked.
+        let editorView = NSView()
+        var fallbacks: [NativeTextCommandRouter.Command] = []
+        for command in NativeTextCommandRouter.Command.allCases {
+            let allowed = command == .paste
+            #expect(NativeMenuTextRouter.isAvailable(command, encoder: encoder, fallbackAvailable: allowed, responder: editorView) { _, _ in nil } == allowed)
+            NativeMenuTextRouter.route(
+                command,
+                encoder: encoder,
+                fallbackAllowed: allowed,
+                responder: editorView
+            ) { _, _ in
+                Issue.record("Editor responder must not handle native text selectors")
+                return true
+            } fallback: { _ in
+                fallbacks.append(command)
+            }
+        }
+        #expect(fallbacks == [.paste])
+    }
 }

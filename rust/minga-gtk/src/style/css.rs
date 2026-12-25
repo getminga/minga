@@ -3869,6 +3869,7 @@ button.minga-home-footer-btn {{
   padding: 0 {md}px;
   border-radius: {btn_r}px;
   background-color: transparent;
+  border: 1px solid transparent;
   color: @minga_text_muted;
   font-size: {body}px;
   font-weight: 500;
@@ -3876,6 +3877,26 @@ button.minga-home-footer-btn {{
 button.minga-home-footer-btn:hover {{
   background-color: alpha(@minga_text, 0.08);
   color: @minga_text;
+}}
+button.minga-home-footer-btn.minga-home-footer-btn-focused {{
+  background-color: alpha(@minga_focus, 0.14);
+  border-color: alpha(@minga_focus, 0.42);
+  box-shadow: inset {bar_w}px 0 0 @minga_focus;
+  color: @minga_text;
+}}
+button.minga-home-footer-btn.minga-home-footer-btn-focused:backdrop {{
+  background-color: alpha(@minga_border, 0.10);
+  border-color: alpha(@minga_border, 0.35);
+  box-shadow: inset {bar_w}px 0 0 alpha(@minga_border, 0.55);
+  color: @minga_text;
+}}
+.minga-home-footer-btn-focused .minga-home-shortcut,
+.minga-home-footer-btn-focused .minga-home-shortcut-mod {{
+  color: @minga_focus;
+}}
+.minga-home-footer-btn-focused:backdrop .minga-home-shortcut,
+.minga-home-footer-btn-focused:backdrop .minga-home-shortcut-mod {{
+  color: @minga_text_muted;
 }}
 .minga-home-empty {{
   padding: {lg}px 10px;
@@ -5256,6 +5277,8 @@ mod tests {
             ".minga-home-card-header {",
             ".minga-home-card-footer {",
             "button.minga-home-footer-btn {",
+            "button.minga-home-footer-btn.minga-home-footer-btn-focused {",
+            "button.minga-home-footer-btn.minga-home-footer-btn-focused:backdrop {",
             ".minga-home-badge-needs-you {",
             ".minga-home-badge-working {",
             ".minga-home-badge-done {",

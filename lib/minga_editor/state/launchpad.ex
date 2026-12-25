@@ -202,11 +202,19 @@ defmodule MingaEditor.State.Launchpad do
   end
 
   @doc """
-  Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions.
+  Ordered focusable item ids: primary left card rows (recent projects or recent files), then Recent chats/tasks, then actions, then All sessions.
   """
   @spec item_ids(t(), [String.t()]) :: [String.t()]
   def item_ids(%__MODULE__{} = home, task_ids) do
-    rows(home) ++ chat_item_ids(home, task_ids) ++ Enum.map(actions(home), &action_id/1)
+    action_ids =
+      home
+      |> actions()
+      |> Enum.reverse()
+      |> Enum.reduce([action_id(:agent_session_history)], fn action, acc ->
+        [action_id(action) | acc]
+      end)
+
+    rows(home) ++ chat_item_ids(home, task_ids) ++ action_ids
   end
 
   @spec chat_item_ids(t(), [String.t()]) :: [String.t()]
@@ -734,28 +742,21 @@ defmodule MingaEditor.State.Launchpad do
   def task_ids(tasks, conversations, home),
     do: tasks |> tasks(conversations, home) |> Enum.map(fn {id, _entry, _root} -> task_id(id) end)
 
-  @doc "Moves focus by one step or to an edge, over the primary rows, recent chats/tasks, and actions."
+  @doc "Moves focus by one step or to an edge, over the primary rows, recent chats, actions, and All sessions."
   @spec move_focus(t(), :next | :prev | :first | :last, [String.t()]) :: t()
   def move_focus(%__MODULE__{} = home, direction, task_ids) do
     ids = item_ids(home, task_ids)
+    current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
 
-    case ids do
-      [] ->
-        home
+    target =
+      case direction do
+        :next -> min(current + 1, length(ids) - 1)
+        :prev -> max(current - 1, 0)
+        :first -> 0
+        :last -> length(ids) - 1
+      end
 
-      _ ->
-        current = Enum.find_index(ids, &(&1 == home.focused_id)) || 0
-
-        target =
-          case direction do
-            :next -> min(current + 1, length(ids) - 1)
-            :prev -> max(current - 1, 0)
-            :first -> 0
-            :last -> length(ids) - 1
-          end
-
-        %{home | focused_id: Enum.at(ids, target), composer_focused?: false}
-    end
+    %{home | focused_id: Enum.at(ids, target), composer_focused?: false}
   end
 
   @doc "Sets focus to a specific item id when it exists."

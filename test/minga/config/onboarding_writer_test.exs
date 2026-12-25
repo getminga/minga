@@ -151,7 +151,7 @@ defmodule Minga.Config.OnboardingWriterTest do
   end
 
   describe "preview_lines/2" do
-    test "marks active step lines and assigns twist kinds and syntax tones" do
+    test "marks active step lines with syntax tones and no twist gutter marks" do
       lines =
         OnboardingWriter.preview_lines(
           %{editing_model: :vim, theme: :catppuccin_frappe, font_size: 14},
@@ -164,13 +164,13 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert use_line.twist_kind == :none
 
       refute model_line.is_active_step?
-      assert model_line.twist_kind == :head
+      assert model_line.twist_kind == :none
 
       assert theme_line.is_active_step?
-      assert theme_line.twist_kind == :body
+      assert theme_line.twist_kind == :none
 
       assert size_line.is_active_step?
-      assert size_line.twist_kind == :last
+      assert size_line.twist_kind == :none
       assert Enum.any?(size_line.tokens, &(&1.tone == :syntax_number and &1.text == "14"))
     end
   end

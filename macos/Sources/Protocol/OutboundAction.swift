@@ -195,6 +195,21 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case newProjectModalChange(pathText: String)
     case newProjectModalSubmit
     case newProjectModalCancel
+    case onboardingSelectStep(stepID: String)
+    case onboardingNext
+    case onboardingBack
+    case onboardingFinish
+    case onboardingSkip
+    case onboardingCancel
+    case onboardingSetEditingModel(editingModel: UInt8)
+    case onboardingSetTheme(themeID: String)
+    case onboardingSetFontFamily(fontFamily: String)
+    case onboardingCustomFontFocus(focused: Bool)
+    case onboardingCustomFontChange(text: String)
+    case onboardingSetFontSize(fontSize: UInt8)
+    case onboardingSetFontLigatures(enabled: Bool)
+    case onboardingCopyConfigPreview
+    case onboardingSetAvailableFonts(families: String)
     /// A pointer interaction with the committed row and its approval offer, if any.
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.

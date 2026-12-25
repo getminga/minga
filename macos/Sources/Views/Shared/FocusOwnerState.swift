@@ -8,11 +8,19 @@ import SwiftUI
 @Observable
 public final class FocusOwnerState {
     public private(set) var decodedOwner: Wire.FocusOwner?
+    /// True when a BEAM prompt owns input and no active IME composition is deferring the handoff.
+    public private(set) var promptControlsSuspended = false
 
     public init() {}
 
     @_spi(FocusPolicy) public func publish(owner: Wire.FocusOwner?) {
         decodedOwner = owner
+    }
+
+    @_spi(FocusPolicy) public func publishPromptSuspended(_ suspended: Bool) {
+        if promptControlsSuspended != suspended {
+            promptControlsSuspended = suspended
+        }
     }
 }
 
@@ -23,7 +31,12 @@ public protocol EditorFocusControlling: AnyObject, Sendable {
     /// A registered native responder became attached to its actual window.
     func nativeResponderDidAttach(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
     func unregister(_ responder: NSResponder, as kind: Wire.FocusOwner.Responder)
+    func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool)
+    func nativeLocalTextFieldDidAttach(_ responder: NSResponder)
+    func unregisterLocalTextField(_ responder: NSResponder)
     func nativeTextEditingDidEnd()
+    func registerModalKeyHandler(_ id: UUID, accessibilityTarget: AnyObject?, handler: @escaping @MainActor (NSEvent) -> Bool)
+    func unregisterModalKeyHandler(_ id: UUID)
     func routeHoverSelectionKey(_ event: NSEvent, from document: NSView) -> Bool
 }
 

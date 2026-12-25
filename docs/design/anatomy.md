@@ -422,21 +422,21 @@ Every colour maps strictly to shipping [themes.md](themes.md) roles: canvas uses
 
 ## Onboarding (Servus.)
 
-First-run setup wizard covering the 2-step Slice 1 shell (`start.onboarding.keys`, `start.onboarding.appearance`) and the full 5-step shell (`start.onboarding.ai`, `start.onboarding.integrations`, `start.onboarding.extras`). Boards: `Chrome_Onboarding_Core` and `Chrome_Onboarding_Full`. On macOS, frame metrics live in `OnboardingMetrics` (planned, until `#6094` through `#6097` define it).
+First-run setup wizard covering the 2-step Slice 1 shell (`start.onboarding.keys`, `start.onboarding.appearance`) and the full 5-step shell (`start.onboarding.ai`, `start.onboarding.integrations`, `start.onboarding.extras`). Boards: `Chrome_Onboarding_Core` and `Chrome_Onboarding_Full`. On macOS, frame metrics live in `OnboardingMetrics`.
 
 Colours follow the exact same shipping [themes.md](themes.md) role mapping as [Home (*home*)](#home-home): plain `surface` card body with `border` hairline, `surface_bar` card headers/footers and `config.exs` code block, `text` primary, `text_muted` secondary, and state/accent roles (`focus`, `minga`, `done`, `needs_you`, `warning`, `failure`, `info`, `waiting`, `group`, `border`).
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Wizard max width | `OnboardingMetrics.maxWidth` (planned) | `1080 pt` centered inside the pane | full width |
-| Stepper and content grid | `OnboardingMetrics.columnRatio` / `xxl` (planned) | `7:5` content split with `20 pt` gap; single column below `840 pt` | single column |
-| Step card opacity ladder | `OnboardingMetrics.stepOpacity*` (planned) | `100%` current, `76%` completed, `36%` future | normal / faint |
-| Card corner radius | `Radius.xl` (`OnboardingMetrics.cardRadius`, planned) | `12 pt`, plain `surface` body with `border` hairline | rounded border |
-| Header and code block header | `OnboardingMetrics.headerHeight` (planned) | `36 pt`, `surface_bar` fill with `border` hairline | top border row |
-| Segmented controls | `OnboardingMetrics.segmentedHeight` (planned) | Flush edge-to-edge `28 pt` standard (`12 pt` label), `24 pt` compact (`11 pt` label), `Radius.md` (`6 pt`) | bracketed options |
+| Wizard max width | `OnboardingMetrics.maxWidth` | `1080 pt` centered inside the pane | full width |
+| Stepper and content grid | `OnboardingMetrics.columnLeadingRatio` / `columnTrailingRatio` / `columnGap` | `7:5` content split with `20 pt` gap; single column below `840 pt` | single column |
+| Step card opacity ladder | `OnboardingMetrics.stepOpacity*` | `100%` current, `76%` completed, `36%` future | normal / faint |
+| Card corner radius | `Radius.xl` (`OnboardingMetrics.cardRadius`) | `12 pt`, plain `surface` body with `border` hairline | rounded border |
+| Header and code block header | `OnboardingMetrics.headerHeight` | `36 pt`, `surface_bar` fill with `border` hairline | top border row |
+| Segmented controls | `OnboardingMetrics.segmentedHeight` | Flush edge-to-edge `28 pt` standard (`12 pt` label), `24 pt` compact (`11 pt` label), `Radius.md` (`6 pt`) | bracketed options |
 | Font zoom hint | macOS only | `⌘+ and ⌘- zoom live anytime` on Step 2 (macOS only; omitted on Linux) | omitted |
-| Action buttons | `OnboardingMetrics.buttonHeight` (planned) | `32 pt` primary (`Finish ↩`, `Next`), `28 pt` secondary, `24 pt` compact toggle, `Radius.md` (`6 pt`) | `[key] label` |
-| CUA modifier spacing | `OnboardingMetrics.modifierGap` (planned) | `2 pt` gap between macOS modifier glyphs; Linux uses `⌃` with zero `⌘` glyphs | plain ASCII/glyphs |
+| Action buttons | `OnboardingMetrics.buttonHeight` | `32 pt` primary (`Finish ↩`, `Next`), `28 pt` secondary, `24 pt` compact toggle, `Radius.md` (`6 pt`) | `[key] label` |
+| CUA modifier spacing | `OnboardingMetrics.modifierGap` | `2 pt` gap between macOS modifier glyphs; Linux uses `⌃` with zero `⌘` glyphs | plain ASCII/glyphs |
 | Motion | Reduce Motion | Static orbit rings for OAuth waiting, gateway verifying, and `ON FINISH` running/background tasks | static glyph |
 
 ## Fold summary
