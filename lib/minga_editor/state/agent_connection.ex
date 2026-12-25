@@ -782,6 +782,39 @@ defmodule MingaEditor.State.AgentConnection do
     {Enum.reverse(entries), %{connection | retained_timeout_resyncs: remaining}}
   end
 
+  @doc "Pops retained timeout resyncs matching `committed_path` for another request."
+  @spec pop_stale_retained_timeout_resyncs(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), boolean()}], t()}
+  def pop_stale_retained_timeout_resyncs(
+        %__MODULE__{} = connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+      when is_binary(session_id) and is_binary(committed_path) do
+    {matched, updated} =
+      pop_matching_retained(
+        connection.retained_timeout_resyncs,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    {matched, %{connection | retained_timeout_resyncs: updated}}
+  end
+
+  def pop_stale_retained_timeout_resyncs(
+        %__MODULE__{} = connection,
+        _session_id,
+        _committed_ref,
+        _committed_path
+      ),
+      do: {[], connection}
+
   @doc "Clears any pending folder resync entry tracked for `session_id`."
   @spec clear_pending_folder_resync(t(), String.t()) :: t()
   def clear_pending_folder_resync(%__MODULE__{} = connection, session_id)
@@ -1188,19 +1221,15 @@ defmodule MingaEditor.State.AgentConnection do
         committed_path
       )
       when is_binary(session_id) and is_binary(committed_path) do
-    entries = Map.get(connection.retained_early_exit_scratch_checks, session_id, [])
+    {matched, updated} =
+      pop_matching_retained(
+        connection.retained_early_exit_scratch_checks,
+        session_id,
+        committed_ref,
+        committed_path
+      )
 
-    {matched, kept} =
-      Enum.split_with(entries, fn {older_ref, early_target, _kind} ->
-        older_ref != committed_ref and same_canonical_target?(committed_path, early_target)
-      end)
-
-    updated =
-      if kept == [],
-        do: Map.delete(connection.retained_early_exit_scratch_checks, session_id),
-        else: Map.put(connection.retained_early_exit_scratch_checks, session_id, kept)
-
-    {Enum.reverse(matched), %{connection | retained_early_exit_scratch_checks: updated}}
+    {matched, %{connection | retained_early_exit_scratch_checks: updated}}
   end
 
   def pop_stale_retained_early_exit_scratch_checks(
@@ -1210,6 +1239,24 @@ defmodule MingaEditor.State.AgentConnection do
         _committed_path
       ),
       do: {[], connection}
+
+  @spec pop_matching_retained(map(), String.t(), reference() | nil, String.t()) ::
+          {list(), map()}
+  defp pop_matching_retained(retained_map, session_id, committed_ref, committed_path) do
+    entries = Map.get(retained_map, session_id, [])
+
+    {matched, kept} =
+      Enum.split_with(entries, fn {older_ref, early_target, _extra} ->
+        older_ref != committed_ref and same_canonical_target?(committed_path, early_target)
+      end)
+
+    updated =
+      if kept == [],
+        do: Map.delete(retained_map, session_id),
+        else: Map.put(retained_map, session_id, kept)
+
+    {Enum.reverse(matched), updated}
+  end
 
   @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
   @spec folder_unconfirmed?(t(), String.t()) :: boolean()

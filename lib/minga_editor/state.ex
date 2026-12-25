@@ -1058,6 +1058,30 @@ defmodule MingaEditor.State do
     {matched, %{state | agent_connection: connection}}
   end
 
+  @doc "Pops retained timeout resyncs matching `committed_path` for another request."
+  @spec pop_stale_retained_timeout_resyncs(
+          t(),
+          String.t(),
+          reference() | nil,
+          String.t() | nil
+        ) :: {[{reference(), String.t(), boolean()}], t()}
+  def pop_stale_retained_timeout_resyncs(
+        %__MODULE__{} = state,
+        session_id,
+        committed_ref,
+        committed_path
+      ) do
+    {matched, connection} =
+      AgentConnection.pop_stale_retained_timeout_resyncs(
+        state.agent_connection,
+        session_id,
+        committed_ref,
+        committed_path
+      )
+
+    {matched, %{state | agent_connection: connection}}
+  end
+
   @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
   @spec folder_unconfirmed?(t(), String.t()) :: boolean()
   def folder_unconfirmed?(%__MODULE__{} = state, session_id),
