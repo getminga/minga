@@ -159,7 +159,7 @@ home = true
 reached_by = "opening Home on cold launch while initial model discovery is still loading"
 exits = [
   { key = "SPC : agent_pick_model ↩", click = "Checking models… control", to = "start.empty.model_picker" },
-  { key = "SPC p p", click = "Switch project", to = "start.project_switcher" },
+  { key = "SPC p p", click = "Switch project", to = "start.project_switcher.empty" },
   { key = "SPC f f", click = "Find a file", to = "files.project_find" },
 ]
 notes = "Shows the interactive Checking models… indicator inside the composer bar while initial model discovery settles; clicking it opens the Home model picker and submitting a prompt defers send until discovery completes."
@@ -179,7 +179,7 @@ list = true
 empty_state = "files.switcher.no_match"
 reached_by = "clicking the model chip on Home (including while Checking models… is active)"
 exits = [
-  { key = "↩", click = "row", to = "start.empty.composer" },
+  { key = "↩ ↩", click = "row", to = "start.empty.checking_models", note = "Choosing a multi-level model opens Thinking levels first; confirming a level returns to Home with that choice recorded (single-level models return on the first Return)." },
   { key = "esc", click = "click outside", to = "start.empty.checking_models", back = true },
 ]
 notes = "Opens the provider-grouped Models and connections chooser over Home, including while initial model discovery shows Checking models…, so users can pick a model and thinking level before sending the first prompt."
