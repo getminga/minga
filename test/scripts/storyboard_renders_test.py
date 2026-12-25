@@ -712,6 +712,59 @@ class GtkTranscriptSelectionTest(unittest.TestCase):
         selected = renders.select_gtk_transcripts(self.out)
         self.assertEqual(selected, [basic_gtk])
 
+    def test_onboarding_scenario_requires_and_selects_paired_compact_480_gtk4_transcript(self):
+        self.write_manifest(
+            ["start.onboarding.keys"],
+            [{"id": "start.onboarding.keys", "status": "built"}],
+        )
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-1440.json")
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-480.json")
+        gtk_1440 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-1440.json")
+        with self.assertRaisesRegex(renders.Failure, "gtk4-catppuccin_frappe-480.json"):
+            renders.select_gtk_transcripts(self.out)
+
+        gtk_480 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-480.json")
+        selected = renders.select_gtk_transcripts(self.out)
+        self.assertEqual(selected, [gtk_1440, gtk_480])
+
+    def test_filtered_selection_skips_unselected_platform_dependent_scenarios(self):
+        self.write_manifest(
+            ["edit.whichkey.leader", "start.onboarding.keys", "start.onboarding.appearance"],
+            [
+                {"id": "edit.whichkey.leader", "status": "built"},
+                {"id": "start.onboarding.keys", "status": "built"},
+                {"id": "start.onboarding.appearance", "status": "built"},
+            ],
+        )
+        renders.selection.write(
+            self.out,
+            ["start.onboarding.*"],
+            ["start.onboarding.keys", "start.onboarding.appearance"],
+        )
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-1440.json")
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-480.json")
+        gtk_1440 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-1440.json")
+        gtk_480 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-480.json")
+
+        # Selected scenario missing its directory still fails even though edit.whichkey.leader is unselected.
+        with self.assertRaisesRegex(renders.Failure, "start.onboarding.appearance.*gtk4"):
+            renders.select_gtk_transcripts(self.out)
+
+        # Selected scenario missing its compact 480 GTK4 transcript still fails.
+        self.touch_transcript("start.onboarding.appearance", "macos-catppuccin_frappe-1440.json")
+        self.touch_transcript("start.onboarding.appearance", "macos-catppuccin_frappe-480.json")
+        app_gtk_1440 = self.touch_transcript(
+            "start.onboarding.appearance", "gtk4-catppuccin_frappe-1440.json"
+        )
+        with self.assertRaisesRegex(renders.Failure, "gtk4-catppuccin_frappe-480.json"):
+            renders.select_gtk_transcripts(self.out)
+
+        app_gtk_480 = self.touch_transcript(
+            "start.onboarding.appearance", "gtk4-catppuccin_frappe-480.json"
+        )
+        selected = renders.select_gtk_transcripts(self.out)
+        self.assertEqual(selected, [app_gtk_1440, app_gtk_480, gtk_1440, gtk_480])
+
 
 if __name__ == "__main__":
     unittest.main()

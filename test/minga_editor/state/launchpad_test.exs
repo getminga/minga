@@ -293,6 +293,253 @@ defmodule MingaEditor.State.LaunchpadTest do
              expected
   end
 
+  test "a cold Folder Home inside a Git repository discovers and tracks its enclosing repo for recent file badges across subdirectories",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "repo")
+    docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_two = Path.join(docs, "two")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs_one)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+
+    registry = :"folder_home_git_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
+    ])
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert folder_home.place == :folder
+    assert folder_home.git == nil
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{git_root: ^canonical_repo} = event}
+
+    updated = Launchpad.accept_git(folder_home, event)
+    assert updated.git == nil
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+
+    reopened =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert reopened.git == nil
+
+    assert reopened.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+  end
+
+  test "Folder Home widens a pending enclosing Git.Repo scoped to one subdirectory so sibling recent files receive badges",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "pending-folder-repo")
+    docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_two = Path.join(docs, "two")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs_one)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+    canonical_one = Path.join(canonical_docs, "one")
+
+    registry = :"pending_folder_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_repo, canonical_one, registry)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    assert_receive {:minga_event, :git_status_changed, %Minga.Events.GitStatusEvent{}}
+
+    blocker =
+      spawn_link(fn ->
+        receive do
+          :finish -> :ok
+        end
+      end)
+
+    # Reset the repo back to an in-flight initial refresh scoped only to docs/one with nil ETS snapshot.
+    :sys.replace_state(repo_pid, fn s ->
+      {nil, _prev} =
+        Registry.update_value(Minga.Git.Repo.Registry, canonical_repo, fn _prev -> nil end)
+
+      %{
+        s
+        | project_root: canonical_one,
+          entries_base_path: canonical_one,
+          entries: [],
+          refresh_task: %{
+            pid: blocker,
+            ref: Process.monitor(blocker),
+            project_root: canonical_one
+          }
+      }
+    end)
+
+    on_exit(fn ->
+      send(blocker, :finish)
+
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    # Wait until the widening call reached repo_pid, then complete the in-flight narrow task.
+    Enum.reduce_while(1..50, :wait, fn _, _ ->
+      if :sys.get_state(repo_pid).refresh_pending? do
+        {:halt, :ok}
+      else
+        :erlang.yield()
+        {:cont, :wait}
+      end
+    end)
+
+    send(blocker, :finish)
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs
+                    } = widened_event}
+
+    updated = Launchpad.accept_git(folder_home, widened_event)
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+  end
+
+  test "Folder Home widens a warm enclosing Git.Repo scoped to docs/one/deep so recents in docs/one and docs/two receive badges",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "warm-folder-repo")
+    docs = Path.join(repo, "docs")
+    docs_one = Path.join(docs, "one")
+    docs_deep = Path.join(docs_one, "deep")
+    docs_two = Path.join(docs, "two")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs_deep)
+    File.mkdir_p!(docs_two)
+    File.write!(Path.join(docs_one, "a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(docs_two, "b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+    canonical_deep = Path.join([canonical_docs, "one", "deep"])
+
+    registry = :"warm_folder_widen_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(docs, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/one/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "docs/two/b.ex", status: :added, staged: true}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_repo, canonical_deep, registry)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    assert_receive {:minga_event, :git_status_changed, %Minga.Events.GitStatusEvent{}}
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [docs, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: docs,
+        place: :folder,
+        recents: ["one/a.ex", "two/b.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs
+                    } = widened_event}
+
+    updated = Launchpad.accept_git(folder_home, widened_event)
+
+    assert updated.git_statuses == %{
+             Path.join(canonical_docs, "one/a.ex") => "M",
+             Path.join(canonical_docs, "two/b.ex") => "A"
+           }
+  end
+
   describe "accept_git/2" do
     test "takes the branch and change count of the repository the root is in" do
       event = %Minga.Events.GitStatusEvent{
@@ -308,6 +555,956 @@ defmodule MingaEditor.State.LaunchpadTest do
       other = %{event | git_root: "/work/other"}
       assert Launchpad.accept_git(home([]), other).git == nil
     end
+
+    test "updates git_statuses for project files and project_git for recent projects" do
+      project_home = home(recents: ["lib/a.ex", "lib/b.ex"])
+
+      file_event = %Minga.Events.GitStatusEvent{
+        git_root: "/work/minga",
+        entry_base_path: "/work/minga",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :added, staged: true},
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+          %Minga.Git.StatusEntry{path: "lib/b.ex", status: :untracked, staged: false}
+        ]
+      }
+
+      updated_project = Launchpad.accept_git(project_home, file_event)
+
+      assert updated_project.git_statuses == %{
+               "/work/minga/lib/a.ex" => "M",
+               "/work/minga/lib/b.ex" => "?"
+             }
+
+      outside =
+        home(project_root: nil, place: :outside, projects: ["/work/minga", "/work/notes"])
+
+      updated_outside = Launchpad.accept_git(outside, file_event)
+
+      assert updated_outside.project_git == %{
+               "/work/minga" => %{branch: "main", changed: 2}
+             }
+    end
+
+    test "matches collapsed untracked directory status entries against recent files inside that directory" do
+      project_home = home(recents: ["new_dir/a.ex", "new_dir/sub/b.ex", "new_dir_other/c.ex"])
+
+      dir_event = %Minga.Events.GitStatusEvent{
+        git_root: "/work/minga",
+        entry_base_path: "/work/minga",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "new_dir/", status: :untracked, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(project_home, dir_event)
+
+      assert updated.git_statuses == %{
+               "/work/minga/new_dir/a.ex" => "?",
+               "/work/minga/new_dir/sub/b.ex" => "?"
+             }
+    end
+
+    test "counts distinct changed file paths when a file has staged and unstaged entries across whole-repo and nested targets" do
+      entries = [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :deleted, staged: false}
+      ]
+
+      repo_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: entries
+      }
+
+      whole_header = home(project_root: "/mono", recents: []) |> Launchpad.accept_git(repo_event)
+      assert whole_header.git == %{branch: "main", changed: 2}
+
+      nested_header =
+        home(project_root: "/mono/apps/a", recents: []) |> Launchpad.accept_git(repo_event)
+
+      assert nested_header.git == %{branch: "main", changed: 1}
+
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b"]
+        )
+        |> Launchpad.accept_git(repo_event)
+
+      assert outside.project_git == %{
+               "/mono" => %{branch: "main", changed: 2},
+               "/mono/apps/a" => %{branch: "main", changed: 1},
+               "/mono/apps/b" => %{branch: "main", changed: 1}
+             }
+    end
+
+    test "parent GitStatusEvent does not overwrite a nested git repository's Project Home header or recent project row",
+         %{tmp_dir: dir} do
+      parent = Path.join(dir, "mono")
+      nested = Path.join(parent, "nested")
+      File.mkdir_p!(Path.join(parent, ".git"))
+      File.mkdir_p!(Path.join(nested, ".git"))
+      File.mkdir_p!(Path.join(nested, "lib"))
+
+      nested_event = %Minga.Events.GitStatusEvent{
+        git_root: nested,
+        entry_base_path: nested,
+        branch: "topic",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/nested.ex", status: :modified, staged: false}
+        ]
+      }
+
+      parent_event = %Minga.Events.GitStatusEvent{
+        git_root: parent,
+        entry_base_path: parent,
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "README.md", status: :modified, staged: false}
+        ]
+      }
+
+      nested_home =
+        Launchpad.new(project_root: nested, place: :project, git: nil, recents: ["lib/nested.ex"])
+        |> Launchpad.accept_git(nested_event)
+        |> Launchpad.accept_git(parent_event)
+
+      assert nested_home.git == %{branch: "topic", changed: 1}
+      assert nested_home.git_statuses == %{Path.join(nested, "lib/nested.ex") => "M"}
+
+      # Even before the nested repo publishes, a parent update must not claim a nested .git directory.
+      unseeded_nested =
+        Launchpad.new(project_root: nested, place: :project, git: nil, recents: ["lib/nested.ex"])
+        |> Launchpad.accept_git(parent_event)
+
+      assert unseeded_nested.git == nil
+      assert unseeded_nested.git_statuses == %{}
+
+      outside =
+        Launchpad.new(
+          project_root: nil,
+          place: :outside,
+          projects: [parent, nested]
+        )
+        |> Launchpad.accept_git(nested_event)
+        |> Launchpad.accept_git(parent_event)
+
+      assert outside.project_git == %{
+               parent => %{branch: "main", changed: 1},
+               nested => %{branch: "topic", changed: 1}
+             }
+    end
+
+    test "subproject-scoped GitStatusEvent updates only matching monorepo projects, not siblings or parent" do
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b"]
+        )
+
+      scoped_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono/apps/a",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(outside, scoped_event)
+
+      assert updated.project_git == %{
+               "/mono" => %{branch: "main", changed: nil},
+               "/mono/apps/a" => %{branch: "main", changed: 1},
+               "/mono/apps/b" => %{branch: "main", changed: nil}
+             }
+    end
+
+    test "repository-wide GitStatusEvent filters changed counts per monorepo parent and sibling project" do
+      outside =
+        home(
+          project_root: nil,
+          place: :outside,
+          projects: ["/mono", "/mono/apps/a", "/mono/apps/b", "/mono/apps/c"]
+        )
+
+      repo_event = %Minga.Events.GitStatusEvent{
+        git_root: "/mono",
+        entry_base_path: "/mono",
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+          %Minga.Git.StatusEntry{path: "apps/a/two.ex", status: :untracked, staged: false},
+          %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :modified, staged: false}
+        ]
+      }
+
+      updated = Launchpad.accept_git(outside, repo_event)
+
+      assert updated.project_git == %{
+               "/mono" => %{branch: "main", changed: 3},
+               "/mono/apps/a" => %{branch: "main", changed: 2},
+               "/mono/apps/b" => %{branch: "main", changed: 1},
+               "/mono/apps/c" => %{branch: "main", changed: 0}
+             }
+    end
+  end
+
+  describe "monorepo seeding from cached Git.Repo" do
+    test "repository-wide Git.Repo seeds filtered counts for parent and sibling rows", %{
+      tmp_dir: dir
+    } do
+      mono = Path.join(dir, "mono")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      app_c = Path.join(mono, "apps/c")
+      for p <- [mono, app_a, app_b, app_c], do: File.mkdir_p!(p)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_branch(mono, "main")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/a/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :untracked, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(mono)
+      end)
+
+      outside =
+        Launchpad.new(project_root: nil, place: :outside, projects: [mono, app_a, app_b, app_c])
+
+      assert outside.project_git == %{
+               mono => %{branch: "main", changed: 3},
+               app_a => %{branch: "main", changed: 2},
+               app_b => %{branch: "main", changed: 1},
+               app_c => %{branch: "main", changed: 0}
+             }
+    end
+
+    test "subproject-scoped Git.Repo seeds only the scoped project, leaving parent and sibling counts unknown",
+         %{tmp_dir: dir} do
+      mono = Path.join(dir, "mono-sub")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_branch(mono, "feat/sub")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :modified, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono, app_a)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(mono)
+      end)
+
+      outside = Launchpad.new(project_root: nil, place: :outside, projects: [mono, app_a, app_b])
+
+      assert outside.project_git == %{
+               mono => %{branch: "feat/sub", changed: nil},
+               app_a => %{branch: "feat/sub", changed: 1},
+               app_b => %{branch: "feat/sub", changed: nil}
+             }
+    end
+
+    test "opening Home for sibling app_b widens an app_a-scoped Git.Repo without losing app_a facts",
+         %{tmp_dir: dir} do
+      mono = Path.join(dir, "mono-switch")
+      app_a = Path.join(mono, "apps/a")
+      app_b = Path.join(mono, "apps/b")
+      for p <- [mono, app_a, app_b], do: File.mkdir_p!(p)
+      File.write!(Path.join(app_a, "mix.exs"), "")
+      File.write!(Path.join(app_b, "mix.exs"), "")
+      File.write!(Path.join(app_a, "one.ex"), "")
+      File.write!(Path.join(app_b, "two.ex"), "")
+
+      registry = :"mono_switch_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Minga.Events, name: registry})
+      Minga.Events.subscribe(:git_status_changed, registry)
+
+      Minga.Git.Stub.set_root(mono, mono)
+      Minga.Git.Stub.set_root(app_a, mono)
+      Minga.Git.Stub.set_root(app_b, mono)
+      Minga.Git.Stub.set_branch(mono, "feat/mono")
+
+      Minga.Git.Stub.set_status(mono, [
+        %Minga.Git.StatusEntry{path: "apps/a/one.ex", status: :modified, staged: false},
+        %Minga.Git.StatusEntry{path: "apps/b/two.ex", status: :added, staged: true},
+        %Minga.Git.StatusEntry{path: "apps/b/three.ex", status: :untracked, staged: false}
+      ])
+
+      {:ok, repo_pid} = Minga.Git.Repo.ensure_started(mono, app_a, registry)
+      :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+      on_exit(fn ->
+        if pid = Minga.Git.Repo.lookup(mono) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        for p <- [app_b, app_a, mono], do: Minga.Git.Stub.clear(p)
+      end)
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Minga.Events.GitStatusEvent{git_root: ^mono, entry_base_path: ^app_a}}
+
+      home_a =
+        Launchpad.new(
+          project_root: app_a,
+          place: :project,
+          recents: ["one.ex"],
+          projects: [],
+          events_registry: registry
+        )
+
+      assert home_a.git == %{branch: "feat/mono", changed: 1}
+      assert home_a.git_statuses == %{Path.join(app_a, "one.ex") => "M"}
+
+      home_b =
+        Launchpad.new(
+          project_root: app_b,
+          place: :project,
+          recents: ["two.ex"],
+          projects: [],
+          events_registry: registry
+        )
+
+      assert home_b.git == %{branch: "feat/mono", changed: nil}
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state()
+
+      base = %{
+        base
+        | workspace: MingaEditor.Session.State.set_launchpad(base.workspace, home_b)
+      }
+
+      input = MingaEditor.RenderPipeline.Input.from_editor_state(base)
+
+      build_ctx = %MingaEditor.Frontend.Emit.Context{
+        intent: input.intent,
+        workspace: input.workspace,
+        windows: %MingaEditor.State.Windows{
+          active: 1,
+          map: %{1 => MingaEditor.Window.new_empty_state(1, 24, 80)},
+          tree: {:leaf, 1}
+        },
+        layout: input.layout,
+        font_registry: input.font_registry,
+        title: "Minga"
+      }
+
+      initial_b_model = MingaEditor.RenderModel.UI.EmptyStateBuilder.build(build_ctx)
+      assert initial_b_model.git_branch == ""
+      assert initial_b_model.git_changed_count == 0
+      assert initial_b_model.status == "feat/mono"
+      refute initial_b_model.status =~ "clean"
+
+      failed_widen_event = %Minga.Events.GitStatusEvent{
+        git_root: mono,
+        entry_base_path: app_a,
+        branch: "feat/mono",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "one.ex", status: :modified, staged: false}
+        ],
+        entries_complete?: false
+      }
+
+      after_failed_widen_b = Launchpad.accept_git(home_b, failed_widen_event)
+      assert after_failed_widen_b.git == %{branch: "feat/mono", changed: nil}
+
+      failed_widen_ctx = %{
+        build_ctx
+        | workspace: MingaEditor.Session.State.set_launchpad(base.workspace, after_failed_widen_b)
+      }
+
+      failed_b_model = MingaEditor.RenderModel.UI.EmptyStateBuilder.build(failed_widen_ctx)
+      assert failed_b_model.git_branch == ""
+      assert failed_b_model.git_changed_count == 0
+      assert failed_b_model.status == "feat/mono"
+      refute failed_b_model.status =~ "clean"
+
+      assert_receive {:minga_event, :git_status_changed,
+                      %Minga.Events.GitStatusEvent{
+                        git_root: ^mono,
+                        entry_base_path: ^mono
+                      } = widened_event}
+
+      updated_b = Launchpad.accept_git(home_b, widened_event)
+      assert updated_b.git == %{branch: "feat/mono", changed: 2}
+      assert updated_b.git_statuses == %{Path.join(app_b, "two.ex") => "A"}
+
+      updated_a = Launchpad.accept_git(home_a, widened_event)
+      assert updated_a.git == %{branch: "feat/mono", changed: 1}
+      assert updated_a.git_statuses == %{Path.join(app_a, "one.ex") => "M"}
+
+      outside =
+        Launchpad.new(
+          project_root: nil,
+          place: :outside,
+          projects: [mono, app_a, app_b],
+          events_registry: registry
+        )
+
+      assert outside.project_git == %{
+               mono => %{branch: "feat/mono", changed: 3},
+               app_a => %{branch: "feat/mono", changed: 1},
+               app_b => %{branch: "feat/mono", changed: 2}
+             }
+    end
+  end
+
+  test "Launchpad.new reads resident Git status without waiting on a stalled Git.Repo process", %{
+    tmp_dir: dir
+  } do
+    refreshed_proj = Path.join(dir, "refreshed-stalled")
+    uninitialized_proj = Path.join(dir, "pending-stalled")
+    File.mkdir_p!(refreshed_proj)
+    File.mkdir_p!(uninitialized_proj)
+
+    Minga.Git.Stub.set_root(refreshed_proj, refreshed_proj)
+    Minga.Git.Stub.set_branch(refreshed_proj, "main")
+
+    Minga.Git.Stub.set_status(refreshed_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(refreshed_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+    :sys.suspend(repo_pid)
+
+    test_pid = self()
+
+    pending_pid =
+      spawn_link(fn ->
+        {:ok, _} = Registry.register(Minga.Git.Repo.Registry, uninitialized_proj, nil)
+        send(test_pid, {:pending_registered, self()})
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    assert_receive {:pending_registered, ^pending_pid}
+
+    on_exit(fn ->
+      if Process.alive?(repo_pid), do: :sys.resume(repo_pid)
+
+      if pid = Minga.Git.Repo.lookup(refreshed_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(refreshed_proj)
+      send(pending_pid, :stop)
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: nil,
+        place: :outside,
+        projects: [refreshed_proj, uninitialized_proj]
+      )
+
+    assert lp.project_git == %{
+             refreshed_proj => %{branch: "main", changed: 1}
+           }
+  end
+
+  test "Launchpad.new finds cached Git.Repo status through a symlinked project path", %{
+    tmp_dir: dir
+  } do
+    real_proj = Path.join(dir, "real-repo")
+    symlink_proj = Path.join(dir, "link-repo")
+    File.mkdir_p!(Path.join(real_proj, "lib"))
+    File.write!(Path.join(real_proj, "mix.exs"), "")
+    File.ln_s!(real_proj, symlink_proj)
+
+    {:ok, canonical_proj} = Minga.Project.Root.canonical_path(real_proj)
+    Minga.Git.Stub.set_root(canonical_proj, canonical_proj)
+    Minga.Git.Stub.set_branch(canonical_proj, "feat/symlink")
+
+    Minga.Git.Stub.set_status(canonical_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(canonical_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_proj)
+    end)
+
+    outside = Launchpad.new(project_root: nil, place: :outside, projects: [symlink_proj])
+    assert outside.project_git == %{symlink_proj => %{branch: "feat/symlink", changed: 1}}
+
+    project_home =
+      Launchpad.new(project_root: symlink_proj, place: :project, recents: ["lib/a.ex"])
+
+    assert project_home.git == %{branch: "feat/symlink", changed: 1}
+    assert project_home.git_statuses == %{Path.join(canonical_proj, "lib/a.ex") => "M"}
+
+    alias_file = Path.join(symlink_proj, "lib/a.ex")
+    canonical_file = Path.join(canonical_proj, "lib/a.ex")
+
+    assert canonical_file in Launchpad.expanded_candidate_paths(
+             alias_file,
+             symlink_proj,
+             canonical_proj
+           )
+
+    abs_recent_home =
+      Launchpad.new(project_root: symlink_proj, place: :project, recents: [alias_file])
+
+    assert abs_recent_home.git_statuses == %{canonical_file => "M"}
+  end
+
+  test "in-repo directory symlink resolves to its canonical subproject scope without dropping changes",
+       %{tmp_dir: dir} do
+    repo = Path.join(dir, "inrepo-symlink-repo")
+    docs = Path.join(repo, "docs")
+    alias_dir = Path.join(repo, "alias")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    File.mkdir_p!(docs)
+    File.write!(Path.join(docs, "guide.md"), "# Guide\n")
+    File.ln_s!(docs, alias_dir)
+
+    {:ok, canonical_repo} = Minga.Project.Root.canonical_path(repo)
+    {:ok, canonical_docs} = Minga.Project.Root.canonical_path(docs)
+
+    registry = :"inrepo_symlink_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_repo, canonical_repo)
+    Minga.Git.Stub.set_root(canonical_docs, canonical_repo)
+    Minga.Git.Stub.set_root(alias_dir, canonical_repo)
+    Minga.Git.Stub.set_branch(canonical_repo, "main")
+
+    Minga.Git.Stub.set_status(canonical_repo, [
+      %Minga.Git.StatusEntry{path: "docs/guide.md", status: :modified, staged: false}
+    ])
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(canonical_repo) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      for p <- [alias_dir, canonical_docs, canonical_repo], do: Minga.Git.Stub.clear(p)
+    end)
+
+    folder_home =
+      Launchpad.new(
+        project_root: alias_dir,
+        place: :folder,
+        recents: ["guide.md"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert folder_home.root == alias_dir
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_repo,
+                      entry_base_path: ^canonical_docs,
+                      entries: [%Minga.Git.StatusEntry{path: "guide.md", status: :modified}]
+                    } = event}
+
+    updated = Launchpad.accept_git(folder_home, event)
+    assert updated.git_statuses == %{Path.join(canonical_docs, "guide.md") => "M"}
+  end
+
+  test "outside Home snapshots cached branch and change count for tracked recent Git projects", %{
+    tmp_dir: dir
+  } do
+    git_proj = Path.join(dir, "tracked")
+    plain_proj = Path.join(dir, "plain")
+    File.mkdir_p!(git_proj)
+    File.mkdir_p!(plain_proj)
+
+    Minga.Git.Stub.set_root(git_proj, git_proj)
+    Minga.Git.Stub.set_branch(git_proj, "feat/live-home")
+
+    Minga.Git.Stub.set_status(git_proj, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false},
+      %Minga.Git.StatusEntry{path: "README.md", status: :untracked, staged: false}
+    ])
+
+    {:ok, repo_pid} = Minga.Git.Repo.ensure_started(git_proj)
+    :ok = Minga.Git.Repo.await_refresh(repo_pid)
+
+    on_exit(fn ->
+      if pid = Minga.Git.Repo.lookup(git_proj) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(git_proj)
+    end)
+
+    lp = Launchpad.new(project_root: nil, place: :outside, projects: [git_proj, plain_proj])
+
+    assert lp.project_git == %{
+             git_proj => %{branch: "feat/live-home", changed: 2}
+           }
+  end
+
+  test "parent Home resolves recent file Git statuses from nested owning repositories on entry and live updates",
+       %{tmp_dir: dir} do
+    parent = Path.join(dir, "parent-repo")
+    nested = Path.join(parent, "nested-repo")
+    File.mkdir_p!(Path.join(parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(parent, "mix.exs"), "")
+    File.write!(Path.join(parent, "README.md"), "parent\n")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+    File.write!(Path.join(nested, "lib/b.ex"), "defmodule B, do: nil\n")
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    Minga.Git.Stub.set_root(canonical_parent, canonical_parent)
+    Minga.Git.Stub.set_branch(canonical_parent, "main")
+
+    Minga.Git.Stub.set_status(canonical_parent, [
+      %Minga.Git.StatusEntry{path: "README.md", status: :modified, staged: false}
+    ])
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, parent_repo} = Minga.Git.Repo.ensure_started(canonical_parent)
+    {:ok, nested_repo} = Minga.Git.Repo.ensure_started(canonical_nested)
+    :ok = Minga.Git.Repo.await_refresh(parent_repo)
+    :ok = Minga.Git.Repo.await_refresh(nested_repo)
+
+    on_exit(fn ->
+      for root <- [canonical_nested, canonical_parent] do
+        if pid = Minga.Git.Repo.lookup(root) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(root)
+      end
+    end)
+
+    # 1. Resident nested snapshot on entry while Home is opened in parent.
+    lp =
+      Launchpad.new(
+        project_root: canonical_parent,
+        place: :project,
+        recents: ["README.md", "nested-repo/lib/a.ex", "nested-repo/lib/b.ex"],
+        projects: []
+      )
+
+    assert lp.git == %{branch: "main", changed: 1}
+    assert lp.git_statuses[Path.join(canonical_parent, "README.md")] == "M"
+    assert lp.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+    refute Map.has_key?(lp.git_statuses, Path.join(canonical_nested, "lib/b.ex"))
+
+    # 2. Live nested update while Home is open leaves header on parent and updates nested files.
+    nested_update = %Minga.Events.GitStatusEvent{
+      git_root: canonical_nested,
+      entry_base_path: canonical_nested,
+      branch: "topic",
+      ahead: 0,
+      behind: 0,
+      entries: [
+        %Minga.Git.StatusEntry{path: "lib/b.ex", status: :untracked, staged: false}
+      ]
+    }
+
+    after_nested = Launchpad.accept_git(lp, nested_update)
+    assert after_nested.git == %{branch: "main", changed: 1}
+    assert after_nested.git_statuses[Path.join(canonical_parent, "README.md")] == "M"
+    refute Map.has_key?(after_nested.git_statuses, Path.join(canonical_nested, "lib/a.ex"))
+    assert after_nested.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
+
+    # 3. Subsequent parent update leaves nested recent file status intact.
+    parent_update = %Minga.Events.GitStatusEvent{
+      git_root: canonical_parent,
+      entry_base_path: canonical_parent,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [
+        %Minga.Git.StatusEntry{path: "README.md", status: :added, staged: true}
+      ]
+    }
+
+    after_parent = Launchpad.accept_git(after_nested, parent_update)
+    assert after_parent.git == %{branch: "main", changed: 1}
+    assert after_parent.git_statuses[Path.join(canonical_parent, "README.md")] == "A"
+    assert after_parent.git_statuses[Path.join(canonical_nested, "lib/b.ex")] == "?"
+  end
+
+  test "symlinked parent Home discovers and requests untracked nested Git repo for recent files",
+       %{tmp_dir: dir} do
+    real_parent = Path.join(dir, "real-parent")
+    link_parent = Path.join(dir, "link-parent")
+    nested = Path.join(real_parent, "nested")
+    File.mkdir_p!(Path.join(real_parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(real_parent, "mix.exs"), "")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+    File.ln_s!(real_parent, link_parent)
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(real_parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    registry = :"symlink_nested_git_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_parent, canonical_parent)
+    Minga.Git.Stub.set_branch(canonical_parent, "main")
+    Minga.Git.Stub.set_status(canonical_parent, [])
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    {:ok, parent_repo} = Minga.Git.Repo.ensure_started(canonical_parent)
+    :ok = Minga.Git.Repo.await_refresh(parent_repo)
+
+    on_exit(fn ->
+      for root <- [canonical_nested, canonical_parent] do
+        if pid = Minga.Git.Repo.lookup(root) do
+          DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+        end
+
+        Minga.Git.Stub.clear(root)
+      end
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: link_parent,
+        place: :project,
+        recents: ["nested/lib/a.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_nested,
+                      branch: "topic"
+                    } = nested_event}
+
+    updated = Launchpad.accept_git(lp, nested_event)
+    assert updated.git == %{branch: "main", changed: 0}
+    assert updated.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+  end
+
+  test "discovers and requests untracked nested Git repo while parent repo is still pending initial refresh",
+       %{tmp_dir: dir} do
+    parent = Path.join(dir, "pending-parent")
+    nested = Path.join(parent, "nested")
+    File.mkdir_p!(Path.join(parent, ".git"))
+    File.mkdir_p!(Path.join(nested, ".git"))
+    File.mkdir_p!(Path.join(nested, "lib"))
+    File.write!(Path.join(parent, "mix.exs"), "")
+    File.write!(Path.join(parent, "README.md"), "parent\n")
+    File.write!(Path.join(nested, "lib/a.ex"), "defmodule A, do: nil\n")
+
+    {:ok, canonical_parent} = Minga.Project.Root.canonical_path(parent)
+    {:ok, canonical_nested} = Minga.Project.Root.canonical_path(nested)
+
+    registry = :"pending_parent_nested_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Minga.Events, name: registry})
+    Minga.Events.subscribe(:git_status_changed, registry)
+
+    Minga.Git.Stub.set_root(canonical_nested, canonical_nested)
+    Minga.Git.Stub.set_branch(canonical_nested, "topic")
+
+    Minga.Git.Stub.set_status(canonical_nested, [
+      %Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}
+    ])
+
+    test_pid = self()
+
+    pending_parent =
+      spawn_link(fn ->
+        {:ok, _} = Registry.register(Minga.Git.Repo.Registry, canonical_parent, nil)
+        send(test_pid, {:pending_registered, self()})
+
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    assert_receive {:pending_registered, ^pending_parent}
+
+    on_exit(fn ->
+      send(pending_parent, :stop)
+
+      if pid = Minga.Git.Repo.lookup(canonical_nested) do
+        DynamicSupervisor.terminate_child(Minga.Git.Repo.Supervisor, pid)
+      end
+
+      Minga.Git.Stub.clear(canonical_nested)
+    end)
+
+    lp =
+      Launchpad.new(
+        project_root: canonical_parent,
+        place: :project,
+        recents: ["README.md", "nested/lib/a.ex"],
+        projects: [],
+        events_registry: registry
+      )
+
+    assert_receive {:minga_event, :git_status_changed,
+                    %Minga.Events.GitStatusEvent{
+                      git_root: ^canonical_nested,
+                      branch: "topic"
+                    } = nested_event}
+
+    after_nested = Launchpad.accept_git(lp, nested_event)
+    assert after_nested.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+
+    parent_event = %Minga.Events.GitStatusEvent{
+      git_root: canonical_parent,
+      entry_base_path: canonical_parent,
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "README.md", status: :added, staged: true}]
+    }
+
+    after_parent = Launchpad.accept_git(after_nested, parent_event)
+    assert after_parent.git == %{branch: "main", changed: 1}
+    assert after_parent.git_statuses[Path.join(canonical_parent, "README.md")] == "A"
+    assert after_parent.git_statuses[Path.join(canonical_nested, "lib/a.ex")] == "M"
+  end
+
+  test "accept_git/2 filters recent statuses to visible recents and handles 2,500 entries quickly" do
+    entries =
+      for i <- 1..2_500 do
+        path = if i == 1_234, do: "lib/target.ex", else: "lib/other_#{i}.ex"
+        %Minga.Git.StatusEntry{path: path, status: :modified, staged: false}
+      end
+
+    event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: entries
+    }
+
+    lp = home(recents: ["lib/target.ex"])
+
+    {elapsed_us, updated} = :timer.tc(fn -> Launchpad.accept_git(lp, event) end)
+
+    assert updated.git == %{branch: "main", changed: 2_500}
+    assert updated.git_statuses == %{"/work/minga/lib/target.ex" => "M"}
+    assert updated.git_status_roots == %{"/work/minga/lib/target.ex" => "/work/minga"}
+    assert elapsed_us < 100_000
+  end
+
+  test "accept_git/2 clears file badges in an incomplete scope without dropping unrelated nested repos and restores on recovery" do
+    lp = %Launchpad{
+      home(recents: ["lib/a.ex", "nested/lib/b.ex"])
+      | git: %{branch: "main", changed: 1},
+        root_git_root: "/work/minga",
+        git_statuses: %{
+          "/work/minga/lib/a.ex" => "M",
+          "/work/minga/nested/lib/b.ex" => "M"
+        },
+        git_status_roots: %{
+          "/work/minga/lib/a.ex" => "/work/minga",
+          "/work/minga/nested/lib/b.ex" => "/work/minga/nested"
+        }
+    }
+
+    incomplete_event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}],
+      entries_complete?: false
+    }
+
+    cleared = Launchpad.accept_git(lp, incomplete_event)
+    assert cleared.git == %{branch: "main", changed: nil}
+    assert cleared.git_statuses == %{"/work/minga/nested/lib/b.ex" => "M"}
+    assert cleared.git_status_roots == %{"/work/minga/nested/lib/b.ex" => "/work/minga/nested"}
+
+    recovered_event = %Minga.Events.GitStatusEvent{
+      git_root: "/work/minga",
+      entry_base_path: "/work/minga",
+      branch: "main",
+      ahead: 0,
+      behind: 0,
+      entries: [%Minga.Git.StatusEntry{path: "lib/a.ex", status: :modified, staged: false}],
+      entries_complete?: true
+    }
+
+    recovered = Launchpad.accept_git(cleared, recovered_event)
+    assert recovered.git == %{branch: "main", changed: 1}
+
+    assert recovered.git_statuses == %{
+             "/work/minga/nested/lib/b.ex" => "M",
+             "/work/minga/lib/a.ex" => "M"
+           }
   end
 
   describe "readiness and model summary isolation" do

@@ -18,6 +18,7 @@ defmodule MingaEditor.TabWorkflow do
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Agent, as: AgentState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
   alias MingaEditor.UI.Picker.AgentChecklistSource
@@ -27,7 +28,7 @@ defmodule MingaEditor.TabWorkflow do
 
   @opaque staged_switch ::
             {:unchanged, EditorState.t()}
-            | {:switched, EditorState.t(), pid() | nil}
+            | {:switched, EditorState.t(), pid() | nil, Launchpad.t() | nil}
 
   @doc "Switches tabs and performs the external work requested by the pure transition result."
   @spec switch(EditorState.t(), Tab.id()) :: EditorState.t()
@@ -43,9 +44,16 @@ defmodule MingaEditor.TabWorkflow do
 
       :accepted ->
         old_buffer = state.workspace.buffers.active
+        old_launchpad = state.workspace.launchpad
 
         {transitioned, {:switched, %Tab{}}} =
           EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
+
+        Launchpad.maybe_release_git_watches(
+          old_launchpad,
+          transitioned.workspace.launchpad,
+          transitioned.extension_surfaces.events_registry
+        )
 
         transitioned =
           transitioned
@@ -65,7 +73,49 @@ defmodule MingaEditor.TabWorkflow do
     |> ShellWorkflow.ensure_available()
     |> TaskReviewWorkflow.clear_open()
     |> EditorState.show_home()
+    |> collect_buffer_cursors_async()
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+  end
+
+  @spec collect_buffer_cursors_async(EditorState.t()) :: EditorState.t()
+  defp collect_buffer_cursors_async(
+         %EditorState{workspace: %{launchpad: %Launchpad{snapshot_ref: home_ref}}} = state
+       )
+       when is_reference(home_ref) do
+    if Process.whereis(Minga.Eval.TaskSupervisor) do
+      editor = self()
+      identities = state.buffer_lifecycle.file_identities
+
+      for {pid, _source} <- identities.by_pid,
+          is_pid(pid),
+          paths = MingaEditor.State.BufferLifecycle.FileIdentities.local_paths(identities, pid),
+          paths != [] do
+        spawn_cursor_snapshot_task(editor, home_ref, pid, paths)
+      end
+    end
+
+    state
+  end
+
+  defp collect_buffer_cursors_async(state), do: state
+
+  @spec spawn_cursor_snapshot_task(pid(), reference(), pid(), [String.t()]) :: :ok
+  defp spawn_cursor_snapshot_task(editor, home_ref, pid, paths) do
+    Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, fn ->
+      if line = safe_buffer_cursor_line(pid) do
+        send(editor, {:home_cursor_snapshot, home_ref, paths, line})
+      end
+    end)
+
+    :ok
+  end
+
+  @spec safe_buffer_cursor_line(pid()) :: non_neg_integer() | nil
+  defp safe_buffer_cursor_line(pid) when is_pid(pid) do
+    {line, _col} = Minga.Buffer.cursor(pid)
+    line
+  catch
+    :exit, _ -> nil
   end
 
   @doc "Stages the pure root transition for an already validated tab target."
@@ -77,18 +127,19 @@ defmodule MingaEditor.TabWorkflow do
 
       :accepted ->
         old_buffer = state.workspace.buffers.active
+        old_launchpad = state.workspace.launchpad
 
         {transitioned, {:switched, %Tab{}}} =
           EditorState.switch_tab(TaskReviewWorkflow.clear_open(state), target_id)
 
-        {:switched, transitioned, old_buffer}
+        {:switched, transitioned, old_buffer, old_launchpad}
     end
   end
 
   @doc "Returns the effect-free state produced by a staged tab switch."
   @spec staged_state(staged_switch()) :: EditorState.t()
   def staged_state({:unchanged, state}), do: state
-  def staged_state({:switched, state, _old_buffer}), do: state
+  def staged_state({:switched, state, _old_buffer, _old_launchpad}), do: state
 
   @doc "Runs the presentation effects for an accepted staged switch."
   @spec commit_staged_switch(staged_switch(), EditorState.t()) :: EditorState.t()
@@ -96,9 +147,15 @@ defmodule MingaEditor.TabWorkflow do
     do: accepted_state
 
   def commit_staged_switch(
-        {:switched, _staged_state, old_buffer},
+        {:switched, _staged_state, old_buffer, old_launchpad},
         %EditorState{} = accepted_state
       ) do
+    Launchpad.maybe_release_git_watches(
+      old_launchpad,
+      accepted_state.workspace.launchpad,
+      accepted_state.extension_surfaces.events_registry
+    )
+
     accepted_state
     |> NavigationFinalizer.run(:tab_presentation, &finish_switch/1)
     |> NavigationFinalizer.run(
@@ -119,6 +176,7 @@ defmodule MingaEditor.TabWorkflow do
     |> AgentChecklistSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> AgentRetainedOutputSource.dismiss_if_stale()
+    |> MingaEditor.UI.Picker.DirectorySource.dismiss_if_stale()
     |> maybe_restart_incoming_spinner()
   end
 

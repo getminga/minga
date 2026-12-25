@@ -338,7 +338,21 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       onboarding_set_font_size: 0x9F,
       onboarding_set_font_ligatures: 0xA0,
       onboarding_copy_config_preview: 0xA1,
-      onboarding_set_available_fonts: 0xA2
+      onboarding_set_available_fonts: 0xA2,
+      onboarding_toggle_ai_plugin: 0xA3,
+      onboarding_set_apple_intelligence: 0xA4,
+      onboarding_oauth_start: 0xA5,
+      onboarding_oauth_cancel: 0xA6,
+      onboarding_oauth_sign_out: 0xA7,
+      onboarding_api_key_save: 0xA8,
+      onboarding_api_key_delete: 0xA9,
+      onboarding_gateway_toggle: 0xAA,
+      onboarding_gateway_update: 0xAB,
+      onboarding_gateway_verify: 0xAC,
+      onboarding_gateway_discard_draft: 0xAD,
+      onboarding_ai_input_focus: 0xAE,
+      onboarding_retry_failed: 0xAF,
+      onboarding_open_home: 0xB0
     )
   end
 

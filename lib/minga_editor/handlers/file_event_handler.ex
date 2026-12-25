@@ -12,6 +12,8 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   """
 
   alias Minga.Buffer
+  alias Minga.LSP.SyncServer
+  alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Extension.EventWorkflow
@@ -33,7 +35,9 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.Shell.Workflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.Launchpad
   alias MingaEditor.State.ModalOverlay
   alias MingaEditor.UI.Highlight
 
@@ -461,12 +465,55 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         {next, [{:render, 16}]}
 
       :unchanged ->
-        if FileTreeFreshness.diagnostic_uri_under_tree?(state, uri) do
+        if FileTreeFreshness.diagnostic_uri_under_tree?(state, uri) or
+             showing_home_with_recent_uri?(state, uri) do
           {state, [{:render, 16}]}
         else
           {state, []}
         end
     end
+  end
+
+  @spec showing_home_with_recent_uri?(EditorState.t(), String.t()) :: boolean()
+  defp showing_home_with_recent_uri?(
+         %{
+           workspace: %{
+             launchpad: %Launchpad{place: place, recents: recents} = home
+           },
+           buffer_lifecycle: %{file_identities: identities}
+         } = state,
+         uri
+       )
+       when place != :outside and recents != [] do
+    if MingaEditor.Input.EmptyState.showing_home?(state) do
+      path = SyncServer.uri_to_path(uri)
+      aliases = FileIdentities.alias_map(identities)
+
+      recents
+      |> Enum.take(EmptyState.max_primary_rows())
+      |> Enum.any?(&recent_matches_path?(&1, path, home, aliases))
+    else
+      false
+    end
+  end
+
+  defp showing_home_with_recent_uri?(_state, _uri), do: false
+
+  @spec recent_matches_path?(
+          String.t(),
+          String.t(),
+          Launchpad.t(),
+          %{optional(String.t()) => [String.t()]}
+        ) :: boolean()
+  defp recent_matches_path?(recent, path, home, aliases) do
+    expanded = Path.expand(path)
+
+    home
+    |> Launchpad.recent_candidate_paths(recent)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
+    |> Enum.any?(fn cand ->
+      cand == expanded or expanded in Map.get(aliases, cand, [])
+    end)
   end
 
   @spec handle_file_changed(EditorState.t(), String.t()) :: {EditorState.t(), [file_effect()]}
