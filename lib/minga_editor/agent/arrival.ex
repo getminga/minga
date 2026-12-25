@@ -156,7 +156,7 @@ defmodule MingaEditor.Agent.Arrival do
 
   @doc "Waits for the ordered snapshot only for live controls; other events retain their effects."
   @spec dispatch_before_capture(EditorState.t(), pid(), term()) :: EditorState.t()
-  def dispatch_before_capture(state, _session, event)
+  def dispatch_before_capture(state, session, event)
       when elem(event, 0) in [
              :approval_pending,
              :approval_resolved,
@@ -168,7 +168,7 @@ defmodule MingaEditor.Agent.Arrival do
              :stop_target_changed,
              :continue_target_changed
            ],
-      do: state
+      do: MingaEditor.Commands.AgentSession.maybe_clear_pending_home_draft(state, session, event)
 
   def dispatch_before_capture(state, session, {:connection_changed, _connection} = event) do
     waiting = state.workspace.agent_ui.chat_lifecycle
@@ -234,10 +234,35 @@ defmodule MingaEditor.Agent.Arrival do
          {snapshot, _} = capture
        ) do
     state
+    |> maybe_settle_home_draft_from_snapshot(id, session, snapshot)
     |> AgentLifecycle.apply_editor_arrival(session, capture)
     |> StatusEventWorkflow.display_status_changed(session, snapshot.display_status)
     |> maybe_publish_restored_home_draft_error(id, session, snapshot)
     |> MingaEditor.Agent.SubagentPeekWorkflow.resume_in_workspace()
+  end
+
+  @spec maybe_settle_home_draft_from_snapshot(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          Session.editor_snapshot()
+        ) :: EditorState.t()
+  defp maybe_settle_home_draft_from_snapshot(state, id, session, snapshot) do
+    if snapshot_settles_home_draft?(snapshot) do
+      state
+      |> MingaEditor.Commands.AgentSession.clear_pending_home_draft(session)
+      |> MingaEditor.Commands.AgentSession.clear_restored_home_draft_error_for_id(id, session)
+    else
+      state
+    end
+  end
+
+  @spec snapshot_settles_home_draft?(Session.editor_snapshot()) :: boolean()
+  defp snapshot_settles_home_draft?(snapshot) when is_map(snapshot) do
+    Map.get(snapshot, :pending_approval) != nil or
+      Map.get(snapshot, :pending_question) != nil or
+      Map.get(snapshot, :status) in [:thinking, :tool_executing] or
+      Map.get(snapshot, :active_tools, []) != []
   end
 
   @spec maybe_publish_restored_home_draft_error(

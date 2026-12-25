@@ -894,6 +894,181 @@ defmodule MingaEditor.Agent.SessionFollowUpTest do
       assert PromptBuffer.prompt_text(after_error.workspace.agent_ui) == "Starting draft"
     end
 
+    test "question or approval during ordered arrival settles pending_home_draft so a later error leaves the composer empty",
+         %{state: base} do
+      alias MingaAgent.Question
+      alias MingaAgent.Question.Target, as: QuestionTarget
+      alias MingaAgent.ToolApproval.{Preview, Public, Target}
+
+      {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+
+      state = %{
+        base
+        | agent_connection: %{base.agent_connection | agent_ingest: ingest}
+      }
+
+      manager = state.agent_connection.session_manager
+
+      question_target = %QuestionTarget{
+        session_id: "arrival-q",
+        request_id: "req1",
+        checkpoint_id: "cp1",
+        tool_call_id: "tc1"
+      }
+
+      question_payload = %Question{prompt: "Continue?", choices: ["Yes", "No"]}
+
+      approval_payload =
+        Public.new(
+          %Target{session_id: "arrival-a", request_id: "req1", tool_call_id: "tc1"},
+          "shell",
+          %{},
+          %Preview{kind: :command, summary: "ls", lines: []}
+        )
+
+      for {label, control_event, snapshot_patch} <- [
+            {"question", {:question_requested, question_target, question_payload},
+             %{pending_question: {question_target, question_payload}}},
+            {"approval", {:approval_pending, approval_payload},
+             %{pending_approval: approval_payload}}
+          ] do
+        id = unique_id("arrival-control-#{label}")
+
+        {:ok, ^id, session} =
+          MingaAgent.SessionManager.start_session(manager,
+            session_id: id,
+            provider: HoldingTurnProvider,
+            persist?: false
+          )
+
+        conv = Conversation.attach(Conversation.new(id, UIState.new()), session)
+
+        sent_state =
+          state
+          |> Conversations.open(conv)
+          |> Conversations.open_in_split(id)
+          |> MingaEditor.Agent.SessionFollowUp.run(
+            id,
+            session,
+            {:home_prompt, "Prompt #{label}"}
+          )
+          |> settle_through_editor()
+
+        token = make_ref()
+
+        arriving =
+          MingaEditor.State.install_agent_arrival(sent_state, %MingaEditor.Agent.Arrival{
+            token: token,
+            conversation: id,
+            session: session,
+            phase: :forwarded
+          })
+
+        assert MingaEditor.Agent.Arrival.pending?(arriving, session)
+
+        # Deliver the control event while Arrival.pending?/2 holds live UI controls.
+        {:noreply, after_control} =
+          MingaEditor.handle_info({:agent_event, session, control_event}, arriving)
+
+        assert {:ok, %{pending_home_draft: nil, pending_home_draft_session: nil}} =
+                 Conversations.fetch(after_control, id)
+
+        snapshot = Map.merge(MingaAgent.Session.editor_snapshot(session), snapshot_patch)
+        transcript = MingaAgent.Session.editor_transcript(session, :snapshot)
+
+        after_arrival =
+          MingaEditor.Agent.Arrival.ready(
+            after_control,
+            session,
+            token,
+            {snapshot, transcript}
+          )
+
+        assert {:ok, %{pending_home_draft: nil}} = Conversations.fetch(after_arrival, id)
+
+        {:noreply, after_error} =
+          MingaEditor.handle_info(
+            {:agent_event, session, {:error, "Later provider error"}},
+            after_arrival
+          )
+
+        assert PromptBuffer.prompt_text(after_error.workspace.agent_ui) == ""
+      end
+    end
+
+    test "Arrival.ready with a snapshot carrying an active approval or question settles pending_home_draft and clears stale restored error notice",
+         %{state: base} do
+      alias MingaAgent.ToolApproval.{Preview, Public, Target}
+
+      {:ok, ingest} = start_supervised({MingaEditor.Agent.Ingest, editor: self()})
+
+      state = %{
+        base
+        | agent_connection: %{base.agent_connection | agent_ingest: ingest}
+      }
+
+      manager = state.agent_connection.session_manager
+      id = unique_id("arrival-snapshot-approval")
+
+      {:ok, ^id, session} =
+        MingaAgent.SessionManager.start_session(manager,
+          session_id: id,
+          provider: HoldingTurnProvider,
+          persist?: false
+        )
+
+      approval =
+        Public.new(
+          %Target{session_id: id, request_id: "req1", tool_call_id: "tc1"},
+          "shell",
+          %{},
+          %Preview{kind: :command, summary: "ls", lines: []}
+        )
+
+      conv =
+        Conversation.new(id, UIState.new())
+        |> Conversation.attach(session)
+        |> Conversation.set_pending_home_draft("Snapshot settled draft", session)
+        |> Conversation.set_restored_home_draft_error("Stale earlier error")
+
+      token = make_ref()
+
+      arriving =
+        state
+        |> Conversations.open(conv)
+        |> Conversations.open_in_split(id)
+        |> MingaEditor.State.install_agent_arrival(%MingaEditor.Agent.Arrival{
+          token: token,
+          conversation: id,
+          session: session,
+          phase: :forwarded
+        })
+
+      snapshot =
+        session
+        |> MingaAgent.Session.editor_snapshot()
+        |> Map.put(:pending_approval, approval)
+
+      transcript = MingaAgent.Session.editor_transcript(session, :snapshot)
+
+      after_arrival =
+        MingaEditor.Agent.Arrival.ready(arriving, session, token, {snapshot, transcript})
+
+      assert {:ok,
+              %{
+                pending_home_draft: nil,
+                pending_home_draft_session: nil,
+                restored_home_draft_error: nil
+              }} = Conversations.fetch(after_arrival, id)
+
+      assert after_arrival.shell_runtime.state.notice.message == nil
+
+      {:noreply, after_error} =
+        MingaEditor.handle_info({:agent_event, session, {:error, "Later error"}}, after_arrival)
+
+      assert PromptBuffer.prompt_text(after_error.workspace.agent_ui) == ""
+    end
+
     test "early :idle events keep pending_home_draft armed while :turn_completed settles it so normal stop does not resurrect an answered prompt" do
       state = persisted_state()
       manager = state.agent_connection.session_manager
