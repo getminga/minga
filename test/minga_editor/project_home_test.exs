@@ -1694,6 +1694,90 @@ defmodule MingaEditor.ProjectHomeTest do
     end
   end
 
+  describe "CUA Home All sessions footer reachability (#6133)" do
+    test "Tab and Down navigation reach All sessions with zero chats and Return activates it",
+         ctx do
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: [], git: nil, recent_chats: []]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs composer to list mode (first Next action).
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "action-project_find_file"
+
+      # Move down across the 4 project actions to reach All sessions.
+      Enum.each(1..4, fn _ -> send_key_sync(editor, 57_353) end)
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
+
+      model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert model.focused_id == "action-agent_session_history"
+      refute model.composer_focused?
+
+      # Return activates All sessions (opens AgentSessionSource picker).
+      send_key_sync(editor, 13)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+
+    test "Tab and Down navigation reach All sessions with many chats and Return activates it",
+         ctx do
+      many_chats =
+        for i <- 1..60 do
+          %{id: "c-#{i}", label: "Chat #{i}", live_state: :done, group: :earlier}
+        end
+
+      editor =
+        open_home(ctx,
+          editing_model: :cua,
+          home: [place: :project, recents: ["lib/a.ex"], git: nil, recent_chats: many_chats]
+        )
+
+      assert editor_state(editor).workspace.launchpad.composer_focused?
+
+      # Tab blurs composer to recent-1.
+      after_tab = send_key_sync(editor, 9)
+      refute after_tab.workspace.launchpad.composer_focused?
+      assert after_tab.workspace.launchpad.focused_id == "recent-1"
+
+      # Move down across 1 recent file + 50 retained chats + 4 project actions = 55 steps.
+      retained_count =
+        editor_state(editor)
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.retained_chat_ids()
+        |> length()
+
+      assert retained_count == EmptyState.max_recent_chats()
+
+      Enum.each(1..(1 + retained_count + 4), fn _ -> send_key_sync(editor, 57_353) end)
+
+      state = editor_state(editor)
+      assert state.workspace.launchpad.focused_id == "action-agent_session_history"
+
+      model =
+        state
+        |> MingaEditor.Frontend.Emit.Context.from_editor_state()
+        |> MingaEditor.RenderModel.UI.EmptyStateBuilder.build()
+
+      assert model.focused_id == "action-agent_session_history"
+
+      send_key_sync(editor, 13)
+
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentSessionSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    end
+  end
+
   defp mode_pill_text(editor) do
     {mode, _file} = mode_and_file_text(editor)
     mode
