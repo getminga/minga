@@ -1745,6 +1745,240 @@ impl OnboardingTone {
     }
 }
 
+/// The `onboarding_ai_cli_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingAiCliStatus {
+    #[default]
+    Unknown,
+    Detected,
+    Missing,
+}
+
+impl OnboardingAiCliStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingAiCliStatus> {
+        match raw {
+            0 => Some(OnboardingAiCliStatus::Unknown),
+            1 => Some(OnboardingAiCliStatus::Detected),
+            2 => Some(OnboardingAiCliStatus::Missing),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingAiCliStatus::Unknown => 0,
+            OnboardingAiCliStatus::Detected => 1,
+            OnboardingAiCliStatus::Missing => 2,
+        }
+    }
+}
+
+/// The `onboarding_apple_intelligence_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingAppleIntelligenceStatus {
+    #[default]
+    Checking,
+    Available,
+    Unavailable,
+}
+
+impl OnboardingAppleIntelligenceStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingAppleIntelligenceStatus> {
+        match raw {
+            0 => Some(OnboardingAppleIntelligenceStatus::Checking),
+            1 => Some(OnboardingAppleIntelligenceStatus::Available),
+            2 => Some(OnboardingAppleIntelligenceStatus::Unavailable),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingAppleIntelligenceStatus::Checking => 0,
+            OnboardingAppleIntelligenceStatus::Available => 1,
+            OnboardingAppleIntelligenceStatus::Unavailable => 2,
+        }
+    }
+}
+
+/// The `onboarding_oauth_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingOauthStatus {
+    #[default]
+    Idle,
+    Waiting,
+    SignedIn,
+    Failed,
+}
+
+impl OnboardingOauthStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingOauthStatus> {
+        match raw {
+            0 => Some(OnboardingOauthStatus::Idle),
+            1 => Some(OnboardingOauthStatus::Waiting),
+            2 => Some(OnboardingOauthStatus::SignedIn),
+            3 => Some(OnboardingOauthStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingOauthStatus::Idle => 0,
+            OnboardingOauthStatus::Waiting => 1,
+            OnboardingOauthStatus::SignedIn => 2,
+            OnboardingOauthStatus::Failed => 3,
+        }
+    }
+}
+
+/// The `onboarding_gateway_verify_status` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingGatewayVerifyStatus {
+    #[default]
+    Idle,
+    Verifying,
+    Verified,
+    Failed,
+}
+
+impl OnboardingGatewayVerifyStatus {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingGatewayVerifyStatus> {
+        match raw {
+            0 => Some(OnboardingGatewayVerifyStatus::Idle),
+            1 => Some(OnboardingGatewayVerifyStatus::Verifying),
+            2 => Some(OnboardingGatewayVerifyStatus::Verified),
+            3 => Some(OnboardingGatewayVerifyStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingGatewayVerifyStatus::Idle => 0,
+            OnboardingGatewayVerifyStatus::Verifying => 1,
+            OnboardingGatewayVerifyStatus::Verified => 2,
+            OnboardingGatewayVerifyStatus::Failed => 3,
+        }
+    }
+}
+
+/// The `onboarding_gateway_update_kind` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingGatewayUpdateKind {
+    #[default]
+    SetName,
+    SetBaseUrl,
+    SetToken,
+    ToggleModel,
+    UpsertManualModel,
+    RemoveManualModel,
+}
+
+impl OnboardingGatewayUpdateKind {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingGatewayUpdateKind> {
+        match raw {
+            0 => Some(OnboardingGatewayUpdateKind::SetName),
+            1 => Some(OnboardingGatewayUpdateKind::SetBaseUrl),
+            2 => Some(OnboardingGatewayUpdateKind::SetToken),
+            3 => Some(OnboardingGatewayUpdateKind::ToggleModel),
+            4 => Some(OnboardingGatewayUpdateKind::UpsertManualModel),
+            5 => Some(OnboardingGatewayUpdateKind::RemoveManualModel),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingGatewayUpdateKind::SetName => 0,
+            OnboardingGatewayUpdateKind::SetBaseUrl => 1,
+            OnboardingGatewayUpdateKind::SetToken => 2,
+            OnboardingGatewayUpdateKind::ToggleModel => 3,
+            OnboardingGatewayUpdateKind::UpsertManualModel => 4,
+            OnboardingGatewayUpdateKind::RemoveManualModel => 5,
+        }
+    }
+}
+
+/// The `onboarding_finish_phase` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingFinishPhase {
+    #[default]
+    Idle,
+    Running,
+    Completed,
+    Failed,
+}
+
+impl OnboardingFinishPhase {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingFinishPhase> {
+        match raw {
+            0 => Some(OnboardingFinishPhase::Idle),
+            1 => Some(OnboardingFinishPhase::Running),
+            2 => Some(OnboardingFinishPhase::Completed),
+            3 => Some(OnboardingFinishPhase::Failed),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingFinishPhase::Idle => 0,
+            OnboardingFinishPhase::Running => 1,
+            OnboardingFinishPhase::Completed => 2,
+            OnboardingFinishPhase::Failed => 3,
+        }
+    }
+}
+
+/// The `onboarding_apply_outcome` vocabulary, sent as a u8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnboardingApplyOutcome {
+    #[default]
+    Pending,
+    Applied,
+    Rejected,
+    PartiallyApplied,
+    SavedForNextLaunch,
+}
+
+impl OnboardingApplyOutcome {
+    /// The value for a wire byte, or `None` for a byte the vocabulary does not have.
+    pub fn from_wire(raw: u8) -> Option<OnboardingApplyOutcome> {
+        match raw {
+            0 => Some(OnboardingApplyOutcome::Pending),
+            1 => Some(OnboardingApplyOutcome::Applied),
+            2 => Some(OnboardingApplyOutcome::Rejected),
+            3 => Some(OnboardingApplyOutcome::PartiallyApplied),
+            4 => Some(OnboardingApplyOutcome::SavedForNextLaunch),
+            _ => None,
+        }
+    }
+
+    /// The value's wire byte.
+    pub fn to_wire(self) -> u8 {
+        match self {
+            OnboardingApplyOutcome::Pending => 0,
+            OnboardingApplyOutcome::Applied => 1,
+            OnboardingApplyOutcome::Rejected => 2,
+            OnboardingApplyOutcome::PartiallyApplied => 3,
+            OnboardingApplyOutcome::SavedForNextLaunch => 4,
+        }
+    }
+}
+
 /// The `agent_queue_action` vocabulary, sent as a u8.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentQueueAction {

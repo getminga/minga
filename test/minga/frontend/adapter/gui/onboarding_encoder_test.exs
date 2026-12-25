@@ -188,11 +188,113 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoderTest do
     assert {nil, ^caches} = OnboardingEncoder.encode(model, caches)
   end
 
-  defp golden_bytes(name) do
+  test "to_wire/1 supplies inactive ai and finish defaults with zero raw secret keys" do
+    for model <- [
+          Onboarding.hidden(),
+          %Onboarding{visible?: true, step_index: 0}
+        ] do
+      wire = OnboardingEncoder.to_wire(model)
+
+      assert wire.ai == %{
+               plugins: [],
+               apple_intelligence: %{
+                 visible: 0,
+                 status: :checking,
+                 reason: "",
+                 selected: 0,
+                 can_toggle: 0,
+                 source_label: "",
+                 label: ""
+               },
+               oauth: %{
+                 status: :idle,
+                 error: "",
+                 status_label: "",
+                 action_label: ""
+               },
+               api_key_providers: [],
+               saved_api_keys: [],
+               gateway: %{
+                 expanded: 0,
+                 has_existing: 0,
+                 existing_guidance: "",
+                 name: "",
+                 base_url: "",
+                 has_token: 0,
+                 verify_status: :idle,
+                 verify_error: "",
+                 validation_error: "",
+                 discovered_models: [],
+                 manual_models: [],
+                 can_verify: 0,
+                 has_draft: 0
+               },
+               credentials_note: "",
+               config_preview_footnote: ""
+             }
+
+      assert wire.finish == %{
+               phase: :idle,
+               apply_outcome: :pending,
+               status_text: "",
+               recovery_text: "",
+               restart_summary: "",
+               can_retry: 0,
+               can_open_home: 0,
+               can_continue_to_home: 0
+             }
+
+      assert_no_raw_secret_keys(wire)
+    end
+  end
+
+  test "golden Step 3 fixtures cover restart pending and save failure with Home disabled" do
+    restart_pending = golden_entry("gui_onboarding.ai_restart_pending")
+    assert restart_pending["expected"]["StepIndex"] == 2
+    assert length(restart_pending["expected"]["Steps"]) == 3
+    assert restart_pending["expected"]["Ai"]["Gateway"]["HasToken"] == 1
+    assert restart_pending["expected"]["Finish"]["Phase"] == 2
+    assert restart_pending["expected"]["Finish"]["ApplyOutcome"] == 4
+    assert restart_pending["expected"]["Finish"]["CanOpenHome"] == 1
+    assert_no_raw_secret_keys(restart_pending["expected"])
+
+    save_failed = golden_entry("gui_onboarding.ai_save_failed_home_disabled")
+    assert save_failed["expected"]["StepIndex"] == 2
+    assert save_failed["expected"]["Ai"]["AppleIntelligence"]["Visible"] == 0
+    assert save_failed["expected"]["Ai"]["Oauth"]["Status"] == 3
+    assert save_failed["expected"]["Finish"]["Phase"] == 3
+    assert save_failed["expected"]["Finish"]["ApplyOutcome"] == 2
+    assert save_failed["expected"]["Finish"]["CanRetry"] == 1
+    assert save_failed["expected"]["Finish"]["CanOpenHome"] == 0
+    assert save_failed["expected"]["Finish"]["CanContinueToHome"] == 0
+    assert_no_raw_secret_keys(save_failed["expected"])
+  end
+
+  defp assert_no_raw_secret_keys(map) when is_map(map) do
+    forbidden = MapSet.new(["token", "api_key", "secret", "bearer_token", "password"])
+
+    Enum.each(map, fn {k, v} ->
+      key = k |> to_string() |> String.downcase()
+      refute MapSet.member?(forbidden, key), "unexpected raw secret field key #{inspect(k)}"
+      assert_no_raw_secret_keys(v)
+    end)
+  end
+
+  defp assert_no_raw_secret_keys(list) when is_list(list),
+    do: Enum.each(list, &assert_no_raw_secret_keys/1)
+
+  defp assert_no_raw_secret_keys(_other), do: :ok
+
+  defp golden_entry(name) do
     @golden_path
     |> File.read!()
     |> JSON.decode!()
     |> Enum.find(&(&1["name"] == name))
+  end
+
+  defp golden_bytes(name) do
+    name
+    |> golden_entry()
     |> Map.fetch!("payload")
     |> Base.decode64!()
   end
