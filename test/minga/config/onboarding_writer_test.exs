@@ -421,6 +421,28 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
+
+    test "replaces a real managed block immediately after a line ending with a continuation backslash" do
+      existing =
+        "Minga.Config.set(:tab_width, 6) \\\n" <>
+          "# BEGIN minga onboarding (managed by :setup)\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\n"
+
+      merged =
+        OnboardingWriter.merge_existing(existing, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, merged)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, merged)
+      assert merged =~ "Minga.Config.set(:tab_width, 6) \\"
+      refute merged =~ "set :theme, :catppuccin_frappe"
+      assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
+      assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert {:ok, _ast} = Code.string_to_quoted(merged)
+    end
   end
 
   describe "snapshot/1, write/2, and restore/2" do

@@ -292,6 +292,7 @@ defmodule Minga.Config.OnboardingWriter do
   @spec collect_meta_lines(list(), [pos_integer()]) :: [pos_integer()]
   defp collect_meta_lines(meta, acc) do
     Enum.reduce(meta, acc, fn
+      {:end_of_expression, _val}, lines -> lines
       {:line, line}, lines when is_integer(line) and line > 0 -> [line | lines]
       {_key, nested}, lines when is_list(nested) -> collect_meta_lines(nested, lines)
       _other, lines -> lines

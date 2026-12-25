@@ -3810,6 +3810,48 @@ defmodule Minga.Config.LoaderTest do
       assert Options.get(test_options_server(), :theme) == :astrodark
       assert Options.get(test_options_server(), :font_size) == 16
     end
+
+    test "replaces a managed block immediately after a trailing continuation backslash on repeat setup and loads cleanly" do
+      initial =
+        "Minga.Config.set(:tab_width, 6) \\\n" <>
+          "# BEGIN minga onboarding (managed by :setup)\n" <>
+          "set :editing_model, :vim\n" <>
+          "set :theme, :catppuccin_frappe\n" <>
+          "# END minga onboarding\n"
+
+      {minga_dir, config_home, cleanup} = make_config_dir(initial)
+      on_exit(cleanup)
+      config_path = Path.join(minga_dir, "config.exs")
+
+      assert :ok =
+               OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark, font_size: 16},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      assert :ok =
+               OnboardingWriter.write(
+                 %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
+                 path: config_path,
+                 mode: :managed
+               )
+
+      written = File.read!(config_path)
+      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
+      assert [_single_end] = Regex.scan(~r/# END minga onboarding/, written)
+      assert written =~ "Minga.Config.set(:tab_width, 6) \\"
+      refute written =~ "set :theme, :catppuccin_frappe"
+      refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      assert written =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+
+      loader = start_supervised_loader(name: nil, config_home: config_home)
+      assert Loader.load_error(loader) == nil
+      assert Loader.config_eval_failure(loader) == nil
+      assert Options.get(test_options_server(), :tab_width) == 6
+      assert Options.get(test_options_server(), :editing_model) == :vim
+      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
+      assert Options.get(test_options_server(), :font_size) == 15
+    end
   end
 
   # ── Helpers ─────────────────────────────────────────────────────────────────
