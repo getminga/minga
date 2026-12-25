@@ -116,6 +116,7 @@ defmodule MingaEditor.State.Onboarding do
           oauth_worker_pid: pid() | nil,
           oauth_owner: GenServer.server() | nil,
           oauth_owner_owned?: boolean(),
+          oauth_owner_monitor: reference() | nil,
           # Direct API keys (credentials.json, BEAM-masked summaries only)
           saved_api_keys: [SavedApiKey.t()],
           # Company gateway (new-name-only draft)
@@ -196,6 +197,7 @@ defmodule MingaEditor.State.Onboarding do
             oauth_worker_pid: nil,
             oauth_owner: nil,
             oauth_owner_owned?: false,
+            oauth_owner_monitor: nil,
             saved_api_keys: [],
             gateway_expanded?: false,
             gateway_has_existing?: false,
@@ -882,6 +884,30 @@ defmodule MingaEditor.State.Onboarding do
         oauth_error: message,
         oauth_ref: nil,
         oauth_worker_pid: nil
+    }
+  end
+
+  @doc "Clears a dead OAuthOwner handle and resolves any pending attempt as failed."
+  @spec handle_oauth_owner_down(t()) :: t()
+  def handle_oauth_owner_down(%__MODULE__{oauth_status: :waiting} = state) do
+    %{
+      state
+      | oauth_status: :failed,
+        oauth_error: "ChatGPT sign-in stopped unexpectedly. Please try again.",
+        oauth_ref: nil,
+        oauth_worker_pid: nil,
+        oauth_owner: nil,
+        oauth_owner_owned?: false,
+        oauth_owner_monitor: nil
+    }
+  end
+
+  def handle_oauth_owner_down(%__MODULE__{} = state) do
+    %{
+      state
+      | oauth_owner: nil,
+        oauth_owner_owned?: false,
+        oauth_owner_monitor: nil
     }
   end
 

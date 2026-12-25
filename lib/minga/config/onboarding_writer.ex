@@ -189,6 +189,86 @@ defmodule Minga.Config.OnboardingWriter do
   defp collect_gateway_name(_node, acc), do: acc
 
   @doc """
+  Returns true if `source` contains any `model_gateway(name, opts)` call whose `name` is not a literal atom or binary.
+  """
+  @spec unresolvable_gateway_names_in_source?(binary()) :: boolean()
+  def unresolvable_gateway_names_in_source?(source) when is_binary(source) do
+    with :ok <- check_utf8(source),
+         {:ok, ast} <- Code.string_to_quoted(source) do
+      ast
+      |> Macro.prewalker()
+      |> Enum.any?(&dynamic_gateway_call?/1)
+    else
+      _invalid -> false
+    end
+  end
+
+  @spec dynamic_gateway_call?(Macro.t()) :: boolean()
+  defp dynamic_gateway_call?({:model_gateway, _meta, [name, _opts]}),
+    do: not (is_atom(name) or is_binary(name))
+
+  defp dynamic_gateway_call?(
+         {{:., _dot_meta, [_receiver, :model_gateway]}, _meta, [name, _opts]}
+       ),
+       do: not (is_atom(name) or is_binary(name))
+
+  defp dynamic_gateway_call?(_node), do: false
+
+  @doc """
+  Returns true if `config.exs`, `gui_settings.exs`, or `after.exs` contains a non-literal `model_gateway` name.
+  """
+  @spec unresolvable_gateway_names_on_disk?(String.t(), String.t()) :: boolean()
+  def unresolvable_gateway_names_on_disk?(config_path, gui_settings_path)
+      when is_binary(config_path) and is_binary(gui_settings_path) do
+    after_path = Path.join(Path.dirname(config_path), "after.exs")
+
+    [config_path, gui_settings_path, after_path]
+    |> Enum.uniq()
+    |> Enum.any?(fn path ->
+      case File.read(path) do
+        {:ok, bytes} -> unresolvable_gateway_names_in_source?(bytes)
+        {:error, _reason} -> false
+      end
+    end)
+  end
+
+  @doc """
+  Returns true when `config.exs` contains a managed block AND any `set(:agent_model, ...)` call after `# END minga onboarding`.
+  """
+  @spec post_block_agent_model?(String.t()) :: boolean()
+  def post_block_agent_model?(config_path) when is_binary(config_path) do
+    with {:ok, bytes} <- File.read(config_path),
+         :ok <- check_utf8(bytes),
+         {:ok, top_comments} <- parse_top_comments(bytes),
+         {:ok, _begin_line, end_line, _end_text} <- find_comment_block(top_comments),
+         {:ok, ast} <- Code.string_to_quoted(bytes, columns: true) do
+      ast
+      |> Macro.prewalker()
+      |> Enum.any?(fn
+        {:set, meta, [:agent_model, _val]} ->
+          Keyword.get(meta, :line, 0) > end_line
+
+        {{:., _dot, [_recv, :set]}, meta, [:agent_model, _val]} ->
+          Keyword.get(meta, :line, 0) > end_line
+
+        _other ->
+          false
+      end)
+    else
+      _no_block_or_unreadable -> false
+    end
+  end
+
+  @doc "Returns true when the hydrated managed block contains a `set(:agent_model, ...)` directive."
+  @spec managed_block_agent_model?(hydrated_block()) :: boolean()
+  def managed_block_agent_model?(%{options: options, raw_lines: raw_lines}) do
+    Map.has_key?(options, :agent_model) or
+      raw_lines
+      |> split_managed_declarations()
+      |> Enum.any?(&(classify_managed_line(&1) == {:option, :agent_model}))
+  end
+
+  @doc """
   Returns all `model_gateway` names declared in `config.exs`, `gui_settings.exs`, and `after.exs`.
   """
   @spec declared_gateway_names_on_disk(String.t(), String.t()) :: MapSet.t(String.t())
@@ -231,6 +311,8 @@ defmodule Minga.Config.OnboardingWriter do
   @spec validate_new_gateway_name(String.t(), keyword()) :: :ok | {:error, String.t()}
   def validate_new_gateway_name(name, opts \\ []) when is_binary(name) do
     trimmed = String.trim(name)
+    config_path = Keyword.get_lazy(opts, :config_path, &config_path/0)
+    gui_settings_path = Keyword.get_lazy(opts, :gui_settings_path, &Loader.gui_settings_path/0)
 
     cond do
       trimmed == "" ->
@@ -239,6 +321,10 @@ defmodule Minga.Config.OnboardingWriter do
       not Regex.match?(~r/^[a-z][a-z0-9_-]*$/, trimmed) ->
         {:error,
          "Use lowercase letters, numbers, dashes, or underscores (starting with a letter)."}
+
+      unresolvable_gateway_names_on_disk?(config_path, gui_settings_path) ->
+        {:error,
+         "Existing config declares a dynamic model_gateway name that Setup cannot verify. Add or edit gateways directly in config.exs."}
 
       MapSet.member?(occupied_gateway_names(opts), trimmed) ->
         {:error,
@@ -354,7 +440,11 @@ defmodule Minga.Config.OnboardingWriter do
   """
   @spec plan_source(binary() | :missing, managed_changes()) ::
           {:ok, String.t()}
-          | {:error, :invalid_utf8 | :invalid_syntax | {:duplicate_gateway, String.t()}}
+          | {:error,
+             :invalid_utf8
+             | :invalid_syntax
+             | :unresolvable_gateway_names
+             | {:duplicate_gateway, String.t()}}
   def plan_source(:missing, changes) when is_map(changes) do
     {:ok, "use Minga.Config\n\n" <> build_managed_block([], changes) <> "\n"}
   end
@@ -366,14 +456,19 @@ defmodule Minga.Config.OnboardingWriter do
   end
 
   @spec check_gateway_absent_in_source(binary(), ModelGateway.t() | nil) ::
-          :ok | {:error, {:duplicate_gateway, String.t()}}
+          :ok | {:error, :unresolvable_gateway_names | {:duplicate_gateway, String.t()}}
   defp check_gateway_absent_in_source(_existing, nil), do: :ok
 
   defp check_gateway_absent_in_source(existing, %ModelGateway{name: name}) do
-    if MapSet.member?(declared_gateway_names_in_source(existing), name) do
-      {:error, {:duplicate_gateway, name}}
-    else
-      :ok
+    cond do
+      unresolvable_gateway_names_in_source?(existing) ->
+        {:error, :unresolvable_gateway_names}
+
+      MapSet.member?(declared_gateway_names_in_source(existing), name) ->
+        {:error, {:duplicate_gateway, name}}
+
+      true ->
+        :ok
     end
   end
 
@@ -591,6 +686,9 @@ defmodule Minga.Config.OnboardingWriter do
   # ── Private helpers ────────────────────────────────────────────────────────
 
   @spec error_detail(term()) :: String.t()
+  defp error_detail(:unresolvable_gateway_names),
+    do: "existing config declares a dynamic model_gateway name that Setup cannot verify"
+
   defp error_detail({:duplicate_gateway, name}),
     do: "gateway \"#{name}\" is already declared in config.exs"
 

@@ -99,6 +99,22 @@ defmodule MingaEditor.Commands.Onboarding do
 
     oauth_signed_in? = oauth_signed_in?(oauth_path)
 
+    external_agent_model =
+      case Keyword.fetch(opts, :external_agent_model) do
+        {:ok, explicit} ->
+          explicit
+
+        :error ->
+          resolve_external_agent_model(
+            loader_server,
+            config_path,
+            gui_settings_path,
+            project_config_path,
+            hydrated,
+            snapshot
+          )
+      end
+
     onboarding_opts =
       [
         origin: origin,
@@ -112,10 +128,10 @@ defmodule MingaEditor.Commands.Onboarding do
         saved_api_keys: saved_api_keys,
         oauth_signed_in?: oauth_signed_in?,
         oauth_owner: oauth_owner,
-        project_config_path: project_config_path
+        project_config_path: project_config_path,
+        external_agent_model: external_agent_model
       ]
       |> maybe_put_opt(opts, :steps)
-      |> maybe_put_opt(opts, :external_agent_model)
 
     onboarding = Onboarding.new(onboarding_opts)
 
@@ -448,9 +464,9 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec spawn_oauth_start(state(), Onboarding.t(), keyword()) :: state()
   defp spawn_oauth_start(state, onboarding, opts) do
-    {owner, state} = ensure_oauth_owner(state, onboarding, opts)
-    {:ok, ref} = OAuthOwner.begin(owner)
     caller = Keyword.get(opts, :notify_pid, self())
+    {owner, state} = ensure_oauth_owner(state, onboarding, opts)
+    {:ok, ref} = OAuthOwner.begin(owner, caller)
     flow_fun = Keyword.get(opts, :oauth_flow_fun, &OAuthFlow.run/1)
     expire_fun = Keyword.get(opts, :expire_manual_fun, &PendingFlow.expire/1)
 
@@ -528,6 +544,19 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec handle_oauth_result(state(), reference(), :ok | {:error, term()}) :: state()
   def handle_oauth_result(state, ref, result) do
     update_onboarding(state, &Onboarding.apply_oauth_result(&1, ref, result))
+  end
+
+  @doc "Handles unexpected termination of the active onboarding `OAuthOwner`."
+  @spec handle_oauth_owner_down(state(), reference(), term()) ::
+          {:handled, state()} | :unrelated
+  def handle_oauth_owner_down(state, ref, _reason) when is_reference(ref) do
+    case current_onboarding(state) do
+      %Onboarding{oauth_owner_monitor: ^ref} = onboarding ->
+        {:handled, put_onboarding(state, Onboarding.handle_oauth_owner_down(onboarding))}
+
+      _other ->
+        :unrelated
+    end
   end
 
   # ── Step 3: Direct API keys (credentials.json) ─────────────────────────────
@@ -1409,7 +1438,25 @@ defmodule MingaEditor.Commands.Onboarding do
     oauth_path = Keyword.get_lazy(opts, :oauth_path, &Credentials.oauth_path/0)
     editor_pid = Keyword.get(opts, :editor_pid, self())
     {:ok, pid} = GenServer.start(OAuthOwner, oauth_path: oauth_path, editor_pid: editor_pid)
-    {pid, put_onboarding(state, %{onboarding | oauth_owner: pid, oauth_owner_owned?: true})}
+    monitor_ref = Process.monitor(pid)
+
+    {pid,
+     put_onboarding(state, %{
+       onboarding
+       | oauth_owner: pid,
+         oauth_owner_owned?: true,
+         oauth_owner_monitor: monitor_ref
+     })}
+  end
+
+  defp ensure_oauth_owner(
+         state,
+         %Onboarding{oauth_owner: owner, oauth_owner_monitor: nil} = onboarding,
+         _opts
+       )
+       when is_pid(owner) do
+    monitor_ref = Process.monitor(owner)
+    {owner, put_onboarding(state, %{onboarding | oauth_owner_monitor: monitor_ref})}
   end
 
   defp ensure_oauth_owner(state, %Onboarding{oauth_owner: owner}, _opts), do: {owner, state}
@@ -1499,6 +1546,10 @@ defmodule MingaEditor.Commands.Onboarding do
   @spec teardown_oauth(Onboarding.t()) :: :ok
   defp teardown_oauth(%Onboarding{} = onboarding) do
     cancel_pending_oauth(onboarding)
+
+    if is_reference(onboarding.oauth_owner_monitor) do
+      Process.demonitor(onboarding.oauth_owner_monitor, [:flush])
+    end
 
     if onboarding.oauth_owner_owned? and is_pid(onboarding.oauth_owner) do
       safe_stop_owner(onboarding.oauth_owner)
@@ -1809,6 +1860,84 @@ defmodule MingaEditor.Commands.Onboarding do
 
   @spec resolved_gui_settings_path() :: String.t()
   defp resolved_gui_settings_path, do: Loader.gui_settings_path()
+
+  @spec resolve_external_agent_model(
+          GenServer.server() | nil,
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          OnboardingWriter.hydrated_block(),
+          Onboarding.rollback_snapshot()
+        ) :: {:ok, String.t() | nil | :dynamic, String.t()} | :none
+  defp resolve_external_agent_model(
+         loader_server,
+         config_path,
+         gui_settings_path,
+         project_config_path,
+         hydrated,
+         snapshot
+       ) do
+    case matching_loader_agent_model_stage(loader_server, config_path) do
+      {:ok, :after} ->
+        {:ok, Map.get(snapshot, :agent_model), "after.exs"}
+
+      {:ok, :gui_settings} ->
+        {:ok, Map.get(snapshot, :agent_model), "gui_settings.exs"}
+
+      {:ok, :project} ->
+        {:ok, Map.get(snapshot, :agent_model), ".minga.exs"}
+
+      {:ok, :config} ->
+        resolve_config_stage_agent_model(config_path, hydrated, Map.get(snapshot, :agent_model))
+
+      {:ok, nil} ->
+        :none
+
+      :unavailable ->
+        OnboardingWriter.external_agent_model_source(
+          config_path,
+          gui_settings_path,
+          project_config_path
+        )
+    end
+  end
+
+  @spec matching_loader_agent_model_stage(GenServer.server() | nil, String.t()) ::
+          {:ok, :config | :project | :gui_settings | :after | nil} | :unavailable
+  defp matching_loader_agent_model_stage(nil, _config_path), do: :unavailable
+
+  defp matching_loader_agent_model_stage(loader_server, config_path) do
+    if Path.expand(Loader.config_path(loader_server)) == Path.expand(config_path) do
+      {:ok, Loader.agent_model_source(loader_server)}
+    else
+      :unavailable
+    end
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  @spec resolve_config_stage_agent_model(
+          String.t(),
+          OnboardingWriter.hydrated_block(),
+          String.t() | nil
+        ) :: {:ok, String.t() | nil, String.t()} | :none
+  defp resolve_config_stage_agent_model(config_path, hydrated, effective) do
+    label = OnboardingWriter.display_path(config_path)
+
+    cond do
+      OnboardingWriter.post_block_agent_model?(config_path) ->
+        {:ok, effective, label}
+
+      OnboardingWriter.managed_block_agent_model?(hydrated) ->
+        :none
+
+      effective == "apple:system" ->
+        {:ok, effective, label}
+
+      true ->
+        :none
+    end
+  end
 
   @spec active_project_config_path(GenServer.server() | nil) :: String.t() | nil
   defp active_project_config_path(nil), do: nil

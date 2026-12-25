@@ -2825,6 +2825,275 @@ defmodule MingaEditor.OnboardingStep3Test do
       st_signed_in = OnboardingCommands.handle_oauth_result(st_cancelling, ref, :ok)
       assert current_onboarding(st_signed_in).oauth_status == :signed_in
     end
+
+    test "Loader rejects initial Finish reload and Retry before restart admission when config changed concurrently" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+
+      File.write!(config_path, "use Minga.Config\nset :font_size, 18\n")
+
+      {:ok, opts} = start_supervised({Minga.Config.Options, name: nil})
+      {:ok, keymap} = start_supervised({Minga.Keymap.Active, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      # Replace config.exs with a font change right before Loader evaluates expected digest.
+      saved_source = "use Minga.Config\nset :font_size, 18\n"
+      saved_digest = :crypto.hash(:sha256, saved_source)
+      File.write!(config_path, "use Minga.Config\nset :font_size, 24\n")
+
+      assert {:rejected, msg} = Minga.Config.Loader.reload_outcome(loader, :same, saved_digest)
+      assert msg =~ "changed on disk"
+      assert Options.get(opts, :font_size) == 18
+
+      # Replace config.exs with a new extension declaration -> still rejected (not Saved for next launch).
+      File.write!(
+        config_path,
+        "use Minga.Config\nextension :claude_bridge, hex: \"~> 0.1\"\n"
+      )
+
+      assert {:rejected, ext_msg} =
+               Minga.Config.Loader.reload_outcome(loader, :same, saved_digest)
+
+      assert ext_msg =~ "changed on disk"
+
+      # Retry apply_saved also rejects with revision mismatch rather than Saved for next launch.
+      assert {:error, retry_res, _reason} =
+               FinishRunner.apply_saved(
+                 %{config_path: config_path, expected_digest: saved_digest},
+                 loader_server: loader
+               )
+
+      assert retry_res.apply_outcome == :rejected
+      assert is_pid(writer)
+    end
+
+    test "real Loader stage tracking locks conditional after.exs apple:system and unlocks wizard-owned managed apple:system" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      after_path = Path.join(minga_dir, "after.exs")
+
+      File.write!(config_path, "use Minga.Config\n")
+
+      File.write!(
+        after_path,
+        ~s|use Minga.Config\nif true do\n  set :agent_model, "apple:system"\nend\n|
+      )
+
+      {:ok, opts} = start_supervised({Minga.Config.Options, name: nil})
+      {:ok, keymap} = start_supervised({Minga.Keymap.Active, name: nil})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil, config_home: dir, options_server: opts, keymap_server: keymap}
+        )
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      opened =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          loader_server: loader
+        )
+
+      assert current_onboarding(opened).apple_selected?
+      assert current_onboarding(opened).apple_source_label == "Set in after.exs"
+
+      # Now remove after.exs; put a variable-assigned hosted default before a wizard-owned managed block.
+      File.rm!(after_path)
+
+      File.write!(config_path, """
+      use Minga.Config
+      default_model = "anthropic:claude-sonnet-4"
+      set :agent_model, default_model
+
+      # BEGIN minga onboarding (managed by :setup)
+      Elixir.Minga.Config.set(:agent_model, "apple:system")
+      # END minga onboarding
+      """)
+
+      assert :ok = Minga.Config.Loader.reload(loader)
+      assert Minga.Config.Loader.agent_model_source(loader) == :config
+
+      reopened =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          loader_server: loader
+        )
+        |> OnboardingCommands.start_apple_probe(apple_probe_fun: fn -> {:ok, 4096} end)
+
+      assert_receive {:onboarding_apple_probe, ref, {:ok, 4096}}
+      reopened = OnboardingCommands.handle_apple_probe(reopened, ref, {:ok, 4096})
+
+      assert current_onboarding(reopened).apple_selected?
+      assert current_onboarding(reopened).apple_source_label == ""
+      assert Onboarding.apple_can_toggle?(current_onboarding(reopened))
+
+      unchecked = OnboardingCommands.set_apple_intelligence(reopened, false)
+      refute current_onboarding(unchecked).apple_selected?
+    end
+
+    test "OAuthOwner delivers authoritative outcome directly to editor even if worker times out, and owner exit resolves waiting state" do
+      caller = self()
+
+      write_fun = fn _secret, _path ->
+        send(caller, {:commit_entered, self()})
+
+        receive do
+          :release_commit -> :ok
+        end
+      end
+
+      {:ok, owner} =
+        OAuthOwner.start_link(
+          oauth_path: Path.join(tmp_dir(), "oauth.json"),
+          write_fun: write_fun,
+          editor_pid: self()
+        )
+
+      ctx = start_editor("")
+      st = open_step3(state(ctx), oauth_owner: owner)
+      {:ok, ref} = OAuthOwner.begin(owner, self())
+      st_waiting = put_onboarding(st, Onboarding.set_oauth_waiting(current_onboarding(st), ref))
+
+      commit_task =
+        Task.async(fn ->
+          OAuthOwner.commit_oauth(owner, ref, Secret.new(%{access: "slow-auth-ok"}))
+        end)
+
+      assert_receive {:commit_entered, owner_pid}
+
+      # Cancel times out and keeps UI pending cancellation.
+      st_cancelling = OnboardingCommands.oauth_cancel(st_waiting)
+      assert current_onboarding(st_cancelling).oauth_status == :waiting
+      assert current_onboarding(st_cancelling).oauth_error =~ "Cancelling"
+
+      # Release commit; OAuthOwner sends {:onboarding_oauth_outcome, ref, :ok} directly.
+      send(owner_pid, :release_commit)
+      assert :ok = Task.await(commit_task)
+      assert_receive {:onboarding_oauth_outcome, ^ref, :ok}
+
+      st_signed_in = OnboardingCommands.handle_oauth_result(st_cancelling, ref, :ok)
+      assert current_onboarding(st_signed_in).oauth_status == :signed_in
+
+      # Owner exit resolves a waiting attempt cleanly.
+      {:ok, dying_owner} =
+        GenServer.start(OAuthOwner,
+          oauth_path: Path.join(tmp_dir(), "dying_oauth.json"),
+          editor_pid: self()
+        )
+
+      st_dying =
+        open_step3(state(ctx), oauth_owner: dying_owner)
+        |> OnboardingCommands.oauth_start(
+          oauth_flow_fun: fn _opts ->
+            receive do
+              {:connection_cancelled, _r} -> {:error, :cancelled}
+            end
+          end
+        )
+
+      mon = current_onboarding(st_dying).oauth_owner_monitor
+      assert is_reference(mon)
+      assert current_onboarding(st_dying).oauth_status == :waiting
+
+      Process.exit(dying_owner, :kill)
+      assert_receive {:DOWN, ^mon, :process, ^dying_owner, :killed}
+
+      assert {:handled, st_failed} =
+               OnboardingCommands.handle_oauth_owner_down(st_dying, mon, :killed)
+
+      assert current_onboarding(st_failed).oauth_status == :failed
+      assert current_onboarding(st_failed).oauth_error =~ "stopped unexpectedly"
+      assert current_onboarding(st_failed).oauth_owner == nil
+    end
+
+    test "real Loader and InferenceRouteRegistry load Apple default and verified gateway after Finish" do
+      dir = tmp_dir()
+      minga_dir = Path.join(dir, "minga")
+      File.mkdir_p!(minga_dir)
+      config_path = Path.join(minga_dir, "config.exs")
+      gui_path = Path.join(minga_dir, "gui_settings.exs")
+      File.write!(config_path, "use Minga.Config\n")
+
+      {:ok, opts} = start_supervised({Minga.Config.Options, name: nil})
+      {:ok, keymap} = start_supervised({Minga.Keymap.Active, name: nil})
+      {:ok, registry} = start_supervised({InferenceRouteRegistry, name: nil})
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      loader =
+        start_supervised!(
+          {Minga.Config.Loader,
+           name: nil,
+           config_home: dir,
+           options_server: opts,
+           keymap_server: keymap,
+           gateway_registry: registry}
+        )
+
+      ctx = start_editor("")
+      st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+      st =
+        open_step3(st,
+          platform: :macos,
+          config_path: config_path,
+          gui_settings_path: gui_path,
+          loader_server: loader,
+          route_registry: registry,
+          credential_opts: [config_dir: dir]
+        )
+        |> OnboardingCommands.start_apple_probe(apple_probe_fun: fn -> {:ok, 4096} end)
+
+      assert_receive {:onboarding_apple_probe, apple_ref, {:ok, 4096}}
+
+      st =
+        st
+        |> OnboardingCommands.handle_apple_probe(apple_ref, {:ok, 4096})
+        |> OnboardingCommands.set_apple_intelligence(true)
+        |> OnboardingCommands.gateway_update({:set_name, "corp"})
+        |> OnboardingCommands.gateway_update({:set_base_url, "https://corp.example/v1"})
+        |> OnboardingCommands.gateway_update({:set_token, "tok-corp"})
+        |> OnboardingCommands.gateway_verify(
+          credential_opts: [config_dir: dir],
+          route_registry: registry,
+          verify_fun: fn _gw, _sec -> {:ok, ["corp-model-1"]} end
+        )
+
+      assert_receive {:onboarding_gateway_verify_result, vref, fp, {:ok, ["corp-model-1"]}}
+
+      st =
+        st
+        |> OnboardingCommands.handle_gateway_verify_result(vref, fp, {:ok, ["corp-model-1"]})
+        |> OnboardingCommands.finish(
+          writer_server: writer,
+          loader_server: loader,
+          route_registry: registry,
+          credential_opts: [config_dir: dir],
+          async?: false
+        )
+
+      assert current_onboarding(st).finish.apply_outcome == :applied
+      assert Options.get(opts, :agent_model) == "apple:system"
+      assert {:ok, _entry} = InferenceRouteRegistry.lookup(registry, "gateway-corp")
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

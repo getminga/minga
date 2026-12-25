@@ -104,6 +104,8 @@ defmodule Minga.Config.Loader do
   """
   @type project_refusal :: Trust.config_refusal() | :extensions_need_restart
 
+  @typep config_source :: :config | :project | :gui_settings | :after
+
   @typep load_report :: %{
            config_path: String.t(),
            load_error: String.t() | nil,
@@ -120,6 +122,7 @@ defmodule Minga.Config.Loader do
            gui_settings_path: String.t(),
            gui_settings_error: String.t() | nil,
            after_error: String.t() | nil,
+           agent_model_stage: config_source() | nil,
            lsp_settings: %{atom() => map()},
            pending_installs: [atom()]
          }
@@ -298,6 +301,26 @@ defmodule Minga.Config.Loader do
     end
 
     :ok
+  end
+
+  @doc "Records the active config evaluation stage that just assigned `:agent_model`."
+  @spec record_agent_model_source() :: :ok
+  def record_agent_model_source do
+    case Process.get(:minga_config_source) do
+      stage when stage in [:config, :project, :gui_settings, :after] ->
+        Process.put(:minga_config_agent_model_stage, stage)
+
+      _outside_load ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @doc "Returns the winning config stage that last set `:agent_model`, or `nil` if none set it."
+  @spec agent_model_source(GenServer.server()) :: config_source() | nil
+  def agent_model_source(server \\ __MODULE__) do
+    Agent.get(server, & &1.report.agent_model_stage)
   end
 
   @doc "Returns the list of modules compiled from the user's modules directory."
@@ -527,16 +550,23 @@ defmodule Minga.Config.Loader do
     %{report: report, inputs: inputs, startup_project: startup} = state = Agent.get(server, & &1)
     root = target_root(target, inputs.project_root)
 
-    with nil <- user_module_restart_required(report),
-         nil <- global_declaration_restart_required(report),
+    with {:ok, verified_config} <-
+           read_verified_config(inputs.config_home, expected_config_digest),
+         nil <- user_module_restart_required(report),
+         nil <- global_declaration_restart_required(report, verified_bytes(verified_config)),
          {:ok, project} <- admit_project(trusted_project(root), root, startup) do
       # The new root becomes the loader's project only now that the reload is admitted.
       admitted = %{state | inputs: %{inputs | project_root: root}}
-      reload_current_extension_generation(server, admitted, project, expected_config_digest)
+      reload_current_extension_generation(server, admitted, project, verified_config)
     else
+      {:error, message} -> reject_reload(server, message)
       message when is_binary(message) -> reject_reload(server, message)
     end
   end
+
+  @spec verified_bytes({String.t(), binary()} | nil) :: binary() | nil
+  defp verified_bytes({_path, bytes}) when is_binary(bytes), do: bytes
+  defp verified_bytes(nil), do: nil
 
   @spec target_root(:same | {:root, String.t() | nil}, String.t() | nil) :: String.t() | nil
   defp target_root(:same, current), do: current
@@ -598,13 +628,13 @@ defmodule Minga.Config.Loader do
           GenServer.server(),
           state(),
           trusted_project(),
-          binary() | nil
+          {String.t(), binary()} | nil
         ) ::
           reload_outcome()
-  defp reload_current_extension_generation(server, state, project, expected_config_digest) do
+  defp reload_current_extension_generation(server, state, project, verified_config) do
     case ExtSupervisor.pending_artifact_restarts(Minga.Extension.Registry) do
       [] ->
-        do_reload_unchanged_generation(server, state, project, expected_config_digest)
+        reload_with_verified_config(server, state.inputs, state.report, project, verified_config)
 
       changed ->
         names = Enum.map_join(changed, ", ", &Atom.to_string/1)
@@ -627,8 +657,6 @@ defmodule Minga.Config.Loader do
   end
 
   @spec global_declaration_restart_required(load_report(), String.t() | nil) :: String.t() | nil
-  defp global_declaration_restart_required(report, proposed_config_source \\ nil)
-
   defp global_declaration_restart_required(
          %{
            config_path: config_path,
@@ -809,28 +837,6 @@ defmodule Minga.Config.Loader do
     {:rejected, message}
   end
 
-  @spec do_reload_unchanged_generation(
-          GenServer.server(),
-          state(),
-          trusted_project(),
-          binary() | nil
-        ) ::
-          reload_outcome()
-  defp do_reload_unchanged_generation(
-         server,
-         %{inputs: inputs, report: report},
-         project,
-         expected_config_digest
-       ) do
-    case read_verified_config(inputs.config_home, expected_config_digest) do
-      {:error, message} ->
-        reject_reload(server, message)
-
-      {:ok, verified_config} ->
-        reload_with_verified_config(server, inputs, report, project, verified_config)
-    end
-  end
-
   @spec read_verified_config(String.t() | nil, binary() | nil) ::
           {:ok, {String.t(), binary()} | nil} | {:error, String.t()}
   defp read_verified_config(_config_home, nil), do: {:ok, nil}
@@ -955,6 +961,7 @@ defmodule Minga.Config.Loader do
     previous_lsp_settings = Process.put(:minga_config_lsp_settings, %{})
     previous_bound_commands = Process.put(:minga_config_bound_commands, MapSet.new())
     previous_retired_notes = Process.put(:minga_config_retired_notes, [])
+    previous_agent_model_stage = Process.put(:minga_config_agent_model_stage, nil)
 
     try do
       config_cleanup_error =
@@ -987,13 +994,15 @@ defmodule Minga.Config.Loader do
         custom_config? = cli_config_file() != nil
 
         config_eval_failure =
-          eval_global_config_with_gateways(
-            inputs,
-            config_path,
-            custom_config?,
-            previous_failure,
-            verified_config
-          )
+          with_config_source(:config, fn ->
+            eval_global_config_with_gateways(
+              inputs,
+              config_path,
+              custom_config?,
+              previous_failure,
+              verified_config
+            )
+          end)
 
         load_error =
           if custom_config? and config_eval_failure == nil and
@@ -1006,7 +1015,7 @@ defmodule Minga.Config.Loader do
         StartupTimer.mark(:config_global_eval)
 
         # 4. Eval project-local config, from the project root the loader was given and only if it is trusted.
-        project_file = eval_project_config(project)
+        project_file = with_config_source(:project, fn -> eval_project_config(project) end)
         project_mcp = load_project_mcp_json(project)
         StartupTimer.mark(:config_project_eval)
 
@@ -1020,7 +1029,11 @@ defmodule Minga.Config.Loader do
 
         # 6. Eval after.exs
         after_path = Path.join(config_dir, "after.exs")
-        after_error = LoadFailure.message(eval_if_exists(after_path))
+
+        after_error =
+          with_config_source(:after, fn ->
+            LoadFailure.message(eval_if_exists(after_path))
+          end)
 
         # 7. Apply log level from config
         apply_log_level(options_server)
@@ -1084,6 +1097,7 @@ defmodule Minga.Config.Loader do
           gui_settings_path: gui_settings_path,
           gui_settings_error: gui_settings_error,
           after_error: after_error,
+          agent_model_stage: Process.get(:minga_config_agent_model_stage),
           lsp_settings: lsp_settings,
           pending_installs: pending_installs
         }
@@ -1094,6 +1108,7 @@ defmodule Minga.Config.Loader do
       restore_pdict(:minga_config_lsp_settings, previous_lsp_settings)
       restore_pdict(:minga_config_bound_commands, previous_bound_commands)
       restore_pdict(:minga_config_retired_notes, previous_retired_notes)
+      restore_pdict(:minga_config_agent_model_stage, previous_agent_model_stage)
     end
   end
 
@@ -1118,6 +1133,7 @@ defmodule Minga.Config.Loader do
       gui_settings_path: gui_settings_path,
       gui_settings_error: nil,
       after_error: nil,
+      agent_model_stage: nil,
       lsp_settings: %{},
       pending_installs: []
     }

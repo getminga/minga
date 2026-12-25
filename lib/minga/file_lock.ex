@@ -15,12 +15,11 @@ defmodule Minga.FileLock do
   def with_lock(target_path, fun, opts \\ [])
       when is_binary(target_path) and is_function(fun, 0) do
     timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
-    deadline_ms = System.monotonic_time(:millisecond) + timeout
-    lock_target = absolute_target(target_path)
+    deadline_ms = deadline_from_timeout(timeout)
+    {lock_target, lock_key} = prepare_lock(target_path)
     lock_path = lock_target <> ".lock"
-    lock_key = {{__MODULE__, global_lock_key(lock_target)}, self()}
 
-    with :ok <- acquire_local_lock(lock_key, deadline_ms) do
+    with :ok <- acquire_local_lock(lock_key, :block, deadline_ms) do
       try do
         run_os_lock_until(lock_path, fun, deadline_ms)
       after
@@ -29,15 +28,28 @@ defmodule Minga.FileLock do
     end
   end
 
-  @spec run_os_lock_until(String.t(), (-> result), integer()) :: result | {:error, term()}
-        when result: term()
-  defp run_os_lock_until(lock_path, fun, deadline_ms) do
-    remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
-    if remaining == 0, do: {:error, :timeout}, else: with_os_lock(lock_path, fun, remaining)
+  @doc "Converts a timeout value into a monotonic millisecond deadline (or `:infinity`)."
+  @spec deadline_from_timeout(timeout()) :: integer() | :infinity
+  def deadline_from_timeout(:infinity), do: :infinity
+
+  def deadline_from_timeout(timeout) when is_integer(timeout),
+    do: System.monotonic_time(:millisecond) + timeout
+
+  @doc "Computes the OS-matching target path and in-node `:global` lock key for `target_path`."
+  @spec prepare_lock(String.t()) :: {String.t(), {{module(), term()}, pid()}}
+  def prepare_lock(target_path) when is_binary(target_path) do
+    lock_target = absolute_target(target_path)
+    {lock_target, {{__MODULE__, global_lock_key(lock_target)}, self()}}
   end
 
-  @spec acquire_local_lock({{module(), term()}, pid()}, integer()) :: :ok | {:error, :timeout}
-  defp acquire_local_lock(lock_key, deadline_ms) do
+  @doc "Acquires the in-node `:global` lock in `:block` or `:nonblock` mode up to `deadline_ms`."
+  @spec acquire_local_lock({{module(), term()}, pid()}, :block | :nonblock, integer() | :infinity) ::
+          :ok | {:error, :ebusy | :timeout}
+  def acquire_local_lock(lock_key, :nonblock, _deadline_ms) do
+    if :global.set_lock(lock_key, [node()], 0), do: :ok, else: {:error, :ebusy}
+  end
+
+  def acquire_local_lock(lock_key, :block, deadline_ms) do
     if :global.set_lock(lock_key, [node()], 0) do
       :ok
     else
@@ -45,7 +57,25 @@ defmodule Minga.FileLock do
     end
   end
 
-  @spec retry_local_lock({{module(), term()}, pid()}, integer()) :: :ok | {:error, :timeout}
+  @spec run_os_lock_until(String.t(), (-> result), integer() | :infinity) ::
+          result | {:error, term()}
+        when result: term()
+  defp run_os_lock_until(lock_path, fun, :infinity), do: with_os_lock(lock_path, fun, :infinity)
+
+  defp run_os_lock_until(lock_path, fun, deadline_ms) do
+    remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
+    if remaining == 0, do: {:error, :timeout}, else: with_os_lock(lock_path, fun, remaining)
+  end
+
+  @spec retry_local_lock({{module(), term()}, pid()}, integer() | :infinity) ::
+          :ok | {:error, :timeout}
+  defp retry_local_lock(lock_key, :infinity) do
+    receive do
+    after
+      10 -> acquire_local_lock(lock_key, :block, :infinity)
+    end
+  end
+
   defp retry_local_lock(lock_key, deadline_ms) do
     remaining = deadline_ms - System.monotonic_time(:millisecond)
 
@@ -56,7 +86,7 @@ defmodule Minga.FileLock do
 
       receive do
       after
-        wait -> acquire_local_lock(lock_key, deadline_ms)
+        wait -> acquire_local_lock(lock_key, :block, deadline_ms)
       end
     end
   end
@@ -78,7 +108,8 @@ defmodule Minga.FileLock do
     end
   end
 
-  @spec with_os_lock(String.t(), (-> result), pos_integer()) :: result | {:error, term()}
+  @spec with_os_lock(String.t(), (-> result), pos_integer() | :infinity) ::
+          result | {:error, term()}
         when result: term()
   defp with_os_lock(lock_path, fun, timeout) do
     owner = self()
@@ -98,7 +129,7 @@ defmodule Minga.FileLock do
     end
   end
 
-  @spec await_locked(pid(), reference(), pos_integer()) :: :ok | {:error, term()}
+  @spec await_locked(pid(), reference(), pos_integer() | :infinity) :: :ok | {:error, term()}
   defp await_locked(worker, monitor, timeout) do
     receive do
       {^worker, :locked} ->

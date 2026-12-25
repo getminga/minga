@@ -780,6 +780,38 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:ok, "openai:gpt-4.1", _label} =
                OnboardingWriter.external_agent_model_source(config_path, gui_path)
     end
+
+    test "non-literal model_gateway expression blocks new gateway planning and validation" do
+      dir = tmp_path("dynamic_gateway")
+      File.mkdir_p!(dir)
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      after_path = Path.join(dir, "after.exs")
+
+      dynamic_source = """
+      use Minga.Config
+      gw = :corp
+      model_gateway(gw, base_url: "https://corp.example/v1")
+      """
+
+      {:ok, new_gw} = MingaAgent.ModelGateway.new("acme", base_url: "https://acme.example/v1")
+
+      assert {:error, :unresolvable_gateway_names} =
+               OnboardingWriter.plan_source(dynamic_source, %{new_gateway: new_gw})
+
+      File.write!(config_path, "use Minga.Config\n")
+      File.write!(after_path, dynamic_source)
+
+      assert {:error, message} =
+               OnboardingWriter.validate_new_gateway_name("acme",
+                 config_path: config_path,
+                 gui_settings_path: gui_path,
+                 route_registry: nil,
+                 credential_opts: [config_dir: dir]
+               )
+
+      assert message =~ "dynamic model_gateway"
+    end
   end
 
   defp tmp_path(rel) do

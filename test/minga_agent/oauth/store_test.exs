@@ -11,8 +11,10 @@ defmodule MingaAgent.OAuth.StoreTest do
 
   @tag :tmp_dir
   test "a refresh through a symlink cannot race login or revoke the same file", %{tmp_dir: dir} do
+    File.chmod!(dir, 0o700)
     real = Path.join(dir, "real")
     File.mkdir_p!(Path.join(real, "child"))
+    File.chmod!(real, 0o700)
     File.ln_s!("real/child", Path.join(dir, "directory-link"))
     alias_path = Path.join(dir, "oauth-link.json")
     File.ln_s!("directory-link/../oauth.json", alias_path)
@@ -100,6 +102,7 @@ defmodule MingaAgent.OAuth.StoreTest do
   test "malformed input cannot be erased by install or revoke and is not exposed in errors", %{
     tmp_dir: dir
   } do
+    File.chmod!(dir, 0o700)
     path = Path.join(dir, "oauth.json")
 
     for bytes <- [~s({"access":"private-fixture-value"), "[]"] do
@@ -120,6 +123,7 @@ defmodule MingaAgent.OAuth.StoreTest do
   test "install restores private permissions even when the tokens have not changed", %{
     tmp_dir: dir
   } do
+    File.chmod!(dir, 0o700)
     path = Path.join(dir, "oauth.json")
     tokens = tokens("same-token", nil)
     assert :ok = OAuth.write_oauth_file(tokens, path)
@@ -168,5 +172,32 @@ defmodule MingaAgent.OAuth.StoreTest do
     assert :ok = Store.install(path, %{"openai-codex" => tokens("tok", nil)}, [])
     assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
     refute Enum.any?(File.ls!(parent), &String.contains?(&1, "minga-stage"))
+  end
+
+  test "remove returns :oauth_file_busy when an external FileLock holds oauth.json" do
+    dir = Minga.Test.TempDir.create!()
+    File.chmod!(dir, 0o700)
+    path = Path.join(dir, "oauth.json")
+    assert :ok = Store.install(path, %{"openai-codex" => tokens("tok", nil)}, [])
+
+    caller = self()
+
+    holder =
+      Task.async(fn ->
+        Minga.FileLock.with_lock(path, fn ->
+          send(caller, :lock_held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :lock_held
+    assert {:error, :oauth_file_busy} = Store.remove(path, "openai-codex")
+    send(holder.pid, :release)
+    assert :ok = Task.await(holder)
+    assert :ok = Store.remove(path, "openai-codex")
+    assert JSON.decode!(File.read!(path)) == %{}
   end
 end

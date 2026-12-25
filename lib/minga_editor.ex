@@ -570,6 +570,7 @@ defmodule MingaEditor do
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_finish_result, _, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_oauth_result, _, _}), do: true
+  defp sensitive_onboarding_message?({:onboarding_oauth_outcome, _, _}), do: true
   defp sensitive_onboarding_message?({:onboarding_gateway_verify_result, _, _, _}), do: true
   defp sensitive_onboarding_message?(_message), do: false
 
@@ -1751,6 +1752,11 @@ defmodule MingaEditor do
     {:noreply, Renderer.render_or_async(new_state)}
   end
 
+  def handle_info({:onboarding_oauth_outcome, ref, result}, state) do
+    new_state = Commands.Onboarding.handle_oauth_result(state, ref, result)
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   def handle_info({:onboarding_gateway_verify_result, ref, fingerprint, result}, state) do
     new_state =
       Commands.Onboarding.handle_gateway_verify_result(state, ref, fingerprint, result)
@@ -2337,7 +2343,13 @@ defmodule MingaEditor do
         {:noreply, Renderer.render_or_async(updated)}
 
       :unrelated ->
-        handle_non_onboarding_down(message, ref, pid, reason, state)
+        case Commands.Onboarding.handle_oauth_owner_down(state, ref, reason) do
+          {:handled, updated} ->
+            {:noreply, Renderer.render_or_async(updated)}
+
+          :unrelated ->
+            handle_non_onboarding_down(message, ref, pid, reason, state)
+        end
     end
   end
 

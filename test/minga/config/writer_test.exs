@@ -182,7 +182,7 @@ defmodule Minga.Config.WriterTest do
 
       assert :ok = Writer.persist(writer, :theme, :astrodark)
       assert {:error, _reason} = Writer.clear_options(writer, [:theme])
-      assert Writer.pending?(writer) == false
+      assert Writer.pending?(writer) == true
     end
 
     test "clear_options/2 does not create an empty file when none exists" do
@@ -296,6 +296,59 @@ defmodule Minga.Config.WriterTest do
       send(holder.pid, :release)
       assert :released = Task.await(holder)
       assert File.read!(path) =~ "set :theme, :astrodark"
+    end
+
+    test "failed clear_options_with_compensation reschedules flush timer for dirty options" do
+      path = tmp_path("reschedule_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 80})
+
+      assert :ok = Writer.persist(writer, :tab_width, 6)
+      assert Writer.pending?(writer)
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(path, fn ->
+            send(parent, :lock_held)
+
+            receive do
+              :release -> :released
+            end
+          end)
+        end)
+
+      assert_receive :lock_held
+      assert {:error, _reason} = Writer.clear_options_with_compensation(writer, [:theme], 50)
+      assert Writer.pending?(writer)
+
+      send(holder.pid, :release)
+      assert :released = Task.await(holder)
+      assert_receive_file_contains(path, "set :tab_width, 6", 50)
+    end
+  end
+
+  defp assert_receive_file_contains(_path, expected, 0),
+    do: flunk("timed out waiting for file to contain #{inspect(expected)}")
+
+  defp assert_receive_file_contains(path, expected, attempts) do
+    case File.read(path) do
+      {:ok, content} ->
+        if content =~ expected do
+          :ok
+        else
+          receive do
+          after
+            25 -> assert_receive_file_contains(path, expected, attempts - 1)
+          end
+        end
+
+      {:error, _reason} ->
+        receive do
+        after
+          25 -> assert_receive_file_contains(path, expected, attempts - 1)
+        end
     end
   end
 

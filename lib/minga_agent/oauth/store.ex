@@ -6,6 +6,8 @@ defmodule MingaAgent.OAuth.Store do
   """
 
   alias Minga.Buffer.Persistence.SystemFileSystem
+  alias Minga.FileLock
+  alias Minga.PrivateStore
 
   @max_symlink_depth 40
 
@@ -16,7 +18,36 @@ defmodule MingaAgent.OAuth.Store do
 
     with {:ok, target} <- file_target(path),
          :ok <- file_system.mkdir_p(Path.dirname(target), opts) do
-      with_directory_lock(target, 0, fn -> install_entries(target, entries, file_system, opts) end)
+      install_for_fs(target, entries, file_system, opts)
+    end
+  end
+
+  @spec install_for_fs(String.t(), map(), module(), keyword()) :: :ok | {:error, term()}
+  defp install_for_fs(target, entries, SystemFileSystem, _opts),
+    do: install_private(target, entries)
+
+  defp install_for_fs(target, entries, file_system, opts) do
+    with_directory_lock(target, 0, fn -> install_entries(target, entries, file_system, opts) end)
+  end
+
+  @spec install_private(String.t(), map()) :: :ok | {:error, term()}
+  defp install_private(target, entries) do
+    result =
+      PrivateStore.update(
+        target,
+        :nonblock,
+        fn current ->
+          with {:ok, existing} <- decode_current(current) do
+            {:write, IO.iodata_to_binary(:json.format(Map.merge(existing, entries)))}
+          end
+        end,
+        timeout: :infinity
+      )
+
+    case result do
+      :ok -> :ok
+      {:error, :ebusy} -> {:error, :oauth_file_busy}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -32,10 +63,38 @@ defmodule MingaAgent.OAuth.Store do
   def remove(path, provider) do
     with {:ok, target} <- file_target(path),
          {:ok, _file} <- File.stat(target) do
-      with_directory_lock(target, 0, fn -> remove_entry(target, provider) end)
+      remove_private(target, provider)
     else
       {:error, :enoent} -> :ok
       {:error, _reason} = error -> error
+    end
+  end
+
+  @spec remove_private(String.t(), String.t()) :: :ok | {:error, term()}
+  defp remove_private(target, provider) do
+    result =
+      PrivateStore.update(target, :nonblock, &decide_remove_provider(&1, provider),
+        timeout: :infinity
+      )
+
+    case result do
+      :ok -> :ok
+      {:ok, :ok} -> :ok
+      {:error, :ebusy} -> {:error, :oauth_file_busy}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec decide_remove_provider(binary() | :missing, String.t()) ::
+          {:write, binary()} | {:noop, :ok} | {:error, :invalid_oauth_file}
+  defp decide_remove_provider(:missing, _provider), do: {:noop, :ok}
+
+  defp decide_remove_provider(contents, provider) do
+    with {:ok, existing} <- decode_current(contents) do
+      case Map.delete(existing, provider) do
+        ^existing -> {:noop, :ok}
+        updated -> {:write, IO.iodata_to_binary(:json.format(updated))}
+      end
     end
   end
 
@@ -46,8 +105,16 @@ defmodule MingaAgent.OAuth.Store do
     configured = Path.absname(path)
 
     with {:ok, target} <- file_target(configured) do
-      with_directory_lock(target, :infinity, fn -> resolve_target(configured, target, opts) end)
+      FileLock.with_lock(target, fn -> resolve_locked(configured, target, opts) end,
+        timeout: :infinity
+      )
     end
+  end
+
+  @spec resolve_locked(String.t(), String.t(), keyword()) ::
+          {:ok, ReqLLM.OAuth.resolved_credential()} | {:error, term()}
+  defp resolve_locked(configured, target, opts) do
+    with_directory_lock(target, :infinity, fn -> resolve_target(configured, target, opts) end)
   end
 
   @spec resolve_target(String.t(), String.t(), keyword()) ::
@@ -87,15 +154,10 @@ defmodule MingaAgent.OAuth.Store do
     end
   end
 
-  @spec remove_entry(String.t(), String.t()) :: :ok | {:error, term()}
-  defp remove_entry(target, provider) do
-    with {:ok, existing} <- read(target) do
-      case Map.delete(existing, provider) do
-        ^existing -> :ok
-        updated -> replace(target, updated, SystemFileSystem, [])
-      end
-    end
-  end
+  @spec decode_current(binary() | :missing) :: {:ok, map()} | {:error, :invalid_oauth_file}
+  defp decode_current(:missing), do: {:ok, %{}}
+  defp decode_current(""), do: {:ok, %{}}
+  defp decode_current(contents) when is_binary(contents), do: decode(contents)
 
   @spec read(String.t()) :: {:ok, map()} | {:error, term()}
   defp read(path) do
@@ -116,24 +178,6 @@ defmodule MingaAgent.OAuth.Store do
   end
 
   @spec replace(String.t(), map(), module(), keyword()) :: :ok | {:error, term()}
-  defp replace(target, entries, SystemFileSystem, _opts) do
-    contents = IO.iodata_to_binary(:json.format(entries))
-    parent = Path.dirname(target)
-    basename = Path.basename(target)
-    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-    stage_dir = Path.join(parent, ".#{basename}.minga-stage-#{suffix}")
-    stage_file = Path.join(stage_dir, "data")
-
-    with :ok <- create_private_stage_dir(stage_dir) do
-      try do
-        write_and_publish_private(stage_file, target, contents)
-      after
-        _ = File.rm(stage_file)
-        _ = File.rmdir(stage_dir)
-      end
-    end
-  end
-
   defp replace(target, entries, file_system, opts) do
     contents = IO.iodata_to_binary(:json.format(entries))
     suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
@@ -154,54 +198,6 @@ defmodule MingaAgent.OAuth.Store do
           file_system.remove(sibling, opts)
           error
       end
-    end
-  end
-
-  @spec create_private_stage_dir(String.t()) :: :ok | {:error, term()}
-  defp create_private_stage_dir(stage_dir) do
-    with :ok <- File.mkdir(stage_dir),
-         :ok <- File.chmod(stage_dir, 0o700),
-         :ok <- verify_private_mode(stage_dir) do
-      :ok
-    else
-      {:error, _reason} = error ->
-        _ = File.rmdir(stage_dir)
-        error
-    end
-  end
-
-  @spec verify_private_mode(String.t()) :: :ok | {:error, :insecure_stage_permissions | term()}
-  defp verify_private_mode(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{mode: mode}} ->
-        if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :insecure_stage_permissions}
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  @spec write_and_publish_private(String.t(), String.t(), binary()) :: :ok | {:error, term()}
-  defp write_and_publish_private(stage_file, target, contents) do
-    case :file.open(String.to_charlist(stage_file), [:write, :binary, :raw, :exclusive]) do
-      {:ok, io} ->
-        prepared =
-          with :ok <- File.chmod(stage_file, 0o600),
-               :ok <- verify_private_mode(stage_file),
-               :ok <- :file.write(io, contents) do
-            :file.sync(io)
-          end
-
-        closed = :file.close(io)
-
-        case {prepared, closed} do
-          {:ok, :ok} -> File.rename(stage_file, target)
-          {{:error, _reason} = error, _closed} -> error
-          {:ok, {:error, _reason} = error} -> error
-        end
-
-      {:error, _reason} = error ->
-        error
     end
   end
 

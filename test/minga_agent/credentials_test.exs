@@ -328,7 +328,7 @@ defmodule MingaAgent.CredentialsTest do
       refute Enum.any?(entries, &String.contains?(&1, "minga-stage"))
     end
 
-    test "rejects write when parent symlink swaps while waiting for the directory lock", %{
+    test "pins the resolved target directory across lock and publish via PrivateStore", %{
       dir: dir
     } do
       dir_a = Path.join(dir, "dir_a")
@@ -345,58 +345,21 @@ defmodule MingaAgent.CredentialsTest do
       link = Path.join(cfg_dir, "minga")
       File.ln_s!(Path.expand(dir_a), link)
 
-      parent = self()
+      assert :ok =
+               Minga.PrivateStore.update(target_a, :block, fn current ->
+                 decoded = JSON.decode!(current)
+                 # Swap the parent symlink while the pinned fd holds dir_a.
+                 File.rm!(link)
+                 File.ln_s!(Path.expand(dir_b), link)
+                 {:write, JSON.encode!(Map.put(decoded, "openai", "new-key"))}
+               end)
 
-      holder =
-        Task.async(fn ->
-          Minga.FileLock.with_lock(target_a, fn ->
-            send(parent, :holding_a)
+      assert JSON.decode!(File.read!(target_a)) == %{
+               "anthropic" => "from-a",
+               "openai" => "new-key"
+             }
 
-            receive do
-              :release_a -> :ok
-            end
-          end)
-        end)
-
-      assert_receive :holding_a
-
-      writer =
-        Task.async(fn ->
-          Credentials.store("openai", "new-key", config_dir: cfg_dir, env: @nil_env)
-        end)
-
-      # Wait until writer has pinned dir_a and entered FileLock, then swap link -> dir_b.
-      wait_until_blocked_on_lock(writer.pid, 200)
-      File.rm!(link)
-      File.ln_s!(Path.expand(dir_b), link)
-      send(holder.pid, :release_a)
-      assert :ok = Task.await(holder)
-
-      assert {:error, :write_target_changed} = Task.await(writer)
       assert JSON.decode!(File.read!(target_b)) == %{"anthropic" => "from-b"}
-    end
-  end
-
-  defp wait_until_blocked_on_lock(_pid, 0), do: :ok
-
-  defp wait_until_blocked_on_lock(pid, attempts) do
-    if blocked_on_file_lock?(pid) do
-      :ok
-    else
-      receive do
-      after
-        5 -> wait_until_blocked_on_lock(pid, attempts - 1)
-      end
-    end
-  end
-
-  defp blocked_on_file_lock?(pid) do
-    case Process.info(pid, :current_stacktrace) do
-      {:current_stacktrace, stack} ->
-        Enum.any?(stack, fn {mod, _fun, _arity, _loc} -> mod == Minga.FileLock end)
-
-      nil ->
-        true
     end
   end
 end

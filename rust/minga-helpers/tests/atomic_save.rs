@@ -930,3 +930,124 @@ fn lock_acquires_serializes_rejects_symlinks_and_releases_on_eof() {
     assert_eq!(recv_lock_reply(&mut sym_out), (b'E', b"eloop".to_vec()));
     assert!(sym.wait().unwrap().success());
 }
+
+fn spawn_locked_store(mode: &str, target: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_minga-atomic-save"))
+        .args(["locked-store", mode])
+        .arg(target)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn read_store_stream(output: &mut ChildStdout) -> Option<Vec<u8>> {
+    let mut acc = Vec::new();
+    loop {
+        let (tag, payload) = recv_lock_reply(output);
+        match tag {
+            b'M' => return None,
+            1 => acc.extend_from_slice(&payload),
+            2 => return Some(acc),
+            other => panic!("unexpected locked-store tag: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn locked_store_reads_publishes_and_serializes_with_nonblock_and_lock() {
+    let scratch = Scratch::new();
+    let target = scratch.path("credentials.json");
+
+    // Missing file returns M and publishes new private bytes.
+    let mut first = spawn_locked_store("block", &target);
+    let mut first_in = first.stdin.take().unwrap();
+    let mut first_out = first.stdout.take().unwrap();
+    assert_eq!(read_store_stream(&mut first_out), None);
+    first_in.write_all(&encode_header(1, 5)).unwrap();
+    first_in.write_all(b"hello").unwrap();
+    first_in.write_all(&encode_header(2, 0)).unwrap();
+    first_in.flush().unwrap();
+    assert_eq!(recv_lock_reply(&mut first_out), (b'I', vec![]));
+    assert!(first.wait().unwrap().success());
+    assert_eq!(fs::read(&target).unwrap(), b"hello");
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // While `lock` holds credentials.json.lock, `locked-store nonblock` returns ebusy.
+    let lock_path = scratch.path("credentials.json.lock");
+    let mut lock_proc = spawn_lock(&lock_path);
+    let mut lock_in = lock_proc.stdin.take().unwrap();
+    let mut lock_out = lock_proc.stdout.take().unwrap();
+    assert_eq!(recv_lock_reply(&mut lock_out), (b'L', vec![]));
+
+    let mut busy = spawn_locked_store("nonblock", &target);
+    let mut busy_out = busy.stdout.take().unwrap();
+    assert_eq!(recv_lock_reply(&mut busy_out), (b'E', b"ebusy".to_vec()));
+    assert!(busy.wait().unwrap().success());
+
+    lock_in.write_all(&encode_header(4, 0)).unwrap();
+    lock_in.flush().unwrap();
+    assert_eq!(recv_lock_reply(&mut lock_out), (b'R', vec![]));
+    assert!(lock_proc.wait().unwrap().success());
+
+    // Parent symlink swap after open still reads and publishes into the pinned directory.
+    let dir_a = scratch.path("dir_a");
+    let dir_b = scratch.path("dir_b");
+    fs::create_dir(&dir_a).unwrap();
+    fs::create_dir(&dir_b).unwrap();
+    fs::write(dir_a.join("oauth.json"), b"from-a").unwrap();
+    fs::write(dir_b.join("oauth.json"), b"from-b").unwrap();
+    let link = scratch.path("active");
+    symlink(&dir_a, &link).unwrap();
+    let via_link = link.join("oauth.json");
+
+    let mut pinned = spawn_locked_store("block", &via_link);
+    let mut pinned_in = pinned.stdin.take().unwrap();
+    let mut pinned_out = pinned.stdout.take().unwrap();
+    assert_eq!(read_store_stream(&mut pinned_out), Some(b"from-a".to_vec()));
+
+    fs::remove_file(&link).unwrap();
+    symlink(&dir_b, &link).unwrap();
+
+    pinned_in.write_all(&encode_header(1, 9)).unwrap();
+    pinned_in.write_all(b"updated-a").unwrap();
+    pinned_in.write_all(&encode_header(2, 0)).unwrap();
+    pinned_in.flush().unwrap();
+    assert_eq!(recv_lock_reply(&mut pinned_out), (b'I', vec![]));
+    assert!(pinned.wait().unwrap().success());
+    assert_eq!(fs::read(dir_a.join("oauth.json")).unwrap(), b"updated-a");
+    assert_eq!(fs::read(dir_b.join("oauth.json")).unwrap(), b"from-b");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn locked_store_refuses_staging_parent_with_inheritable_darwin_acl_grants() {
+    let dir = Scratch::new();
+    let target = dir.path("credentials.json");
+    fs::write(&target, b"old").unwrap();
+    if !darwin_add_acl(
+        &dir.0,
+        "group:everyone allow list,search,add_file,file_inherit,directory_inherit",
+    ) {
+        return;
+    }
+
+    let mut proc = spawn_locked_store("block", &target);
+    let mut input = proc.stdin.take().unwrap();
+    let mut output = proc.stdout.take().unwrap();
+    assert_eq!(read_store_stream(&mut output), Some(b"old".to_vec()));
+    input.write_all(&encode_header(1, 3)).unwrap();
+    input.write_all(b"new").unwrap();
+    input.write_all(&encode_header(2, 0)).unwrap();
+    input.flush().unwrap();
+    assert_eq!(
+        recv_lock_reply(&mut output),
+        (b'E', b"unsafe_staging".to_vec())
+    );
+    assert!(proc.wait().unwrap().success());
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+}

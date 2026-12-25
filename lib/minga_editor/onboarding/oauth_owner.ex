@@ -16,7 +16,9 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
 
   @type state :: %{
           active_ref: reference() | nil,
+          active_editor_pid: pid() | nil,
           last_committed_ref: reference() | nil,
+          editor_pid: pid() | nil,
           oauth_path: String.t(),
           write_fun: write_fun(),
           revoke_fun: revoke_fun(),
@@ -33,9 +35,9 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   end
 
   @doc "Registers a fresh OAuth attempt and returns its unique reference."
-  @spec begin(GenServer.server()) :: {:ok, reference()}
-  def begin(owner) do
-    GenServer.call(owner, :begin)
+  @spec begin(GenServer.server(), pid() | nil) :: {:ok, reference()}
+  def begin(owner, editor_pid \\ nil) do
+    GenServer.call(owner, {:begin, editor_pid})
   end
 
   @doc "Cancels the attempt identified by `ref` if it is still active, or returns `:already_committed` if its write already completed."
@@ -80,16 +82,20 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
     write_fun = Keyword.get(opts, :write_fun, &default_write/2)
     revoke_fun = Keyword.get(opts, :revoke_fun, &OAuth.revoke_oauth_file/1)
 
-    editor_monitor =
+    editor_pid =
       case Keyword.get(opts, :editor_pid) do
-        pid when is_pid(pid) -> Process.monitor(pid)
+        pid when is_pid(pid) -> pid
         _none -> nil
       end
+
+    editor_monitor = if is_pid(editor_pid), do: Process.monitor(editor_pid), else: nil
 
     {:ok,
      %{
        active_ref: nil,
+       active_editor_pid: nil,
        last_committed_ref: nil,
+       editor_pid: editor_pid,
        oauth_path: oauth_path,
        write_fun: write_fun,
        revoke_fun: revoke_fun,
@@ -100,7 +106,7 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{editor_monitor: ref} = state)
       when is_reference(ref) do
-    {:stop, :normal, %{state | active_ref: nil, editor_monitor: nil}}
+    {:stop, :normal, %{state | active_ref: nil, active_editor_pid: nil, editor_monitor: nil}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -108,11 +114,22 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   @impl true
   def handle_call(:begin, _from, state) do
     ref = make_ref()
-    {:reply, {:ok, ref}, %{state | active_ref: ref, last_committed_ref: nil}}
+
+    {:reply, {:ok, ref},
+     %{state | active_ref: ref, active_editor_pid: state.editor_pid, last_committed_ref: nil}}
+  end
+
+  def handle_call({:begin, editor_pid}, _from, state) do
+    ref = make_ref()
+    target = if is_pid(editor_pid), do: editor_pid, else: state.editor_pid
+
+    {:reply, {:ok, ref},
+     %{state | active_ref: ref, active_editor_pid: target, last_committed_ref: nil}}
   end
 
   def handle_call({:cancel, ref}, _from, %{active_ref: ref} = state) do
-    {:reply, :ok, %{state | active_ref: nil}}
+    notify_outcome(state, ref, {:error, :cancelled})
+    {:reply, :ok, %{state | active_ref: nil, active_editor_pid: nil}}
   end
 
   def handle_call({:cancel, ref}, _from, %{last_committed_ref: ref} = state) do
@@ -124,7 +141,8 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   end
 
   def handle_call({:fail, ref}, _from, %{active_ref: ref} = state) do
-    {:reply, :ok, %{state | active_ref: nil}}
+    notify_outcome(state, ref, {:error, :failed})
+    {:reply, :ok, %{state | active_ref: nil, active_editor_pid: nil}}
   end
 
   def handle_call({:fail, _stale_ref}, _from, state) do
@@ -134,7 +152,11 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
   def handle_call({:commit_oauth, ref, secret}, _from, %{active_ref: ref} = state) do
     result = state.write_fun.(secret, state.oauth_path)
     last_committed = if result == :ok, do: ref, else: state.last_committed_ref
-    {:reply, result, %{state | active_ref: nil, last_committed_ref: last_committed}}
+    outcome = if result == :ok, do: :ok, else: {:error, :failed}
+    notify_outcome(state, ref, outcome)
+
+    {:reply, result,
+     %{state | active_ref: nil, active_editor_pid: nil, last_committed_ref: last_committed}}
   end
 
   def handle_call({:commit_oauth, _stale_ref, _secret}, _from, state) do
@@ -143,12 +165,25 @@ defmodule MingaEditor.Onboarding.OAuthOwner do
 
   def handle_call(:sign_out, _from, state) do
     result = state.revoke_fun.(state.oauth_path)
-    {:reply, result, %{state | active_ref: nil, last_committed_ref: nil}}
+    {:reply, result, %{state | active_ref: nil, active_editor_pid: nil, last_committed_ref: nil}}
   end
 
   def handle_call(:active_ref, _from, state) do
     {:reply, state.active_ref, state}
   end
+
+  @spec notify_outcome(state(), reference(), :ok | {:error, :cancelled | :failed}) :: :ok
+  defp notify_outcome(%{active_editor_pid: pid}, ref, outcome) when is_pid(pid) do
+    send(pid, {:onboarding_oauth_outcome, ref, outcome})
+    :ok
+  end
+
+  defp notify_outcome(%{editor_pid: pid}, ref, outcome) when is_pid(pid) do
+    send(pid, {:onboarding_oauth_outcome, ref, outcome})
+    :ok
+  end
+
+  defp notify_outcome(_state, _ref, _outcome), do: :ok
 
   @spec default_write(Secret.t(), String.t()) :: :ok | {:error, term()}
   defp default_write(secret, path) do

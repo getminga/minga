@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use minga_helpers::frame::{MAX_PAYLOAD, decode_length, encode_header};
 
-use file::{Error, Policy, Save, SyncMode, acquire_lock};
+use file::{Error, LockedStore, Policy, Save, SyncMode, acquire_lock};
 
 fn main() -> ExitCode {
     let mut input = io::stdin().lock();
@@ -44,6 +44,17 @@ fn run(
             return Err(Error::invalid_input());
         };
         return run_lock(&lock_path, input, output);
+    }
+    if first.as_encoded_bytes() == b"locked-store" {
+        let (Some(mode), Some(target_path), None) = (args.next(), args.next(), args.next()) else {
+            return Err(Error::invalid_input());
+        };
+        let nonblock = match mode.as_encoded_bytes() {
+            b"block" => false,
+            b"nonblock" => true,
+            _ => return Err(Error::invalid_input()),
+        };
+        return run_locked_store(nonblock, &target_path, input, output);
     }
     let policy = first;
     let (Some(sync), Some(target), Some(stage), None) =
@@ -111,6 +122,49 @@ fn run_lock(
         None => Ok(ExitCode::SUCCESS),
         _ => Err(Error::invalid_input()),
     }
+}
+
+fn run_locked_store(
+    nonblock: bool,
+    target_path: &std::ffi::OsStr,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<ExitCode, Error> {
+    let store = LockedStore::open(target_path, nonblock)?;
+    let mut packet = [0; MAX_PAYLOAD + 1];
+    store.stream_current(output, &mut packet[..MAX_PAYLOAD])?;
+
+    let mut stage: Option<file::LockedStoreWrite<'_>> = None;
+    loop {
+        match read_packet(input, &mut packet)? {
+            Some([4]) | None => {
+                if let Some(open_stage) = stage {
+                    let _ = open_stage.abort();
+                }
+                let _ = reply(output, b'A', b"");
+                return Ok(ExitCode::SUCCESS);
+            }
+            Some([1, bytes @ ..]) => {
+                let open_stage = match &mut stage {
+                    Some(existing) => existing,
+                    None => stage.insert(store.begin_write()?),
+                };
+                open_stage.write(bytes)?;
+            }
+            Some([2]) => break,
+            _ => return Err(Error::invalid_input()),
+        }
+    }
+
+    let open_stage = match stage {
+        Some(existing) => existing,
+        None => store.begin_write()?,
+    };
+    let status = open_stage.commit()?;
+    if reply(output, status, b"").is_err() {
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn reply_aborted(output: &mut impl Write, result: Result<(), Error>) -> Result<ExitCode, Error> {

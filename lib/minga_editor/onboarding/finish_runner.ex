@@ -120,7 +120,7 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           loader_server,
           reload_fun,
           restart_reason_fun,
-          nil
+          saved_digest
         )
 
       {outcome, saved_digest}

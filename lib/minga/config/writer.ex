@@ -196,7 +196,8 @@ defmodule Minga.Config.Writer do
           "Failed to clear options from GUI settings overlay #{state.path}: #{inspect(reason)}"
         )
 
-        {:reply, {:error, reason}, state}
+        next_state = if state.dirty?, do: schedule_flush(state), else: state
+        {:reply, {:error, reason}, next_state}
     end
   end
 
@@ -214,7 +215,8 @@ defmodule Minga.Config.Writer do
           "Failed to clear options from GUI settings overlay #{state.path}: #{inspect(reason)}"
         )
 
-        {:reply, {:error, reason}, state}
+        next_state = if state.dirty?, do: schedule_flush(state), else: state
+        {:reply, {:error, reason}, next_state}
     end
   end
 
