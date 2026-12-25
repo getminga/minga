@@ -25,11 +25,28 @@ defmodule MingaEditor.UI.Prompt.AgentSessionRename do
   def on_submit(title, state), do: on_submit(title, state, nil)
 
   @impl true
-  @spec on_submit(String.t(), State.t(), SessionOrganization.origin() | nil) :: State.t()
+  @spec on_submit(
+          String.t(),
+          State.t(),
+          SessionOrganization.origin() | {:saved, String.t(), String.t() | nil} | nil
+        ) :: State.t()
   def on_submit(title, state, %{target: _target} = displayed) do
     if SessionOrganization.origin(state) == displayed,
       do: SessionOrganization.start(state, displayed, {:rename, title}),
       else: on_submit(title, state, nil)
+  end
+
+  def on_submit(title, state, {:saved, session_id, config_dir}) when is_binary(session_id) do
+    case MingaAgent.SessionStore.rename_conversation(session_id, title, config_dir, []) do
+      {:ok, saved_title} ->
+        NoticeWorkflow.publish(state, "Agent session renamed: #{saved_title}")
+
+      {:error, :invalid_session_title} ->
+        NoticeWorkflow.publish(state, "Enter a single-line name of 1 to 256 bytes.")
+
+      {:error, _reason} ->
+        NoticeWorkflow.publish(state, "Could not rename agent session.")
+    end
   end
 
   def on_submit(_title, state, nil),

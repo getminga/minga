@@ -448,6 +448,311 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     refute SessionsSidebarWorkflow.focused?(switched)
   end
 
+  test "building Sessions ignores JobRecord children under a running task", ctx do
+    now = System.os_time(:millisecond)
+    p_parent = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(p_parent, :kill) end)
+
+    job = %MingaAgent.Session.JobLedger.Record{
+      id: "job-1",
+      epoch: 1,
+      command: "mix test --watch",
+      cwd: "/tmp",
+      background?: true,
+      timeout_secs: :infinity,
+      started_at: now - 1_000,
+      status: :running
+    }
+
+    put_fake_entry(ctx, p_parent, %Entry{
+      pid: p_parent,
+      seq: 1,
+      task_id: "t-with-job",
+      title: "Task with shell job",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :thinking,
+      jobs: [job]
+    })
+
+    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+    assert Enum.any?(list.rows, &(&1.title == "Task with shell job"))
+  end
+
+  test "stale approval row click after reorder is rejected and view_diff opens the exact approval diff preview",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    start_stub = fn ->
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+    end
+
+    p_first = start_stub.()
+    p_second = start_stub.()
+    approval_first = fake_approval(p_first, "mix test --only first")
+    approval_second = fake_approval(p_second, "mix test --only second")
+
+    put_fake_entry(ctx, p_first, %Entry{
+      pid: p_first,
+      seq: 1,
+      task_id: "t-first",
+      title: "First approval",
+      started_at: now - 4_000,
+      changed_at: now - 2_000,
+      status: :tool_executing,
+      approval: approval_first
+    })
+
+    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+    first_row = Enum.find(list.rows, &(&1.title == "First approval"))
+
+    # view_diff opens the Tasks drawer directly on {:diff, row, approval_offer} for that exact approval.
+    diff_state =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "view_diff",
+        first_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    %TraditionalState{drawers: drawers} = Runtime.state(diff_state.shell_runtime)
+    assert {:diff, _row, offer} = drawers.view
+    assert offer == approval_first.offer
+
+    # Reorder a newer Needs you row ahead of First approval without refreshing the offered snapshot.
+    put_fake_entry(ctx, p_second, %Entry{
+      pid: p_second,
+      seq: 2,
+      task_id: "t-second",
+      title: "Second approval",
+      started_at: now - 1_000,
+      changed_at: now,
+      status: :tool_executing,
+      approval: approval_second
+    })
+
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state |> Map.put(:agent_connection, editor_state(ctx).agent_connection),
+        list.offer,
+        "approve_once",
+        first_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute_receive {:approval_decision, _, _}, 50
+  end
+
+  @tag :tmp_dir
+  test "saved transcript with working_folder groups cross-project, peeks, switches writable, toggles, renames, and archives",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: "saved-other-proj",
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 working_folder: {:project, canonical_other.path},
+                 messages: [{:user, "Cross-project saved prompt"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    state = editor_state(ctx)
+    ft = %{state.workspace.file_tree | project_root: current_project}
+    state = %{state | workspace: %{state.workspace | file_tree: ft}}
+
+    state = SessionsSidebarWorkflow.open(state, now: now, config_dir: dir)
+
+    state =
+      SessionsSidebarWorkflow.run(state, :sessions_toggle_projects,
+        now: now,
+        config_dir: dir
+      )
+
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, config_dir: dir)
+    other_header = Enum.find(list.rows, &(&1.title == "dfiles"))
+    assert other_header != nil
+
+    # Shared "toggle" action collapses and expands the project group header.
+    collapsed =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "toggle",
+        other_header.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert MapSet.member?(
+             SessionsSidebarWorkflow.state(collapsed).collapsed_projects,
+             "project:dfiles"
+           )
+
+    expanded =
+      SessionsSidebarWorkflow.handle_surface_action(
+        collapsed,
+        SessionsSidebarWorkflow.state(collapsed).offer,
+        "toggle",
+        other_header.id,
+        now: now,
+        config_dir: dir
+      )
+
+    refute MapSet.member?(
+             SessionsSidebarWorkflow.state(expanded).collapsed_projects,
+             "project:dfiles"
+           )
+
+    # Peek cross-project saved transcript, then switch to its project and ensure no stale peek remains.
+    exp_list = SessionsSidebarBuilder.build_for_editor(expanded, true, now: now, config_dir: dir)
+    saved_row = Enum.find(exp_list.rows, &(&1.title == "Cross-project saved prompt"))
+    assert saved_row != nil
+    assert saved_row.icon == "lock"
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        expanded,
+        exp_list.offer,
+        "visit",
+        saved_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(peeked).peeking_key == "session:saved-other-proj"
+    assert peeked.workspace.file_tree.project_root == current_project
+
+    stale_conv =
+      MingaEditor.State.Conversation.new(
+        "saved-other-proj",
+        MingaEditor.Agent.UIState.new(),
+        current_project
+      )
+
+    peeked_with_stale =
+      %{
+        peeked
+        | conversations: Map.put(peeked.conversations, "saved-other-proj", stale_conv)
+      }
+
+    switched =
+      SessionsSidebarWorkflow.handle_surface_action(
+        peeked_with_stale,
+        exp_list.offer,
+        "switch_project",
+        0,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(switched).peeking_key == nil
+    assert switched.workspace.file_tree.project_root == canonical_other.path
+
+    refute match?(
+             %MingaEditor.State.Conversation{project_root: ^current_project},
+             Map.get(switched.conversations, "saved-other-proj")
+           )
+
+    # Rename opens the shared AgentSessionRename prompt and persists the new name.
+    renaming =
+      SessionsSidebarWorkflow.run(peeked, :sessions_rename, now: now, config_dir: dir)
+
+    %TraditionalState{
+      modal:
+        {:prompt,
+         %{
+           prompt_ui: %{
+             handler: MingaEditor.UI.Prompt.AgentSessionRename,
+             context: rename_ctx
+           }
+         }}
+    } = Runtime.state(renaming.shell_runtime)
+
+    assert {:saved, "saved-other-proj", ^dir} = rename_ctx
+
+    renamed =
+      MingaEditor.UI.Prompt.AgentSessionRename.on_submit(
+        "Renamed cross-project",
+        renaming,
+        rename_ctx
+      )
+
+    assert MingaAgent.SessionStore.stored_title("saved-other-proj", dir) ==
+             "Renamed cross-project"
+
+    # Archive moves the row out of All into Archived.
+    archived_state =
+      SessionsSidebarWorkflow.handle_surface_action(
+        renamed,
+        SessionsSidebarWorkflow.state(renamed).offer,
+        "archive",
+        saved_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    archived_list =
+      SessionsSidebarBuilder.build_for_editor(archived_state, true, now: now, config_dir: dir)
+
+    refute Enum.any?(archived_list.rows, &(&1.title == "Renamed cross-project"))
+
+    # A live attached entry matching an archived saved record reflects archived?: true.
+    p_live = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(p_live, :kill) end)
+
+    live_archived_state =
+      %{
+        archived_state
+        | agent_connection: %{
+            archived_state.agent_connection
+            | tasks: %{
+                archived_state.agent_connection.tasks
+                | entries:
+                    Map.put(archived_state.agent_connection.tasks.entries, p_live, %Entry{
+                      pid: p_live,
+                      seq: 9,
+                      task_id: "saved-other-proj",
+                      title: "Renamed cross-project",
+                      started_at: now - 1_000,
+                      changed_at: now - 500,
+                      status: :idle
+                    })
+              }
+          }
+      }
+
+    live_archived_list =
+      SessionsSidebarBuilder.build_for_editor(live_archived_state, true,
+        now: now,
+        config_dir: dir
+      )
+
+    refute Enum.any?(live_archived_list.rows, &(&1.title == "Renamed cross-project"))
+  end
+
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do
     s = %SessionsSidebar{}
     assert s.scope == :all

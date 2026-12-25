@@ -112,7 +112,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     project_root = current_project_root(state)
     project_name = project_basename(project_root)
 
-    live_entries = collect_live_entries(state, project_root, project_name, now)
+    saved_by_id =
+      Map.new(saved_sessions, fn meta -> {Map.get(meta, :id), meta} end)
+
+    live_entries = collect_live_entries(state, project_root, project_name, now, saved_by_id)
 
     live_session_ids =
       live_entries |> Enum.map(& &1.session_id) |> Enum.reject(&is_nil/1) |> MapSet.new()
@@ -483,8 +486,10 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     }
   end
 
-  @spec collect_live_entries(EditorState.t(), String.t(), String.t(), integer()) :: [row_entry()]
-  defp collect_live_entries(state, project_root, project_name, now) do
+  @spec collect_live_entries(EditorState.t(), String.t(), String.t(), integer(), %{
+          optional(String.t() | nil) => map()
+        }) :: [row_entry()]
+  defp collect_live_entries(state, project_root, project_name, now, saved_by_id) do
     tasks = WorkspaceStatus.tasks_for_drawer(state)
     shown = Tasks.tree(tasks)
     children_by_parent = Enum.group_by(shown, & &1.parent)
@@ -493,7 +498,11 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
     |> Enum.filter(&(&1.depth == 0))
     |> Enum.flat_map(fn
       %{item: %Entry{} = entry} ->
-        children = Map.get(children_by_parent, entry.pid, [])
+        subagents =
+          children_by_parent
+          |> Map.get(entry.pid, [])
+          |> Enum.filter(&match?(%{item: %Entry{}}, &1))
+
         session_id = entry.task_id
         conv = session_id && Map.get(state.conversations, session_id)
 
@@ -513,14 +522,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
           project_path: entry_project_path,
           cross_project?: cross?,
           read_only?: ro?,
-          archived?: false,
+          archived?: live_archived?(entry, saved_by_id),
           state: state_kind,
           session_id: session_id,
           pid: entry.pid,
           approval: entry.approval,
           approval_offer: approval_offer(entry.approval),
           unreviewed?: entry.worked? and state_kind == :done,
-          child_count: length(children),
+          child_count: length(subagents),
           parent_key: nil,
           depth: 0,
           subtitle: entry_subtitle(entry, state_kind, cross?, entry_project_name),
@@ -532,7 +541,7 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         }
 
         child_rows =
-          Enum.map(children, fn %{item: %Entry{} = child} ->
+          Enum.map(subagents, fn %{item: %Entry{} = child} ->
             child_state = normalize_entry_state(Entry.state(child))
             child_sort = child.changed_at || child.started_at || now
 
@@ -570,6 +579,16 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
         []
     end)
   end
+
+  @spec live_archived?(Entry.t(), %{optional(String.t() | nil) => map()}) :: boolean()
+  defp live_archived?(%Entry{task_id: id}, saved_by_id) when is_binary(id) do
+    case Map.get(saved_by_id, id) do
+      %{archived?: archived?} -> archived? == true
+      _missing -> false
+    end
+  end
+
+  defp live_archived?(_entry, _saved_by_id), do: false
 
   @spec saved_to_entry(map(), String.t(), String.t(), integer()) :: row_entry()
   defp saved_to_entry(meta, project_root, project_name, now) do

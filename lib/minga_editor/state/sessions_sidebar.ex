@@ -25,6 +25,10 @@ defmodule MingaEditor.State.SessionsSidebar do
           peeking_key: String.t() | nil,
           row_ids: %{String.t() => pos_integer()},
           next_row_id: pos_integer(),
+          offered_rows: %{pos_integer() => String.t()},
+          offered_approvals: %{
+            pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}
+          },
           expanded_subagents: MapSet.t(String.t()),
           collapsed_projects: MapSet.t(String.t()),
           renaming_key: String.t() | nil,
@@ -43,6 +47,8 @@ defmodule MingaEditor.State.SessionsSidebar do
             peeking_key: nil,
             row_ids: %{},
             next_row_id: 1,
+            offered_rows: %{},
+            offered_approvals: %{},
             expanded_subagents: MapSet.new(),
             collapsed_projects: MapSet.new(),
             renaming_key: nil,
@@ -88,7 +94,9 @@ defmodule MingaEditor.State.SessionsSidebar do
         filter_open?: false,
         renaming_key: nil,
         awaited_key: nil,
-        armed_until_ms: nil
+        armed_until_ms: nil,
+        offered_rows: %{},
+        offered_approvals: %{}
     }
   end
 
@@ -200,6 +208,17 @@ defmodule MingaEditor.State.SessionsSidebar do
       end)
 
     {%{state | row_ids: row_ids, next_row_id: next_id}, row_ids}
+  end
+
+  @doc "Records the exact row-key and approval-target snapshot bound to the current offer."
+  @spec record_offer(
+          t(),
+          %{pos_integer() => String.t()},
+          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}}
+        ) :: t()
+  def record_offer(%__MODULE__{} = state, offered_rows, offered_approvals)
+      when is_map(offered_rows) and is_map(offered_approvals) do
+    %{state | offered_rows: offered_rows, offered_approvals: offered_approvals}
   end
 
   @spec next_offer(non_neg_integer()) :: pos_integer()
