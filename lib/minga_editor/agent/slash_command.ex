@@ -1123,7 +1123,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_plan(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_plan(state) do
     with {:ok, session} <- require_session(state) do
-      :ok = Session.enter_plan(session)
+      :ok = Session.request_enter_plan(session)
 
       state =
         state
@@ -1137,7 +1137,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec do_exec(state()) :: {:ok, state()} | {:error, String.t()}
   defp do_exec(state) do
     with {:ok, session} <- require_session(state) do
-      :ok = Session.enter_exec(session)
+      :ok = Session.request_enter_exec(session)
 
       state =
         state

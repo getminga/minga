@@ -58,7 +58,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
   @moduletag :tmp_dir
 
-  test "editor keeps processing input including tool-row toggle, g p pin, and thinking selection while review validation scan is held open",
+  test "editor keeps processing input including tool-row toggle, g p pin, thinking selection, and /plan /exec while review validation scan is held open",
        %{tmp_dir: dir} = ctx do
     source_proj = Path.join(dir, "live-source")
     target_proj = Path.join(dir, "live-target")
@@ -197,11 +197,19 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
       assert_receive {:trace, ^session, :receive,
                       {:"$gen_cast", {:set_thinking_level, "high", ^editor}}}
+
+      _ = send_keys_sync(ctx, "i/plan <CR>")
+
+      assert_receive {:trace, ^session, :receive, {:"$gen_cast", :enter_plan}}
+
+      _ = send_keys_sync(ctx, "/exec <CR><Esc>")
+
+      assert_receive {:trace, ^session, :receive, {:"$gen_cast", :enter_exec}}
     after
       :erlang.trace(session, false, [:receive])
     end
 
-    # Prove the editor GenServer still processes another input after thinking selection while scan stays held.
+    # Prove the editor GenServer still processes another input after /plan and /exec while scan stays held.
     send_gui_action_sync(ctx, {:toggle_panel, 0})
     assert Call.state(editor).workspace.file_tree.visibility != initial_tree_visibility
 
@@ -232,6 +240,7 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
 
     assert tc_after.collapsed == false
     assert MapSet.size(Session.pinned_ids(session)) == 1
+    assert Session.status(session) == :idle
     assert editor_state.workspace.agent_ui.panel.thinking_level == "high"
 
     expected_notice = "Moved chat to #{Project.collapse_home(canon_target)}."

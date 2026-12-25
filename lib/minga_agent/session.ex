@@ -615,10 +615,22 @@ defmodule MingaAgent.Session do
     GenServer.call(session, :enter_plan)
   end
 
+  @doc "Requests entering plan mode without waiting on the session."
+  @spec request_enter_plan(GenServer.server()) :: :ok
+  def request_enter_plan(session) do
+    GenServer.cast(session, :enter_plan)
+  end
+
   @doc "Leaves plan mode and returns the session to execution mode."
   @spec enter_exec(GenServer.server()) :: :ok
   def enter_exec(session) do
     GenServer.call(session, :enter_exec)
+  end
+
+  @doc "Requests leaving plan mode without waiting on the session."
+  @spec request_enter_exec(GenServer.server()) :: :ok
+  def request_enter_exec(session) do
+    GenServer.cast(session, :enter_exec)
   end
 
   @doc "Returns the provider context that should be inherited by a subagent."
@@ -3107,10 +3119,7 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call(:enter_exec, _from, state) do
-    case TurnExecution.enter_exec(state.turn_execution) do
-      {:changed, execution} -> {:reply, :ok, enter_exec_mode(state, execution)}
-      :unchanged -> {:reply, :ok, state}
-    end
+    {:reply, :ok, maybe_enter_exec_mode(state)}
   end
 
   defp session_call({:load_session, _id, origin_id}, _from, state)
@@ -6870,6 +6879,14 @@ defmodule MingaAgent.Session do
     {:noreply, do_toggle_pin(state, message_id)}
   end
 
+  def handle_cast(:enter_plan, state) do
+    {:noreply, enter_plan_mode(state)}
+  end
+
+  def handle_cast(:enter_exec, state) do
+    {:noreply, maybe_enter_exec_mode(state)}
+  end
+
   def handle_cast({:toggle_tool_collapse, message_id}, state) do
     {:noreply, do_toggle_tool_collapse(state, message_id)}
   end
@@ -7583,6 +7600,14 @@ defmodule MingaAgent.Session do
       |> maybe_schedule_idle_gc(execution)
 
     revise_tool_policy(state, execution)
+  end
+
+  @spec maybe_enter_exec_mode(state()) :: state()
+  defp maybe_enter_exec_mode(state) do
+    case TurnExecution.enter_exec(state.turn_execution) do
+      {:changed, execution} -> enter_exec_mode(state, execution)
+      :unchanged -> state
+    end
   end
 
   @spec enter_exec_mode(state(), TurnExecution.t()) :: state()
