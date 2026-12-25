@@ -2172,6 +2172,107 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(new_target)
     end
 
+    test "Session.change_working_folder survives before_commit exceptions and before_commit releases buffer leases",
+         %{tmp_dir: dir} do
+      session_id = "session-before-commit-safety-#{System.unique_integer([:positive])}"
+      source_proj = Path.join(dir, "safety-source")
+      target_proj = Path.join(dir, "safety-target")
+      swap_dir = Path.join(dir, "safety-swap")
+      File.mkdir_p!(Path.join(source_proj, ".git"))
+      File.mkdir_p!(Path.join(target_proj, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source_proj)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_proj)
+
+      events = :"project_move_lease_events_#{System.unique_integer([:positive])}"
+      start_supervised!({Events, name: events})
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]
+        )
+
+      # Case 1: Raising, throwing, or exiting inside before_commit leaves Session alive in source.
+      assert {:ok, fence} = Session.move_eligibility_fence(session)
+
+      assert {:error, {:before_commit_failed, "boom"}} =
+               Session.change_working_folder(
+                 session,
+                 {:project, canon_target},
+                 fence,
+                 before_commit: fn -> raise "boom" end
+               )
+
+      assert {:error, {:before_commit_failed, {:throw, :boom}}} =
+               Session.change_working_folder(
+                 session,
+                 {:project, canon_target},
+                 fence,
+                 before_commit: fn -> throw(:boom) end
+               )
+
+      assert {:error, {:before_commit_failed, {:exit, :boom}}} =
+               Session.change_working_folder(
+                 session,
+                 {:project, canon_target},
+                 fence,
+                 before_commit: fn -> exit(:boom) end
+               )
+
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # Case 2: A closed file with pending edits for another task is acquired during before_commit
+      # inside a short-lived task, so its lease is released (not pinned to the long-lived Session).
+      other_task_file = Path.join(canon_source, "other_task_closed.ex")
+      save_closed_minga_edit(other_task_file, "other-session-id", swap_dir, events)
+      assert :not_found = Buffer.registered_file_buffer(other_task_file)
+
+      test_pid = self()
+      calls = :atomics.new(1, [])
+
+      initial_context = %{
+        displayed_pending?: false,
+        buffers: [],
+        events_registry: events,
+        acquire_opts: [swap_dir: nil]
+      }
+
+      swap_context = %{initial_context | acquire_opts: [swap_dir: swap_dir]}
+
+      assert {:ok, ^canon_target, false, false} =
+               ProjectMove.execute_move_io(
+                 session,
+                 {:project, canon_source},
+                 {:existing, canon_target},
+                 false,
+                 session_id: session_id,
+                 review_context: initial_context,
+                 refresh_review_context: fn ->
+                   if :atomics.add_get(calls, 1, 1) == 2 do
+                     send(test_pid, {:before_commit_worker, self()})
+                     swap_context
+                   else
+                     initial_context
+                   end
+                 end
+               )
+
+      assert_receive {:before_commit_worker, worker_pid}
+      assert worker_pid != session
+
+      case Buffer.registered_file_buffer(other_task_file) do
+        {:ok, leased_buf} ->
+          ref = Process.monitor(leased_buf)
+          assert_receive {:DOWN, ^ref, :process, ^leased_buf, _reason}
+          assert :not_found = Buffer.registered_file_buffer(other_task_file)
+
+        :not_found ->
+          :ok
+      end
+
+      assert Session.working_folder(session) == {:project, canon_target}
+    end
+
     test "fails closed when persisted swap records are unreadable", %{tmp_dir: dir} do
       session_id = "session-unreadable-swap-#{System.unique_integer([:positive])}"
       source_proj = Path.join(dir, "unreadable-swap-source")

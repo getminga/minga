@@ -33,6 +33,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @busy_message "Stop the current turn before moving this chat."
   @pending_key :pending_project_moves
+  @before_commit_timeout_ms 2_500
 
   @typedoc "Where a move request originated."
   @type origin :: :prompt | :tool
@@ -48,6 +49,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:uncertain_commit, term()}
           | {:unreviewed_edits, String.t()}
           | {:review_unavailable, String.t()}
+          | {:before_commit_failed, term()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
           | {:git_init_failed, String.t(), String.t()}
@@ -533,6 +535,9 @@ defmodule MingaEditor.Agent.ProjectMove do
     do:
       "Could not check pending changes in #{label} because persisted review state is unreadable."
 
+  def format_error({:before_commit_failed, reason}),
+    do: "Could not validate pending changes before moving chat (#{inspect(reason)})."
+
   def format_error({:collision, path}),
     do: "Cannot move scratch files: #{Project.collapse_home(path)} already exists."
 
@@ -610,7 +615,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     if match?({MingaEditor, :init, 1}, Process.get(:"$initial_call")) do
       fn ->
         try do
-          {:ok, GenServer.call(editor, {:project_move_review_context, session_id}, 2_000)}
+          {:ok, GenServer.call(editor, {:project_move_review_context, session_id}, 1_500)}
         catch
           :exit, :noproc -> {:error, :no_session}
           :exit, {:noproc, _reason} -> {:error, :no_session}
@@ -1248,14 +1253,56 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec make_before_commit_fn(WorkingFolder.t(), keyword()) :: (-> :ok | {:error, move_error()})
   defp make_before_commit_fn(source, opts) do
+    timeout_ms =
+      opts
+      |> Keyword.get(:session_call_opts, [])
+      |> Keyword.get(:before_commit_timeout, @before_commit_timeout_ms)
+
     fn ->
-      with {:ok, refreshed_opts} <- refresh_opts(opts, source) do
-        ensure_unreviewed_clean(
-          Keyword.get(refreshed_opts, :session_id),
-          source,
-          Keyword.get(refreshed_opts, :review_context)
-        )
+      run_before_commit_task(source, fn -> before_commit_check(source, opts) end, timeout_ms)
+    end
+  end
+
+  @spec before_commit_check(WorkingFolder.t(), keyword()) :: :ok | {:error, move_error()}
+  defp before_commit_check(source, opts) do
+    with {:ok, refreshed_opts} <- refresh_opts(opts, source) do
+      ensure_unreviewed_clean(
+        Keyword.get(refreshed_opts, :session_id),
+        source,
+        Keyword.get(refreshed_opts, :review_context)
+      )
+    end
+  end
+
+  @spec run_before_commit_task(
+          WorkingFolder.t(),
+          (-> :ok | {:error, move_error()}),
+          pos_integer()
+        ) :: :ok | {:error, move_error()}
+  defp run_before_commit_task(source, work, timeout_ms) do
+    task = Task.Supervisor.async_nolink(Minga.Eval.TaskSupervisor, work)
+    down_ref = Process.monitor(task.pid)
+
+    result =
+      case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+        {:ok, outcome} -> outcome
+        _timeout_or_exit -> {:error, {:review_unavailable, project_label(source)}}
       end
+
+    await_task_down(down_ref)
+    result
+  catch
+    :exit, _reason -> {:error, {:review_unavailable, project_label(source)}}
+  end
+
+  @spec await_task_down(reference()) :: :ok
+  defp await_task_down(down_ref) do
+    receive do
+      {:DOWN, ^down_ref, :process, _pid, _reason} -> :ok
+    after
+      1_000 ->
+        Process.demonitor(down_ref, [:flush])
+        :ok
     end
   end
 

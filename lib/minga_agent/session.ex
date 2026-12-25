@@ -18397,8 +18397,12 @@ defmodule MingaAgent.Session do
     case before_commit.() do
       :ok -> :ok
       {:error, _reason} = error -> error
-      other -> {:error, other}
+      other -> {:error, {:before_commit_failed, other}}
     end
+  rescue
+    exception -> {:error, {:before_commit_failed, Exception.message(exception)}}
+  catch
+    kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
   end
 
   @spec ensure_move_deadline(integer() | nil) :: :ok | {:error, :move_timed_out}
