@@ -838,6 +838,204 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     refute_receive {:unexpected_auto_send, _}
   end
 
+  test "cold Send when discovery settles with zero models leaves loading, preserves draft, reports reason, and opens setup",
+       ctx do
+    {:ok, _} = Options.set(:agent_model, nil)
+    {discovery_pid, build_ref, _apple_ref} = hold_shared_cold_discovery(apple_ready?: false)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    assert home_empty_state(editor_state(editor)).provider_status == :installing
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "No models draft"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+    assert editor_state(editor).shell_runtime.state.modal == :none
+
+    send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentConnectionSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    settled = editor_state(editor)
+    assert home_empty_state(settled).provider_status == :none
+    refute Launchpad.discovery_loading?(settled)
+    assert settled.workspace.launchpad.composer_text == "No models draft"
+    refute settled.workspace.launchpad.pending_submit?
+    assert settled.shell_runtime.state.notice.message =~ "No Agent provider"
+    assert settled.conversations == %{}
+  end
+
+  test "cold launch with configured Apple model stays loading if :build finishes before a successful Apple probe",
+       ctx do
+    {:ok, _} = Options.set(:agent_model, "apple:system")
+    {discovery_pid, build_ref, apple_ref} = hold_shared_cold_discovery(apple_ready?: true)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Apple cold prompt"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    # First :build completes before :apple probe settles: Home stays loading and does not cache :unsupported.
+    send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}})
+    _ = Call.state(discovery_pid)
+
+    assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    assert MingaAgent.ModelDiscovery.shared_loading?()
+    assert :unavailable = MingaAgent.ModelDiscovery.cached_shared_configured("apple:system")
+
+    still_waiting = editor_state(editor)
+    assert still_waiting.workspace.launchpad.pending_submit?
+    assert still_waiting.workspace.launchpad.composer_text == "Apple cold prompt"
+    assert still_waiting.shell_runtime.state.modal == :none
+    assert still_waiting.conversations == %{}
+
+    # Now the Apple probe finishes with a supported device: rebuild resolves Apple and resumes Send.
+    send(discovery_pid, {apple_ref, {:ok, 4096}})
+
+    wait_until(editor, fn st ->
+      is_binary(MingaEditor.State.Conversations.focused_id(st))
+    end)
+
+    assert {:ok,
+            {:ok, %MingaAgent.ModelSelection{route: %{request_provider: :apple}} = apple_sel}} =
+             MingaAgent.ModelDiscovery.cached_shared_configured("apple:system")
+
+    sent_state = editor_state(editor)
+    id = MingaEditor.State.Conversations.focused_id(sent_state)
+    assert sent_state.workspace.launchpad.composer_text == ""
+    refute sent_state.workspace.launchpad.pending_submit?
+    assert {:ok, conv} = MingaEditor.State.Conversations.fetch(sent_state, id)
+    assert conv.ui.panel.provider_name == "apple"
+
+    assert conv.ui.panel.model_name == MingaAgent.ModelSelection.id(apple_sel) or
+             conv.ui.panel.model_name =~ "Apple Intelligence"
+  end
+
+  test "cold launch with unconfigured model stays loading if :build finishes with zero models before Apple probe settles",
+       ctx do
+    {:ok, _} = Options.set(:agent_model, nil)
+    {discovery_pid, build_ref, apple_ref} = hold_shared_cold_discovery(apple_ready?: true)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Unconfigured Apple prompt"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    send(discovery_pid, {build_ref, {[], nil, 0, %{}, nil}})
+    _ = Call.state(discovery_pid)
+
+    assert [{:shared_status, :loading}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    still_waiting = editor_state(editor)
+    assert home_empty_state(still_waiting).provider_status == :installing
+    assert still_waiting.workspace.launchpad.pending_submit?
+    assert still_waiting.workspace.launchpad.composer_text == "Unconfigured Apple prompt"
+    assert still_waiting.shell_runtime.state.modal == :none
+
+    send(discovery_pid, {apple_ref, {:ok, 4096}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    await_picker_fetch(editor)
+
+    settled = editor_state(editor)
+    assert Launchpad.any_provider_ready?(settled)
+    assert settled.workspace.launchpad.composer_text == "Unconfigured Apple prompt"
+    refute settled.workspace.launchpad.pending_submit?
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
+             settled.shell_runtime.state.modal
+
+    assert Enum.any?(pui.activation_offer.items, fn {_id, _idx, item} ->
+             item.label =~ "Apple"
+           end)
+
+    assert settled.shell_runtime.state.notice.message =~
+             "Choose a model for your next chat."
+
+    assert settled.conversations == %{}
+  end
+
+  defp hold_shared_cold_discovery(opts) do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    build_ref = make_ref()
+    apple_pending? = Keyword.get(opts, :apple_ready?, false)
+    apple_ref = if apple_pending?, do: make_ref(), else: nil
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      build_version = {context.generation, 1, context.version}
+      apple_version = {context.generation, 4, context.apple_version}
+      :ets.delete(MingaAgent.ModelDiscovery, :shared)
+      :ets.delete(MingaAgent.ModelDiscovery, :shared_configured)
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+
+      updated_context = %{
+        context
+        | candidates: [],
+          configured: nil,
+          notice: nil,
+          ready?: false,
+          apple: if(apple_pending?, do: nil, else: {:error, :unsupported})
+      }
+
+      jobs = Map.put(state.jobs, build_ref, {:shared, :build, build_version})
+
+      jobs =
+        if apple_pending?,
+          do: Map.put(jobs, apple_ref, {:shared, :apple, apple_version}),
+          else: jobs
+
+      %{state | contexts: Map.put(state.contexts, :shared, updated_context), jobs: jobs}
+    end)
+
+    {discovery_pid, build_ref, apple_ref}
+  end
+
   defp setup_clean_shared_discovery do
     terminate_shared = fn ->
       case Process.whereis(MingaAgent.ModelDiscovery) do

@@ -1277,6 +1277,8 @@ defmodule MingaAgent.ModelDiscovery do
   @spec resolve_shared_configured(keyword(), context()) ::
           {String.t(), {:ok, ModelSelection.t()} | {:error, ModelResolver.resolution_error()}}
           | nil
+  defp resolve_shared_configured(_opts, %{apple: nil}), do: nil
+
   defp resolve_shared_configured(opts, context) do
     config = Keyword.fetch!(opts, :config)
 
@@ -1286,7 +1288,7 @@ defmodule MingaAgent.ModelDiscovery do
         Keyword.merge(opts,
           credential_snapshot: context.snapshot,
           require_apple_ready: true,
-          apple_selection_readiness: context.apple || {:error, :unsupported}
+          apple_selection_readiness: context.apple
         )
 
       result =
@@ -1324,14 +1326,20 @@ defmodule MingaAgent.ModelDiscovery do
 
   @spec publish_context(state(), term()) :: state()
   defp publish_context(state, :shared) do
+    previous_status = :ets.lookup(@table, :shared_status)
     sync_shared_status(state, :shared)
+    new_status = :ets.lookup(@table, :shared_status)
     context = Map.fetch!(state.contexts, :shared)
     configured_changed? = write_shared_configured(context)
 
     broadcasted? =
       write_snapshot(:shared, context, context.candidates, session_notice(context, nil))
 
-    if configured_changed? and not broadcasted? do
+    settled_transition? =
+      previous_status != new_status and
+        new_status in [[{:shared_status, :ready}], [{:shared_status, :error}]]
+
+    if (configured_changed? or settled_transition?) and not broadcasted? do
       broadcast_shared_change(context)
     end
 
@@ -1497,7 +1505,8 @@ defmodule MingaAgent.ModelDiscovery do
           cond do
             not context.ready? or context.dirty? or
               running?(state, :shared, :credentials) or
-                running?(state, :shared, :build) ->
+              running?(state, :shared, :build) or
+                (is_nil(context.apple) and running?(state, :shared, :apple)) ->
               :loading
 
             Map.get(context, :build_failed?, false) ->

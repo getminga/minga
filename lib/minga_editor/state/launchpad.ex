@@ -437,6 +437,7 @@ defmodule MingaEditor.State.Launchpad do
       compute_discovery_loading?(
         state,
         home,
+        native?,
         configured_model,
         configured_resolution,
         provider_opts
@@ -498,12 +499,13 @@ defmodule MingaEditor.State.Launchpad do
     options_server = state.interaction.options_server
     configured_model = safe_configured_model(options_server)
 
-    {_native?, configured_resolution} =
+    {native?, configured_resolution} =
       compute_native_state(state, home, configured_model, options_server, provider_opts)
 
     compute_discovery_loading?(
       state,
       home,
+      native?,
       configured_model,
       configured_resolution,
       provider_opts
@@ -1015,6 +1017,7 @@ defmodule MingaEditor.State.Launchpad do
   @spec compute_discovery_loading?(
           map(),
           t() | nil,
+          boolean(),
           String.t() | nil,
           configured_resolution(),
           keyword()
@@ -1022,6 +1025,7 @@ defmodule MingaEditor.State.Launchpad do
   defp compute_discovery_loading?(
          _state,
          %__MODULE__{overrides: %{provider_status: _status}},
+         _native?,
          _configured_model,
          _configured_resolution,
          _provider_opts
@@ -1031,6 +1035,7 @@ defmodule MingaEditor.State.Launchpad do
   defp compute_discovery_loading?(
          state,
          home,
+         native?,
          configured_model,
          configured_resolution,
          provider_opts
@@ -1040,7 +1045,7 @@ defmodule MingaEditor.State.Launchpad do
 
     shared_path? and
       (configured_resolution == {:pending, :discovery} or
-         pending_unconfigured_or_selected?(home, configured_model, provider_opts))
+         pending_unconfigured_or_selected?(home, native?, configured_model, provider_opts))
   end
 
   @spec native_provider_target?(map(), t() | nil) :: boolean()
@@ -1062,17 +1067,25 @@ defmodule MingaEditor.State.Launchpad do
       not Keyword.has_key?(provider_opts, :shared_discovery_fn)
   end
 
-  @spec pending_unconfigured_or_selected?(t() | nil, String.t() | nil, keyword()) :: boolean()
-  defp pending_unconfigured_or_selected?(home, configured_model, provider_opts) do
+  @spec pending_unconfigured_or_selected?(t() | nil, boolean(), String.t() | nil, keyword()) ::
+          boolean()
+  defp pending_unconfigured_or_selected?(home, native?, configured_model, provider_opts) do
     llm_override? =
       Keyword.has_key?(provider_opts, :llm_client) and
         not Keyword.has_key?(provider_opts, :credential_opts)
 
-    waiting_on_unconfigured_or_selection? =
-      is_nil(configured_model) or match?(%ModelSelection{}, home_model_choice(home))
+    choice = home_model_choice(home)
+    apple_choice? = match?(%ModelSelection{route: %{request_provider: :apple}}, choice)
 
-    not llm_override? and waiting_on_unconfigured_or_selection? and
-      ModelDiscovery.shared_loading?() and ModelDiscovery.cached_shared() == :unavailable
+    waiting_on_unconfigured? =
+      is_nil(configured_model) and is_nil(choice) and not native?
+
+    waiting_on_selection? =
+      match?(%ModelSelection{}, choice) and
+        (apple_choice? or ModelDiscovery.cached_shared() == :unavailable)
+
+    not llm_override? and ModelDiscovery.shared_loading?() and
+      (waiting_on_unconfigured? or waiting_on_selection?)
   end
 
   @spec compute_native_ready?(map(), t() | nil, keyword()) :: boolean()
