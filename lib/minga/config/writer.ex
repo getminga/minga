@@ -35,6 +35,19 @@ defmodule Minga.Config.Writer do
           required(:expected_content_hash) => binary() | nil,
           optional(:original_bytes) => binary() | nil
         }
+  @type clear_receipt :: %{
+          requested_path: String.t(),
+          target_path: String.t(),
+          symlink?: boolean(),
+          created?: boolean(),
+          noop?: boolean(),
+          mode: non_neg_integer() | nil,
+          stamp: WriteTarget.stamp() | nil,
+          content_hash: binary() | nil,
+          bytes: binary() | nil,
+          pre_exists?: boolean(),
+          pre_original_bytes: binary() | nil
+        }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type loaded_revision ::
           {WriteTarget.stamp(), binary(), non_neg_integer()} | :missing | nil
@@ -116,13 +129,28 @@ defmodule Minga.Config.Writer do
     :exit, _reason -> :ok
   end
 
-  @doc "Conditionally restores `gui_settings.exs` to its pre-clear bytes if disk still matches the cleared overlay."
-  @spec restore_cleared_overlay(GenServer.server(), preflight_result()) ::
+  @doc "Conditionally restores `gui_settings.exs` against an exact `clear_receipt`."
+  @spec restore_cleared_overlay(GenServer.server(), clear_receipt() | nil, keyword()) ::
           :ok | {:error, term()}
-  def restore_cleared_overlay(server, preflight) when is_map(preflight) do
-    GenServer.call(server, {:restore_cleared_overlay, preflight}, :infinity)
+  def restore_cleared_overlay(server, clear_receipt, opts \\ [])
+
+  def restore_cleared_overlay(_server, nil, _opts), do: {:error, :write_target_changed}
+  def restore_cleared_overlay(_server, %{noop?: true}, _opts), do: :ok
+
+  def restore_cleared_overlay(server, clear_receipt, opts)
+      when is_map(clear_receipt) and is_list(opts) do
+    GenServer.call(server, {:restore_cleared_overlay, clear_receipt, opts}, :infinity)
   catch
-    :exit, _reason -> restore_cleared_overlay_on_disk(preflight)
+    :exit, {:noproc, _call} -> restore_cleared_overlay_on_disk(clear_receipt, opts)
+    :exit, _reason -> {:error, :writer_exited}
+  end
+
+  @doc "Syncs live `Writer` state after a reconciled overlay restore."
+  @spec sync_restored_overlay(GenServer.server(), clear_receipt()) :: :ok
+  def sync_restored_overlay(server, clear_receipt) when is_map(clear_receipt) do
+    GenServer.call(server, {:sync_restored_overlay, clear_receipt}, :infinity)
+  catch
+    :exit, _reason -> :ok
   end
 
   @doc "Marks whether config reload is in progress so pending GUI writes cannot race reload."
@@ -264,7 +292,8 @@ defmodule Minga.Config.Writer do
 
     with :ok <- verify_loaded_overlay(state.load_error),
          {:ok, target_info} <- inspect_target(state.path),
-         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
+         {:ok, current_stamp, current_hash, original_bytes} <-
+           capture_target_revision_with_bytes(target_info),
          :ok <-
            verify_loaded_revision(
              target_info,
@@ -273,7 +302,16 @@ defmodule Minga.Config.Writer do
              state.loaded_revision
            ),
          :ok <- verify_expected_clear_target(target_info, expected_target, opts) do
-      perform_clear_options(target_info, remaining, pending_options, native_opts, state)
+      perform_clear_options(
+        target_info,
+        current_stamp,
+        current_hash,
+        original_bytes,
+        remaining,
+        pending_options,
+        native_opts,
+        state
+      )
     else
       {:error, reason} ->
         Minga.Log.warning(
@@ -295,18 +333,33 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  def handle_call({:restore_cleared_overlay, _preflight}, _from, %{dirty?: true} = state) do
+  def handle_call(
+        {:restore_cleared_overlay, _clear_receipt, _opts},
+        _from,
+        %{dirty?: true} = state
+      ) do
     {:reply, {:error, :write_target_changed}, state}
   end
 
-  def handle_call({:restore_cleared_overlay, preflight}, _from, state) do
-    case restore_cleared_overlay_on_disk(preflight) do
+  def handle_call({:restore_cleared_overlay, clear_receipt, opts}, _from, state) do
+    case restore_cleared_overlay_on_disk(clear_receipt, opts) do
       :ok ->
-        next_state = sync_restored_overlay_state(state, preflight)
-        {:reply, :ok, next_state}
+        {:reply, :ok, sync_restored_overlay_state(state, clear_receipt)}
 
       {:error, _reason} = error ->
         {:reply, error, state}
+    end
+  end
+
+  def handle_call({:sync_restored_overlay, _clear_receipt}, _from, %{dirty?: true} = state) do
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:sync_restored_overlay, clear_receipt}, _from, state) do
+    if revision_matches_clear_receipt?(state.loaded_revision, clear_receipt) do
+      {:reply, :ok, sync_restored_overlay_state(state, clear_receipt)}
+    else
+      {:reply, :ok, state}
     end
   end
 
@@ -611,9 +664,24 @@ defmodule Minga.Config.Writer do
   def verify_cleared_overlay(gui_settings_path, gui_preflight, outcome_kind)
       when is_binary(gui_settings_path) and is_map(gui_preflight) and
              outcome_kind in [:noproc, :helper_terminated, :worker_lost] do
+    case verify_cleared_overlay_with_receipt(gui_settings_path, gui_preflight, outcome_kind) do
+      {:committed, _clear_receipt} -> :committed
+      other -> other
+    end
+  end
+
+  @doc "Verifies whether `gui_settings_path` committed a clear (or verified no-op) and returns the committed `clear_receipt`."
+  @spec verify_cleared_overlay_with_receipt(
+          String.t(),
+          preflight_result(),
+          :committed | unconfirmed_outcome()
+        ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
+  def verify_cleared_overlay_with_receipt(gui_settings_path, gui_preflight, outcome_kind)
+      when is_binary(gui_settings_path) and is_map(gui_preflight) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
     case inspect_target(gui_settings_path) do
       {:ok, %{exists?: false} = current} ->
-        classify_missing_overlay(current, gui_preflight.target_info, outcome_kind)
+        classify_missing_overlay(current, gui_preflight, outcome_kind)
 
       {:ok, %{exists?: true} = current} ->
         classify_existing_overlay(current, gui_preflight, outcome_kind)
@@ -623,11 +691,202 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec classify_missing_overlay(target_info(), target_info(), unconfirmed_outcome()) ::
-          :not_committed | :ambiguous
+  @doc "Verifies that `gui_settings_path` on disk currently matches `clear_receipt` (or `gui_preflight` for no-op checks)."
+  @spec verify_clear_receipt(String.t(), clear_receipt() | nil, preflight_result()) ::
+          :ok | {:error, term()}
+  def verify_clear_receipt(gui_settings_path, nil, gui_preflight)
+      when is_binary(gui_settings_path) and is_map(gui_preflight) do
+    case verify_cleared_overlay_with_receipt(gui_settings_path, gui_preflight, :committed) do
+      {:committed, _receipt} -> :ok
+      _other -> {:error, :write_target_changed}
+    end
+  end
+
+  def verify_clear_receipt(
+        gui_settings_path,
+        %{
+          noop?: true,
+          pre_exists?: false,
+          target_path: expected_target,
+          symlink?: expected_symlink?
+        },
+        _gui_preflight
+      )
+      when is_binary(gui_settings_path) do
+    case inspect_target(gui_settings_path) do
+      {:ok, %{exists?: false, target_path: ^expected_target, symlink?: ^expected_symlink?}} -> :ok
+      {:ok, _other} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def verify_clear_receipt(
+        gui_settings_path,
+        %{
+          target_path: expected_target,
+          symlink?: expected_symlink?,
+          mode: expected_mode,
+          stamp: expected_stamp,
+          content_hash: expected_hash
+        },
+        _gui_preflight
+      )
+      when is_binary(gui_settings_path) and is_integer(expected_mode) and
+             is_tuple(expected_stamp) and is_binary(expected_hash) do
+    with {:ok,
+          %{
+            exists?: true,
+            target_path: ^expected_target,
+            symlink?: ^expected_symlink?,
+            stat: %File.Stat{mode: current_mode}
+          }} <- inspect_target(gui_settings_path),
+         {:ok, ^expected_stamp} <- WriteTarget.file_stamp(expected_target),
+         {:ok, bytes} <- File.read(expected_target) do
+      if band(current_mode, 0o7777) == expected_mode and
+           :crypto.hash(:sha256, bytes) == expected_hash do
+        :ok
+      else
+        {:error, :write_target_changed}
+      end
+    else
+      {:ok, _other} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Verifies whether an overlay restore succeeded, failed cleanly, or left an ambiguous state."
+  @spec verify_restored_overlay(
+          String.t(),
+          clear_receipt(),
+          :committed | unconfirmed_outcome()
+        ) :: :restored | :not_restored | :ambiguous
+  def verify_restored_overlay(gui_settings_path, %{noop?: true}, _outcome_kind)
+      when is_binary(gui_settings_path),
+      do: :restored
+
+  def verify_restored_overlay(
+        gui_settings_path,
+        %{pre_exists?: false, target_path: expected_target, symlink?: expected_symlink?} =
+          clear_receipt,
+        outcome_kind
+      )
+      when is_binary(gui_settings_path) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    case inspect_target(gui_settings_path) do
+      {:ok, %{exists?: false, target_path: ^expected_target, symlink?: ^expected_symlink?}} ->
+        :restored
+
+      {:ok, %{exists?: true} = current} ->
+        if matches_clear_receipt_on_disk?(current, clear_receipt) and
+             outcome_kind in [:noproc, :helper_terminated] do
+          :not_restored
+        else
+          :ambiguous
+        end
+
+      _other ->
+        :ambiguous
+    end
+  end
+
+  def verify_restored_overlay(
+        gui_settings_path,
+        %{
+          pre_exists?: true,
+          pre_original_bytes: original_bytes,
+          target_path: expected_target,
+          symlink?: expected_symlink?,
+          mode: expected_mode
+        } = clear_receipt,
+        outcome_kind
+      )
+      when is_binary(gui_settings_path) and is_binary(original_bytes) and
+             outcome_kind in [:committed, :noproc, :helper_terminated, :worker_lost] do
+    case inspect_target(gui_settings_path) do
+      {:ok,
+       %{
+         exists?: true,
+         target_path: ^expected_target,
+         symlink?: ^expected_symlink?,
+         stat: %File.Stat{mode: current_mode}
+       } = current}
+      when band(current_mode, 0o7777) == expected_mode ->
+        classify_restored_existing_overlay(current, clear_receipt, outcome_kind)
+
+      _other ->
+        :ambiguous
+    end
+  end
+
+  def verify_restored_overlay(_gui_settings_path, _clear_receipt, _outcome_kind), do: :ambiguous
+
+  @spec classify_restored_existing_overlay(
+          target_info(),
+          clear_receipt(),
+          :committed | unconfirmed_outcome()
+        ) :: :restored | :not_restored | :ambiguous
+  defp classify_restored_existing_overlay(
+         %{target_path: expected_target, stat: stat} = current,
+         %{pre_original_bytes: original_bytes, stamp: clear_stamp} = clear_receipt,
+         outcome_kind
+       ) do
+    current_stamp = WriteTarget.regular_stamp(stat)
+
+    with {:ok, bytes} <- File.read(expected_target),
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(expected_target) do
+      cond do
+        bytes == original_bytes and
+            (current_stamp != clear_stamp or
+               outcome_kind in [:committed, :noproc, :helper_terminated]) ->
+          :restored
+
+        matches_clear_receipt_on_disk?(current, clear_receipt) and
+            outcome_kind in [:noproc, :helper_terminated] ->
+          :not_restored
+
+        true ->
+          :ambiguous
+      end
+    else
+      _changed_or_error -> :ambiguous
+    end
+  end
+
+  @spec classify_missing_overlay(
+          target_info(),
+          preflight_result(),
+          :committed | unconfirmed_outcome()
+        ) ::
+          {:committed, clear_receipt()} | :not_committed | :ambiguous
   defp classify_missing_overlay(
          current,
-         %{exists?: false} = expected_target,
+         %{write_needed?: false, target_info: %{exists?: false} = expected_target},
+         _outcome_kind
+       ) do
+    if current.target_path == expected_target.target_path and
+         current.symlink? == expected_target.symlink? do
+      {:committed,
+       %{
+         requested_path: expected_target.requested_path,
+         target_path: current.target_path,
+         symlink?: current.symlink?,
+         created?: false,
+         noop?: true,
+         mode: nil,
+         stamp: nil,
+         content_hash: nil,
+         bytes: nil,
+         pre_exists?: false,
+         pre_original_bytes: nil
+       }}
+    else
+      :ambiguous
+    end
+  end
+
+  defp classify_missing_overlay(
+         current,
+         %{target_info: %{exists?: false} = expected_target},
          outcome_kind
        )
        when outcome_kind in [:noproc, :helper_terminated] do
@@ -639,14 +898,18 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp classify_missing_overlay(_current, _expected_target, _outcome_kind), do: :ambiguous
+  defp classify_missing_overlay(_current, _gui_preflight, _outcome_kind), do: :ambiguous
 
-  @spec classify_existing_overlay(target_info(), preflight_result(), unconfirmed_outcome()) ::
-          :committed | :not_committed | :ambiguous
+  @spec classify_existing_overlay(
+          target_info(),
+          preflight_result(),
+          :committed | unconfirmed_outcome()
+        ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
   defp classify_existing_overlay(current, gui_preflight, outcome_kind) do
     with :ok <- check_target_place(current, gui_preflight.target_info),
          {:ok, content} <- File.read(current.target_path) do
       decide_existing_overlay(
+        current,
         WriteTarget.regular_stamp(current.stat),
         :crypto.hash(:sha256, content),
         content,
@@ -681,21 +944,25 @@ defmodule Minga.Config.Writer do
   defp expected_target_mode(%{exists?: false}), do: 0o600
 
   @spec decide_existing_overlay(
+          target_info(),
           WriteTarget.stamp(),
           binary(),
           binary(),
           preflight_result(),
-          unconfirmed_outcome()
-        ) :: :committed | :not_committed | :ambiguous
+          :committed | unconfirmed_outcome()
+        ) :: {:committed, clear_receipt()} | :not_committed | :ambiguous
   defp decide_existing_overlay(
+         current,
          current_stamp,
          current_hash,
          content,
          %{
+           target_info: expected_target,
            expected_bytes: expected_bytes,
+           write_needed?: write_needed?,
            expected_stamp: pre_stamp,
            expected_content_hash: pre_hash
-         },
+         } = gui_preflight,
          outcome_kind
        ) do
     stamp_advanced? = pre_stamp == nil or current_stamp != pre_stamp
@@ -705,8 +972,29 @@ defmodule Minga.Config.Writer do
         current_hash == pre_hash
 
     cond do
+      not write_needed? and matches_preflight? ->
+        {:committed,
+         build_clear_receipt(
+           expected_target,
+           current,
+           current_stamp,
+           current_hash,
+           content,
+           true,
+           Map.get(gui_preflight, :original_bytes)
+         )}
+
       stamp_advanced? and content == expected_bytes ->
-        :committed
+        {:committed,
+         build_clear_receipt(
+           expected_target,
+           current,
+           current_stamp,
+           current_hash,
+           content,
+           false,
+           Map.get(gui_preflight, :original_bytes)
+         )}
 
       matches_preflight? and outcome_kind in [:noproc, :helper_terminated] ->
         :not_committed
@@ -714,6 +1002,39 @@ defmodule Minga.Config.Writer do
       true ->
         :ambiguous
     end
+  end
+
+  @spec build_clear_receipt(
+          target_info(),
+          target_info(),
+          WriteTarget.stamp(),
+          binary(),
+          binary(),
+          boolean(),
+          binary() | nil
+        ) :: clear_receipt()
+  defp build_clear_receipt(
+         pre_target,
+         %{stat: %File.Stat{mode: mode}} = current,
+         stamp,
+         hash,
+         bytes,
+         noop?,
+         original_bytes
+       ) do
+    %{
+      requested_path: pre_target.requested_path,
+      target_path: current.target_path,
+      symlink?: current.symlink?,
+      created?: not noop? and not pre_target.exists?,
+      noop?: noop?,
+      mode: band(mode, 0o7777),
+      stamp: stamp,
+      content_hash: hash,
+      bytes: bytes,
+      pre_exists?: pre_target.exists?,
+      pre_original_bytes: original_bytes
+    }
   end
 
   @doc "Checks that the target directory (or nearest existing ancestor for creates) is writable."
@@ -790,13 +1111,19 @@ defmodule Minga.Config.Writer do
 
   @spec perform_clear_options(
           target_info(),
+          WriteTarget.stamp() | nil,
+          binary() | nil,
+          binary() | nil,
           %{option_name() => term()},
           %{Options.server() => %{option_name() => term()}},
           keyword(),
           state()
         ) :: {:reply, :ok | {:error, term()}, state()}
   defp perform_clear_options(
-         %{exists?: false, target_path: target_path},
+         %{exists?: false, target_path: target_path} = target_info,
+         _current_stamp,
+         _current_hash,
+         _original_bytes,
          remaining,
          pending_options,
          native_opts,
@@ -806,6 +1133,20 @@ defmodule Minga.Config.Writer do
     case run_before_commit(native_opts) do
       :ok ->
         if parent_dir_or_missing?(target_path) do
+          notify_clear_receipt(native_opts, %{
+            requested_path: state.path,
+            target_path: target_path,
+            symlink?: target_info.symlink?,
+            created?: false,
+            noop?: true,
+            mode: nil,
+            stamp: nil,
+            content_hash: nil,
+            bytes: nil,
+            pre_exists?: false,
+            pre_original_bytes: nil
+          })
+
           {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
         else
           {:reply, {:error, :enotdir}, state}
@@ -816,9 +1157,68 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp perform_clear_options(target_info, remaining, pending_options, native_opts, state) do
+  defp perform_clear_options(
+         %{exists?: true, stat: %File.Stat{mode: mode}} = target_info,
+         current_stamp,
+         current_hash,
+         original_bytes,
+         remaining,
+         pending_options,
+         native_opts,
+         state
+       )
+       when remaining == state.values and not state.dirty? do
+    case run_before_commit(native_opts) do
+      :ok ->
+        notify_clear_receipt(native_opts, %{
+          requested_path: state.path,
+          target_path: target_info.target_path,
+          symlink?: target_info.symlink?,
+          created?: false,
+          noop?: true,
+          mode: band(mode, 0o7777),
+          stamp: current_stamp,
+          content_hash: current_hash,
+          bytes: original_bytes,
+          pre_exists?: true,
+          pre_original_bytes: original_bytes
+        })
+
+        {:reply, :ok, %{cancel_timer(state) | pending_options: pending_options}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp perform_clear_options(
+         target_info,
+         _current_stamp,
+         _current_hash,
+         original_bytes,
+         remaining,
+         pending_options,
+         native_opts,
+         state
+       ) do
     case write_target_values(target_info, remaining, native_opts) do
-      {:ok, loaded_revision} ->
+      {:ok, {new_stamp, new_hash, new_mode} = loaded_revision} ->
+        written_bytes = render_values(remaining)
+
+        notify_clear_receipt(native_opts, %{
+          requested_path: state.path,
+          target_path: target_info.target_path,
+          symlink?: target_info.symlink?,
+          created?: not target_info.exists?,
+          noop?: false,
+          mode: new_mode,
+          stamp: new_stamp,
+          content_hash: new_hash,
+          bytes: written_bytes,
+          pre_exists?: target_info.exists?,
+          pre_original_bytes: original_bytes
+        })
+
         next_state =
           state
           |> cancel_timer()
@@ -836,8 +1236,10 @@ defmodule Minga.Config.Writer do
         reconcile_unconfirmed_clear_in_writer(
           error,
           target_info,
+          original_bytes,
           remaining,
           pending_options,
+          native_opts,
           state
         )
 
@@ -854,15 +1256,19 @@ defmodule Minga.Config.Writer do
   @spec reconcile_unconfirmed_clear_in_writer(
           {:error, :write_outcome_unconfirmed},
           target_info(),
+          binary() | nil,
           %{option_name() => term()},
           %{Options.server() => %{option_name() => term()}},
+          keyword(),
           state()
         ) :: {:reply, :ok | {:error, :write_outcome_unconfirmed}, state()}
   defp reconcile_unconfirmed_clear_in_writer(
          error,
          target_info,
+         original_bytes,
          remaining,
          pending_options,
+         native_opts,
          state
        ) do
     expected_bytes = render_values(remaining)
@@ -873,7 +1279,21 @@ defmodule Minga.Config.Writer do
            state.loaded_revision,
            target_info
          ) do
-      {:ok, new_revision} ->
+      {:ok, {new_stamp, new_hash, new_mode} = new_revision} ->
+        notify_clear_receipt(native_opts, %{
+          requested_path: state.path,
+          target_path: target_info.target_path,
+          symlink?: target_info.symlink?,
+          created?: not target_info.exists?,
+          noop?: false,
+          mode: new_mode,
+          stamp: new_stamp,
+          content_hash: new_hash,
+          bytes: expected_bytes,
+          pre_exists?: target_info.exists?,
+          pre_original_bytes: original_bytes
+        })
+
         next_state =
           state
           |> cancel_timer()
@@ -894,6 +1314,18 @@ defmodule Minga.Config.Writer do
         )
 
         {:reply, error, state}
+    end
+  end
+
+  @spec notify_clear_receipt(keyword(), clear_receipt()) :: :ok
+  defp notify_clear_receipt(opts, clear_receipt) do
+    case Keyword.get(opts, :commit_observer) do
+      {pid, token} when is_pid(pid) ->
+        send(pid, {:clear_receipt, token, clear_receipt})
+        :ok
+
+      _other ->
+        :ok
     end
   end
 
@@ -1036,47 +1468,121 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec restore_cleared_overlay_on_disk(preflight_result()) :: :ok | {:error, term()}
-  defp restore_cleared_overlay_on_disk(%{
-         target_info: %{exists?: true, requested_path: path} = expected_target,
-         expected_bytes: expected_bytes,
-         expected_stamp: pre_stamp,
-         original_bytes: original_bytes
-       })
-       when is_binary(original_bytes) and is_binary(expected_bytes) do
-    expected_clear_hash = :crypto.hash(:sha256, expected_bytes)
-
-    with {:ok, %{exists?: true, stat: %File.Stat{mode: current_mode}} = current} <-
-           inspect_target(path),
-         :ok <- check_target_place(current, expected_target),
-         {:ok, clear_stamp, ^expected_clear_hash} <- capture_target_revision(current) do
-      cond do
-        original_bytes == expected_bytes ->
-          :ok
-
-        clear_stamp != pre_stamp ->
-          write_target_preserving(current, original_bytes, nil,
-            expected_stamp: clear_stamp,
-            expected_content_hash: expected_clear_hash,
-            expected_mode: band(current_mode, 0o7777)
-          )
-
-        true ->
-          {:error, :write_target_changed}
+  @spec restore_cleared_overlay_on_disk(clear_receipt(), keyword()) :: :ok | {:error, term()}
+  defp restore_cleared_overlay_on_disk(
+         %{
+           requested_path: path,
+           pre_exists?: false,
+           created?: true
+         } = clear_receipt,
+         _opts
+       ) do
+    with {:ok, %{exists?: true} = current} <- inspect_target(path),
+         :ok <- check_clear_receipt_on_disk(current, clear_receipt),
+         :ok <- ensure_writable_parent(current) do
+      case File.rm(current.target_path) do
+        :ok -> :ok
+        {:error, :enoent} -> :ok
+        {:error, reason} -> {:error, reason}
       end
     else
       {:ok, _other} -> {:error, :write_target_changed}
-      {:ok, _stamp, _other_hash} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp restore_cleared_overlay_on_disk(_preflight), do: {:error, :write_target_changed}
+  defp restore_cleared_overlay_on_disk(
+         %{
+           requested_path: path,
+           pre_exists?: true,
+           pre_original_bytes: original_bytes,
+           stamp: clear_stamp,
+           content_hash: clear_hash,
+           mode: clear_mode
+         } = clear_receipt,
+         opts
+       )
+       when is_binary(original_bytes) and is_tuple(clear_stamp) and is_binary(clear_hash) and
+              is_integer(clear_mode) do
+    with {:ok, %{exists?: true} = current} <- inspect_target(path),
+         :ok <- check_clear_receipt_on_disk(current, clear_receipt) do
+      restore_opts =
+        opts
+        |> Keyword.take([:commit_observer])
+        |> Keyword.merge(
+          expected_stamp: clear_stamp,
+          expected_content_hash: clear_hash,
+          expected_mode: clear_mode
+        )
 
-  @spec sync_restored_overlay_state(state(), preflight_result()) :: state()
+      write_target_preserving(current, original_bytes, nil, restore_opts)
+    else
+      {:ok, _other} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp restore_cleared_overlay_on_disk(_clear_receipt, _opts), do: {:error, :write_target_changed}
+
+  @spec check_clear_receipt_on_disk(target_info(), clear_receipt()) ::
+          :ok | {:error, :write_target_changed}
+  defp check_clear_receipt_on_disk(current, clear_receipt) do
+    if matches_clear_receipt_on_disk?(current, clear_receipt),
+      do: :ok,
+      else: {:error, :write_target_changed}
+  end
+
+  @spec matches_clear_receipt_on_disk?(target_info(), clear_receipt()) :: boolean()
+  defp matches_clear_receipt_on_disk?(
+         %{
+           exists?: true,
+           target_path: target_path,
+           symlink?: symlink?,
+           stat: %File.Stat{mode: current_mode}
+         },
+         %{
+           target_path: target_path,
+           symlink?: symlink?,
+           mode: expected_mode,
+           stamp: expected_stamp,
+           content_hash: expected_hash
+         }
+       )
+       when is_integer(expected_mode) and is_tuple(expected_stamp) and is_binary(expected_hash) do
+    band(current_mode, 0o7777) == expected_mode and
+      WriteTarget.file_stamp(target_path) == {:ok, expected_stamp} and
+      case File.read(target_path) do
+        {:ok, bytes} -> :crypto.hash(:sha256, bytes) == expected_hash
+        {:error, _reason} -> false
+      end
+  end
+
+  defp matches_clear_receipt_on_disk?(_current, _clear_receipt), do: false
+
+  @spec revision_matches_clear_receipt?(loaded_revision(), clear_receipt()) :: boolean()
+  defp revision_matches_clear_receipt?(
+         {stamp, hash, mode},
+         %{stamp: stamp, content_hash: hash, mode: mode}
+       ),
+       do: true
+
+  defp revision_matches_clear_receipt?(_loaded_revision, _clear_receipt), do: false
+
+  @spec sync_restored_overlay_state(state(), clear_receipt()) :: state()
+  defp sync_restored_overlay_state(state, %{pre_exists?: false, created?: true}) do
+    %{
+      state
+      | values: %{},
+        dirty_values: %{},
+        pending_options: %{},
+        dirty?: false,
+        loaded_revision: :missing
+    }
+  end
+
   defp sync_restored_overlay_state(
          state,
-         %{target_info: %{target_path: target_path}, original_bytes: original_bytes}
+         %{target_path: target_path, pre_exists?: true, pre_original_bytes: original_bytes}
        )
        when is_binary(original_bytes) do
     case parse_strict_overlay_values(original_bytes) do
@@ -1094,7 +1600,7 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  defp sync_restored_overlay_state(state, _preflight), do: state
+  defp sync_restored_overlay_state(state, _clear_receipt), do: state
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::
           :ok | {:error, :write_target_changed}

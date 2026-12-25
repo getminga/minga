@@ -211,6 +211,28 @@ defmodule Minga.Config.OnboardingWriter do
     atomic_write(path, bytes)
   end
 
+  @doc "Derives the direct-target `{target_path, target_snapshot, target_receipt}` tuple for rolling back the original target even if the requested symlink was retargeted."
+  @spec original_target_rollback_spec(snapshot(), write_receipt() | nil) ::
+          {String.t(), snapshot(), write_receipt() | nil}
+  def original_target_rollback_spec(
+        {:existing, %{target_path: target_path} = entry},
+        %{target_path: target_path} = receipt
+      ) do
+    {target_path, {:existing, %{entry | symlink?: false}},
+     %{receipt | requested_path: target_path, symlink?: false}}
+  end
+
+  def original_target_rollback_spec(
+        {:missing_target, target_path},
+        %{target_path: target_path} = receipt
+      ) do
+    {target_path, :missing, %{receipt | requested_path: target_path, symlink?: false}}
+  end
+
+  def original_target_rollback_spec(snapshot, %{target_path: target_path} = receipt) do
+    {target_path, snapshot, %{receipt | requested_path: target_path, symlink?: false}}
+  end
+
   @doc "Verifies whether `config_path` matches the original `snapshot` (including target, symlink, bytes, and mode) after an unconfirmed rollback."
   @spec verify_restored_config(
           String.t(),
@@ -1145,6 +1167,116 @@ defmodule Minga.Config.OnboardingWriter do
     cap_wire_error(
       "Could not write #{gui_display}: #{clear_msg}, and rollback of #{config_display} stopped (#{rollback_msg}) without verifying its contents. Recovery: inspect #{target_note} and preserve any newer contents manually; #{gui_note}"
     )
+  end
+
+  @doc "Returns an actionable message when config.exs changed before GUI clear and the original config target was cleanly reverted."
+  @spec format_retargeted_config_restored_error(String.t(), String.t(), String.t(), term()) ::
+          String.t()
+  def format_retargeted_config_restored_error(
+        config_path,
+        original_target_path,
+        gui_settings_path,
+        reason
+      )
+      when is_binary(config_path) and is_binary(original_target_path) and
+             is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    target_display = bounded_display_path(original_target_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    detail = error_detail(reason)
+
+    cap_wire_error(
+      "#{config_display} changed before setup finished (#{detail}); restored original target #{target_display} while keeping #{config_display} and #{gui_display} untouched. Recovery: review #{config_display} before re-running :setup."
+    )
+  end
+
+  @doc "Returns an actionable message when config.exs changed before GUI clear and reverting the original target failed or could not be confirmed."
+  @spec format_retargeted_config_unrestored_error(
+          String.t(),
+          String.t(),
+          snapshot(),
+          term(),
+          String.t(),
+          term(),
+          :not_restored | :ambiguous
+        ) :: String.t()
+  def format_retargeted_config_unrestored_error(
+        config_path,
+        original_target_path,
+        target_snapshot,
+        rollback_reason,
+        gui_settings_path,
+        pair_reason,
+        status_kind
+      )
+      when is_binary(config_path) and is_binary(original_target_path) and
+             is_binary(gui_settings_path) do
+    config_display = bounded_display_path(config_path)
+    target_display = bounded_display_path(original_target_path)
+    gui_display = bounded_display_path(gui_settings_path)
+    pair_detail = error_detail(pair_reason)
+    rollback_detail = error_detail(rollback_reason)
+
+    recovery =
+      retargeted_recovery_message(
+        target_display,
+        target_snapshot,
+        rollback_reason,
+        gui_display,
+        status_kind
+      )
+
+    cap_wire_error(
+      "#{config_display} changed before setup finished (#{pair_detail}), and reverting original target #{target_display} failed (#{rollback_detail}); #{gui_display} was not updated. #{recovery}"
+    )
+  end
+
+  @spec retargeted_recovery_message(
+          String.t(),
+          snapshot(),
+          term(),
+          String.t(),
+          :not_restored | :ambiguous
+        ) :: String.t()
+  defp retargeted_recovery_message(
+         target_display,
+         _target_snapshot,
+         rollback_reason,
+         gui_display,
+         _status_kind
+       )
+       when rollback_reason in [:rollback_conflict, :write_target_changed] do
+    "Recovery: original target #{target_display} contains newer changes that were preserved; review and keep or merge those changes manually. #{gui_display} still holds your previous settings."
+  end
+
+  defp retargeted_recovery_message(
+         target_display,
+         :missing,
+         _rollback_reason,
+         gui_display,
+         :not_restored
+       ) do
+    "Recovery: remove original target #{target_display} or edit it manually; #{gui_display} still holds your previous settings."
+  end
+
+  defp retargeted_recovery_message(
+         target_display,
+         _target_snapshot,
+         _rollback_reason,
+         gui_display,
+         :not_restored
+       ) do
+    "Recovery: review or revert the # BEGIN minga onboarding block in original target #{target_display}; #{gui_display} still holds your previous settings."
+  end
+
+  defp retargeted_recovery_message(
+         target_display,
+         _target_snapshot,
+         _rollback_reason,
+         gui_display,
+         :ambiguous
+       ) do
+    "Recovery: inspect original target #{target_display} and preserve any newer contents manually; #{gui_display} still holds your previous settings."
   end
 
   @doc "Returns an actionable message when config.exs changed after GUI clear authorization and gui_settings.exs was conditionally restored."

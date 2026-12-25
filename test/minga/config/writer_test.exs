@@ -992,6 +992,99 @@ defmodule Minga.Config.WriterTest do
       assert band(File.stat!(gui_path).mode, 0o7777) == 0o640
       assert File.read!(gui_path) == original
     end
+
+    test "restore_cleared_overlay/3 conditions rollback on exact clear_receipt, handles concurrent persist, and removes originally missing overlays" do
+      root = tmp_dir("writer-restore-receipt")
+
+      # Subcase 1: External identical-bytes atomic replacement after clear refuses restore_cleared_overlay.
+      gui1 = Path.join(root, "gui1.exs")
+      original1 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui1, original1)
+      File.chmod!(gui1, 0o600)
+
+      writer1 = start_supervised!({Writer, name: nil, path: gui1, debounce_ms: 10_000}, id: :w_r1)
+      token1 = make_ref()
+      assert :ok = Writer.clear_options(writer1, [:theme], commit_observer: {self(), token1})
+      assert_receive {:clear_receipt, ^token1, receipt1}
+      cleared_bytes1 = receipt1.bytes
+      refute cleared_bytes1 =~ "set :theme"
+
+      {:ok, info1} = Writer.inspect_target(gui1)
+      assert :ok = Writer.write_target_preserving(info1, cleared_bytes1)
+      assert {:error, :write_target_changed} = Writer.restore_cleared_overlay(writer1, receipt1)
+      assert File.read!(gui1) == cleared_bytes1
+
+      # Subcase 2: Concurrent Writer.persist between preflight_clear and clear_options is included in clear_receipt
+      # and still conditionally restores cleanly.
+      gui2 = Path.join(root, "gui2.exs")
+      original2 = "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      File.write!(gui2, original2)
+      File.chmod!(gui2, 0o600)
+
+      writer2 = start_supervised!({Writer, name: nil, path: gui2, debounce_ms: 10_000}, id: :w_r2)
+      assert {:ok, preflight2} = Writer.preflight_clear(writer2, [:theme], gui2)
+      assert :ok = Writer.persist(writer2, :tab_width, 4)
+
+      token2 = make_ref()
+
+      assert :ok =
+               Writer.clear_options(writer2, [:theme],
+                 expected_target: preflight2.target_info,
+                 expected_stamp: preflight2.expected_stamp,
+                 expected_content_hash: preflight2.expected_content_hash,
+                 commit_observer: {self(), token2}
+               )
+
+      assert_receive {:clear_receipt, ^token2, receipt2}
+      assert receipt2.bytes != preflight2.expected_bytes
+      assert receipt2.bytes =~ "set :tab_width, 4"
+
+      assert :ok = Writer.restore_cleared_overlay(writer2, receipt2)
+      assert File.read!(gui2) == original2
+
+      # Subcase 3: Originally missing overlay created during dirty clear is removed conditionally.
+      gui3 = Path.join(root, "gui3.exs")
+      writer3 = start_supervised!({Writer, name: nil, path: gui3, debounce_ms: 10_000}, id: :w_r3)
+      assert :ok = Writer.persist(writer3, :wrap, true)
+      token3 = make_ref()
+      assert :ok = Writer.clear_options(writer3, [:theme], commit_observer: {self(), token3})
+      assert_receive {:clear_receipt, ^token3, receipt3}
+      assert receipt3.created?
+      refute receipt3.pre_exists?
+      assert File.exists?(gui3)
+
+      # External edit to newly created file is preserved rather than removed.
+      File.write!(gui3, "use Minga.Config\n\nset :tab_width, 8\n")
+      assert {:error, :write_target_changed} = Writer.restore_cleared_overlay(writer3, receipt3)
+      assert File.exists?(gui3)
+
+      # When disk matches clear_receipt, conditional restore deletes the created file.
+      gui4 = Path.join(root, "gui4.exs")
+      writer4 = start_supervised!({Writer, name: nil, path: gui4, debounce_ms: 10_000}, id: :w_r4)
+      assert :ok = Writer.persist(writer4, :wrap, true)
+      token4 = make_ref()
+      assert :ok = Writer.clear_options(writer4, [:theme], commit_observer: {self(), token4})
+      assert_receive {:clear_receipt, ^token4, receipt4}
+      assert File.exists?(gui4)
+
+      assert :ok = Writer.restore_cleared_overlay(writer4, receipt4)
+      refute File.exists?(gui4)
+
+      # Subcase 4: Verified no-op clear emits noop? receipt and fails verify_clear_receipt if retargeted.
+      gui5 = Path.join(root, "gui5.exs")
+      writer5 = start_supervised!({Writer, name: nil, path: gui5, debounce_ms: 10_000}, id: :w_r5)
+      assert {:ok, preflight5} = Writer.preflight_clear(writer5, [:theme], gui5)
+      token5 = make_ref()
+      assert :ok = Writer.clear_options(writer5, [:theme], commit_observer: {self(), token5})
+      assert_receive {:clear_receipt, ^token5, receipt5}
+      assert receipt5.noop?
+      assert :ok = Writer.verify_clear_receipt(gui5, receipt5, preflight5)
+
+      File.write!(gui5, "use Minga.Config\n\nset :theme, :catppuccin_latte\n")
+
+      assert {:error, :write_target_changed} =
+               Writer.verify_clear_receipt(gui5, receipt5, preflight5)
+    end
   end
 
   defp tmp_dir(prefix) do

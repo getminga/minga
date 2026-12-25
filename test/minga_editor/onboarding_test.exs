@@ -1563,12 +1563,13 @@ defmodule MingaEditor.OnboardingTest do
       assert band(File.stat!(config8).mode, 0o7777) == 0o444
 
       # Case 9: Real Writer clear verifies config.exs receipt at before_commit authorization AND
-      # conditionally restores gui_settings.exs if config.exs diverges after authorization.
+      # conditionally restores original config target / gui_settings.exs when the pair diverges.
       config9_target_a = Path.join(dir, "config9_a.exs")
       config9_target_b = Path.join(dir, "config9_b.exs")
       config9_link = Path.join(dir, "config9.exs")
       gui9 = Path.join(dir, "gui9.exs")
-      File.write!(config9_target_a, "use Minga.Config\nset :theme, :catppuccin_latte\n")
+      original_config9_a = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config9_target_a, original_config9_a)
       stale_b = "use Minga.Config\nset :theme, :catppuccin_frappe\n"
       File.write!(config9_target_b, stale_b)
       File.ln_s!(config9_target_a, config9_link)
@@ -1578,7 +1579,8 @@ defmodule MingaEditor.OnboardingTest do
       real_writer9 =
         start_supervised!({Writer, name: nil, path: gui9, debounce_ms: 10_000}, id: :w9)
 
-      # 9a: config9_link retargeted before GUI clear runs -> before_commit refuses without stripping gui9.
+      # 9a: config9_link retargeted before GUI clear runs -> before_commit refuses without stripping gui9,
+      # and conditionally reverts config9_target_a while keeping config9_link -> config9_target_b untouched.
       proxy9a =
         spawn_link(fn ->
           proxy_real_writer_clear_loop(
@@ -1601,12 +1603,53 @@ defmodule MingaEditor.OnboardingTest do
         |> OnboardingCommands.finish(writer_server: proxy9a)
 
       assert %Onboarding{} = onb9a = current_onboarding(st9a)
-      assert onb9a.save_error =~ "was not updated"
+      assert onb9a.save_error =~ "restored original target"
+      assert onb9a.save_error =~ config9_target_a
       assert onb9a.save_error =~ "Recovery:"
-      assert File.read!(gui9) == original_gui9
+      assert File.lstat!(config9_link).type == :symlink
+      assert File.read_link!(config9_link) == config9_target_b
       assert File.read!(config9_target_b) == stale_b
+      assert File.read!(config9_target_a) == original_config9_a
+      assert File.read!(gui9) == original_gui9
 
-      # 9b: config9_link retargeted AFTER real Writer clear commits -> conditionally restores gui9.
+      # 9b: config9_link retargeted before GUI clear AND config9_target_a also edited concurrently ->
+      # preserves config9_target_a's newer edit and names config9_target_a in Recovery.
+      File.rm!(config9_link)
+      File.ln_s!(config9_target_a, config9_link)
+      newer_config9_a = "use Minga.Config\nset :tab_width, 10\n"
+
+      proxy9b_conflict =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            real_writer9,
+            fn ->
+              File.write!(config9_target_a, newer_config9_a)
+              File.rm!(config9_link)
+              File.ln_s!(config9_target_b, config9_link)
+            end,
+            fn -> :ok end
+          )
+        end)
+
+      st9b_conflict =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config9_link,
+          gui_settings_path: gui9
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy9b_conflict)
+
+      assert %Onboarding{} = onb9b_c = current_onboarding(st9b_conflict)
+      assert onb9b_c.save_error =~ config9_target_a
+      assert onb9b_c.save_error =~ "newer changes that were preserved"
+      assert onb9b_c.save_error =~ "Recovery:"
+      assert File.read!(config9_target_a) == newer_config9_a
+      assert File.read!(config9_target_b) == stale_b
+      assert File.read!(gui9) == original_gui9
+
+      # 9c: config9_link retargeted AFTER real Writer clear commits -> conditionally restores gui9.
+      File.write!(config9_target_a, original_config9_a)
       File.rm!(config9_link)
       File.ln_s!(config9_target_a, config9_link)
 
@@ -1641,7 +1684,7 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(gui9) =~ "set :theme, :catppuccin_latte"
       assert File.read!(gui9) =~ "set :tab_width, 4"
 
-      # 9c: newer external edit on gui9 after clear is preserved instead of overwritten by conditional restore.
+      # 9d: newer external edit on gui9 after clear is preserved instead of overwritten by conditional restore.
       File.write!(gui9, original_gui9)
       File.rm!(config9_link)
       File.ln_s!(config9_target_a, config9_link)
@@ -1712,6 +1755,85 @@ defmodule MingaEditor.OnboardingTest do
       assert onb10.save_error =~ "Recovery:"
       assert File.read!(gui10) == original_gui10
       assert File.read!(config10) == newer_config10
+
+      # Case 11: GUI symlink retargeted after real clear and before reply (and on writer exit :committed);
+      # Setup does NOT report {:ok, :committed} and rolls config11 back cleanly while leaving new GUI target intact.
+      config11 = Path.join(dir, "config11.exs")
+      gui11_a = Path.join(dir, "gui11_a.exs")
+      gui11_b = Path.join(dir, "gui11_b.exs")
+      gui11_link = Path.join(dir, "gui11.exs")
+      original_config11 = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+
+      old_gui_with_override =
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+
+      File.write!(config11, original_config11)
+      File.write!(gui11_a, old_gui_with_override)
+      File.write!(gui11_b, old_gui_with_override)
+      File.chmod!(gui11_a, 0o600)
+      File.chmod!(gui11_b, 0o600)
+      File.ln_s!(gui11_a, gui11_link)
+
+      real_writer11 =
+        start_supervised!({Writer, name: nil, path: gui11_link, debounce_ms: 10_000}, id: :w11)
+
+      proxy11 =
+        spawn_link(fn ->
+          proxy_real_writer_clear_loop(
+            real_writer11,
+            fn -> :ok end,
+            fn ->
+              File.rm!(gui11_link)
+              File.ln_s!(gui11_b, gui11_link)
+            end
+          )
+        end)
+
+      st11 =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config11,
+          gui_settings_path: gui11_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy11)
+
+      assert %Onboarding{} = onb11 = current_onboarding(st11)
+      assert onb11.save_error =~ "target changed during write"
+      assert File.read!(config11) == original_config11
+      assert File.read!(gui11_b) == old_gui_with_override
+
+      # Writer exit with :committed participant after GUI symlink retargeting also rolls back config11.
+      File.write!(gui11_a, old_gui_with_override)
+      File.rm!(gui11_link)
+      File.ln_s!(gui11_a, gui11_link)
+
+      real_writer11_exit =
+        start_supervised!({Writer, name: nil, path: gui11_link, debounce_ms: 10_000},
+          id: :w11_exit
+        )
+
+      proxy11_exit =
+        spawn(fn ->
+          proxy_crash_committed_clear_loop(real_writer11_exit, fn ->
+            File.rm!(gui11_link)
+            File.ln_s!(gui11_b, gui11_link)
+          end)
+        end)
+
+      st11_exit =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config11,
+          gui_settings_path: gui11_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy11_exit)
+
+      assert %Onboarding{} = onb11_exit = current_onboarding(st11_exit)
+      assert onb11_exit.save_error =~ "target changed during write"
+      assert File.read!(config11) == original_config11
+      assert File.read!(gui11_b) == old_gui_with_override
     end
 
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
@@ -2947,7 +3069,7 @@ defmodule MingaEditor.OnboardingTest do
                target_info: target_info,
                expected_bytes:
                  "# Generated by Minga's native Settings UI. Do not edit by hand unless Minga is closed.\nuse Minga.Config\n\nset :wrap, true\n",
-               write_needed?: true,
+               write_needed?: target_info.exists?,
                expected_stamp: pre_stamp,
                expected_content_hash: pre_hash
              }}
@@ -3044,8 +3166,16 @@ defmodule MingaEditor.OnboardingTest do
         GenServer.reply(from, result)
         proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
 
-      {:"$gen_call", from, {:restore_cleared_overlay, preflight}} ->
-        GenServer.reply(from, Writer.restore_cleared_overlay(real_writer, preflight))
+      {:"$gen_call", from, {:reconcile_cleared_options, names, preflight}} ->
+        GenServer.reply(from, Writer.reconcile_cleared_options(real_writer, names, preflight))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:restore_cleared_overlay, clear_receipt, opts}} ->
+        GenServer.reply(from, Writer.restore_cleared_overlay(real_writer, clear_receipt, opts))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:sync_restored_overlay, clear_receipt}} ->
+        GenServer.reply(from, Writer.sync_restored_overlay(real_writer, clear_receipt))
         proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
     end
   end
