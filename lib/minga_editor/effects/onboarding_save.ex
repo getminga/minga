@@ -89,9 +89,23 @@ defmodule MingaEditor.Effects.OnboardingSave do
     Request.new(effect, @resource, Policy.fifo(0))
   end
 
+  @type save_commit :: %{
+          config_digest: binary(),
+          clear_receipt: Writer.clear_receipt() | nil
+        }
+
   @impl true
   @spec run(t()) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
-  def run(%__MODULE__{
+  def run(%__MODULE__{} = effect) do
+    case run_with_digest(effect) do
+      {:ok, _commit} -> {:ok, :committed}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc "Runs the transactional save and returns the SHA-256 digest of the committed `config.exs` bytes plus the `Writer` clear receipt for targeted rollback."
+  @spec run_with_digest(t()) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
+  def run_with_digest(%__MODULE__{
         config_path: config_path,
         gui_settings_path: gui_settings_path,
         draft: draft,
@@ -128,42 +142,6 @@ defmodule MingaEditor.Effects.OnboardingSave do
       }
 
       commit_with_rollback(ctx)
-    end
-  end
-
-  @doc "Runs `run/1` and returns the SHA-256 digest of the exact committed `config.exs` bytes plus the `Writer` clear receipt for targeted rollback."
-  @spec run_with_digest(t()) ::
-          {:ok, %{config_digest: binary(), clear_receipt: Writer.clear_receipt() | nil}}
-          | {:error, {:save_error, String.t()}}
-  def run_with_digest(%__MODULE__{} = effect) do
-    previous = Process.put(:minga_onboarding_save_digest, :pending)
-
-    try do
-      case run(effect) do
-        {:ok, :committed} ->
-          {digest, clear_receipt} =
-            case Process.get(:minga_onboarding_save_digest) do
-              {:committed, hash, receipt} when is_binary(hash) ->
-                {hash, receipt}
-
-              {:committed, _missing, receipt} ->
-                {read_digest_fallback(effect.config_path), receipt}
-
-              _missing ->
-                {read_digest_fallback(effect.config_path), nil}
-            end
-
-          {:ok, %{config_digest: digest, clear_receipt: clear_receipt}}
-
-        {:error, _reason} = error ->
-          error
-      end
-    after
-      if is_nil(previous) do
-        Process.delete(:minga_onboarding_save_digest)
-      else
-        Process.put(:minga_onboarding_save_digest, previous)
-      end
     end
   end
 
@@ -359,7 +337,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   @spec commit_with_rollback(save_context()) ::
-          {:ok, :committed} | {:error, {:save_error, String.t()}}
+          {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp commit_with_rollback(%{config_path: config_path, snapshot: snapshot} = ctx) do
     config_token = make_ref()
 
@@ -402,7 +380,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           save_context(),
           OnboardingWriter.intended_revision()
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp resolve_unconfirmed_config_write(config_token, reason, ctx, intended) do
     case take_commit_participant(config_token) do
       nil ->
@@ -460,7 +438,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           save_context(),
           OnboardingWriter.intended_revision()
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp resolve_config_participant_status(:committed, reason, ctx, intended) do
     reconcile_config_write(:committed, reason, ctx, intended)
   end
@@ -487,7 +465,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           save_context(),
           OnboardingWriter.intended_revision()
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp reconcile_config_write(outcome_kind, reason, ctx, intended) do
     case OnboardingWriter.verify_written_config(
            ctx.config_path,
@@ -538,7 +516,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
   end
 
   @spec clear_settings_or_rollback(save_context(), OnboardingWriter.write_receipt() | nil) ::
-          {:ok, :committed} | {:error, {:save_error, String.t()}}
+          {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp clear_settings_or_rollback(
          %{
            writer_server: writer_server,
@@ -684,7 +662,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           save_context(),
           OnboardingWriter.write_receipt() | nil
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp resolve_writer_exit(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
@@ -716,7 +694,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           term(),
           save_context(),
           OnboardingWriter.write_receipt() | nil
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp resolve_unconfirmed_clear(commit_token, reason, ctx, receipt) do
     case take_commit_participant(commit_token) do
       nil ->
@@ -797,7 +775,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.write_receipt() | nil,
           Writer.clear_receipt() | nil,
           :missing | {:known, FileIdentity.t()}
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp resolve_participant_status(
          :committed,
          reason,
@@ -867,7 +845,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           save_context(),
           OnboardingWriter.write_receipt() | nil,
           :missing | {:known, FileIdentity.t()}
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp reconcile_unconfirmed_clear(outcome_kind, reason, ctx, receipt, staged_identity) do
     case Writer.verify_cleared_overlay_with_receipt(
            ctx.gui_settings_path,
@@ -955,7 +933,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
           OnboardingWriter.write_receipt() | nil,
           Writer.clear_receipt() | nil,
           :missing | {:known, FileIdentity.t()}
-        ) :: {:ok, :committed} | {:error, {:save_error, String.t()}}
+        ) :: {:ok, save_commit()} | {:error, {:save_error, String.t()}}
   defp verify_committed_pair(ctx, receipt, clear_receipt, staged_identity) do
     config_status = OnboardingWriter.verify_written_receipt(ctx.config_path, receipt)
 
@@ -964,25 +942,17 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     case {config_status, gui_status} do
       {:ok, :ok} ->
-        maybe_record_save_digest(receipt, resolved_clear_receipt)
-        {:ok, :committed}
+        digest =
+          case receipt do
+            %{content_hash: hash} when is_binary(hash) -> hash
+            _missing -> read_digest_fallback(ctx.config_path)
+          end
+
+        {:ok, %{config_digest: digest, clear_receipt: resolved_clear_receipt}}
 
       _diverged ->
         compensate_diverged_pair(ctx, receipt, resolved_clear_receipt, config_status, gui_status)
     end
-  end
-
-  @spec maybe_record_save_digest(
-          OnboardingWriter.write_receipt() | nil,
-          Writer.clear_receipt() | nil
-        ) :: :ok
-  defp maybe_record_save_digest(receipt, resolved_clear_receipt) do
-    if Process.get(:minga_onboarding_save_digest) == :pending do
-      digest = if is_map(receipt), do: Map.get(receipt, :content_hash), else: nil
-      Process.put(:minga_onboarding_save_digest, {:committed, digest, resolved_clear_receipt})
-    end
-
-    :ok
   end
 
   @spec resolve_pair_gui_status(

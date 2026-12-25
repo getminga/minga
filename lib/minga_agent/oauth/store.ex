@@ -6,7 +6,6 @@ defmodule MingaAgent.OAuth.Store do
   """
 
   alias Minga.Buffer.Persistence.SystemFileSystem
-  alias Minga.PrivateStore
 
   @max_symlink_depth 40
 
@@ -17,36 +16,7 @@ defmodule MingaAgent.OAuth.Store do
 
     with {:ok, target} <- file_target(path),
          :ok <- file_system.mkdir_p(Path.dirname(target), opts) do
-      install_for_fs(target, entries, file_system, opts)
-    end
-  end
-
-  @spec install_for_fs(String.t(), map(), module(), keyword()) :: :ok | {:error, term()}
-  defp install_for_fs(target, entries, SystemFileSystem, _opts),
-    do: install_private(target, entries)
-
-  defp install_for_fs(target, entries, file_system, opts) do
-    with_directory_lock(target, 0, fn -> install_entries(target, entries, file_system, opts) end)
-  end
-
-  @spec install_private(String.t(), map()) :: :ok | {:error, term()}
-  defp install_private(target, entries) do
-    result =
-      PrivateStore.update(
-        target,
-        :nonblock,
-        fn current ->
-          with {:ok, existing} <- decode_current(current) do
-            {:write, IO.iodata_to_binary(:json.format(Map.merge(existing, entries)))}
-          end
-        end,
-        timeout: :infinity
-      )
-
-    case result do
-      :ok -> :ok
-      {:error, :ebusy} -> {:error, :oauth_file_busy}
-      {:error, _reason} = error -> error
+      with_directory_lock(target, 0, fn -> install_entries(target, entries, file_system, opts) end)
     end
   end
 
@@ -62,38 +32,10 @@ defmodule MingaAgent.OAuth.Store do
   def remove(path, provider) do
     with {:ok, target} <- file_target(path),
          {:ok, _file} <- File.stat(target) do
-      remove_private(target, provider)
+      with_directory_lock(target, 0, fn -> remove_entry(target, provider) end)
     else
       {:error, :enoent} -> :ok
       {:error, _reason} = error -> error
-    end
-  end
-
-  @spec remove_private(String.t(), String.t()) :: :ok | {:error, term()}
-  defp remove_private(target, provider) do
-    result =
-      PrivateStore.update(target, :nonblock, &decide_remove_provider(&1, provider),
-        timeout: :infinity
-      )
-
-    case result do
-      :ok -> :ok
-      {:ok, :ok} -> :ok
-      {:error, :ebusy} -> {:error, :oauth_file_busy}
-      {:error, _reason} = error -> error
-    end
-  end
-
-  @spec decide_remove_provider(binary() | :missing, String.t()) ::
-          {:write, binary()} | {:noop, :ok} | {:error, :invalid_oauth_file}
-  defp decide_remove_provider(:missing, _provider), do: {:noop, :ok}
-
-  defp decide_remove_provider(contents, provider) do
-    with {:ok, existing} <- decode_current(contents) do
-      case Map.delete(existing, provider) do
-        ^existing -> {:noop, :ok}
-        updated -> {:write, IO.iodata_to_binary(:json.format(updated))}
-      end
     end
   end
 
@@ -103,266 +45,17 @@ defmodule MingaAgent.OAuth.Store do
   def resolve(path, opts \\ []) do
     configured = Path.absname(path)
 
-    with {:ok, target} <- file_target(configured),
-         {:ok, provider_mod} <- ReqLLM.provider(:openai_codex) do
-      resolve_read_first(configured, target, provider_mod, opts)
+    with {:ok, target} <- file_target(configured) do
+      with_directory_lock(target, :infinity, fn -> resolve_target(configured, target, opts) end)
     end
   end
 
-  @spec resolve_read_first(String.t(), String.t(), module(), keyword()) ::
-          {:ok, ReqLLM.OAuth.resolved_credential()} | {:error, term()}
-  defp resolve_read_first(configured, target, provider_mod, opts) do
-    case read_unexpired_credential(configured, target, provider_mod) do
-      {:ok, credential} ->
-        {:ok, credential}
-
-      :needs_refresh ->
-        refresh_under_private_store(configured, target, provider_mod, opts)
-
-      {:error, _reason} ->
-        {:error, :oauth_resolution_failed}
-    end
-  end
-
-  @spec read_unexpired_credential(String.t(), String.t(), module()) ::
-          {:ok, ReqLLM.OAuth.resolved_credential()} | :needs_refresh | {:error, term()}
-  defp read_unexpired_credential(configured, target, provider_mod) do
-    with {:ok, bytes} <- File.read(target),
-         {:ok, payload} <- decode(bytes),
-         {:ok, provider_key, normalized} <- extract_codex_entry(payload, provider_mod) do
-      if needs_refresh?(normalized) do
-        :needs_refresh
-      else
-        {:ok,
-         build_resolved_credential(
-           configured,
-           provider_mod,
-           provider_key,
-           normalized,
-           :oauth_file
-         )}
-      end
-    end
-  end
-
-  @spec refresh_under_private_store(String.t(), String.t(), module(), keyword()) ::
-          {:ok, ReqLLM.OAuth.resolved_credential()} | {:error, term()}
-  defp refresh_under_private_store(configured, target, provider_mod, opts) do
-    result =
-      PrivateStore.update(
-        target,
-        :block,
-        fn current ->
-          decide_refresh_oauth(current, configured, provider_mod, opts)
-        end,
-        timeout: :infinity
-      )
-
-    case result do
-      {:ok, {:ok, credential}} -> {:ok, credential}
-      {:ok, credential} when is_map(credential) -> {:ok, credential}
-      {:error, _reason} -> {:error, :oauth_resolution_failed}
-    end
-  end
-
-  @spec decide_refresh_oauth(binary() | :missing, String.t(), module(), keyword()) ::
-          {:write, binary(), ReqLLM.OAuth.resolved_credential()}
-          | {:noop, {:ok, ReqLLM.OAuth.resolved_credential()}}
-          | {:error, term()}
-  defp decide_refresh_oauth(:missing, _configured, _provider_mod, _opts),
-    do: {:error, :enoent}
-
-  defp decide_refresh_oauth(bytes, configured, provider_mod, opts) when is_binary(bytes) do
-    with {:ok, payload} <- decode(bytes),
-         {:ok, provider_key, normalized} <- extract_codex_entry(payload, provider_mod) do
-      if needs_refresh?(normalized) do
-        perform_oauth_refresh(payload, provider_key, normalized, configured, provider_mod, opts)
-      else
-        {:noop,
-         {:ok,
-          build_resolved_credential(
-            configured,
-            provider_mod,
-            provider_key,
-            normalized,
-            :oauth_file
-          )}}
-      end
-    end
-  end
-
-  @spec perform_oauth_refresh(map(), String.t(), map(), String.t(), module(), keyword()) ::
-          {:write, binary(), ReqLLM.OAuth.resolved_credential()} | {:error, term()}
-  defp perform_oauth_refresh(payload, provider_key, normalized, configured, provider_mod, opts) do
-    refresh_opts = oauth_refresh_opts(opts)
-
-    if blank_token?(normalized.refresh) or
-         not function_exported?(provider_mod, :refresh_oauth_credentials, 2) do
-      {:error, :oauth_resolution_failed}
-    else
-      execute_oauth_refresh(
-        payload,
-        provider_key,
-        normalized,
-        configured,
-        provider_mod,
-        refresh_opts
-      )
-    end
-  end
-
-  @spec execute_oauth_refresh(map(), String.t(), map(), String.t(), module(), keyword()) ::
-          {:write, binary(), ReqLLM.OAuth.resolved_credential()} | {:error, term()}
-  defp execute_oauth_refresh(
-         payload,
-         provider_key,
-         normalized,
-         configured,
-         provider_mod,
-         refresh_opts
-       ) do
-    with {:ok, refreshed} <- provider_mod.refresh_oauth_credentials(normalized, refresh_opts),
-         {:ok, next} <- normalize_entry(refreshed),
-         false <- blank_token?(next.access) do
-      entry =
-        %{
-          "type" => next.type,
-          "access" => next.access,
-          "refresh" => next.refresh,
-          "expires" => next.expires,
-          "accountId" => next.account_id
-        }
-        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-        |> Map.new()
-
-      encoded = IO.iodata_to_binary(:json.format(Map.put(payload, provider_key, entry)))
-
-      cred =
-        build_resolved_credential(configured, provider_mod, provider_key, next, :oauth_refresh)
-
-      {:write, encoded, cred}
-    else
-      _failed -> {:error, :oauth_resolution_failed}
-    end
-  end
-
-  @spec extract_codex_entry(map(), module()) :: {:ok, String.t(), map()} | {:error, term()}
-  defp extract_codex_entry(payload, provider_mod) do
-    primary =
-      if function_exported?(provider_mod, :oauth_provider_id, 0),
-        do: provider_mod.oauth_provider_id(),
-        else: "openai_codex"
-
-    case Enum.find([primary, "openai_codex"], &Map.has_key?(payload, &1)) do
-      nil ->
-        {:error, :missing_oauth_entry}
-
-      key ->
-        with {:ok, normalized} <- normalize_entry(Map.fetch!(payload, key)) do
-          {:ok, key, normalized}
-        end
-    end
-  end
-
-  @spec normalize_entry(term()) :: {:ok, map()} | {:error, :invalid_oauth_entry}
-  defp normalize_entry(entry) when is_map(entry) do
-    normalized_keys = normalize_map_keys(entry)
-    access = fetch_string_field(normalized_keys, ["access", "access_token"])
-    refresh = fetch_string_field(normalized_keys, ["refresh", "refresh_token"])
-    account_id = fetch_string_field(normalized_keys, ["accountId", "account_id"])
-    type = fetch_string_field(normalized_keys, ["type"]) || "oauth"
-    expires = normalize_expiry(normalized_keys["expires"] || normalized_keys["expires_at"])
-
-    if blank_token?(access) and blank_token?(refresh) do
-      {:error, :invalid_oauth_entry}
-    else
-      {:ok,
-       %{type: type, access: access, refresh: refresh, expires: expires, account_id: account_id}}
-    end
-  end
-
-  defp normalize_entry(_other), do: {:error, :invalid_oauth_entry}
-
-  @spec normalize_map_keys(map()) :: map()
-  defp normalize_map_keys(map) do
-    Map.new(map, fn
-      {key, val} when is_atom(key) -> {Atom.to_string(key), val}
-      pair -> pair
-    end)
-  end
-
-  @spec fetch_string_field(map(), [String.t()]) :: String.t() | nil
-  defp fetch_string_field(map, keys) do
-    Enum.find_value(keys, fn key -> map |> Map.get(key) |> non_empty_string() end)
-  end
-
-  @spec non_empty_string(term()) :: String.t() | nil
-  defp non_empty_string(bin) when is_binary(bin) do
-    case String.trim(bin) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp non_empty_string(_other), do: nil
-
-  @spec normalize_expiry(term()) :: integer() | nil
-  defp normalize_expiry(val) when is_integer(val) and val > 0 and val < 10_000_000_000,
-    do: val * 1000
-
-  defp normalize_expiry(val) when is_integer(val) and val > 0, do: val
-
-  defp normalize_expiry(val) when is_float(val) and val > 0,
-    do: val |> round() |> normalize_expiry()
-
-  defp normalize_expiry(val) when is_binary(val) do
-    case Integer.parse(val) do
-      {int, ""} when int > 0 -> normalize_expiry(int)
-      _other -> nil
-    end
-  end
-
-  defp normalize_expiry(_other), do: nil
-
-  @spec needs_refresh?(map()) :: boolean()
-  defp needs_refresh?(%{access: access, expires: expires}) do
-    blank_token?(access) or
-      (is_integer(expires) and System.system_time(:millisecond) >= expires)
-  end
-
-  @spec blank_token?(term()) :: boolean()
-  defp blank_token?(val) when is_binary(val), do: String.trim(val) == ""
-  defp blank_token?(_val), do: true
-
-  @spec build_resolved_credential(
-          String.t(),
-          module(),
-          String.t(),
-          map(),
-          :oauth_file | :oauth_refresh
-        ) ::
-          ReqLLM.OAuth.resolved_credential()
-  defp build_resolved_credential(configured, provider_mod, provider_key, entry, source) do
-    account_id =
-      entry.account_id ||
-        if function_exported?(provider_mod, :account_id_from_token, 1) and is_binary(entry.access) do
-          provider_mod.account_id_from_token(entry.access)
-        end
-
-    %{
-      token: entry.access,
-      account_id: account_id,
-      source: source,
-      oauth_file: configured,
-      provider_key: provider_key
-    }
-  end
-
-  @spec oauth_refresh_opts(keyword()) :: keyword()
-  defp oauth_refresh_opts(opts) do
-    case Keyword.get(opts, :oauth_http_options) do
-      nil -> []
-      http_opts -> [oauth_http_options: http_opts]
+  @spec resolve_target(String.t(), String.t(), keyword()) ::
+          {:ok, ReqLLM.OAuth.resolved_credential()} | {:error, :oauth_resolution_failed}
+  defp resolve_target(configured, target, opts) do
+    case ReqLLM.OAuth.resolve(:openai_codex, Keyword.put(opts, :oauth_file, target)) do
+      {:ok, %{oauth_file: ^target} = credential} -> {:ok, %{credential | oauth_file: configured}}
+      _unresolved -> {:error, :oauth_resolution_failed}
     end
   end
 
@@ -394,10 +87,15 @@ defmodule MingaAgent.OAuth.Store do
     end
   end
 
-  @spec decode_current(binary() | :missing) :: {:ok, map()} | {:error, :invalid_oauth_file}
-  defp decode_current(:missing), do: {:ok, %{}}
-  defp decode_current(""), do: {:ok, %{}}
-  defp decode_current(contents) when is_binary(contents), do: decode(contents)
+  @spec remove_entry(String.t(), String.t()) :: :ok | {:error, term()}
+  defp remove_entry(target, provider) do
+    with {:ok, existing} <- read(target) do
+      case Map.delete(existing, provider) do
+        ^existing -> :ok
+        updated -> replace(target, updated, SystemFileSystem, [])
+      end
+    end
+  end
 
   @spec read(String.t()) :: {:ok, map()} | {:error, term()}
   defp read(path) do

@@ -43,7 +43,6 @@ pub(super) enum SyncMode {
 
 pub(super) enum Error {
     Changed,
-    Busy,
     UnsupportedAcl,
     UnsafeStaging,
     Io(io::Error),
@@ -57,7 +56,6 @@ impl Error {
     pub(super) fn reason(&self) -> &'static [u8] {
         match self {
             Self::Changed => b"write_target_changed",
-            Self::Busy => b"ebusy",
             Self::UnsupportedAcl => b"unsupported_acl",
             Self::UnsafeStaging => b"unsafe_staging",
             Self::Io(error) => match error.raw_os_error() {
@@ -66,7 +64,6 @@ impl Error {
                 Some(libc::EPERM) => b"eperm",
                 Some(libc::ENOENT) => b"enoent",
                 Some(libc::ENOSPC) => b"enospc",
-                Some(libc::ELOOP) => b"eloop",
                 _ => b"io",
             },
         }
@@ -77,166 +74,6 @@ impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
-}
-
-pub(super) fn acquire_lock(path: &OsStr) -> Result<OwnedFd, Error> {
-    let bytes = path.as_bytes();
-    if !bytes.starts_with(b"/") || bytes.len() == 1 {
-        return Err(Error::invalid_input());
-    }
-    let c_path = CString::new(bytes).map_err(|_| Error::invalid_input())?;
-    let fd = posix::open_lock(&c_path)?;
-    posix::flock_ex(fd.as_fd())?;
-    Ok(fd)
-}
-
-pub(super) struct LockedStore {
-    parent: OwnedFd,
-    target_name: CString,
-    _lock_fd: OwnedFd,
-}
-
-pub(super) struct LockedStoreWrite<'a> {
-    store: &'a LockedStore,
-    stage: Stage,
-    writer: File,
-}
-
-impl LockedStore {
-    pub(super) fn open(target_path: &OsStr, nonblock: bool) -> Result<Self, Error> {
-        let bytes = target_path.as_bytes();
-        if !bytes.starts_with(b"/") || bytes.len() == 1 {
-            return Err(Error::invalid_input());
-        }
-        let Some(slash) = bytes.iter().rposition(|&b| b == b'/') else {
-            return Err(Error::invalid_input());
-        };
-        let parent_bytes = if slash == 0 { b"/" } else { &bytes[..slash] };
-        let base_bytes = &bytes[slash + 1..];
-        let target_name = component(base_bytes)?;
-        let parent_c = CString::new(parent_bytes).map_err(|_| Error::invalid_input())?;
-        let mut lock_bytes = base_bytes.to_vec();
-        lock_bytes.extend_from_slice(b".lock");
-        let lock_name = CString::new(lock_bytes).map_err(|_| Error::invalid_input())?;
-
-        // Open parent directory once; every subsequent lock, read, stage, and renameat uses this fd.
-        let parent = posix::open_dir(&parent_c)?;
-        let lock_fd = posix::open_at(
-            parent.as_fd(),
-            &lock_name,
-            libc::O_CREAT | libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-            STAGE_MODE,
-        )?;
-        if nonblock {
-            posix::flock_nb(lock_fd.as_fd())?;
-        } else {
-            posix::flock_ex(lock_fd.as_fd())?;
-        }
-        Ok(Self {
-            parent,
-            target_name,
-            _lock_fd: lock_fd,
-        })
-    }
-
-    pub(super) fn stream_current(
-        &self,
-        output: &mut impl Write,
-        buf: &mut [u8],
-    ) -> Result<(), Error> {
-        let fd = match posix::open_at(
-            self.parent.as_fd(),
-            &self.target_name,
-            libc::O_RDONLY | NOFOLLOW,
-            0,
-        ) {
-            Ok(fd) => fd,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                output.write_all(&minga_helpers::frame::encode_header(b'M', 0))?;
-                output.flush()?;
-                return Ok(());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mut file = File::from(fd);
-        loop {
-            let n = file.read(buf)?;
-            if n == 0 {
-                break;
-            }
-            output.write_all(&minga_helpers::frame::encode_header(1, n))?;
-            output.write_all(&buf[..n])?;
-        }
-        output.write_all(&minga_helpers::frame::encode_header(2, 0))?;
-        output.flush()?;
-        Ok(())
-    }
-
-    pub(super) fn begin_write(&self) -> Result<LockedStoreWrite<'_>, Error> {
-        let stage_name = generate_stage_name(self.target_name.as_bytes());
-        let parent_dup = self.parent.try_clone()?;
-        let mut stage = Stage::create(parent_dup, stage_name)?;
-        let writer = stage.open_data()?;
-        Ok(LockedStoreWrite {
-            store: self,
-            stage,
-            writer,
-        })
-    }
-}
-
-impl LockedStoreWrite<'_> {
-    pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)
-    }
-
-    pub(super) fn commit(self) -> Result<u8, Error> {
-        self.stage.verify()?;
-        let writer_fd = self.writer.as_fd();
-        if acl_result(posix::has_access_acl(writer_fd))? {
-            return Err(Error::UnsupportedAcl);
-        }
-        let actual = FileMetadata::from(&posix::stat(writer_fd)?);
-        if actual.uid != posix::euid() || actual.mode != STAGE_MODE {
-            return Err(Error::Changed);
-        }
-        self.writer.sync_all()?;
-        posix::close(self.writer)?;
-        self.stage.verify()?;
-        let source = self.stage.dir.as_fd();
-        let destination = self.store.parent.as_fd();
-        posix::rename(source, DATA, destination, &self.store.target_name)?;
-        let mut stage = self.stage;
-        stage.file = None;
-        Ok(if stage.finish().is_ok() { b'I' } else { b'W' })
-    }
-
-    pub(super) fn abort(self) -> Result<(), Error> {
-        self.stage.finish()
-    }
-}
-
-fn generate_stage_name(target: &[u8]) -> CString {
-    let mut hasher = Sha256::new();
-    hasher.update(target);
-    hasher.update(std::process::id().to_le_bytes());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    hasher.update(nanos.to_le_bytes());
-    let digest = hasher.finalize();
-    let mut out = Vec::with_capacity(target.len() + 30);
-    out.push(b'.');
-    out.extend_from_slice(target);
-    out.extend_from_slice(b".minga-save-");
-    for byte in &digest[..8] {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        out.push(HEX[(byte >> 4) as usize]);
-        out.push(HEX[(byte & 0xf) as usize]);
-    }
-    out.extend_from_slice(b".tmp");
-    CString::new(out).expect("stage name contains no NUL bytes")
 }
 
 pub(super) struct Save {
@@ -1114,55 +951,6 @@ mod posix {
     pub(super) fn chown(fd: BorrowedFd<'_>, uid: libc::uid_t, gid: libc::gid_t) -> io::Result<()> {
         // SAFETY: fd is live.
         status(unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) })
-    }
-
-    pub(super) fn open_dir(path: &CStr) -> io::Result<OwnedFd> {
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-        // SAFETY: path is NUL-terminated.
-        let fd = unsafe { libc::open(path.as_ptr(), flags) };
-        if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            // SAFETY: open returned a new owned file descriptor.
-            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-        }
-    }
-
-    pub(super) fn flock_nb(fd: BorrowedFd<'_>) -> Result<(), Error> {
-        loop {
-            // SAFETY: fd is live for the duration of the call.
-            match status(unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    return Err(Error::Busy);
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-
-    pub(super) fn open_lock(path: &CStr) -> io::Result<OwnedFd> {
-        let flags = libc::O_CREAT | libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-        // SAFETY: path is NUL-terminated; O_CREAT accepts a mode_t argument.
-        let fd = unsafe { libc::open(path.as_ptr(), flags, STAGE_MODE as libc::c_uint) };
-        if fd < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            // SAFETY: open returned a new owned file descriptor.
-            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-        }
-    }
-
-    pub(super) fn flock_ex(fd: BorrowedFd<'_>) -> io::Result<()> {
-        loop {
-            // SAFETY: fd is live for the duration of the call.
-            match status(unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX) }) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
     }
 
     pub(super) fn close(file: File) -> io::Result<()> {

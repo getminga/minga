@@ -28,6 +28,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.Commands.Launchpad
   alias MingaEditor.Commands.Project, as: ProjectCommands
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Input.NewProjectModal
   alias MingaEditor.Input.Router
   alias MingaEditor.PromptUI
@@ -325,8 +326,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       done =
         opened
-        |> Launchpad.new_project_modal_change(new_path)
-        |> Launchpad.new_project_modal_submit()
+        |> GuiActionHandler.dispatch({:surface_action_payload, 193, 1, "change", 0, 0, new_path})
+        |> GuiActionHandler.dispatch({:surface_action, 193, 1, "submit", 0})
         |> await_event()
 
       assert File.dir?(Path.join(new_path, ".git"))
@@ -2572,6 +2573,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
         {:"$gen_call", from, :working_folder_snapshot} ->
           GenServer.reply(from, {folder, seq})
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
+
+        {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+          GenServer.reply(from, :ok)
           deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
         {:"$gen_call", from, cwf_msg}
@@ -13478,6 +13483,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, {blocking_snapshot_folder(folder, mode), 0, :not_committed})
         blocking_session_loop(owner, folder, mode)
 
+      {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+        GenServer.reply(from, :ok)
+        blocking_session_loop(owner, folder, mode)
+
       {:"$gen_call", from, :working_folder} when mode == :block_reconcile_read ->
         {caller_pid, _tag} = from
         mon = Process.monitor(caller_pid)
@@ -18608,6 +18617,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:"$gen_call", from, {:working_folder_snapshot, commit_token}} ->
         GenServer.reply(from, {folder, 1, Map.get(receipts, commit_token, :not_committed)})
+        delayed_shim_loop(state)
+
+      {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+        GenServer.reply(from, :ok)
         delayed_shim_loop(state)
 
       {:"$gen_call", _from,

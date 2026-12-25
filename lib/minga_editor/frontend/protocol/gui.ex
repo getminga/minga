@@ -379,10 +379,10 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
              {offer :: non_neg_integer(), target_visible? :: boolean()}}
           | {:install_output_drawer_action, non_neg_integer(),
              MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow.action()}
-          | {:surface_action, 0 | 1 | 2 | 3 | 128 | 129 | 130 | 131, pos_integer(), binary(),
-             non_neg_integer()}
-          | {:surface_action_payload, 0..7 | 128..131, pos_integer(), binary(), non_neg_integer(),
-             non_neg_integer(), binary()}
+          | {:surface_action, 0 | 1 | 2 | 3 | 128 | 129 | 130 | 131 | 192 | 193 | 194,
+             pos_integer(), binary(), non_neg_integer()}
+          | {:surface_action_payload, 0..7 | 128..131 | 192 | 193 | 194, pos_integer(), binary(),
+             non_neg_integer(), non_neg_integer(), binary()}
           | {:task_review_action, non_neg_integer(), pos_integer(), non_neg_integer(),
              {:press, non_neg_integer(), non_neg_integer()}
              | {:decision,
@@ -1225,11 +1225,37 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   end
 
   def decode_gui_action(
+        @gui_action_surface_action,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
+          row_id::64>>
+      )
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
+    if valid_singleton_surface_action?(surface_id, action_id, row_id) do
+      {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
         @gui_action_surface_action_payload,
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
       when (surface_id in 0..7 or surface_id in 128..131) and offer > 0 and action_len > 0 do
+    if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
+      {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action_payload,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
+          aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
+      )
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
@@ -1997,6 +2023,50 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
   defp valid_output_surface_action?("resize", row_id), do: row_id in 10..60
   defp valid_output_surface_action?(_action_id, _row_id), do: true
 
+  @home_unit_actions [
+    "composer_submit",
+    "composer_insert_newline",
+    "pick_model",
+    "review"
+  ]
+
+  @onboarding_unit_actions [
+    "next",
+    "back",
+    "finish",
+    "skip",
+    "cancel",
+    "copy_config_preview"
+  ]
+
+  @onboarding_bool_actions [
+    "set_editing_model",
+    "custom_font_focus",
+    "set_font_ligatures"
+  ]
+
+  @spec valid_singleton_surface_action?(192 | 193 | 194, binary(), non_neg_integer()) :: boolean()
+  defp valid_singleton_surface_action?(192, "composer_focus", row_id), do: row_id in 0..1
+
+  defp valid_singleton_surface_action?(192, action_id, row_id)
+       when action_id in @home_unit_actions,
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(193, action_id, row_id)
+       when action_id in ["submit", "cancel"],
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(194, action_id, row_id)
+       when action_id in @onboarding_unit_actions,
+       do: row_id == 0
+
+  defp valid_singleton_surface_action?(194, action_id, row_id)
+       when action_id in @onboarding_bool_actions,
+       do: row_id in 0..1
+
+  defp valid_singleton_surface_action?(194, "set_font_size", row_id), do: row_id in 0..255
+  defp valid_singleton_surface_action?(_surface_id, _action_id, _row_id), do: true
+
   defp valid_surface_action_payload?(2, "set_query", row_id, aux_id, _payload),
     do: row_id == 0 and aux_id == 0
 
@@ -2005,6 +2075,24 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
 
   defp valid_surface_action_payload?(2, "observe_viewport", row_id, aux_id, payload),
     do: row_id > 0 and aux_id in 0..0xFFFF_FFFF and payload == ""
+
+  defp valid_surface_action_payload?(192, "composer_change", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id == 0
+
+  defp valid_surface_action_payload?(193, "change", row_id, aux_id, _payload),
+    do: row_id == 0 and aux_id == 0
+
+  defp valid_surface_action_payload?(194, "select_step", row_id, aux_id, payload),
+    do: row_id == 0 and aux_id == 0 and byte_size(payload) in 1..255
+
+  defp valid_surface_action_payload?(194, action_id, row_id, aux_id, _payload)
+       when action_id in [
+              "set_theme",
+              "set_font_family",
+              "custom_font_change",
+              "set_available_fonts"
+            ],
+       do: row_id == 0 and aux_id == 0
 
   defp valid_surface_action_payload?(_surface_id, _action_id, _row_id, _aux_id, _payload),
     do: true

@@ -11,10 +11,8 @@ defmodule MingaAgent.OAuth.StoreTest do
 
   @tag :tmp_dir
   test "a refresh through a symlink cannot race login or revoke the same file", %{tmp_dir: dir} do
-    File.chmod!(dir, 0o700)
     real = Path.join(dir, "real")
     File.mkdir_p!(Path.join(real, "child"))
-    File.chmod!(real, 0o700)
     File.ln_s!("real/child", Path.join(dir, "directory-link"))
     alias_path = Path.join(dir, "oauth-link.json")
     File.ln_s!("directory-link/../oauth.json", alias_path)
@@ -102,7 +100,6 @@ defmodule MingaAgent.OAuth.StoreTest do
   test "malformed input cannot be erased by install or revoke and is not exposed in errors", %{
     tmp_dir: dir
   } do
-    File.chmod!(dir, 0o700)
     path = Path.join(dir, "oauth.json")
 
     for bytes <- [~s({"access":"private-fixture-value"), "[]"] do
@@ -123,7 +120,6 @@ defmodule MingaAgent.OAuth.StoreTest do
   test "install restores private permissions even when the tokens have not changed", %{
     tmp_dir: dir
   } do
-    File.chmod!(dir, 0o700)
     path = Path.join(dir, "oauth.json")
     tokens = tokens("same-token", nil)
     assert :ok = OAuth.write_oauth_file(tokens, path)
@@ -161,59 +157,4 @@ defmodule MingaAgent.OAuth.StoreTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
-
-  test "writes private 0o600 oauth file inside 0o755 directory with no leftover stage dirs" do
-    dir = Minga.Test.TempDir.create!()
-    parent = Path.join(dir, "shared_oauth")
-    File.mkdir_p!(parent)
-    File.chmod!(parent, 0o755)
-    path = Path.join(parent, "oauth.json")
-
-    assert :ok = Store.install(path, %{"openai-codex" => tokens("tok", nil)}, [])
-    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
-    refute Enum.any?(File.ls!(parent), &String.contains?(&1, "minga-stage"))
-  end
-
-  test "remove returns :oauth_file_busy when an external FileLock holds oauth.json" do
-    dir = Minga.Test.TempDir.create!()
-    File.chmod!(dir, 0o700)
-    path = Path.join(dir, "oauth.json")
-    assert :ok = Store.install(path, %{"openai-codex" => tokens("tok", nil)}, [])
-
-    caller = self()
-
-    holder =
-      Task.async(fn ->
-        Minga.FileLock.with_lock(path, fn ->
-          send(caller, :lock_held)
-
-          receive do
-            :release -> :ok
-          end
-        end)
-      end)
-
-    assert_receive :lock_held
-    assert {:error, :oauth_file_busy} = Store.remove(path, "openai-codex")
-    send(holder.pid, :release)
-    assert :ok = Task.await(holder)
-    assert :ok = Store.remove(path, "openai-codex")
-    assert JSON.decode!(File.read!(path)) == %{}
-  end
-
-  test "resolve reads unexpired oauth credential from read-only directory without creating sidecar lock" do
-    dir = Minga.Test.TempDir.create!()
-    ro_dir = Path.join(dir, "ro")
-    File.mkdir_p!(ro_dir)
-    File.chmod!(ro_dir, 0o700)
-    path = Path.join(ro_dir, "oauth.json")
-    future = System.system_time(:millisecond) + 3_600_000
-    assert :ok = OAuth.write_oauth_file(tokens("fresh-ro-token", future), path)
-    File.rm(path <> ".lock")
-    File.chmod!(ro_dir, 0o500)
-    on_exit(fn -> File.chmod(ro_dir, 0o700) end)
-
-    assert {:ok, %{token: "fresh-ro-token", source: :oauth_file}} = Store.resolve(path)
-    refute File.exists?(path <> ".lock")
-  end
 end

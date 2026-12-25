@@ -1,6 +1,6 @@
 //! Headless Xvfb GTK4 widget tests for `HomeSurface` (#6126).
 //!
-//! Covers replacement paste in the Home composer so deleting a selection and pasting an oversized prompt in one GTK edit transaction emits a single `EmptyStateComposerChange` and restores the original draft including the selected text when the BEAM rejects the change.
+//! Covers replacement paste in the Home composer so deleting a selection and pasting an oversized prompt in one GTK edit transaction emits a single `surface_action_payload` `"composer_change"` (`SURFACE_EMPTY_STATE = 192`, `SINGLETON_OFFER = 1`) and restores the original draft including the selected text when the BEAM rejects the change.
 
 #[path = "support/xserver.rs"]
 mod xserver;
@@ -25,7 +25,7 @@ use minga_wire::Command;
 use minga_wire::hand::gui_empty_state::{
     EmptyStateHome, EmptyStateItem, EmptyStateSection, GuiEmptyState, ItemKind, SectionId,
 };
-use minga_wire::outbound::{GuiAction, Outbound};
+use minga_wire::outbound::{GuiAction, Outbound, SINGLETON_OFFER, SURFACE_EMPTY_STATE};
 
 const CHILD: &str = "MINGA_HOME_TEST_CHILD";
 
@@ -192,8 +192,13 @@ fn child() {
 
     assert_eq!(
         sent_actions.borrow().as_slice(),
-        &[GuiAction::EmptyStateComposerChange {
-            text: b"alpha delta gamma".to_vec(),
+        &[GuiAction::SurfaceActionPayload {
+            surface_id: SURFACE_EMPTY_STATE,
+            offer: SINGLETON_OFFER,
+            action_id: b"composer_change".to_vec(),
+            row_id: 0,
+            aux_id: 0,
+            payload: b"alpha delta gamma".to_vec(),
         }]
     );
     sent_actions.borrow_mut().clear();
@@ -226,9 +231,21 @@ fn child() {
         1,
         "replacement paste must emit exactly one change, not the intermediate deletion: {actions:?}"
     );
-    let GuiAction::EmptyStateComposerChange { text } = &actions[0] else {
-        panic!("expected EmptyStateComposerChange, got {:?}", actions[0]);
+    let GuiAction::SurfaceActionPayload {
+        surface_id: SURFACE_EMPTY_STATE,
+        offer: SINGLETON_OFFER,
+        action_id,
+        row_id: 0,
+        aux_id: 0,
+        payload: text,
+    } = &actions[0]
+    else {
+        panic!(
+            "expected surface_action_payload composer_change, got {:?}",
+            actions[0]
+        );
     };
+    assert_eq!(action_id.as_slice(), b"composer_change");
     assert!(
         text.len() > MAX_COMPOSER_BYTES,
         "single emitted change must carry the oversized paste ({} bytes) so the BEAM rejects it before any deletion is accepted",
@@ -627,7 +644,7 @@ fn child() {
     );
 
     // 6. Clicking the Home provider control during :installing (checking models or background install)
-    // emits EmptyStatePickModel so GTK users can open the model picker just like on macOS.
+    // emits surface_action pick_model so GTK users can open the model picker just like on macOS.
     sent_actions.borrow_mut().clear();
     let mut installing_home = home_payload(b"Checking draft");
     installing_home.provider_status = PROVIDER_INSTALLING;
@@ -649,6 +666,11 @@ fn child() {
     });
     assert_eq!(
         sent_actions.borrow().as_slice(),
-        &[GuiAction::EmptyStatePickModel]
+        &[GuiAction::SurfaceAction {
+            surface_id: 192,
+            offer: 1,
+            action_id: b"pick_model".to_vec(),
+            row_id: 0,
+        }]
     );
 }

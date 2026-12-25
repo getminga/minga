@@ -79,42 +79,40 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     ]
 
     save_result =
-      with_setup_save_lock(config_path, fn ->
-        with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
-             {:ok, config_snap} <- snapshot_config(config_path),
-             :ok <- preflight_config_source(config_snap, changes, config_path),
-             {:ok, claimed_conn_id} <-
-               claim_gateway_before_save(gateway_commit, cred_opts, claim_gateway_fun),
-             {:ok, saved_digest, clear_receipt} <-
-               run_onboarding_save_or_rollback_gateway(
-                 %{
-                   config_path: config_path,
-                   gui_settings_path: gui_settings_path,
-                   changes: changes,
-                   overlay_keys: overlay_keys,
-                   writer_server: writer_server
-                 },
-                 gateway_commit,
-                 claimed_conn_id,
-                 cred_opts
-               ),
-             :ok <-
-               run_post_save_hook_or_rollback(
-                 after_credential_hook,
-                 gateway_commit,
-                 claimed_conn_id,
-                 cred_opts,
-                 %{
-                   config_path: config_path,
-                   config_snap: config_snap,
-                   saved_digest: saved_digest,
-                   writer_server: writer_server,
-                   clear_receipt: clear_receipt
-                 }
-               ) do
-          {:ok, saved_digest}
-        end
-      end)
+      with :ok <- recheck_gateway_name(gateway_commit, gw_opts),
+           {:ok, config_snap} <- snapshot_config(config_path),
+           :ok <- preflight_config_source(config_snap, changes, config_path),
+           {:ok, claimed_conn_id} <-
+             claim_gateway_before_save(gateway_commit, cred_opts, claim_gateway_fun),
+           {:ok, saved_digest, clear_receipt} <-
+             run_onboarding_save_or_rollback_gateway(
+               %{
+                 config_path: config_path,
+                 gui_settings_path: gui_settings_path,
+                 changes: changes,
+                 overlay_keys: overlay_keys,
+                 writer_server: writer_server
+               },
+               gateway_commit,
+               claimed_conn_id,
+               cred_opts
+             ),
+           :ok <-
+             run_post_save_hook_or_rollback(
+               after_credential_hook,
+               gateway_commit,
+               claimed_conn_id,
+               cred_opts,
+               %{
+                 config_path: config_path,
+                 config_snap: config_snap,
+                 saved_digest: saved_digest,
+                 writer_server: writer_server,
+                 clear_receipt: clear_receipt
+               }
+             ) do
+        {:ok, saved_digest}
+      end
 
     case save_result do
       {:ok, saved_digest} ->
@@ -150,20 +148,6 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     case File.read(config_path) do
       {:ok, bytes} -> bytes
       {:error, _reason} -> ""
-    end
-  end
-
-  @spec with_setup_save_lock(String.t(), (-> result)) :: result | {:error, String.t()}
-        when result: term()
-  defp with_setup_save_lock(config_path, fun) do
-    with :ok <- File.mkdir_p(Path.dirname(config_path)) do
-      case Minga.FileLock.with_lock(config_path <> ".setup-save", fun) do
-        {:error, reason} when is_atom(reason) ->
-          {:error, OnboardingWriter.format_error(config_path, reason)}
-
-        other ->
-          other
-      end
     end
   end
 

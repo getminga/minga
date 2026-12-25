@@ -269,17 +269,14 @@ defmodule MingaAgent.Credentials do
   def store(provider, key, opts \\ []) when is_binary(provider) and is_binary(key) do
     configured_path = credentials_path(opts)
 
-    case update_credentials(configured_path, &Map.put(&1, provider, key)) do
-      :ok ->
-        # A guarded connection save installs the runtime key before waking discovery.
-        # Explicit environment snapshots never mutate the real process environment.
-        if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
-          do: System.put_env(env_var_for(provider), key)
+    with :ok <- ensure_directory(Path.dirname(configured_path)),
+         :ok <- update_credentials(configured_path, &Map.put(&1, provider, key)) do
+      # A guarded connection save installs the runtime key before waking discovery.
+      # Explicit environment snapshots never mutate the real process environment.
+      if Keyword.get(opts, :activate_runtime?, false) and not Keyword.has_key?(opts, :env),
+        do: System.put_env(env_var_for(provider), key)
 
-        notify_discovery(configured_path)
-
-      {:error, _reason} = error ->
-        error
+      notify_discovery(configured_path)
     end
   end
 
@@ -297,12 +294,8 @@ defmodule MingaAgent.Credentials do
   def revoke(provider, opts) when is_binary(provider) do
     path = credentials_path(opts)
 
-    if noop_missing_delete?(path) do
-      :ok
-    else
-      with :ok <- update_credentials(path, &Map.delete(&1, provider)) do
-        notify_discovery(path)
-      end
+    with :ok <- update_credentials(path, &Map.delete(&1, provider)) do
+      notify_discovery(path)
     end
   end
 
@@ -322,7 +315,8 @@ defmodule MingaAgent.Credentials do
       "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
     }
 
-    with :ok <- update_credentials(path, &put_gateway_env(&1, id, env)) do
+    with :ok <- ensure_directory(Path.dirname(path)),
+         :ok <- update_credentials(path, &put_gateway_env(&1, id, env)) do
       notify_discovery(path)
     end
   end
@@ -347,25 +341,26 @@ defmodule MingaAgent.Credentials do
       "MINGA_GATEWAY_CHECKED_AT" => Integer.to_string(System.system_time(:second))
     }
 
-    result =
-      with_private_credentials(path, fn current ->
-        with {:ok, existing} <- decode_current(current),
-             false <- gateway_entry_exists?(existing, id) do
-          {:write, :json.format(put_gateway_env(existing, id, env))}
-        else
-          true -> {:error, :already_exists}
-          {:error, _reason} = error -> error
-        end
-      end)
-
-    case result do
-      :ok ->
-        notify_discovery(path)
-        {:ok, connection_id}
-
-      {:error, _reason} = error ->
-        error
+    with :ok <- ensure_directory(Path.dirname(path)),
+         :ok <- claim_gateway_locked(path, id, env) do
+      notify_discovery(path)
+      {:ok, connection_id}
     end
+  end
+
+  @spec claim_gateway_locked(String.t(), String.t(), map()) ::
+          :ok | {:error, :already_exists | term()}
+  defp claim_gateway_locked(configured_path, id, env) do
+    with_credentials_lock(fn ->
+      with {:ok, path} <- credential_write_target(configured_path, 0),
+           {:ok, existing} <- read_credentials_file(path),
+           false <- gateway_entry_exists?(existing, id) do
+        replace_credentials_file(path, :json.format(put_gateway_env(existing, id, env)))
+      else
+        true -> {:error, :already_exists}
+        {:error, _reason} = error -> error
+      end
+    end)
   end
 
   @doc """
@@ -378,32 +373,23 @@ defmodule MingaAgent.Credentials do
     path = credentials_path(opts)
     id = ModelGateway.route_id(gateway)
 
-    if noop_missing_delete?(path) do
-      :ok
-    else
-      rollback_gateway_locked(path, id, connection_id)
-    end
-  end
-
-  @spec rollback_gateway_locked(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
-  defp rollback_gateway_locked(path, id, connection_id) do
     result =
-      with_private_credentials(path, fn current ->
-        with {:ok, existing} <- decode_current(current) do
-          decide_delete_matching_gateway(existing, id, connection_id)
+      with_credentials_lock(fn ->
+        with {:ok, target} <- credential_write_target(path, 0),
+             {:ok, existing} <- read_credentials_file(target) do
+          delete_matching_gateway(target, existing, id, connection_id)
         end
       end)
 
     case result do
       :ok -> notify_discovery(path)
-      {:ok, :noop} -> :ok
       {:error, _reason} = error -> error
     end
   end
 
-  @spec decide_delete_matching_gateway(map(), String.t(), String.t()) ::
-          {:write, iodata()} | {:noop, :noop}
-  defp decide_delete_matching_gateway(existing, id, connection_id) do
+  @spec delete_matching_gateway(String.t(), map(), String.t(), String.t()) ::
+          :ok | {:error, term()}
+  defp delete_matching_gateway(target, existing, id, connection_id) do
     case get_in(existing, ["routes", id, "env", "MINGA_GATEWAY_CONNECTION"]) do
       ^connection_id ->
         routes = existing |> Map.get("routes", %{}) |> Map.delete(id)
@@ -413,10 +399,10 @@ defmodule MingaAgent.Credentials do
             do: Map.delete(existing, "routes"),
             else: Map.put(existing, "routes", routes)
 
-        {:write, :json.format(updated)}
+        replace_credentials_file(target, :json.format(updated))
 
       _other ->
-        {:noop, :noop}
+        :ok
     end
   end
 
@@ -547,46 +533,26 @@ defmodule MingaAgent.Credentials do
     id = ModelGateway.route_id(gateway)
     credential_path = credentials_path(opts)
 
-    result =
-      with_private_credentials(credential_path, fn current ->
-        decide_remember_gateway_catalog(current, gateway, id, env, ids, opts)
-      end)
+    with_credentials_lock(fn ->
+      with {:ok, data} <- read_credentials_file(credential_path),
+           %{"env" => %{"MINGA_GATEWAY_CONNECTION" => connection}} when is_binary(connection) <-
+             route_entry(Map.get(data, "routes"), id),
+           ^connection <- Map.get(env, "MINGA_GATEWAY_CONNECTION") do
+        path = gateway_catalog_path(gateway, opts)
 
-    case result do
-      {:ok, :ok} -> :ok
-      :ok -> :ok
-      {:error, _reason} = error -> error
-    end
-  end
+        cached =
+          JSON.encode!(%{
+            connection: connection,
+            ids: ids,
+            checked_at: System.system_time(:second)
+          })
 
-  @spec decide_remember_gateway_catalog(
-          binary() | :missing,
-          ModelGateway.t(),
-          String.t(),
-          map(),
-          [String.t()],
-          keyword()
-        ) :: {:noop, :ok} | {:error, term()}
-  defp decide_remember_gateway_catalog(current, gateway, id, env, ids, opts) do
-    with {:ok, data} <- decode_current(current),
-         %{"env" => %{"MINGA_GATEWAY_CONNECTION" => connection}} when is_binary(connection) <-
-           route_entry(Map.get(data, "routes"), id),
-         ^connection <- Map.get(env, "MINGA_GATEWAY_CONNECTION") do
-      cached_path = gateway_catalog_path(gateway, opts)
-
-      cached =
-        JSON.encode!(%{
-          connection: connection,
-          ids: ids,
-          checked_at: System.system_time(:second)
-        })
-
-      _ = Minga.PrivateStore.update(cached_path, :block, fn _ -> {:write, cached} end)
-      {:noop, :ok}
-    else
-      {:error, _reason} = error -> error
-      _replaced -> {:noop, :ok}
-    end
+        replace_credentials_file(path, cached)
+      else
+        {:error, _reason} = error -> error
+        _replaced -> :ok
+      end
+    end)
   end
 
   @spec gateway_catalog_path(ModelGateway.t(), keyword()) :: String.t()
@@ -927,45 +893,71 @@ defmodule MingaAgent.Credentials do
     if Path.type(link) == :absolute, do: link, else: Path.dirname(path) <> "/" <> link
   end
 
-  @spec noop_missing_delete?(String.t()) :: boolean()
-  defp noop_missing_delete?(path) do
-    not File.exists?(path) and not File.dir?(Path.dirname(path))
-  end
-
   @spec update_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
-  defp update_credentials(configured_path, update) do
-    with_private_credentials(configured_path, fn current ->
-      with {:ok, existing} <- decode_current(current) do
-        {:write, :json.format(update.(existing))}
-      end
-    end)
+  defp update_credentials(configured_path, update),
+    do: with_credentials_lock(fn -> merge_credentials(configured_path, update) end)
+
+  # shortcut: credential writes use Elixir :global.trans (single-VM serialization, matching OAuth.Store)
+  @spec with_credentials_lock((-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  defp with_credentials_lock(write) do
+    :global.trans({{__MODULE__, :credential_updates}, self()}, write, [node()], :infinity)
+    |> lock_result()
   end
 
-  @spec with_private_credentials(
-          String.t(),
-          (Minga.PrivateStore.current() -> Minga.PrivateStore.decision(term()))
-        ) :: :ok | {:ok, term()} | {:error, term()}
-  defp with_private_credentials(configured_path, fun) do
-    with :ok <- ensure_directory(Path.dirname(configured_path)),
-         {:ok, target} <- credential_write_target(configured_path, 0),
-         :ok <- check_existing_target_dir(target) do
-      Minga.PrivateStore.update(target, :block, fun)
+  @spec lock_result(:ok | {:error, term()} | :aborted) :: :ok | {:error, term()}
+  defp lock_result(:aborted), do: {:error, :credential_file_lock_aborted}
+  defp lock_result(result), do: result
+
+  @spec merge_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
+  defp merge_credentials(configured_path, update) do
+    with {:ok, path} <- credential_write_target(configured_path, 0),
+         {:ok, existing} <- read_credentials_file(path) do
+      replace_credentials_file(path, :json.format(update.(existing)))
     end
   end
 
-  @spec check_existing_target_dir(String.t()) :: :ok | {:error, :enoent}
-  defp check_existing_target_dir(target) do
-    if File.dir?(Path.dirname(target)), do: :ok, else: {:error, :enoent}
+  @spec replace_credentials_file(String.t(), iodata()) :: :ok | {:error, term()}
+  defp replace_credentials_file(path, contents) do
+    temporary = path <> ".#{System.unique_integer([:positive, :monotonic])}.tmp"
+
+    case :file.open(String.to_charlist(temporary), [:write, :binary, :raw, :exclusive]) do
+      {:ok, io} ->
+        result =
+          with :ok <- File.chmod(temporary, 0o600),
+               :ok <- :file.write(io, contents) do
+            :file.sync(io)
+          end
+
+        closed = :file.close(io)
+
+        case publish_credentials_file(result, closed, temporary, path) do
+          :ok ->
+            :ok
+
+          {:error, _reason} = error ->
+            File.rm(temporary)
+            error
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
-  @spec decode_current(Minga.PrivateStore.current()) :: {:ok, map()} | {:error, term()}
-  defp decode_current(:missing), do: {:ok, %{}}
-  defp decode_current(""), do: {:ok, %{}}
-  defp decode_current(content) when is_binary(content), do: decode_credentials_file(content)
+  @spec publish_credentials_file(
+          :ok | {:error, term()},
+          :ok | {:error, term()},
+          String.t(),
+          String.t()
+        ) ::
+          :ok | {:error, term()}
+  defp publish_credentials_file(:ok, :ok, temporary, path), do: File.rename(temporary, path)
+  defp publish_credentials_file({:error, _reason} = error, _closed, _temporary, _path), do: error
+  defp publish_credentials_file(:ok, {:error, _reason} = error, _temporary, _path), do: error
 
   @spec ensure_directory(String.t()) :: :ok | {:error, term()}
   defp ensure_directory(dir) do
-    if File.dir?(dir), do: :ok, else: File.mkdir_p(dir)
+    File.mkdir_p(dir)
   end
 
   @doc "Returns the configured API-key file path, without reading its contents."

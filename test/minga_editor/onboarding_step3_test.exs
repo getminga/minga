@@ -3281,6 +3281,42 @@ defmodule MingaEditor.OnboardingStep3Test do
       assert :ok = OAuthOwner.fail(owner, ref, :browser_launch_failed)
       assert_receive {:onboarding_oauth_outcome, ^ref, {:error, :browser_launch_failed}}
     end
+
+    test "FinishRunner returns a clean retryable permission error when parent directory is read-only" do
+      dir = tmp_dir()
+      readonly_dir = Path.join(dir, "readonly")
+      File.mkdir_p!(readonly_dir)
+      on_exit(fn -> File.chmod(readonly_dir, 0o755) end)
+      File.chmod!(readonly_dir, 0o555)
+
+      config_path = Path.join(readonly_dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+
+      assert {:error, result, message} =
+               FinishRunner.run(
+                 %{
+                   config_path: config_path,
+                   gui_settings_path: gui_path,
+                   changes: %{options: %{font_size: 16}},
+                   overlay_keys: [:font_size],
+                   gateway_commit: nil
+                 },
+                 writer_server: writer,
+                 loader_server: nil,
+                 route_registry: nil,
+                 credential_opts: [config_dir: dir]
+               )
+
+      assert result.phase == :failed
+      assert result.apply_outcome == :pending
+      assert result.can_retry?
+      refute result.can_open_home?
+      refute result.can_continue_to_home?
+      assert is_binary(message) and message != ""
+      assert message =~ "config.exs"
+      assert String.downcase(message) =~ "writable" or String.downcase(message) =~ "permission"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
