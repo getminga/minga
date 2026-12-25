@@ -1533,11 +1533,18 @@ defmodule MingaEditor.Commands.Agent do
   @doc "Starts a new empty conversation without submitting a prompt, with its composer focused for typing."
   @spec new_agent_session(state()) :: state()
   def new_agent_session(state) do
-    start_opts =
-      if MingaEditor.Input.EmptyState.showing_home?(state),
-        do: MingaEditor.Commands.Launchpad.selected_model_opts(state),
-        else: []
+    if MingaEditor.Input.EmptyState.showing_home?(state) do
+      case MingaEditor.Commands.Launchpad.new_chat_start_opts(state) do
+        {:ok, start_opts} -> do_new_agent_session(state, start_opts)
+        {:error, reason} -> NoticeWorkflow.publish(state, reason)
+      end
+    else
+      do_new_agent_session(state, [])
+    end
+  end
 
+  @spec do_new_agent_session(state(), keyword()) :: state()
+  defp do_new_agent_session(state, start_opts) do
     started =
       state
       |> AgentSession.start_conversation(start_opts)

@@ -226,6 +226,29 @@ defmodule MingaEditor.Commands.Launchpad do
 
   def select_model(state, _choice), do: state
 
+  @doc "Resolves session start options for `New Chat` from Home, or returns why Home's explicit choice is unavailable."
+  @spec new_chat_start_opts(state()) :: {:ok, keyword()} | {:error, String.t()}
+  def new_chat_start_opts(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    state = Launchpad.refresh_readiness(state)
+    home = state.workspace.launchpad
+
+    cond do
+      Launchpad.send_ready?(state, home) ->
+        {:ok, selected_model_opts(state)}
+
+      Launchpad.discovery_loading?(state, home) and not is_nil(home.model_choice) ->
+        {:error, "Checking available models…"}
+
+      not is_nil(home.model_choice) ->
+        {:error, Launchpad.unavailable_reason(state)}
+
+      true ->
+        {:ok, []}
+    end
+  end
+
+  def new_chat_start_opts(_state), do: {:ok, []}
+
   @doc "Returns `AgentSession.start_conversation/2` options for the model chosen on `*home*`."
   @spec selected_model_opts(state()) :: keyword()
   def selected_model_opts(%{workspace: %{launchpad: %Launchpad{}}} = state) do
@@ -233,8 +256,8 @@ defmodule MingaEditor.Commands.Launchpad do
       %MingaAgent.ModelSelection{} = selection ->
         [model: selection, provider_id: "native"]
 
-      {:provider, provider_id, _label} ->
-        [provider_id: provider_id, model_name: provider_id]
+      {:provider, provider_id, label} ->
+        [provider_id: provider_id, provider_label: label]
 
       {:provider_model, provider_id, model_id, _label} ->
         [provider_id: provider_id, model_name: model_id]

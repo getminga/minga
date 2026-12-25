@@ -107,8 +107,10 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
   @spec shared_discovery_changed(EditorState.t()) :: EditorState.t()
   def shared_discovery_changed(state) do
     case open_origin(state) do
-      {:ok, %{mode: :home}, :loading} ->
-        state
+      {:ok, %{mode: :home} = origin, :loading} ->
+        if isolated_home_origin?(origin),
+          do: state,
+          else: mark_home_pending_refresh(state, origin)
 
       {:ok, %{mode: :home} = origin, _settled} ->
         if isolated_home_origin?(origin) do
@@ -118,6 +120,11 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
           |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
           |> PickerUI.refresh_items()
         end
+
+      {:parent, %{mode: :home} = origin} ->
+        if isolated_home_origin?(origin),
+          do: state,
+          else: mark_home_parent_pending_refresh(state, origin)
 
       _other ->
         state
@@ -193,48 +200,56 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
   @spec rows_changed(EditorState.t(), pid() | :all) :: EditorState.t()
   defp rows_changed(state, session) do
-    case open_origin(state) do
-      {:ok, %{remote_revision: _revision}, _load_status} ->
-        state
-
-      {:parent, %{remote_revision: _revision}} ->
-        state
-
-      {:ok, %{mode: :home}, :loading} ->
-        state
-
-      {:ok, %{target: %{session: owner}} = origin, :loading}
-      when session == :all or session == owner ->
-        PickerUI.update_picker(state, fn picker ->
-          refresh_origin(picker, origin, session, changed_rows(origin, session))
-        end)
-
-      {:ok, %{mode: :home}, _settled} when session == :all ->
-        state
-        |> PickerUI.update_picker(
-          &PickerState.put_context(&1, %{origin_of(state) | rows: :current})
-        )
-        |> PickerUI.refresh_items()
-
-      {:ok, %{target: %{session: owner}} = origin, _settled}
-      when session == :all or session == owner ->
-        state
-        |> PickerUI.update_picker(&refresh_origin(&1, origin, session, :current))
-        |> PickerUI.refresh_items()
-
-      {:parent, %{target: %{session: owner}} = origin}
-      when session == :all or session == owner ->
-        PickerUI.update_picker(
-          state,
-          &PickerState.update_parent(&1, fn parent ->
-            refresh_origin(parent, origin, session, changed_rows(origin, session))
-          end)
-        )
-
-      _other ->
-        state
-    end
+    apply_rows_changed(state, open_origin(state), session)
   end
+
+  @spec apply_rows_changed(
+          EditorState.t(),
+          {:ok, map(), MingaEditor.State.Picker.load_status()} | {:parent, map()} | :closed,
+          pid() | :all
+        ) :: EditorState.t()
+  defp apply_rows_changed(state, {:ok, %{remote_revision: _revision}, _load_status}, _session),
+    do: state
+
+  defp apply_rows_changed(state, {:parent, %{remote_revision: _revision}}, _session), do: state
+
+  defp apply_rows_changed(state, {:ok, %{mode: :home} = origin, :loading}, :all),
+    do: mark_home_pending_refresh(state, origin)
+
+  defp apply_rows_changed(state, {:ok, %{mode: :home} = origin, _settled}, :all) do
+    state
+    |> PickerUI.update_picker(&PickerState.put_context(&1, %{origin | rows: :current}))
+    |> PickerUI.refresh_items()
+  end
+
+  defp apply_rows_changed(state, {:parent, %{mode: :home} = origin}, :all),
+    do: mark_home_parent_pending_refresh(state, origin)
+
+  defp apply_rows_changed(state, {:ok, %{target: %{session: owner}} = origin, :loading}, session)
+       when session == :all or session == owner do
+    PickerUI.update_picker(state, fn picker ->
+      refresh_origin(picker, origin, session, changed_rows(origin, session))
+    end)
+  end
+
+  defp apply_rows_changed(state, {:ok, %{target: %{session: owner}} = origin, _settled}, session)
+       when session == :all or session == owner do
+    state
+    |> PickerUI.update_picker(&refresh_origin(&1, origin, session, :current))
+    |> PickerUI.refresh_items()
+  end
+
+  defp apply_rows_changed(state, {:parent, %{target: %{session: owner}} = origin}, session)
+       when session == :all or session == owner do
+    PickerUI.update_picker(
+      state,
+      &PickerState.update_parent(&1, fn parent ->
+        refresh_origin(parent, origin, session, changed_rows(origin, session))
+      end)
+    )
+  end
+
+  defp apply_rows_changed(state, _origin, _session), do: state
 
   @typep row_status :: :current | :route_changed | :discovery_changed | :remote_changed
 
@@ -249,6 +264,21 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
     Keyword.has_key?(provider_opts, :credential_opts) or
       Keyword.has_key?(provider_opts, :model_resolver_opts)
+  end
+
+  @spec mark_home_pending_refresh(EditorState.t(), map()) :: EditorState.t()
+  defp mark_home_pending_refresh(state, origin) do
+    PickerUI.update_picker(state, &PickerState.put_context(&1, %{origin | rows: :route_changed}))
+  end
+
+  @spec mark_home_parent_pending_refresh(EditorState.t(), map()) :: EditorState.t()
+  defp mark_home_parent_pending_refresh(state, origin) do
+    PickerUI.update_picker(state, fn picker ->
+      PickerState.update_parent(
+        picker,
+        &PickerState.put_context(&1, %{origin | rows: :route_changed})
+      )
+    end)
   end
 
   @spec refresh_origin(PickerState.t(), map(), pid() | :all, row_status()) :: PickerState.t()
@@ -332,15 +362,6 @@ defmodule MingaEditor.UI.Picker.AgentModelSource do
 
       _current_or_closed ->
         state
-    end
-  end
-
-  @spec origin_of(EditorState.t()) :: map()
-  defp origin_of(state) do
-    case open_origin(state) do
-      {:ok, origin, _} -> origin
-      {:parent, origin} -> origin
-      :closed -> %{}
     end
   end
 

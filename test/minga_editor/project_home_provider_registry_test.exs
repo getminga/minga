@@ -2587,6 +2587,364 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end
   end
 
+  defmodule ProviderOnlyRejectsModel do
+    @moduledoc false
+    @behaviour MingaAgent.Provider
+
+    @impl true
+    def start_link(opts) do
+      if owner = Keyword.get(opts, :owner) do
+        send(owner, {:provider_only_started_with_opts, opts})
+      end
+
+      if Keyword.has_key?(opts, :model) do
+        {:error, {:unexpected_model, Keyword.get(opts, :model)}}
+      else
+        Minga.Test.ScriptedProvider.start_link(opts)
+      end
+    end
+
+    @impl true
+    defdelegate send_prompt(pid, request), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate abort(pid, request_id), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate new_session(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_state(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_available_models(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate get_commands(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate set_thinking_level(pid, level), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate cycle_thinking_level(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate cycle_model(pid), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate set_model(pid, model), to: Minga.Test.ScriptedProvider
+
+    @impl true
+    defdelegate working_folder(pid), to: Minga.Test.ScriptedProvider
+  end
+
+  test "provider-only choice on Home omits :model and :model_name on startup even when :agent_model is set",
+       ctx do
+    prev_model = Options.get(:agent_model)
+    ext_id = "ext-provider-only-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "Provider Only Ext"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_model, prev_model)
+      MingaAgent.ProviderRegistry.unregister_source(ext_source)
+    end)
+
+    {:ok, _} = Options.set(:agent_model, "anthropic:claude-sonnet-4-20250514")
+
+    editor =
+      open_home(ctx,
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          owner: self(),
+          script: [
+            {:event, %MingaAgent.Event.TextDelta{delta: "Provider-only reply"}},
+            {:event, %MingaAgent.Event.AgentEnd{}}
+          ]
+        ]
+      )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+    await_picker_fetch(editor)
+
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {provider_idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Provider Only Ext"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, provider_idx}}}
+    )
+
+    assert editor_state(editor).shell_runtime.state.modal == :none
+
+    assert editor_state(editor).workspace.launchpad.model_choice ==
+             {:provider, ext_id, "Provider Only Ext"}
+
+    assert [provider_id: ^ext_id, provider_label: "Provider Only Ext"] =
+             MingaEditor.Commands.Launchpad.selected_model_opts(editor_state(editor))
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Hello provider only"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    assert_receive {:provider_only_started_with_opts, started_provider_opts}
+    refute Keyword.has_key?(started_provider_opts, :model)
+
+    wait_until(editor, fn st ->
+      with id when is_binary(id) <- MingaEditor.State.Conversations.focused_id(st),
+           {:ok, %{session: session}} when is_pid(session) <-
+             MingaEditor.State.Conversations.fetch(st, id) do
+        MingaAgent.Session.messages(session) != []
+      else
+        _ -> false
+      end
+    end)
+
+    assert editor_state(editor).workspace.launchpad.composer_text == ""
+  end
+
+  test "New Chat from Home reports unavailability instead of silently falling back to global provider when explicit choice is offline",
+       ctx do
+    global_ext = "ext-global-newchat-#{System.unique_integer([:positive])}"
+    chosen_ext = "ext-chosen-newchat-#{System.unique_integer([:positive])}"
+    global_source = {:extension, String.to_atom(global_ext)}
+    chosen_source = {:extension, String.to_atom(chosen_ext)}
+
+    assert :ok =
+             MingaAgent.ProviderRegistry.register(
+               id: global_ext,
+               source: global_source,
+               module: Minga.Test.ScriptedProvider,
+               display_name: "Global NewChat Ext"
+             )
+
+    {:ok, chosen_reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: chosen_ext,
+        source: chosen_source,
+        module: Minga.Test.ScriptedProvider,
+        display_name: "Chosen NewChat Ext"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(chosen_reporter, {:ready, "signed in"})
+    prev_provider = Options.get(:agent_provider)
+
+    on_exit(fn ->
+      {:ok, _} = Options.set(:agent_provider, prev_provider)
+      MingaAgent.ProviderRegistry.unregister_source(global_source)
+      MingaAgent.ProviderRegistry.unregister_source(chosen_source)
+    end)
+
+    {:ok, _} = Options.set(:agent_provider, global_ext)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: nil,
+        agent_session_manager: self()
+      )
+
+    chosen_choice = {:provider, chosen_ext, "Chosen NewChat Ext"}
+
+    Call.replace_state(editor.editor, fn st ->
+      MingaEditor.Commands.Launchpad.select_model(st, chosen_choice)
+    end)
+
+    assert Launchpad.send_ready?(editor_state(editor))
+
+    # Take the explicitly selected Home provider offline while the global provider stays ready.
+    :ok =
+      MingaAgent.ProviderRegistry.report_status(
+        chosen_reporter,
+        {:unavailable, :not_logged_in, "Sign in to Chosen NewChat Ext."}
+      )
+
+    wait_until(editor, fn st ->
+      not Launchpad.send_ready?(st)
+    end)
+
+    Call.replace_state(editor.editor, &MingaEditor.Commands.Agent.new_agent_session/1)
+
+    refute_receive {:"$gen_call", _from, {:start_session, _}}, 50
+    offline_state = editor_state(editor)
+    assert offline_state.conversations == %{}
+    assert offline_state.workspace.launchpad.model_choice == chosen_choice
+    assert offline_state.shell_runtime.state.notice.message =~ "Sign in to Chosen NewChat Ext."
+
+    # Without an explicit Home choice, New Chat falls back to the global provider.
+    Call.replace_state(editor.editor, fn st ->
+      st
+      |> MingaEditor.Commands.Launchpad.select_model(nil)
+      |> MingaEditor.Commands.Agent.new_agent_session()
+    end)
+
+    assert_receive {:"$gen_call", _from, {:start_session, global_opts}}
+    assert Keyword.get(global_opts, :provider_id) == global_ext
+  end
+
+  test "Home model picker coalesces discovery and provider updates while loading and while a child picker is open",
+       ctx do
+    {:ok, _} = Options.set(:agent_model, nil)
+    {discovery_pid, build_ref, apple_ref} = hold_shared_cold_discovery(apple_ready?: true)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: []
+      )
+
+    # 1. Open Home picker while shared discovery is still loading.
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker,
+         %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource, load_status: :loading}}},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    # A provider registration event arrives while the Home picker fetch is :loading.
+    loading_ext = "ext-loading-#{System.unique_integer([:positive])}"
+    loading_source = {:extension, String.to_atom(loading_ext)}
+
+    assert :ok =
+             MingaAgent.ProviderRegistry.register(
+               id: loading_ext,
+               source: loading_source,
+               module: Minga.Test.ScriptedProvider,
+               display_name: "Arrived While Loading"
+             )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(loading_source) end)
+
+    wait_until(editor, fn st ->
+      case st.shell_runtime.state.modal do
+        {:picker, %{picker_ui: %{context: %{rows: :route_changed}}}} -> true
+        _other -> false
+      end
+    end)
+
+    # Let the initial build finish with zero models, then settle Apple while async_fetch completes.
+    route_ver =
+      MingaAgent.InferenceRouteRegistry.revision_value(
+        Map.fetch!(Call.state(discovery_pid).contexts, :shared).route_revision
+      )
+
+    send(discovery_pid, {build_ref, {[], nil, route_ver, %{}, nil}})
+    send(discovery_pid, {apple_ref, {:ok, 4096}})
+
+    wait_until(editor, fn st ->
+      case st.shell_runtime.state.modal do
+        {:picker,
+         %{
+           picker_ui: %{
+             source: MingaEditor.UI.Picker.AgentModelSource,
+             load_status: :ready,
+             context: %{rows: :current},
+             activation_offer: offer
+           }
+         }} ->
+          labels = Enum.map(offer.items, fn {_idx, _id, item} -> item.label end)
+
+          "Arrived While Loading" in labels and
+            Enum.any?(labels, &(&1 =~ "Apple Intelligence"))
+
+        _other ->
+          false
+      end
+    end)
+
+    # 2. Open the child "Connect another provider…" picker, then fire updates while it is open.
+    {:picker, %{picker_ui: pui}} = editor_state(editor).shell_runtime.state.modal
+
+    {connect_idx, _id, _item} =
+      Enum.find(pui.activation_offer.items, fn {_idx, _id, item} ->
+        item.label == "Connect another provider…"
+      end)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:picker_item_activate, pui.activation_offer.generation, connect_idx}}}
+    )
+
+    wait_until(editor, fn st ->
+      match?(
+        {:picker,
+         %{
+           picker_ui: %{
+             source: MingaEditor.UI.Picker.AgentConnectionSource,
+             parent: %{source: MingaEditor.UI.Picker.AgentModelSource}
+           }
+         }},
+        st.shell_runtime.state.modal
+      )
+    end)
+
+    child_ext = "ext-child-#{System.unique_integer([:positive])}"
+    child_source = {:extension, String.to_atom(child_ext)}
+
+    assert :ok =
+             MingaAgent.ProviderRegistry.register(
+               id: child_ext,
+               source: child_source,
+               module: Minga.Test.ScriptedProvider,
+               display_name: "Arrived Behind Child"
+             )
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(child_source) end)
+
+    wait_until(editor, fn st ->
+      case st.shell_runtime.state.modal do
+        {:picker, %{picker_ui: %{parent: %{context: %{rows: :route_changed}}}}} -> true
+        _other -> false
+      end
+    end)
+
+    # Escape returns to Home's parent model picker and relists so the new provider appears.
+    send(editor.editor, {:minga_input, {:key_press, 27, 0}})
+
+    wait_until(editor, fn st ->
+      case st.shell_runtime.state.modal do
+        {:picker,
+         %{
+           picker_ui: %{
+             source: MingaEditor.UI.Picker.AgentModelSource,
+             parent: nil,
+             load_status: :ready,
+             context: %{rows: :current},
+             activation_offer: offer
+           }
+         }} ->
+          Enum.any?(offer.items, fn {_idx, _id, item} ->
+            item.label == "Arrived Behind Child"
+          end)
+
+        _other ->
+          false
+      end
+    end)
+  end
+
   defp await_shared_build_ready(discovery_pid) do
     state = Call.state(discovery_pid)
     ctx_shared = Map.fetch!(state.contexts, :shared)

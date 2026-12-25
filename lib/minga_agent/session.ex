@@ -2180,9 +2180,9 @@ defmodule MingaAgent.Session do
 
     session_id = Keyword.get(opts, :session_id, generate_session_id())
     :ok = CancellationGate.register_task_session(session_id)
-    raw_model_name = session_model_name(opts, provider_opts)
     options_server = Keyword.get(opts, :options_server, Options)
     resolved_provider_resolution = resolve_provider(opts)
+    raw_model_name = session_model_name(opts, provider_opts, resolved_provider_resolution.module)
 
     initial_reasoning =
       initial_reasoning(
@@ -2223,11 +2223,8 @@ defmodule MingaAgent.Session do
     {provider_name, provider_opts} =
       session_provider_configuration(provider_module, model_name, provider_opts)
 
-    provider_name =
-      case model_selection do
-        %ModelSelection{route: %{model_provider: selected_provider}} -> selected_provider
-        nil -> provider_name
-      end
+    {provider_name, model_name} =
+      external_provider_identity(model_selection, provider_resolution, provider_name, model_name)
 
     provider_opts = maybe_put_model_selection(provider_opts, model_selection)
 
@@ -15057,8 +15054,8 @@ defmodule MingaAgent.Session do
   end
 
   @spec session_provider_configuration(module(), String.t(), keyword()) :: {String.t(), keyword()}
-  defp session_provider_configuration(provider_module, model, provider_opts) do
-    provider = session_model_provider(provider_module, model)
+  defp session_provider_configuration(MingaAgent.Providers.Native, model, provider_opts) do
+    provider = session_model_provider(model)
 
     provider_opts =
       provider_opts
@@ -15068,15 +15065,56 @@ defmodule MingaAgent.Session do
     {session_provider_name(provider, provider_opts), provider_opts}
   end
 
-  @spec session_model_provider(module(), String.t()) :: String.t() | nil
-  defp session_model_provider(MingaAgent.Providers.Native, model) do
+  defp session_provider_configuration(_provider_module, model, provider_opts) do
+    provider_opts =
+      if is_binary(model) and model != "" and model != AgentConfig.unconfigured_model() do
+        Keyword.put(provider_opts, :model, model)
+      else
+        Keyword.delete(provider_opts, :model)
+      end
+
+    {session_provider_name(nil, provider_opts), provider_opts}
+  end
+
+  @spec external_provider_identity(
+          ModelSelection.t() | nil,
+          ProviderResolver.resolved(),
+          String.t(),
+          String.t()
+        ) :: {String.t(), String.t()}
+  defp external_provider_identity(
+         %ModelSelection{route: %{model_provider: selected_provider}},
+         _resolution,
+         _provider_name,
+         model_name
+       ),
+       do: {selected_provider, model_name}
+
+  defp external_provider_identity(
+         nil,
+         %ProviderResolver.Resolved{module: module, id: id, display_name: display_name},
+         _provider_name,
+         model_name
+       )
+       when module != MingaAgent.Providers.Native and id not in ["explicit", "unconfigured"] do
+    effective_model =
+      if model_name in ["", AgentConfig.unconfigured_model()],
+        do: display_name,
+        else: model_name
+
+    {display_name, effective_model}
+  end
+
+  defp external_provider_identity(nil, _resolution, provider_name, model_name),
+    do: {provider_name, model_name}
+
+  @spec session_model_provider(String.t()) :: String.t() | nil
+  defp session_model_provider(model) do
     case AgentConfig.extract_provider_prefix(model) do
       "" -> nil
       provider -> String.downcase(provider)
     end
   end
-
-  defp session_model_provider(_provider_module, _model), do: nil
 
   @spec session_provider_name(String.t() | nil, keyword()) :: String.t()
   defp session_provider_name(provider, _provider_opts) when is_binary(provider), do: provider
@@ -15098,8 +15136,8 @@ defmodule MingaAgent.Session do
     Keyword.put(provider_opts, :provider, provider)
   end
 
-  @spec session_model_name(keyword(), keyword()) :: String.t()
-  defp session_model_name(opts, provider_opts) do
+  @spec session_model_name(keyword(), keyword(), module()) :: String.t()
+  defp session_model_name(opts, provider_opts, MingaAgent.Providers.Native) do
     unconfigured_model = AgentConfig.unconfigured_model()
 
     case Keyword.get(opts, :model_name) do
@@ -15110,6 +15148,18 @@ defmodule MingaAgent.Session do
         provider_model_name(provider_opts, unconfigured_model) ||
           AgentConfig.configured_model(Keyword.get(opts, :options_server, Options)) ||
           unconfigured_model
+    end
+  end
+
+  defp session_model_name(opts, provider_opts, _provider_module) do
+    unconfigured_model = AgentConfig.unconfigured_model()
+
+    case Keyword.get(opts, :model_name) do
+      model when is_binary(model) and model != "" and model != unconfigured_model ->
+        model
+
+      _ ->
+        provider_model_name(provider_opts, unconfigured_model) || unconfigured_model
     end
   end
 

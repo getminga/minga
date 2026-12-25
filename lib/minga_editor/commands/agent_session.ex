@@ -101,7 +101,18 @@ defmodule MingaEditor.Commands.AgentSession do
           UIState.replace_panel(ui, panel)
 
         _other ->
-          ui
+          case Keyword.get(opts, :provider_id) do
+            provider_id when is_binary(provider_id) and provider_id not in ["", "native"] ->
+              panel =
+                ui.panel
+                |> Panel.set_model_name(MingaAgent.Config.unconfigured_model())
+                |> Panel.set_provider_name(provider_id)
+
+              UIState.replace_panel(ui, panel)
+
+            _non_extension ->
+              ui
+          end
       end
 
     case Keyword.get(opts, :thinking_level) do
@@ -643,11 +654,17 @@ defmodule MingaEditor.Commands.AgentSession do
         state.agent_connection.agent_provider_module
       )
 
+    model_name =
+      if explicit_extension_provider_id?(effective_provider_id) and
+           panel.model_name in [nil, "", MingaAgent.Config.unconfigured_model()],
+         do: nil,
+         else: panel.model_name
+
     [
       thinking_level: panel.thinking_level,
       options_server: state.interaction.options_server,
       model_defaults: SessionStart.model_defaults(state),
-      model_name: panel.model_name,
+      model_name: model_name,
       provider_name: panel.provider_name,
       session_start_hook_enabled?: hooks?,
       recover_interrupted_work?: recover?,
@@ -1048,16 +1065,23 @@ defmodule MingaEditor.Commands.AgentSession do
 
   @spec provider_opts(state(), Panel.t(), ProjectView.t() | nil, WorkingFolder.t()) :: keyword()
   defp provider_opts(state, panel, project_view, working_folder) do
-    state.agent_connection.agent_provider_opts
-    |> Keyword.merge(
-      provider: panel.provider_name,
-      model: panel.model_name,
-      project_view: project_view,
-      working_folder: working_folder
-    )
-    |> put_session_project_root(
-      session_project_root(project_view, WorkingFolder.root(working_folder))
-    )
+    opts =
+      state.agent_connection.agent_provider_opts
+      |> Keyword.merge(
+        provider: panel.provider_name,
+        project_view: project_view,
+        working_folder: working_folder
+      )
+      |> put_session_project_root(
+        session_project_root(project_view, WorkingFolder.root(working_folder))
+      )
+
+    if is_binary(panel.model_name) and panel.model_name != "" and
+         panel.model_name != MingaAgent.Config.unconfigured_model() do
+      Keyword.put(opts, :model, panel.model_name)
+    else
+      Keyword.delete(opts, :model)
+    end
   end
 
   # The session works on the project the editor shows, never the launch
