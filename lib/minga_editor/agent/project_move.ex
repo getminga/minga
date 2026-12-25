@@ -1735,27 +1735,35 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec pending_post_commit_error(String.t(), move_error()) :: String.t()
-  defp pending_post_commit_error(canonical, {:collision, path}) do
+  defp pending_post_commit_error(canonical, reason),
+    do: tagged_post_commit_error(canonical, reason, "waiting to confirm chat folder")
+
+  @spec unconfirmed_post_commit_error(String.t(), move_error()) :: String.t()
+  defp unconfirmed_post_commit_error(canonical, reason),
+    do: tagged_post_commit_error(canonical, reason, "chat folder could not be confirmed")
+
+  @spec tagged_post_commit_error(String.t(), move_error(), String.t()) :: String.t()
+  defp tagged_post_commit_error(canonical, {:collision, path}, tag) do
     display = Project.collapse_home(canonical)
 
-    "Could not move scratch files for #{display} (waiting to confirm chat folder): #{Project.collapse_home(path)} already exists."
+    "Could not move scratch files for #{display} (#{tag}): #{Project.collapse_home(path)} already exists."
   end
 
-  defp pending_post_commit_error(canonical, {:file_move_failed, path, reason}) do
+  defp tagged_post_commit_error(canonical, {:file_move_failed, path, reason}, tag) do
     display = Project.collapse_home(canonical)
 
-    "Could not move scratch files from #{Project.collapse_home(path)} for #{display} (waiting to confirm chat folder): #{inspect(reason)}."
+    "Could not move scratch files from #{Project.collapse_home(path)} for #{display} (#{tag}): #{inspect(reason)}."
   end
 
-  defp pending_post_commit_error(canonical, {:worker_crashed, reason}) do
+  defp tagged_post_commit_error(canonical, {:worker_crashed, reason}, tag) do
     display = Project.collapse_home(canonical)
-    "Move worker failed for #{display} (waiting to confirm chat folder): #{inspect(reason)}."
+    "Move worker failed for #{display} (#{tag}): #{inspect(reason)}."
   end
 
-  defp pending_post_commit_error(canonical, reason) do
+  defp tagged_post_commit_error(canonical, reason, tag) do
     display = Project.collapse_home(canonical)
 
-    "Post-move cleanup failed for #{display} (waiting to confirm chat folder): #{format_error(reason)}"
+    "Post-move cleanup failed for #{display} (#{tag}): #{format_error(reason)}"
   end
 
   @spec stale_watch_success_message(String.t(), String.t() | nil, boolean()) :: String.t()
@@ -2286,7 +2294,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          session_id,
          {:retired_executing, retired_ref, source, target_path, move_files?}
        ) do
-    state = clear_resync_and_retire_unresolved(state, session_id)
+    state = clear_displaced_resync_for_exhausted_restart(state, session_id)
     watch_source = if move_files?, do: source, else: nil
     stale_folder? = EditorState.watched_move_stale?(state, session_id, retired_ref)
 
@@ -2326,7 +2334,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     display = Project.collapse_home(target_path)
 
     state
-    |> clear_resync_and_retire_unresolved(session_id)
+    |> clear_displaced_resync_for_exhausted_restart(session_id)
     |> EditorState.put_pending_folder_resync(session_id, :folder_only)
     |> NoticeWorkflow.publish(
       "Move to #{display} was interrupted when the chat session restarted."
@@ -2426,10 +2434,19 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp retire_unresolved_restart_failure(state, _session_id, _other), do: state
 
-  @spec clear_resync_and_retire_unresolved(EditorState.t(), String.t()) :: EditorState.t()
-  defp clear_resync_and_retire_unresolved(state, session_id) do
-    {displaced, state} = EditorState.pop_pending_folder_resync(state, session_id)
-    retire_unresolved_resync_failure(state, session_id, displaced)
+  @spec clear_displaced_resync_for_exhausted_restart(EditorState.t(), String.t()) ::
+          EditorState.t()
+  defp clear_displaced_resync_for_exhausted_restart(state, session_id) do
+    case EditorState.pop_pending_folder_resync(state, session_id) do
+      {{:awaiting_folder, ref, canonical, outcome}, next_state} ->
+        next_state
+        |> retire_unresolved_failure(session_id, ref)
+        |> EditorState.prune_attempt_seq_if_unused(ref)
+        |> publish_unconfirmed_awaiting_outcome(canonical, outcome)
+
+      {displaced, next_state} ->
+        retire_unresolved_resync_failure(next_state, session_id, displaced)
+    end
   end
 
   @spec resolve_unresolved_queued_move(
@@ -2516,7 +2533,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       {{:awaiting_folder, _ref, _canon, _outcome} = awaiting, next_state} ->
-        resolve_awaiting_folder_outcome(next_state, session_id, awaiting)
+        resolve_awaiting_folder_outcome(next_state, session_id, awaiting, true)
 
       {_other, next_state} ->
         next_state
@@ -2539,7 +2556,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {:retired_executing, retired_ref, _source, target_path, move_files?},
          committed,
-         {folder_fresh?, early_reported_ref, reconcile_seq, _resync_entry}
+         {folder_fresh?, early_reported_ref, reconcile_seq, resync_entry}
        ) do
     reconcile_restarted_with_retired(
       state,
@@ -2548,7 +2565,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       {retired_ref, target_path, move_files?},
       committed,
       {folder_fresh?, is_reference(early_reported_ref) and early_reported_ref == retired_ref,
-       reconcile_seq}
+       reconcile_seq, resync_entry}
     )
   end
 
@@ -2558,7 +2575,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {:interrupted_prepare, retired_ref, target_path},
          committed,
-         {folder_fresh?, _early_reported_ref, reconcile_seq, _resync_entry}
+         {folder_fresh?, _early_reported_ref, reconcile_seq, resync_entry}
        ) do
     state
     |> reconcile_restarted_interrupted_prepare(
@@ -2566,7 +2583,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       live_session,
       target_path,
       committed,
-      {folder_fresh?, reconcile_seq}
+      {folder_fresh?, reconcile_seq, resync_entry}
     )
     |> EditorState.prune_attempt_seq_if_unused(retired_ref)
   end
@@ -2612,7 +2629,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           {reference(), String.t(), boolean()},
           WorkingFolder.t() | nil,
-          {boolean(), boolean(), pos_integer()}
+          {boolean(), boolean(), pos_integer(), term()}
         ) :: EditorState.t()
   defp reconcile_restarted_with_retired(
          state,
@@ -2620,20 +2637,21 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {retired_ref, target_path, move_files?},
          committed,
-         {folder_fresh?, early_reported?, reconcile_seq}
+         {folder_fresh?, early_reported?, reconcile_seq, resync_entry}
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
     committed_target = committed_target_if_moved(committed, target_path)
 
     state =
-      reconcile_restart_folder_with_seq(
-        state,
+      state
+      |> reconcile_restart_folder_with_seq(
         session_id,
         committed,
         folder_fresh?,
         not pending?,
         if(committed_target != nil, do: {:ref, retired_ref}, else: {:seq, reconcile_seq})
       )
+      |> resolve_awaiting_folder_outcome(session_id, resync_entry, folder_fresh?)
 
     stale_folder? = EditorState.watched_move_stale?(state, session_id, retired_ref)
     {watch_status, state} = pop_resolved_watch(state, retired_ref)
@@ -2786,11 +2804,13 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  @spec resolve_awaiting_folder_outcome(EditorState.t(), String.t(), term()) :: EditorState.t()
+  @spec resolve_awaiting_folder_outcome(EditorState.t(), String.t(), term(), boolean()) ::
+          EditorState.t()
   defp resolve_awaiting_folder_outcome(
          state,
          session_id,
-         {:awaiting_folder, ref, canonical, outcome}
+         {:awaiting_folder, ref, canonical, outcome},
+         true
        ) do
     state = retire_unresolved_failure(state, session_id, ref)
     recorded = conversation_project_root(state, session_id)
@@ -2821,7 +2841,48 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> MingaEditor.schedule_render(16)
   end
 
-  defp resolve_awaiting_folder_outcome(state, _session_id, _other), do: state
+  defp resolve_awaiting_folder_outcome(
+         state,
+         session_id,
+         {:awaiting_folder, ref, canonical, outcome},
+         false
+       ) do
+    state
+    |> retire_unresolved_failure(session_id, ref)
+    |> EditorState.prune_attempt_seq_if_unused(ref)
+    |> publish_unconfirmed_awaiting_outcome(canonical, outcome)
+    |> MingaEditor.schedule_render(16)
+  end
+
+  defp resolve_awaiting_folder_outcome(state, _session_id, _other, _confirmed?), do: state
+
+  @spec publish_unconfirmed_awaiting_outcome(EditorState.t(), String.t(), term()) ::
+          EditorState.t()
+  defp publish_unconfirmed_awaiting_outcome(state, canonical, {:ok, _created?, true}) do
+    display = Project.collapse_home(canonical)
+    message = "Moved scratch files to #{display}, but chat folder could not be confirmed."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_unconfirmed_awaiting_outcome(state, canonical, {:ok, _created?, false}) do
+    display = Project.collapse_home(canonical)
+    message = "Could not confirm whether chat moved to #{display}."
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp publish_unconfirmed_awaiting_outcome(state, canonical, {:committed_with_error, reason}) do
+    message = unconfirmed_post_commit_error(canonical, reason)
+
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+  end
 
   @spec resolve_displaced_resync(EditorState.t(), String.t(), term()) :: EditorState.t()
   defp resolve_displaced_resync(
@@ -2836,6 +2897,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> retire_unresolved_failure(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> NoticeWorkflow.publish_failure(message)
+  end
+
+  defp resolve_displaced_resync(
+         state,
+         session_id,
+         {:awaiting_folder, ref, canonical, {:ok, _created?, true}}
+       ) do
+    recorded = conversation_project_root(state, session_id)
+
+    state =
+      state
+      |> retire_unresolved_failure(session_id, ref)
+      |> EditorState.prune_attempt_seq_if_unused(ref)
+
+    if recorded != canonical do
+      NoticeWorkflow.publish(state, stale_watch_success_message(canonical, recorded, true))
+    else
+      state
+    end
   end
 
   defp resolve_displaced_resync(state, session_id, {:awaiting_folder, ref, _canon, _outcome}) do
@@ -3473,7 +3553,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           String.t(),
           WorkingFolder.t() | nil,
-          {boolean(), pos_integer()}
+          {boolean(), pos_integer(), term()}
         ) :: EditorState.t()
   defp reconcile_restarted_interrupted_prepare(
          state,
@@ -3481,19 +3561,20 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          target_path,
          committed,
-         {folder_fresh?, reconcile_seq}
+         {folder_fresh?, reconcile_seq, resync_entry}
        ) do
     pending? = Map.has_key?(pending_tool_moves(state), session_id)
 
     state =
-      reconcile_restart_folder_with_seq(
-        state,
+      state
+      |> reconcile_restart_folder_with_seq(
         session_id,
         committed,
         folder_fresh?,
         not pending?,
         {:seq, reconcile_seq}
       )
+      |> resolve_awaiting_folder_outcome(session_id, resync_entry, folder_fresh?)
 
     if pending? do
       state
@@ -3533,7 +3614,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         not pending? or conversation_busy?(state, session_id),
         {:seq, reconcile_seq}
       )
-      |> resolve_awaiting_folder_outcome(session_id, resync_entry)
+      |> resolve_awaiting_folder_outcome(session_id, resync_entry, folder_fresh?)
 
     state
     |> run_pending_for_session(session_id, live_session)
