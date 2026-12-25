@@ -95,7 +95,7 @@ defmodule MingaAgent.ModelDiscovery do
       [{:shared_status, :loading}] ->
         true
 
-      [{:shared_status, :ready}] ->
+      [{:shared_status, status}] when status in [:ready, :error] ->
         false
 
       [] ->

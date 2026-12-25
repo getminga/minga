@@ -199,7 +199,10 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Resumes a Home submit that waited for initial shared model discovery to settle."
   @spec resume_pending_submit(state()) :: state()
   def resume_pending_submit(
-        %{workspace: %{launchpad: %Launchpad{pending_submit?: true} = home}} = state
+        %{
+          shell_runtime: %Runtime{state: %{modal: :none}},
+          workspace: %{launchpad: %Launchpad{pending_submit?: true} = home}
+        } = state
       ) do
     if MingaEditor.Input.EmptyState.showing_home?(state) and
          not Launchpad.discovery_loading?(state, home) do
@@ -245,8 +248,12 @@ defmodule MingaEditor.Commands.Launchpad do
 
   @doc "Handles the Home model selector click (`AgentModelSource`, or provider setup when `:none`)."
   @spec pick_model(state()) :: state()
-  def pick_model(%{workspace: %{launchpad: %Launchpad{}}} = state) do
-    state = Launchpad.refresh_readiness(state)
+  def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    state =
+      state
+      |> put_home(Launchpad.clear_pending_submit(home))
+      |> Launchpad.refresh_readiness()
+
     home = state.workspace.launchpad
 
     if Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or

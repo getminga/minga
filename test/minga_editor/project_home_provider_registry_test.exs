@@ -665,6 +665,130 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert conv.ui.panel.model_name == candidate.selection.route.display_name
   end
 
+  test "ModelDiscovery.shared_loading?/0 returns false when shared :build fails with :error status" do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+    discovery_pid = GenServer.whereis(MingaAgent.ModelDiscovery)
+
+    ref = make_ref()
+
+    :sys.replace_state(discovery_pid, fn state ->
+      context = Map.fetch!(state.contexts, :shared)
+      version = {context.generation, 1, context.version}
+      %{state | jobs: Map.put(state.jobs, ref, {:shared, :build, version})}
+    end)
+
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    send(discovery_pid, {ref, :error})
+    assert_receive {:minga_event, :agent_shared_model_discovery_changed, %{}}
+
+    assert [{:shared_status, :error}] = :ets.lookup(MingaAgent.ModelDiscovery, :shared_status)
+    refute MingaAgent.ModelDiscovery.shared_loading?()
+    refute MingaAgent.ModelDiscovery.shared_ready?()
+  end
+
+  test "pending_submit? clears on blur or model picker and never auto-sends underneath an open modal",
+       ctx do
+    test_pid = self()
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("openai", "sk-pending-guard-test")
+
+    candidate =
+      [
+        backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+        credential_snapshot: MingaAgent.Credentials.Snapshot.new(%{"openai" => :file}, nil),
+        apple_discovery: {:error, :unsupported}
+      ]
+      |> MingaAgent.ModelResolver.candidates()
+      |> Enum.find(&(&1.selection.route.request_provider == :openai))
+
+    assert candidate != nil
+    {:ok, _} = Options.set(:agent_model, MingaAgent.ModelSelection.id(candidate.selection))
+
+    {:ok, discovery_pid} =
+      DynamicSupervisor.start_child(
+        MingaAgent.ModelDiscovery.Supervisor,
+        MingaAgent.ModelDiscovery
+      )
+
+    :sys.replace_state(discovery_pid, fn state ->
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+      state
+    end)
+
+    editor =
+      open_home(ctx,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_provider_opts: [
+          config: %MingaAgent.Config{tool_approval: :none},
+          max_retries: 0,
+          llm_client: fn model, _messages, _opts ->
+            send(test_pid, {:unexpected_auto_send, model.id})
+            stream_text_reply("Unexpected")
+          end
+        ]
+      )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft cancelled by picker"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+    assert editor_state(editor).workspace.launchpad.pending_submit?
+
+    # Opening the model picker clears pending_submit? so settling discovery does not auto-send.
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+
+    after_picker = editor_state(editor)
+    refute after_picker.workspace.launchpad.pending_submit?
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+             after_picker.shell_runtime.state.modal
+
+    # Blurring and toggling focus from composer also clear pending_submit?.
+    blurred =
+      after_picker.workspace.launchpad
+      |> Launchpad.focus_composer()
+      |> Launchpad.mark_pending_submit()
+      |> Launchpad.blur_composer([])
+
+    refute blurred.pending_submit?
+
+    toggled =
+      after_picker.workspace.launchpad
+      |> Launchpad.focus_composer()
+      |> Launchpad.mark_pending_submit()
+      |> Launchpad.toggle_composer_focus([])
+
+    refute toggled.pending_submit?
+
+    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+    # Even if pending_submit? is set while a modal is open, resume_pending_submit does not fire.
+    modal_state =
+      editor_state(editor)
+      |> then(fn st ->
+        home = Launchpad.mark_pending_submit(st.workspace.launchpad)
+        %{st | workspace: MingaEditor.Session.State.set_launchpad(st.workspace, home)}
+      end)
+      |> MingaEditor.Commands.Launchpad.resume_pending_submit()
+
+    assert modal_state.conversations == %{}
+    assert modal_state.workspace.launchpad.composer_text == "Draft cancelled by picker"
+    assert editor_state(editor).conversations == %{}
+    refute_receive {:unexpected_auto_send, _}
+  end
+
   defp setup_clean_shared_discovery do
     terminate_shared = fn ->
       case Process.whereis(MingaAgent.ModelDiscovery) do

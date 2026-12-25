@@ -282,7 +282,13 @@ defmodule MingaEditor.State.Launchpad do
         List.first(ids)
       end
 
-    %{home | composer_focused?: false, focused_id: focused, pending_g?: false}
+    %{
+      home
+      | composer_focused?: false,
+        focused_id: focused,
+        pending_g?: false,
+        pending_submit?: false
+    }
   end
 
   @doc "Toggles focus between the prompt composer and the list."
