@@ -2567,6 +2567,7 @@ defmodule Minga.Config.Writer do
             persist_versions: Map.merge(recovered_seqs, state.persist_versions)
         }
 
+        record_restored_edits_in_history(next_state)
         {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
 
       {:error, _reason} = error ->
@@ -2985,6 +2986,7 @@ defmodule Minga.Config.Writer do
             loaded_identity: nil
         }
 
+        record_restored_edits_in_history(next_state)
         {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
 
       {:error, _reason} = error ->
@@ -3031,6 +3033,7 @@ defmodule Minga.Config.Writer do
                 loaded_identity: disk_identity
             }
 
+            record_restored_edits_in_history(next_state)
             {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
 
           {:error, _reason} = error ->
@@ -3134,6 +3137,61 @@ defmodule Minga.Config.Writer do
 
     pre_seqs = Map.new(pre_dirty, fn {key, _val} -> {key, clear_seq} end)
     {:ok, combined_dirty, combined_pending, Map.merge(pre_seqs, ledger_seqs)}
+  end
+
+  @spec record_restored_edits_in_history(state()) :: :ok
+  defp record_restored_edits_in_history(state) do
+    Enum.each(state.dirty_values, fn {key, value} ->
+      record_restored_dirty_edit(state, key, value)
+    end)
+
+    Enum.each(state.pending_options, fn {server, values} ->
+      record_pending_server_edits(state, server, values)
+    end)
+
+    :ok
+  end
+
+  @spec record_restored_dirty_edit(state(), option_name(), term()) :: :ok
+  defp record_restored_dirty_edit(state, key, value) do
+    seq = Map.get(state.persist_versions, key)
+
+    if is_integer(seq) and seq > 0 and
+         WriterHistory.key_version(state.history_ledger, state.history_scope, key) <= seq do
+      WriterHistory.record_queued_edits(
+        state.history_ledger,
+        state.history_scope,
+        %{key => value},
+        seq
+      )
+    end
+
+    :ok
+  end
+
+  @spec record_pending_server_edits(state(), Options.server(), %{option_name() => term()}) :: :ok
+  defp record_pending_server_edits(state, server, values) do
+    Enum.each(values, fn {key, value} ->
+      record_single_pending_option(state, server, key, value)
+    end)
+  end
+
+  @spec record_single_pending_option(state(), Options.server(), option_name(), term()) :: :ok
+  defp record_single_pending_option(state, server, key, value) do
+    seq = Map.get(state.persist_versions, key)
+
+    if is_integer(seq) and seq > 0 and
+         WriterHistory.key_version(state.history_ledger, state.history_scope, key) <= seq do
+      WriterHistory.record_queued_pending_options(
+        state.history_ledger,
+        state.history_scope,
+        server,
+        %{key => value},
+        seq
+      )
+    end
+
+    :ok
   end
 
   @spec merge_pending_option_maps(

@@ -7,6 +7,7 @@ defmodule MingaEditor.OnboardingPersistenceTest do
   alias Minga.Config.OnboardingWriter
   alias Minga.Config.Options
   alias Minga.Config.Writer
+  alias Minga.Config.WriterHistory
   alias MingaEditor.Commands.Onboarding, as: OnboardingCommands
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.RenderModel.UI.OnboardingBuilder
@@ -3136,6 +3137,86 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert File.read!(gui_b) == original_gui
       assert :ok = Writer.flush(via_writer)
       assert File.read!(gui_b) =~ "set :font_size, 15"
+    end
+
+    test "Finish pair compensation preserves restored queued edits across a second replacement Writer restart before debounce" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+      File.write!(gui_path, original_gui)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_path, 0o600)
+
+      reg_name = :"onboarding_second_restart_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg_name})
+      via_writer = {:via, Registry, {reg_name, :writer}}
+
+      writer_1 =
+        start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000}, id: :w_sec_1)
+
+      history_scope = :sys.get_state(writer_1).history_scope
+      assert :ok = Writer.persist(writer_1, :font_size, 15)
+
+      proxy =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg_name, :writer, :ok)
+
+          proxy_restart_on_restore_loop(
+            reg_name,
+            via_writer,
+            writer_1,
+            gui_path,
+            fn -> File.write!(config_path, "use Minga.Config\n# external change\n") end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.whereis(reg_name) do
+          case Registry.lookup(reg_name, :writer) do
+            [{pid, _val}] ->
+              if Process.alive?(pid) and pid != proxy, do: GenServer.stop(pid, :normal, 1_000)
+
+            [] ->
+              :ok
+          end
+        end
+      end)
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via_writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "Setup restored"
+      refute onb.save_error =~ "could not be re-queued"
+      assert File.read!(gui_path) == original_gui
+      assert Writer.pending?(via_writer)
+
+      assert %{font_size: {15, _seq}} =
+               WriterHistory.queued_edits(WriterHistory.default_ledger(), history_scope)
+
+      assert [{replacement_1, _}] = Registry.lookup(reg_name, :writer)
+      ref_1 = Process.monitor(replacement_1)
+      Process.exit(replacement_1, :kill)
+      assert_receive {:DOWN, ^ref_1, :process, ^replacement_1, :killed}
+
+      {:ok, replacement_2} =
+        GenServer.start(Writer, [path: gui_path, debounce_ms: 10_000], name: via_writer)
+
+      assert Writer.pending?(replacement_2)
+      assert :ok = Writer.flush(replacement_2)
+      assert File.read!(gui_path) =~ "set :font_size, 15"
+      assert WriterHistory.queued_edits(WriterHistory.default_ledger(), history_scope) == %{}
     end
 
     test "Finish pair compensation carries verified_restored? across harmless post-restore edits on former retargeted file" do

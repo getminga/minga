@@ -2654,6 +2654,87 @@ defmodule Minga.Config.WriterTest do
 
       assert File.read!(gui_path) == newer
     end
+
+    test "retargeted restore re-records restored edits into WriterHistory for later restarts without beating newer edits" do
+      root = tmp_dir("writer-restore-rehistory")
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      gui_a = Path.join(root, "gui_a.exs")
+      gui_b = Path.join(root, "gui_b.exs")
+      gui_link = Path.join(root, "gui.exs")
+      original_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      original_b = "use Minga.Config\n\nset :tab_width, 4\n"
+
+      File.write!(gui_a, original_a)
+      File.write!(gui_b, original_b)
+      File.chmod!(gui_a, 0o600)
+      File.chmod!(gui_b, 0o600)
+      File.ln_s!(gui_a, gui_link)
+      scope = gui_link
+
+      {:ok, writer_1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_link,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert :ok = Writer.persist(writer_1, :font_size, 15)
+      token = make_ref()
+      assert :ok = Writer.clear_options(writer_1, [:theme], commit_observer: {self(), token})
+      assert_receive {:clear_receipt, ^token, receipt}
+      :ok = GenServer.stop(writer_1, :normal)
+
+      File.rm!(gui_link)
+      File.ln_s!(gui_b, gui_link)
+
+      {:ok, writer_2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_link,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      assert :ok = Writer.restore_cleared_overlay(writer_2, receipt)
+      assert File.read!(gui_a) == original_a
+      assert Writer.pending?(writer_2)
+      assert %{font_size: {15, _seq}} = WriterHistory.queued_edits(ledger, scope)
+
+      # Kill the first replacement Writer before debounce and verify a second replacement
+      # recovers and flushes :font_size, then retires it from WriterHistory.
+      ref_2 = Process.monitor(writer_2)
+      Process.exit(writer_2, :kill)
+      assert_receive {:DOWN, ^ref_2, :process, ^writer_2, :killed}
+
+      {:ok, writer_3} =
+        GenServer.start(Writer,
+          name: nil,
+          path: gui_link,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: scope
+        )
+
+      on_exit(fn -> if Process.alive?(writer_3), do: GenServer.stop(writer_3, :normal, 1_000) end)
+
+      assert Writer.pending?(writer_3)
+      assert :ok = Writer.flush(writer_3)
+      flushed_b = File.read!(gui_b)
+      assert flushed_b =~ "set :font_size, 15"
+      assert flushed_b =~ "set :tab_width, 4"
+      assert WriterHistory.queued_edits(ledger, scope) == %{}
+
+      # A newer edit already recorded in WriterHistory is never beaten by re-recording an older receipt.
+      newer_seq = System.unique_integer([:monotonic, :positive])
+      WriterHistory.record_queued_edits(ledger, scope, %{font_size: 20}, newer_seq)
+      assert :ok = Writer.sync_restored_overlay(writer_3, receipt, verified_restored?: true)
+      assert %{font_size: {20, ^newer_seq}} = WriterHistory.queued_edits(ledger, scope)
+    end
   end
 
   defp tmp_dir(prefix) do
