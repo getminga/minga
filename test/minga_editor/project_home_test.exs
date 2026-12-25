@@ -1632,7 +1632,8 @@ defmodule MingaEditor.ProjectHomeTest do
 
       project_server =
         start_supervised!(
-          {Minga.Project, name: nil, subscribe: false},
+          {Minga.Project,
+           name: nil, subscribe: false, file_find_module: Minga.Project.SlowFileFind},
           id: {:project, System.unique_integer([:positive])}
         )
 

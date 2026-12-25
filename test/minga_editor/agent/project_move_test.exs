@@ -33,7 +33,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     project_server =
       start_supervised!(
-        {Project, name: nil, known_projects_file: config_file},
+        {Project,
+         name: nil,
+         subscribe: false,
+         known_projects_file: config_file,
+         file_find_module: Minga.Project.SlowFileFind},
         id: {:project, System.unique_integer([:positive])}
       )
 
