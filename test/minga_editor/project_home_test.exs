@@ -569,6 +569,46 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).shell_runtime.state.modal == :none
   end
 
+  test "mismatched offer on singleton surfaces 192 and 193 leaves Home and New project modal unchanged",
+       ctx do
+    editor = open_home(ctx)
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Keep"}}}
+    )
+
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep"
+
+    send(
+      editor.editor,
+      {:minga_input,
+       {:gui_action, {:surface_action_payload, 192, 2, "composer_change", 0, 0, "Ignored"}}}
+    )
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action, 192, 2, "composer_submit", 0}}}
+    )
+
+    assert showing_home?(editor)
+    assert editor_state(editor).workspace.launchpad.composer_text == "Keep"
+
+    send_keys_sync(editor, "<Space>pn")
+    assert {:new_project, initial_modal} = editor_state(editor).shell_runtime.state.modal
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:surface_action_payload, 193, 2, "change", 0, 0, "~"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 2, "submit", 0}}})
+    send(editor.editor, {:minga_input, {:gui_action, {:surface_action, 193, 2, "cancel", 0}}})
+
+    assert editor_state(editor).shell_runtime.state.modal == {:new_project, initial_modal}
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 

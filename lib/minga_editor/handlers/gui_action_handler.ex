@@ -104,13 +104,12 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defguardp is_new_project_modal_surface_action(action)
             when is_tuple(action) and
                    ((tuple_size(action) == 5 and elem(action, 0) == :surface_action and
-                       elem(action, 1) == 193 and is_integer(elem(action, 2)) and
-                       elem(action, 2) > 0 and elem(action, 3) in ["submit", "cancel"] and
-                       elem(action, 4) == 0) or
+                       elem(action, 1) == 193 and elem(action, 2) == 1 and
+                       elem(action, 3) in ["submit", "cancel"] and elem(action, 4) == 0) or
                       (tuple_size(action) == 7 and elem(action, 0) == :surface_action_payload and
-                         elem(action, 1) == 193 and is_integer(elem(action, 2)) and
-                         elem(action, 2) > 0 and elem(action, 3) == "change" and
-                         elem(action, 4) == 0 and elem(action, 5) == 0))
+                         elem(action, 1) == 193 and elem(action, 2) == 1 and
+                         elem(action, 3) == "change" and elem(action, 4) == 0 and
+                         elem(action, 5) == 0))
 
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
@@ -510,7 +509,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
-  defp dispatch_action(state, {:surface_action, 192, _offer, action_id, row_id}) do
+  defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
     case {action_id, row_id} do
       {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
       {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
@@ -524,17 +523,11 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
-         {:surface_action_payload, 192, _offer, "composer_change", 0, 0, text}
+         {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}
        ),
        do: Commands.Launchpad.change_composer(state, text)
 
-  defp dispatch_action(
-         state,
-         {:surface_action_payload, 192, _offer, _action, _row, _aux, _payload}
-       ),
-       do: state
-
-  defp dispatch_action(state, {:surface_action, 193, _offer, action_id, row_id}) do
+  defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
     case {action_id, row_id} do
       {"submit", 0} -> Commands.Launchpad.new_project_modal_submit(state)
       {"cancel", 0} -> Commands.Launchpad.new_project_modal_cancel(state)
@@ -544,22 +537,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   defp dispatch_action(
          state,
-         {:surface_action_payload, 193, _offer, "change", 0, 0, path_text}
+         {:surface_action_payload, 193, 1, "change", 0, 0, path_text}
        ),
        do: Commands.Launchpad.new_project_modal_change(state, path_text)
 
-  defp dispatch_action(
-         state,
-         {:surface_action_payload, 193, _offer, _action, _row, _aux, _payload}
-       ),
-       do: state
-
-  defp dispatch_action(state, {:surface_action, 194, _offer, action_id, row_id}),
+  defp dispatch_action(state, {:surface_action, 194, 1, action_id, row_id}),
     do: dispatch_onboarding_surface_action(state, action_id, row_id)
 
   defp dispatch_action(
          state,
-         {:surface_action_payload, 194, _offer, action_id, 0, 0, payload}
+         {:surface_action_payload, 194, 1, action_id, 0, 0, payload}
        ) do
     case action_id do
       "select_step" when byte_size(payload) in 1..255 ->
@@ -582,10 +569,15 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end
   end
 
+  defp dispatch_action(state, {:surface_action, surface_id, _offer, _action_id, _row_id})
+       when surface_id in [192, 193, 194],
+       do: state
+
   defp dispatch_action(
          state,
-         {:surface_action_payload, 194, _offer, _action, _row, _aux, _payload}
-       ),
+         {:surface_action_payload, surface_id, _offer, _action, _row, _aux, _payload}
+       )
+       when surface_id in [192, 193, 194],
        do: state
 
   defp dispatch_action(

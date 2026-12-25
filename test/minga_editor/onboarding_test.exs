@@ -985,6 +985,30 @@ defmodule MingaEditor.OnboardingTest do
       assert {:onboarding, onboarding} = updated.shell_runtime.state.modal
       assert onboarding.available_fonts == ["JetBrains Mono", "SF Mono", "Fira Code"]
     end
+
+    test "ignores mismatched offer on surface 194 without changing onboarding state" do
+      ctx = start_home_editor()
+      opened = OnboardingCommands.open(state(ctx), origin: :setup)
+      assert {:onboarding, initial} = opened.shell_runtime.state.modal
+
+      after_next = GuiActionHandler.dispatch(opened, {:surface_action, 194, 2, "next", 0})
+
+      after_theme =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 2, "set_theme", 0, 0, "astrodark"}
+        )
+
+      after_fonts =
+        GuiActionHandler.dispatch(
+          opened,
+          {:surface_action_payload, 194, 2, "set_available_fonts", 0, 0, "Menlo\nFira Code"}
+        )
+
+      assert after_next.shell_runtime.state.modal == {:onboarding, initial}
+      assert after_theme.shell_runtime.state.modal == {:onboarding, initial}
+      assert after_fonts.shell_runtime.state.modal == {:onboarding, initial}
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

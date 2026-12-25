@@ -278,7 +278,24 @@ defmodule Minga.Frontend.Adapter.GUI.StructuredListEncoderTest do
                {:error, :malformed}
     end
 
-    assert Protocol.decode_event(encode.(194, 0, "next", 0)) == {:error, :malformed}
+    for offer <- [0, 2] do
+      assert Protocol.decode_event(encode.(192, offer, "composer_submit", 0)) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(192, offer, "composer_change", 0, 0, "x")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode.(193, offer, "submit", 0)) == {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(193, offer, "change", 0, 0, "x")) ==
+               {:error, :malformed}
+
+      assert Protocol.decode_event(encode.(194, offer, "next", 0)) == {:error, :malformed}
+
+      assert Protocol.decode_event(encode_payload.(194, offer, "select_step", 0, 0, "keys")) ==
+               {:error, :malformed}
+    end
+
     assert Protocol.decode_event(encode.(195, 1, "next", 0)) == {:error, :malformed}
 
     assert Protocol.decode_event(encode_payload.(195, 1, "select_step", 0, 0, "keys")) ==

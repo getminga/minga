@@ -1106,7 +1106,7 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len),
           row_id::64>>
       )
-      when surface_id in [192, 193, 194] and offer > 0 and action_len > 0 do
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
     if valid_singleton_surface_action?(surface_id, action_id, row_id) do
       {:ok, {:surface_action, surface_id, offer, action_id, row_id}}
     else
@@ -1119,8 +1119,20 @@ defmodule MingaEditor.Frontend.Protocol.GUI do
         <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
           aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
       )
-      when (surface_id in 0..7 or surface_id in 128..131 or surface_id in [192, 193, 194]) and
-             offer > 0 and action_len > 0 do
+      when (surface_id in 0..7 or surface_id in 128..131) and offer > 0 and action_len > 0 do
+    if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
+      {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
+    else
+      :error
+    end
+  end
+
+  def decode_gui_action(
+        @gui_action_surface_action_payload,
+        <<surface_id::8, offer::64, action_len::8, action_id::binary-size(action_len), row_id::64,
+          aux_id::64, payload_len::16, payload::binary-size(payload_len)>>
+      )
+      when surface_id in [192, 193, 194] and offer == 1 and action_len > 0 do
     if valid_surface_action_payload?(surface_id, action_id, row_id, aux_id, payload) do
       {:ok, {:surface_action_payload, surface_id, offer, action_id, row_id, aux_id, payload}}
     else
