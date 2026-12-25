@@ -23,6 +23,18 @@ defmodule MingaEditor.Commands.ProjectTest do
 
   @moduletag :tmp_dir
 
+  setup do
+    Project.close()
+    _ = Call.state(Project)
+
+    on_exit(fn ->
+      Project.close()
+      _ = Call.state(Project)
+    end)
+
+    :ok
+  end
+
   test "switch project activates one workspace lifecycle end to end" do
     root =
       Path.join(System.tmp_dir!(), "minga-explicit-project-#{System.unique_integer([:positive])}")
@@ -499,6 +511,8 @@ defmodule MingaEditor.Commands.ProjectTest do
     end)
 
     # Broad roots ($HOME or /) are refused by Root.directory/1, leaving Project.snapshot/1 nil.
+    Project.close()
+    _ = Call.state(Project)
     Project.switch(home)
     _ = Call.state(Project)
     assert Project.snapshot() == nil
