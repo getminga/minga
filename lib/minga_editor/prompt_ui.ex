@@ -119,6 +119,15 @@ defmodule MingaEditor.PromptUI do
   def close(state), do: ModalWorkflow.dismiss(state)
 
   @doc """
+  Cancels the open prompt, invoking its handler's `on_cancel` callback.
+  """
+  @spec cancel(state()) :: state()
+  def cancel(%{shell_runtime: %{state: %{modal: {:prompt, %PromptPayload{} = payload}}}} = state),
+    do: do_cancel(state, payload)
+
+  def cancel(state), do: state
+
+  @doc """
   Returns true if a prompt is currently open.
   """
   @spec open?(state()) :: boolean()

@@ -1214,6 +1214,23 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert cancelled.shell_runtime.state.modal == :none
       assert ProjectMove.pending_scratch_confirmations(cancelled) == %{}
       assert cancelled.shell_runtime.state.notice.message =~ "cancelled"
+
+      # Pressing Ctrl-G (Interrupt) on an open MoveToProjectConfirm also cancels and does not reopen it.
+      reprompted =
+        cancelled
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               reprompted.shell_runtime.state.modal
+
+      ctrl_g_cancelled = Router.route_key(reprompted, 7, 0)
+      assert ctrl_g_cancelled.shell_runtime.state.modal == :none
+      assert ProjectMove.pending_scratch_confirmations(ctrl_g_cancelled) == %{}
+      assert ctrl_g_cancelled.agent_connection.project_move_requests == %{}
     end
 
     test "AC2: retains scratch confirmation during pending_quit and disk conflict, showing once cleared",
@@ -1480,6 +1497,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: scratch_a, project_root: dir_a]
         )
 
+      third_session_a =
+        start_session(
+          session_id: id_a,
+          provider_opts: [working_folder: scratch_a, project_root: dir_a]
+        )
+
       target_open = Path.join(dir, "scratch-restart-open")
 
       open_prompt_state =
@@ -1515,18 +1538,26 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_tool_moves(stale_after_restart) == %{}
       refute_received {:project_move_event, _}
 
-      # Retained confirmation in the background also updates to new_session_a and executes on return.
+      # Retained confirmation in the background also updates across restarts (new_session_a -> third_session_a).
       retained_and_restarted =
         stale_after_restart
         |> ConversationWorkflow.open(id_b)
         |> then(fn bg_state ->
           assert Map.has_key?(ProjectMove.pending_scratch_confirmations(bg_state), id_a)
-          ProjectMove.session_restarted(bg_state, id_a, new_session_a, new_session_a)
+
+          bg_state
+          |> Conversations.update(
+            id_a,
+            &Conversation.refresh_session_pid(&1, new_session_a, third_session_a)
+          )
+          |> ProjectMove.session_restarted(id_a, new_session_a, third_session_a)
         end)
         |> ConversationWorkflow.open(id_a)
 
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: final_ctx}}} =
                retained_and_restarted.shell_runtime.state.modal
+
+      assert final_ctx.pending.session == third_session_a
 
       done =
         MoveToProjectConfirm.on_submit(
@@ -1537,7 +1568,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         |> await_editor_move_event()
 
       {:ok, canon_open} = Minga.Project.Root.canonical_path(target_open)
-      assert Session.working_folder(new_session_a) == {:project, canon_open}
+      assert Session.working_folder(third_session_a) == {:project, canon_open}
       assert done.shell_runtime.state.notice.message =~ "moved chat and scratch files"
     end
 

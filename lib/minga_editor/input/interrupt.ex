@@ -19,6 +19,7 @@ defmodule MingaEditor.Input.Interrupt do
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Input.CUA.TUISpaceLeader
   alias MingaEditor.PickerUI
+  alias MingaEditor.PromptUI
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -234,6 +235,10 @@ defmodule MingaEditor.Input.Interrupt do
   end
 
   defp mode_state_dirty?(_current, _fresh), do: true
+
+  defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: {:prompt, _}}}} = state, resets}) do
+    {PromptUI.cancel(state), ["modal dismissed" | resets]}
+  end
 
   defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do
     if ModalOverlay.active?(modal) and not live_conflict_modal?(modal) do

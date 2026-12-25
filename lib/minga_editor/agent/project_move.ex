@@ -1007,7 +1007,9 @@ defmodule MingaEditor.Agent.ProjectMove do
         put_pending_tool_move(next_state, session_id, target_path)
 
       nil ->
-        put_pending_tool_move(state, session_id, target_path)
+        state
+        |> clear_request_state(session_id, ref)
+        |> NoticeWorkflow.publish(format_error(:no_session))
     end
   end
 
