@@ -33,6 +33,7 @@ defmodule Minga.Test.Storyboard.Model do
           | :diagnostics_drawer
           | :quickfix_drawer
           | :install_output_drawer
+          | :extensions_drawer
           | :output_drawer
           | :task_review
           | :observatory
@@ -140,6 +141,7 @@ defmodule Minga.Test.Storyboard.Model do
     :diagnostics_drawer,
     :quickfix_drawer,
     :install_output_drawer,
+    :extensions_drawer,
     :output_drawer
   ]
 
@@ -332,6 +334,7 @@ defmodule Minga.Test.Storyboard.Model do
       diagnostics_drawer: structured_list_open?(ui.structured_lists, :diagnostics),
       quickfix_drawer: structured_list_open?(ui.structured_lists, :quickfix),
       install_output_drawer: match?(%{offer: offer} when offer > 0, ui.install_output_drawer),
+      extensions_drawer: extensions_drawer_from_lists(ui.structured_lists) != nil,
       output_drawer: match?(%{offer: offer} when offer > 0, ui.output_drawer),
       observatory: visible?(ui.observatory),
       extension_overlay: visible?(ui.extension_overlay)
@@ -375,6 +378,29 @@ defmodule Minga.Test.Storyboard.Model do
   end
 
   defp popover_card_open?(_cards, _surface_id), do: false
+
+  @doc "Returns the open Extensions structured list drawer (`:install_output` without `FLAG_CONTIGUOUS_IDS`), or `nil`."
+  @spec extensions_drawer(t()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  def extensions_drawer(%__MODULE__{ui: %UI{structured_lists: lists}}),
+    do: extensions_drawer_from_lists(lists)
+
+  @spec extensions_drawer_from_lists(term()) :: Minga.RenderModel.UI.StructuredList.t() | nil
+  defp extensions_drawer_from_lists(lists) when is_list(lists) do
+    Enum.find(lists, fn
+      %Minga.RenderModel.UI.StructuredList{
+        surface_id: :install_output,
+        offer: offer,
+        flags: flags
+      }
+      when offer > 0 ->
+        Bitwise.band(flags, 0x20) == 0
+
+      _other ->
+        false
+    end)
+  end
+
+  defp extensions_drawer_from_lists(_lists), do: nil
 
   @spec structured_list_open?(term(), atom()) :: boolean()
   defp structured_list_open?(lists, surface_id) when is_list(lists) do

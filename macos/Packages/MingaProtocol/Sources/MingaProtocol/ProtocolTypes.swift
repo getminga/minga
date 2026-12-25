@@ -864,11 +864,12 @@ public enum Wire {
         public let subtitle: String
         public let badge: String
         public let meta: String
+        public let actions: [StructuredListControl]
 
         public init(
             id: UInt64, glyph: StructuredListGlyph = .none, tone: StructuredListTone = .none,
             flags: StructuredListRowFlags = [], title: String, subtitle: String = "",
-            badge: String = "", meta: String = ""
+            badge: String = "", meta: String = "", actions: [StructuredListControl] = []
         ) {
             self.id = id
             self.glyph = glyph
@@ -878,6 +879,7 @@ public enum Wire {
             self.subtitle = subtitle
             self.badge = badge
             self.meta = meta
+            self.actions = actions
         }
     }
 

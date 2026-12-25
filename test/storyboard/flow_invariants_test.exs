@@ -254,6 +254,18 @@ defmodule Minga.Storyboard.FlowInvariantsTest do
        when offer > 0,
        do: true
 
+  # Generic structured-list drawers (such as Extensions) offer controls, hints, or empty-state actions.
+  defp drawer_offers_action?(%Model{ui: %{structured_lists: lists}}) when is_list(lists) do
+    Enum.any?(lists, fn
+      %{offer: offer, focused?: true, controls: controls, hints: hints, empty: empty}
+      when offer > 0 ->
+        controls != [] or hints != [] or match?(%{actions: [_ | _]}, empty)
+
+      _other ->
+        false
+    end)
+  end
+
   defp drawer_offers_action?(%Model{}), do: false
 
   defp peek_offers_action?(%Model{

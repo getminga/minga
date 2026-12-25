@@ -51,6 +51,7 @@ const FLAG_SELECTION_ONLY_WHEN_FOCUSED: u8 = 0x02;
 const FLAG_SHOW_CURRENT_ARROW: u8 = 0x04;
 const FLAG_FOLLOW: u8 = 0x08;
 const FLAG_RESIZABLE: u8 = 0x10;
+const FLAG_CONTIGUOUS_IDS: u8 = 0x20;
 
 // Row flags (`docs/protocol_schema.toml`, `structured_list_row`).
 const ROW_TITLE_ACCENT: u8 = 0x01;
@@ -220,7 +221,8 @@ impl RowViewState {
             focused,
             allows_hits,
             is_output: drawer.surface_id == StructuredListSurface::Output,
-            is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput,
+            is_install_output: drawer.surface_id == StructuredListSurface::InstallOutput
+                && (drawer.flags & FLAG_CONTIGUOUS_IDS != 0),
         }
     }
 }
@@ -234,6 +236,7 @@ struct RowWidgets {
     spacer: gtk::Box,
     badge: gtk::Label,
     meta: gtk::Label,
+    row_actions_box: gtk::Box,
     visit_button: gtk::Button,
     trace_button: gtk::Button,
     trace_label: gtk::Label,
@@ -279,6 +282,14 @@ impl RowWidgets {
             .css_classes(["minga-structured-list-meta"])
             .build();
 
+        let row_actions_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .css_classes(["minga-structured-list-row-actions"])
+            .build();
+
         line.append(&lead);
         line.append(&title);
         line.append(&subtitle);
@@ -309,6 +320,7 @@ impl RowWidgets {
             .hexpand(true)
             .build();
         main_row.append(&button);
+        main_row.append(&row_actions_box);
         main_row.append(&visit_button);
 
         let trace_label = gtk::Label::builder()
@@ -339,6 +351,7 @@ impl RowWidgets {
             spacer,
             badge,
             meta,
+            row_actions_box,
             visit_button,
             trace_button,
             trace_label,
@@ -346,24 +359,27 @@ impl RowWidgets {
         }
     }
 
-    fn wire_actions(&self, actions: &Rc<Actions>, slot: Rc<RefCell<Option<ListRow>>>) {
-        let is_select_surface = matches!(
-            actions.surface,
-            StructuredListSurface::Output | StructuredListSurface::InstallOutput
-        );
-        let row_action = if is_select_surface {
-            b"select".as_slice()
-        } else {
-            b"visit".as_slice()
-        };
-
+    fn wire_actions(
+        &self,
+        actions: &Rc<Actions>,
+        slot: Rc<RefCell<Option<ListRow>>>,
+        view_state: Rc<Cell<RowViewState>>,
+    ) {
         let s = Rc::clone(&slot);
         let a = Rc::clone(actions);
-        let action_bytes = row_action.to_vec();
+        let vs = Rc::clone(&view_state);
         connect_button(
             &self.button,
             move || s.borrow().as_ref().map(|entry| (entry.offer, entry.row.id)),
-            move |offer, row_id| a.send_for_offer(offer, action_bytes.clone(), row_id),
+            move |offer, row_id| {
+                let state = vs.get();
+                let action_bytes = if state.is_output || state.is_install_output {
+                    b"select".to_vec()
+                } else {
+                    b"visit".to_vec()
+                };
+                a.send_for_offer(offer, action_bytes, row_id);
+            },
         );
 
         let s = Rc::clone(&slot);
@@ -383,7 +399,7 @@ impl RowWidgets {
         );
     }
 
-    fn bind(&self, entry: &ListRow, state: RowViewState) {
+    fn bind(&self, entry: &ListRow, state: RowViewState, actions: &Rc<Actions>) {
         let row = &entry.row;
         *self.bound.borrow_mut() = Some(entry.clone());
 
@@ -471,6 +487,39 @@ impl RowWidgets {
         } else {
             self.meta.set_label(safe_text(&row.meta).as_ref());
             self.meta.set_visible(true);
+        }
+
+        while let Some(child) = self.row_actions_box.first_child() {
+            self.row_actions_box.remove(&child);
+        }
+        if row.actions.is_empty() {
+            self.row_actions_box.set_visible(false);
+        } else {
+            for action in &row.actions {
+                let label = safe_text(&action.label);
+                let a11y = if action.accessibility_label.is_empty() {
+                    label.clone().into_owned()
+                } else {
+                    safe_text(&action.accessibility_label).into_owned()
+                };
+                let btn = gtk::Button::builder()
+                    .label(label.as_ref())
+                    .valign(gtk::Align::Center)
+                    .focus_on_click(false)
+                    .sensitive(state.allows_hits && (action.flags & CONTROL_DISABLED == 0))
+                    .css_classes(["minga-structured-list-row-action"])
+                    .build();
+                btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
+                let offer = entry.offer;
+                let row_id = row.id;
+                let action_id = action.action_id.clone();
+                let a = Rc::clone(actions);
+                btn.connect_clicked(move |_| {
+                    a.send_for_offer(offer, action_id.clone(), row_id);
+                });
+                self.row_actions_box.append(&btn);
+            }
+            self.row_actions_box.set_visible(true);
         }
 
         self.visit_button
@@ -624,6 +673,7 @@ pub struct StructuredListDrawer {
     frame: DrawerFrame,
     divider: gtk::Box,
     title: gtk::Label,
+    subtitle: gtk::Label,
     status_mark: gtk::Label,
     status_label: gtk::Label,
     filters_box: gtk::Box,
@@ -679,6 +729,11 @@ impl StructuredListDrawer {
             .xalign(0.0)
             .css_classes(["minga-structured-list-title"])
             .build();
+        let subtitle = gtk::Label::builder()
+            .visible(false)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-structured-list-subtitle"])
+            .build();
         let status_mark = gtk::Label::builder()
             .visible(false)
             .css_classes(["minga-structured-list-status-mark"])
@@ -711,6 +766,7 @@ impl StructuredListDrawer {
             .css_classes(["minga-structured-list-header"])
             .build();
         header.append(&title);
+        header.append(&subtitle);
         header.append(&status_mark);
         header.append(&status_label);
         header.append(&filters_box);
@@ -729,6 +785,7 @@ impl StructuredListDrawer {
 
         let setup_widgets = Rc::clone(&widgets);
         let setup_actions = Rc::clone(&actions);
+        let setup_state = Rc::clone(&view_state);
         factory.connect_setup(move |_, object| {
             let item = object
                 .downcast_ref::<gtk::ListItem>()
@@ -738,7 +795,7 @@ impl StructuredListDrawer {
             item.set_focusable(false);
             let row_widgets = RowWidgets::new();
             let slot = Rc::new(RefCell::new(None));
-            row_widgets.wire_actions(&setup_actions, Rc::clone(&slot));
+            row_widgets.wire_actions(&setup_actions, Rc::clone(&slot), Rc::clone(&setup_state));
             item.set_child(Some(&row_widgets.outer));
             setup_widgets
                 .borrow_mut()
@@ -749,6 +806,7 @@ impl StructuredListDrawer {
         let bind_realized = Rc::clone(&realized);
         let bind_realized_widgets = Rc::clone(&realized_widgets);
         let bind_state = Rc::clone(&view_state);
+        let bind_actions = Rc::clone(&actions);
         factory.connect_bind(move |_, object| {
             let item = object
                 .downcast_ref::<gtk::ListItem>()
@@ -761,7 +819,7 @@ impl StructuredListDrawer {
             let row_id = entry.row.id;
             if let Some((row_widgets, slot)) = bind_widgets.borrow().get(&key) {
                 *slot.borrow_mut() = Some(entry.clone());
-                row_widgets.bind(&entry, bind_state.get());
+                row_widgets.bind(&entry, bind_state.get(), &bind_actions);
                 bind_realized.borrow_mut().insert(row_id, key);
                 let widget: &gtk::Widget = row_widgets.outer.upcast_ref();
                 bind_realized_widgets
@@ -945,6 +1003,7 @@ impl StructuredListDrawer {
             frame,
             divider,
             title,
+            subtitle,
             status_mark,
             status_label,
             filters_box,
@@ -1204,7 +1263,9 @@ impl StructuredListDrawer {
         let title_text = safe_text(&drawer.title);
         self.title.set_label(title_text.as_ref());
         self.title.set_hexpand(false);
-        let region_label = if self.surface == StructuredListSurface::InstallOutput {
+        let is_install_log = self.surface == StructuredListSurface::InstallOutput
+            && (drawer.flags & FLAG_CONTIGUOUS_IDS != 0);
+        let region_label = if is_install_log {
             format!("{title_text} install output")
         } else {
             title_text.into_owned()
@@ -1212,7 +1273,22 @@ impl StructuredListDrawer {
         self.frame
             .update_property(&[gtk::accessible::Property::Label(&region_label)]);
 
-        if drawer.status_label.is_empty() {
+        if drawer.subtitle.is_empty() {
+            self.subtitle.set_visible(false);
+            self.subtitle.set_label("");
+        } else {
+            let failed = state_mark_role_class(SpineState::Failed);
+            toggle_class(
+                &self.subtitle,
+                &failed,
+                drawer.status == StructuredListStatus::Error,
+            );
+            self.subtitle
+                .set_label(safe_text(&drawer.subtitle).as_ref());
+            self.subtitle.set_visible(true);
+        }
+
+        if drawer.status_label.is_empty() || !drawer.subtitle.is_empty() {
             self.status_mark.set_visible(false);
             self.status_label.set_visible(false);
         } else {

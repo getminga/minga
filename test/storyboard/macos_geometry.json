@@ -81,6 +81,9 @@
         "install_output_drawer": {
           "rows": 27
         },
+        "extensions_drawer": {
+          "rows": 27
+        },
         "switcher_drawer": {
           "rows": 27
         },

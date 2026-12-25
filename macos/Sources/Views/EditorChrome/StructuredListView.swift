@@ -27,6 +27,7 @@ public struct StructuredListView: View {
 
     public var body: some View {
         let list = state.list
+        let isInstallLog = list.surface == .installOutput && list.flags.contains(.contiguousIDs)
         let allowsHits = !list.flags.contains(.requiresFocusForHitTesting) || list.focused
         let isResizable = list.flags.contains(.resizable) && (10...60).contains(list.heightPercent)
         let targetHeight = isResizable
@@ -41,7 +42,7 @@ public struct StructuredListView: View {
                 resizeHandle(list, height: targetHeight)
             } else {
                 Rectangle()
-                    .fill(list.focused ? theme.accent : theme.chromeSecondaryFg.opacity(0.45))
+                    .fill(list.focused ? theme.roleColor(.focus) : theme.roleColor(.border).opacity(0.55))
                     .frame(height: Spacing.pixel)
             }
 
@@ -50,14 +51,21 @@ public struct StructuredListView: View {
                     controlHeader(list, compact: false)
                     controlHeader(list, compact: true)
                 }
-                .listDrawerHeader(surfaceFg: theme.editorFg, fixedHeight: false)
+                .padding(.horizontal, ListDrawerMetrics.sideInset)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .background(theme.roleColor(.surfaceBar))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(theme.roleColor(.border).opacity(0.28))
+                        .frame(height: Spacing.pixel)
+                }
             } else {
                 header(list)
             }
 
-            if list.surface == .installOutput {
+            if isInstallLog {
                 Rectangle()
-                    .fill(theme.chromeSecondaryFg.opacity(0.2))
+                    .fill(theme.roleColor(.border).opacity(0.28))
                     .frame(height: Spacing.pixel)
             }
 
@@ -65,18 +73,18 @@ public struct StructuredListView: View {
 
             if !list.footerCaption.isEmpty || list.controls.contains(where: { $0.kind == .footer }) {
                 Rectangle()
-                    .fill(theme.chromeSecondaryFg.opacity(0.2))
+                    .fill(theme.roleColor(.border).opacity(0.28))
                     .frame(height: Spacing.pixel)
                 footer(list)
             }
         }
         .frame(height: displayedHeight)
-        .background(theme.editorBg)
+        .background(theme.roleColor(.surface))
         .anatomyPart("drawer")
         .accessibilityElement(children: .contain)
         .allowsHitTesting(allowsHits)
-        .modifier(OptionalTextSelectionDisabled(disabled: list.surface == .installOutput))
-        .accessibilityLabel(list.surface == .installOutput ? "\(list.title) install output" : list.title)
+        .modifier(OptionalTextSelectionDisabled(disabled: isInstallLog))
+        .accessibilityLabel(isInstallLog ? "\(list.title) install output" : list.title)
         .modifier(OptionalAccessibilityIdentifier(id: list.surface == .output ? "output-drawer" : nil))
     }
 
@@ -127,20 +135,61 @@ public struct StructuredListView: View {
         let toolbar = list.controls.filter { $0.kind == .toolbar }
         return HStack(spacing: ListDrawerMetrics.headerGap) {
             Text(list.title)
-                .font(Typography.font(.emphasis, weight: .semibold))
+                .font(Typography.font(.body, weight: .semibold))
                 .lineLimit(1)
-                .foregroundStyle(theme.editorFg)
+                .foregroundStyle(theme.roleColor(.text))
                 .accessibilityAddTraits(.isHeader)
-                .anatomyPart("drawer.title", text: list.title, font: .emphasis)
+                .anatomyPart("drawer.title", text: list.title, font: .body)
                 .fixedSize()
+            if !list.subtitle.isEmpty {
+                let parts = list.subtitle.components(separatedBy: " · ")
+                HStack(spacing: 12) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                        Text(part)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(part.contains("failed") ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+            }
             ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
                 controlPill(control, list: list, compact: compact)
             }
             Spacer(minLength: 0)
             ForEach(Array(toolbar.enumerated()), id: \.offset) { _, control in
-                controlPill(control, list: list, compact: compact)
+                if !control.key.isEmpty && (controlSymbol(control) == nil || (list.surface == .installOutput && !list.flags.contains(.resizable))) {
+                    toolbarHintControl(control, list: list, compact: compact)
+                } else {
+                    controlPill(control, list: list, compact: compact)
+                }
             }
         }
+    }
+
+    private func toolbarHintControl(_ control: Wire.StructuredListControl, list: Wire.StructuredList, compact: Bool) -> some View {
+        let a11yLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
+        return Button {
+            emit(actionID: control.actionID, rowID: 0, from: list)
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Text(control.key)
+                    .font(Typography.font(.small, weight: .medium, design: .monospaced))
+                    .foregroundStyle(theme.roleColor(.focus))
+                if !compact {
+                    Text(control.label)
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(control.flags.contains(.disabled))
+        .fixedSize()
+        .accessibilityLabel(a11yLabel)
+        .help("\(a11yLabel) (\(control.key))")
     }
 
     private func controlPill(_ control: Wire.StructuredListControl, list: Wire.StructuredList, compact: Bool) -> some View {
@@ -151,6 +200,8 @@ public struct StructuredListView: View {
             return control.label
         }()
         let symbol = controlSymbol(control)
+        let isActive = control.flags.contains(.active)
+        let isFilter = control.kind == .filter
         let a11yLabel = control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel
         let helpText = control.key.isEmpty ? a11yLabel : "\(a11yLabel) (\(control.key))"
         return Button {
@@ -160,26 +211,40 @@ public struct StructuredListView: View {
                 if let symbol {
                     Image(systemName: symbol)
                         .font(Typography.font(.body))
-                        .foregroundStyle(control.flags.contains(.active) ? theme.accent : theme.chromeSecondaryFg)
+                        .foregroundStyle(isActive ? theme.roleColor(.focus) : theme.roleColor(.textMuted))
                         .accessibilityHidden(true)
                 }
                 if !compact {
                     Text(displayLabel)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .foregroundStyle(theme.editorFg)
+                        .foregroundStyle(isFilter ? (isActive ? theme.roleColor(.focus) : theme.roleColor(.textMuted)) : theme.roleColor(.text))
                 }
                 if !control.key.isEmpty {
                     Text(control.key)
                         .font(Typography.font(.small, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(theme.roleColor(.focus))
                         .accessibilityHidden(true)
                 }
             }
             .font(Typography.font(.body))
-            .padding(.horizontal, ListDrawerMetrics.pillSide)
+            .padding(.horizontal, isFilter ? Spacing.md : ListDrawerMetrics.pillSide)
             .frame(height: ListDrawerMetrics.pillHeight)
-            .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.md))
+            .background {
+                if isFilter {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(isActive ? theme.roleColor(.focus).opacity(0.12) : Color.clear)
+                } else {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .fill(theme.roleColor(.text).opacity(ListDrawerFill.chip))
+                }
+            }
+            .overlay {
+                if isFilter && isActive {
+                    RoundedRectangle(cornerRadius: Radius.md)
+                        .strokeBorder(theme.roleColor(.focus).opacity(0.40), lineWidth: Spacing.pixel)
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         }
         .buttonStyle(.plain)
@@ -301,7 +366,7 @@ public struct StructuredListView: View {
                 }
             }
             .id(list.offer)
-        } else if list.surface == .installOutput {
+        } else if list.surface == .installOutput && list.flags.contains(.contiguousIDs) {
             installOutputBody(list)
         } else {
             standardListBody(list)
@@ -420,75 +485,103 @@ public struct StructuredListView: View {
         let isSelected = (!list.flags.contains(.selectionOnlyWhenFocused) || list.focused) && row.id == list.selectedID
         let color = toneColor(row.tone)
         let marksEdge = row.flags.contains(.edgeMark) || isSelected
-        let edgeColor = row.tone == .none ? theme.accent : color
+        let edgeColor = isSelected ? theme.roleColor(.focus) : (row.tone == .none ? theme.roleColor(.focus) : color)
         let useRowA11y = !row.subtitle.isEmpty || showCurrentArrow
         let accessibilityLbl = row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)"
         let accessibilityVal = isCurrent ? "current" : ""
 
-        return Button {
-            emit(actionID: "visit", rowID: row.id, from: list)
-        } label: {
-            HStack(alignment: .center, spacing: Spacing.lg) {
-                leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, color: color)
-                Text(row.title)
-                    .font(Typography.font(.emphasis))
-                    .foregroundStyle(row.flags.contains(.titleAccent) ? theme.accent : theme.editorFg)
-                    .lineLimit(1)
-                    .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
-                    .anatomyPart("listRow.title", text: row.title, font: .emphasis)
-                if !row.subtitle.isEmpty {
-                    Text(row.subtitle)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.chromeSecondaryFg)
+        return HStack(spacing: Spacing.sm) {
+            Button {
+                emit(actionID: "visit", rowID: row.id, from: list)
+            } label: {
+                HStack(alignment: .center, spacing: Spacing.lg) {
+                    leadingMark(row: row, showCurrentArrow: showCurrentArrow, isCurrent: isCurrent, color: color)
+                    Text(row.title)
+                        .font(Typography.font(.body, weight: .medium))
+                        .foregroundStyle(row.flags.contains(.titleAccent) ? theme.roleColor(.focus) : theme.roleColor(.text))
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .truncationMode(row.flags.contains(.titleTruncateHead) ? .head : .tail)
+                        .anatomyPart("listRow.title", text: row.title, font: .body)
+                    if !row.subtitle.isEmpty {
+                        Text(row.subtitle)
+                            .font(Typography.font(.body))
+                            .foregroundStyle(row.tone == .error ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: Spacing.xl)
+                    if !row.badge.isEmpty || !row.meta.isEmpty {
+                        HStack(alignment: .center, spacing: Spacing.lg) {
+                            if !row.badge.isEmpty {
+                                Text(row.badge)
+                                    .font(Typography.font(.small))
+                                    .padding(.horizontal, ListDrawerMetrics.chipSide)
+                                    .padding(.vertical, Spacing.hairline)
+                                    .background(theme.roleColor(.text).opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                            }
+                            if !row.meta.isEmpty {
+                                Text(row.meta)
+                                    .font(Typography.font(.body, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(row.tone == .none ? theme.roleColor(.textMuted) : color)
+                                    .frame(width: metaWidth, alignment: .trailing)
+                            }
+                        }
+                        .foregroundStyle(theme.roleColor(.textMuted))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    }
                 }
-                Spacer(minLength: Spacing.xl)
-                if !row.badge.isEmpty || !row.meta.isEmpty {
-                    HStack(alignment: .center, spacing: Spacing.lg) {
-                        if !row.badge.isEmpty {
-                            Text(row.badge)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(OptionalRowAccessibility(enabled: useRowA11y, label: accessibilityLbl, value: accessibilityVal))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            if !row.actions.isEmpty {
+                HStack(spacing: Spacing.sm) {
+                    ForEach(Array(row.actions.enumerated()), id: \.offset) { _, action in
+                        let a11y = action.accessibilityLabel.isEmpty ? action.label : action.accessibilityLabel
+                        Button {
+                            emit(actionID: action.actionID, rowID: row.id, from: list)
+                        } label: {
+                            Text(action.label)
                                 .font(Typography.font(.small))
-                                .padding(.horizontal, ListDrawerMetrics.chipSide)
-                                .padding(.vertical, Spacing.hairline)
-                                .background(theme.editorFg.opacity(ListDrawerFill.chip), in: RoundedRectangle(cornerRadius: Radius.sm))
+                                .foregroundStyle(theme.roleColor(.text))
+                                .padding(.horizontal, Spacing.md)
+                                .frame(height: 20)
+                                .background(theme.roleColor(.surface), in: RoundedRectangle(cornerRadius: Radius.sm))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Radius.sm)
+                                        .strokeBorder(theme.roleColor(.border).opacity(0.28), lineWidth: Spacing.pixel)
+                                )
                         }
-                        if !row.meta.isEmpty {
-                            Text(row.meta)
-                                .font(Typography.font(.body))
-                                .monospacedDigit()
-                                .frame(width: metaWidth, alignment: .trailing)
-                        }
-                    }
-                    .foregroundStyle(theme.chromeSecondaryFg)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                }
-            }
-            .padding(.horizontal, ListDrawerMetrics.sideInset)
-            .padding(.vertical, Spacing.sm)
-            .frame(minHeight: ListDrawerMetrics.rowHeight)
-            .background {
-                ZStack {
-                    Rectangle().fill(row.flags.contains(.tinted) ? color.opacity(ListDrawerFill.tint) : theme.editorFg.opacity(ListDrawerFill.row))
-                    if isSelected {
-                        Rectangle().fill(theme.treeSelectionBg.opacity(ListDrawerFill.selected))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(a11y)
                     }
                 }
+                .layoutPriority(1)
             }
-            .overlay(alignment: .leading) {
-                if marksEdge {
-                    Rectangle().fill(edgeColor).frame(width: ListDrawerMetrics.selectionEdgeWidth)
-                        .modifier(OptionalAnatomyPart(active: isSelected, name: "listRow.selection", text: row.title))
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, ListDrawerMetrics.sideInset)
+        .frame(minHeight: 28)
+        .background {
+            ZStack {
+                Rectangle().fill(row.flags.contains(.tinted) ? color.opacity(ListDrawerFill.tint) : Color.clear)
+                if isSelected {
+                    Rectangle().fill(theme.roleColor(.focus).opacity(0.12))
+                }
+            }
+        }
+        .overlay(alignment: .leading) {
+            if marksEdge {
+                Rectangle().fill(edgeColor).frame(width: ListDrawerMetrics.selectionEdgeWidth)
+                    .modifier(OptionalAnatomyPart(active: isSelected, name: "listRow.selection", text: row.title))
+                    .allowsHitTesting(false)
+            }
+        }
         .anatomyPart("listRow")
-        .modifier(OptionalRowAccessibility(enabled: useRowA11y, label: accessibilityLbl, value: accessibilityVal))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -523,7 +616,7 @@ public struct StructuredListView: View {
     }
 
     private func metaColumnWidth(for rows: StructuredListState.Rows) -> CGFloat {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+        let font = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
         return rows.reduce(0) { widest, row in
             guard !row.meta.isEmpty else { return widest }
             return max(widest, ceil((row.meta as NSString).size(withAttributes: [.font: font]).width))
@@ -541,11 +634,11 @@ public struct StructuredListView: View {
 
     private func toneColor(_ tone: Wire.StructuredListTone) -> Color {
         switch tone {
-        case .error: theme.gutterErrorFg
-        case .warning: theme.gutterWarningFg
-        case .accent: theme.accent
-        case .success: theme.stateColor(.done)
-        case .none, .info, .hint, .muted: theme.chromeSecondaryFg
+        case .error: theme.roleColor(.failure)
+        case .warning: theme.roleColor(.warning)
+        case .accent: theme.roleColor(.focus)
+        case .success: theme.roleColor(.done)
+        case .none, .info, .hint, .muted: theme.roleColor(.textMuted)
         }
     }
 

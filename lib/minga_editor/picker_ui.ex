@@ -97,6 +97,23 @@ defmodule MingaEditor.PickerUI do
   }
 
   @doc """
+  Opens the picker for the given source module, returning a tagged outcome.
+
+  See `open/3` for context handling and callback lifecycle.
+  """
+  @spec open_result(state(), module(), map() | nil) ::
+          {:ok, state()} | {:error, :modal_busy | :empty, state()}
+  def open_result(state, source_module, context \\ nil) do
+    with {:ok, admitted, return_prompt} <- admit_picker_open(state, context),
+         {:ok, opened} <- open_source(admitted, source_module, context, return_prompt) do
+      {:ok, opened}
+    else
+      {:error, :modal_busy} -> {:error, :modal_busy, state}
+      :empty -> {:error, :empty, state}
+    end
+  end
+
+  @doc """
   Opens the picker for the given source module.
 
   An optional context map can be passed; it is threaded into the
@@ -108,12 +125,10 @@ defmodule MingaEditor.PickerUI do
   """
   @spec open(state(), module(), map() | nil) :: state()
   def open(state, source_module, context \\ nil) do
-    with {:ok, admitted, return_prompt} <- admit_picker_open(state, context),
-         {:ok, opened} <- open_source(admitted, source_module, context, return_prompt) do
-      opened
-    else
-      {:error, :modal_busy} -> state
-      :empty -> MingaEditor.Input.Ordered.picker_failed(state)
+    case open_result(state, source_module, context) do
+      {:ok, opened} -> opened
+      {:error, :modal_busy, unchanged} -> unchanged
+      {:error, :empty, unchanged} -> MingaEditor.Input.Ordered.picker_failed(unchanged)
     end
   end
 
@@ -200,7 +215,7 @@ defmodule MingaEditor.PickerUI do
       opened =
         state
         |> MingaEditor.KeyDispatch.cancel_pending()
-        |> open_with_items(source_module, items, context, callback_source, return_prompt)
+        |> open_with_items(source_module, items, context, ctx, callback_source, return_prompt)
 
       {:ok, opened}
     end
@@ -248,7 +263,10 @@ defmodule MingaEditor.PickerUI do
     source_context = Context.from_editor_state(state, context)
 
     picker =
-      Picker.new([], title: Source.title(source_module, callback_source), max_visible: max_vis)
+      Picker.new([],
+        title: Source.title(source_module, callback_source, fn -> source_context end),
+        max_visible: max_vis
+      )
       |> filter_initial_query(source_module, context)
 
     layout = Source.layout(source_module, callback_source)
@@ -332,7 +350,10 @@ defmodule MingaEditor.PickerUI do
         picker_state = payload.picker_ui
 
         new_picker_state =
-          picker_state |> commit_fetch(items, candidates, meta) |> offer_fallback_when_empty()
+          picker_state
+          |> commit_fetch(items, candidates, meta)
+          |> refresh_dynamic_title(state)
+          |> offer_fallback_when_empty()
 
         new_state =
           state
@@ -490,15 +511,16 @@ defmodule MingaEditor.PickerUI do
           module(),
           [Picker.item()],
           map() | nil,
+          Context.t(),
           PickerState.callback_source(),
           PromptPayload.t() | nil
         ) :: state()
-  defp open_with_items(state, source_module, items, context, callback_source, return_prompt) do
+  defp open_with_items(state, source_module, items, context, ctx, callback_source, return_prompt) do
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
 
     picker =
       Picker.new(items,
-        title: Source.title(source_module, callback_source),
+        title: Source.title(source_module, callback_source, fn -> ctx end),
         max_visible: max_vis,
         results: picker_results(source_module)
       )
@@ -957,8 +979,9 @@ defmodule MingaEditor.PickerUI do
           Picker.t()
   defp empty_query_picker(state, source, callback_source, query) do
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
+    title = Source.title(source, callback_source, fn -> Context.from_editor_state(state) end)
 
-    picker = Picker.new([], title: Source.title(source, callback_source), max_visible: max_vis)
+    picker = Picker.new([], title: title, max_visible: max_vis)
     filter_empty_picker(picker, query)
   end
 
@@ -2116,22 +2139,22 @@ defmodule MingaEditor.PickerUI do
     callback_source = Source.source_identity(source)
     target = {source, callback_source, Source.layout(source, callback_source)}
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
-    title = Source.title(source, callback_source)
+    source_context = Context.from_editor_state(state, context)
+    title = Source.title(source, callback_source, fn -> source_context end)
 
     if Source.async?(source, callback_source) do
       picker = Picker.new([], title: title, max_visible: max_vis)
       state = update_picker(state, &PickerState.nest(&1, picker, target, context))
-      source_context = Context.from_editor_state(state)
+      nested_context = Context.from_editor_state(state)
 
       {loading, revision} =
-        state |> picker_state() |> PickerState.begin_fetch(fetch_identity(source, source_context))
+        state |> picker_state() |> PickerState.begin_fetch(fetch_identity(source, nested_context))
 
       state
       |> update_picker(fn _child -> loading end)
       |> schedule_current_fetch(source, revision)
     else
-      items =
-        Source.candidates(source, Context.from_editor_state(state, context), callback_source)
+      items = Source.candidates(source, source_context, callback_source)
 
       picker = Picker.new(items, title: title, max_visible: max_vis)
       update_picker(state, &PickerState.nest(&1, picker, target, context))
@@ -2278,10 +2301,43 @@ defmodule MingaEditor.PickerUI do
       refresh_async_items(state, source, callback_source)
     else
       ctx = Context.from_editor_state(state)
-      refreshed = Picker.replace_items(picker, Source.candidates(source, ctx, callback_source))
+      title = Source.title(source, callback_source, fn -> ctx end)
+
+      refreshed =
+        picker
+        |> Picker.replace_items(Source.candidates(source, ctx, callback_source))
+        |> Picker.retitle(title)
+
       update_picker(state, &PickerState.update_picker(&1, refreshed))
     end
   end
+
+  def refresh_items(state), do: state
+
+  @doc "Refreshes the open picker only when its active source matches `source_module`."
+  @spec refresh_source(state(), module()) :: state()
+  def refresh_source(
+        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{source: source}}}}}} = state,
+        source
+      ),
+      do: refresh_items(state)
+
+  def refresh_source(state, _source), do: state
+
+  @spec refresh_dynamic_title(PickerState.t(), state()) :: PickerState.t()
+  defp refresh_dynamic_title(
+         %PickerState{picker: %Picker{} = picker, source: source, callback_source: cb} = ps,
+         state
+       ) do
+    if Source.dynamic_title?(source) do
+      title = Source.title(source, cb, fn -> Context.from_editor_state(state) end)
+      PickerState.update_picker(ps, Picker.retitle(picker, title))
+    else
+      ps
+    end
+  end
+
+  defp refresh_dynamic_title(ps, _state), do: ps
 
   @spec refresh_async_items(state(), module(), PickerState.callback_source()) :: state()
   defp refresh_async_items(state, source, callback_source) do
@@ -2293,20 +2349,6 @@ defmodule MingaEditor.PickerUI do
     request = FetchEffect.request(source, callback_source, context, revision)
     schedule_fetch(loading_state, request, source, revision)
   end
-
-  @doc """
-  Replaces the open picker's title, for a source whose title counts something the editor tracks (the extensions list counts installs). Without an open picker, nothing changes.
-  """
-  @spec retitle(state(), String.t()) :: state()
-  def retitle(
-        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{picker: %Picker{}}}}}}} =
-          state,
-        title
-      )
-      when is_binary(title),
-      do: update_picker(state, &PickerState.update_picker(&1, Picker.retitle(&1.picker, title)))
-
-  def retitle(state, _title), do: state
 
   @doc """
   Applies `fun` to the current PickerState inside the modal and writes back
@@ -2391,7 +2433,8 @@ defmodule MingaEditor.PickerUI do
        ) do
     state = cancel_current_fetch(state)
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
-    picker = Picker.new([], title: Source.title(source, callback_source), max_visible: max_vis)
+    title = Source.title(source, callback_source, fn -> Context.from_editor_state(state) end)
+    picker = Picker.new([], title: title, max_visible: max_vis)
     switched = PickerState.retarget(current, picker, target, transition)
 
     {switched, identity} =
@@ -2420,9 +2463,11 @@ defmodule MingaEditor.PickerUI do
           state()
   defp switch_sync_source(state, current, {source, callback_source, _layout} = target, transition) do
     state = cancel_current_fetch(state)
-    items = Source.candidates(source, Context.from_editor_state(state), callback_source)
+    ctx = Context.from_editor_state(state)
+    items = Source.candidates(source, ctx, callback_source)
     max_vis = max(state.frontend.terminal_viewport.rows - 3, 5)
-    picker = Picker.new(items, title: Source.title(source, callback_source), max_visible: max_vis)
+    title = Source.title(source, callback_source, fn -> ctx end)
+    picker = Picker.new(items, title: title, max_visible: max_vis)
     switched = PickerState.retarget(current, picker, target, transition)
 
     update_picker(state, fn _current -> switched end)

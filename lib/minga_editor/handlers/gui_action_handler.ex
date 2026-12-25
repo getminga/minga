@@ -14,6 +14,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias Minga.Buffer
   alias Minga.Mode.CommandState
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.ExtensionsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.InstallOutputDrawerWorkflow
@@ -64,9 +65,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.FileTree, as: FileTreeState
-  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
+
+  alias MingaEditor.Handlers.GuiActionHandler.Admission
 
   alias MingaAgent.Session, as: AgentSession
 
@@ -79,27 +81,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   # ── Public entry point ───────────────────────────────────────────────
 
+  require Admission
+
   @doc "Classifies frontend observations and service replies, not user commands."
-  defguard is_service_action(action)
-           when action in [
-                  :chat_scrolled_away_from_bottom,
-                  :chat_returned_to_bottom,
-                  :system_will_sleep,
-                  :system_did_wake,
-                  :config_query
-                ] or
-                  (is_tuple(action) and
-                     (elem(action, 0) in [
-                        :chat_visible_anchor,
-                        :pane_row_fit,
-                        :agent_prompt_fit,
-                        :picker_fit,
-                        :file_dialog_result,
-                        :system_will_unmount,
-                        :power_thermal_state
-                      ] or
-                        (elem(action, 0) == :task_review_action and tuple_size(action) == 5 and
-                           is_tuple(elem(action, 4)) and elem(elem(action, 4), 0) == :fit)))
+  defguard is_service_action(action) when Admission.is_service_action(action)
 
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
@@ -110,56 +95,16 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   @spec dispatch(state(), Protocol.GUI.gui_action(), keyword()) :: state()
   def dispatch(state, action, opts \\ [])
 
-  def dispatch(
-        %{
-          shell_runtime: %{
-            state: %{modal: {:prompt, %{prompt_ui: %{handler: GitDiscardConfirm}}}}
-          }
-        } = state,
-        action,
-        _opts
-      )
-      when is_tuple(action) and
-             elem(action, 0) in [
-               :git_stage_file,
-               :git_unstage_file,
-               :git_discard_file,
-               :git_stage_all,
-               :git_unstage_all,
-               :git_open_file,
-               :git_open_diff,
-               :git_commit,
-               :git_push,
-               :git_pull,
-               :git_fetch,
-               :git_pull_and_retry,
-               :execute_command,
-               :focus_window,
-               :fold_toggle_at_line,
-               :scroll_to_line,
-               :scroll_to_visual_rank
-             ],
-      do: state
+  def dispatch(state, action, opts) do
+    if Admission.admits?(state, action) do
+      dispatch_admitted(state, action, opts)
+    else
+      state
+    end
+  end
 
-  def dispatch(
-        %{shell_runtime: %{state: %{modal: {:new_project, %NewProjectPayload{}}}}} = state,
-        action,
-        _opts
-      )
-      when not is_service_action(action) and
-             not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
-                    (is_tuple(action) and
-                       elem(action, 0) in [
-                         :config_update,
-                         :new_project_modal_change,
-                         :space_leader_gesture,
-                         :text_commit,
-                         :font_size_adjust,
-                         :notification_dismiss
-                       ])),
-      do: state
-
-  def dispatch(state, {:git_stage_all, panel_id}, opts) do
+  @spec dispatch_admitted(state(), Protocol.GUI.gui_action(), keyword()) :: state()
+  defp dispatch_admitted(state, {:git_stage_all, panel_id}, opts) do
     git_panel_mutation(
       state,
       panel_id,
@@ -170,17 +115,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     )
   end
 
-  def dispatch(state, {:git_unstage_all, panel_id}, opts) do
+  defp dispatch_admitted(state, {:git_unstage_all, panel_id}, opts) do
     git_panel_mutation(state, panel_id, :unstage_all, "Unstaging all…", "Unstaged all", opts)
   end
 
-  def dispatch(state, {:git_commit, panel_id, message, amend?}, opts) do
+  defp dispatch_admitted(state, {:git_commit, panel_id, message, amend?}, opts) do
     pending_msg = commit_pending_msg(amend?)
     opts = Keyword.merge(opts, message: message, amend?: amend?)
     git_panel_mutation(state, panel_id, :commit, pending_msg, pending_msg, opts)
   end
 
-  def dispatch(state, action, _opts), do: dispatch_action(state, action)
+  defp dispatch_admitted(state, action, _opts), do: dispatch_action(state, action)
 
   @doc "Executes a typed modeline target, shared by direct chrome clicks and inspected actions."
   @spec execute_modeline_target(
@@ -415,18 +360,22 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:surface_action, 3, offer, action_id, row_id}) do
-    case {action_id, row_id} do
-      {"close", 0} ->
-        InstallOutputDrawerWorkflow.click(state, offer, :close)
+    if ExtensionsDrawerWorkflow.shown(state) != nil do
+      ExtensionsDrawerWorkflow.click(state, offer, action_id, row_id)
+    else
+      case {action_id, row_id} do
+        {"close", 0} ->
+          InstallOutputDrawerWorkflow.click(state, offer, :close)
 
-      {"retry", 0} ->
-        InstallOutputDrawerWorkflow.click(state, offer, :retry)
+        {"retry", 0} ->
+          InstallOutputDrawerWorkflow.click(state, offer, :retry)
 
-      {"select", row} when row > 0 ->
-        InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
+        {"select", row} when row > 0 ->
+          InstallOutputDrawerWorkflow.click(state, offer, {:select, row})
 
-      _unknown ->
-        state
+        _unknown ->
+          state
+      end
     end
   end
 

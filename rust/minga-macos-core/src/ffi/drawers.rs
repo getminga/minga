@@ -404,6 +404,69 @@ pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row(
     }
 }
 
+/// Returns the number of row actions attached to structured list row `row_index` for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row_action_count(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    row_index: usize,
+) -> usize {
+    let mut count = 0usize;
+    // SAFETY: forwarded from the caller; `count` is a valid stack pointer.
+    let _ = unsafe {
+        read_into(snapshot, &mut count, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let row = c
+                .structured_list_instance(surface, instance_id)?
+                .rows
+                .get(row_index)?;
+            Some(row.actions.len())
+        })
+    };
+    count
+}
+
+/// Writes row action `action_index` of structured list row `row_index` for `(surface_id, instance_id)`.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_structured_list_row_action(
+    snapshot: *const MingaChromeSnapshot,
+    surface_id: u8,
+    instance_id: u64,
+    row_index: usize,
+    action_index: usize,
+    out: *mut MingaStructuredListControl,
+) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        read_into(snapshot, out, |c| {
+            let surface = StructuredListSurface::from_wire(surface_id)?;
+            let action = c
+                .structured_list_instance(surface, instance_id)?
+                .rows
+                .get(row_index)?
+                .actions
+                .get(action_index)?;
+            Some(MingaStructuredListControl {
+                kind: action.kind as u8,
+                key: bytes(&action.key),
+                label: bytes(&action.label),
+                value: bytes(&action.value),
+                action_id: bytes(&action.action_id),
+                accessibility_label: bytes(&action.accessibility_label),
+                tone: action.tone as u8,
+                flags: action.flags,
+            })
+        })
+    }
+}
+
 /// Writes the structured list's empty state for `surface_id`, which is empty when its title is.
 ///
 /// # Safety

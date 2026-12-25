@@ -431,9 +431,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
          %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
          focused?
        ) do
-    drawer = ShellState.install_output_drawer(shell)
-    job = drawer && MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
-    StructuredListBuilder.build_install_output(drawer, job, focused?)
+    cond do
+      drawer = ShellState.install_output_drawer(shell) ->
+        job = MingaEditor.State.Feedback.extension_install(state.feedback, drawer.name)
+        StructuredListBuilder.build_install_output(drawer, job, focused?)
+
+      extensions = ShellState.extensions_drawer(shell) ->
+        StructuredListBuilder.build_extensions(extensions, focused?)
+
+      true ->
+        Minga.RenderModel.UI.StructuredList.hidden(:install_output)
+    end
   end
 
   defp install_output_list(%EditorState{}, _focused?),

@@ -1,0 +1,71 @@
+defmodule MingaEditor.Handlers.GuiActionHandler.AdmissionTest do
+  use Minga.Test.EditorCase, async: true
+
+  alias MingaEditor.FocusOwner
+  alias MingaEditor.Handlers.GuiActionHandler.Admission
+  alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
+  alias MingaEditor.State.ModalOverlay.Picker, as: PickerPayload
+  alias MingaEditor.State.Onboarding
+  alias MingaEditor.State.Picker, as: PickerState
+  alias MingaEditor.UI.Picker
+
+  test "exclusive_modal precedence puts onboarding above act_menu and ignores non-exclusive completion" do
+    ctx = start_editor("hello")
+    state = editor_state(ctx)
+    assert FocusOwner.exclusive_modal(state) == :none
+
+    menu = ActMenu.new("File", :neutral, nil, {:prompt, 1}, [], [])
+
+    with_menu = %{
+      state
+      | shell_runtime:
+          MingaEditor.Shell.Runtime.install_traditional_state(
+            state.shell_runtime,
+            ShellState.put_act_menu(state.shell_runtime.state, menu)
+          )
+    }
+
+    assert FocusOwner.exclusive_modal(with_menu) == :act_menu
+
+    onboarding =
+      Onboarding.new(
+        origin: :setup,
+        config_path: Path.join(System.tmp_dir!(), "nonexistent/config.exs"),
+        gui_settings_path: Path.join(System.tmp_dir!(), "nonexistent/gui_settings.exs"),
+        rollback_snapshot: %{
+          editing_model: :vim,
+          theme: :catppuccin_frappe,
+          font_family: "Menlo",
+          font_size: 13,
+          font_ligatures: true,
+          font_size_override: nil
+        }
+      )
+
+    with_onboarding =
+      ModalWorkflow.transition(with_menu, {:onboarding, onboarding})
+
+    assert FocusOwner.exclusive_modal(with_onboarding) == :onboarding
+  end
+
+  test "admission gate rejects surface commands like extension_list while a picker is open" do
+    ctx = start_editor("hello")
+    state = editor_state(ctx)
+
+    picker = Picker.new([%Picker.Item{id: :a, label: "Alpha"}], title: "Agents")
+    ps = %PickerState{picker: picker, source: MingaEditor.UI.Picker.CommandSource}
+    picker_open = ModalWorkflow.open(state, {:picker, PickerPayload.new(ps)})
+
+    assert FocusOwner.exclusive_modal(picker_open) == :picker
+    refute Admission.admits?(picker_open, {:execute_command, "extension_list"})
+    refute Admission.admits?(picker_open, {:notification_action, 1, "retry"})
+    assert Admission.admits?(picker_open, {:picker_query_changed, 1, 1, "a"})
+    assert Admission.admits?(picker_open, {:picker_item_activate, 1, 1})
+    assert Admission.admits?(picker_open, {:act_menu_target, {:picker, 1, 1}})
+    assert Admission.admits?(picker_open, {:execute_command, "which_key_open"})
+    assert Admission.admits?(picker_open, {:config_update, "theme", "catppuccin_frappe"})
+    assert Admission.admits?(picker_open, {:picker_fit, 1, 10})
+  end
+end

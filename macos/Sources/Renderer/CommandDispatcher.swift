@@ -2389,7 +2389,19 @@ private struct SnapshotStructuredListRows: StructuredListRowBacking, Sendable {
             title: row.title,
             subtitle: row.subtitle,
             badge: row.badge,
-            meta: row.meta
+            meta: row.meta,
+            actions: row.actions.map { action in
+                Wire.StructuredListControl(
+                    kind: Wire.StructuredListControlKind(rawValue: action.kind) ?? .rowAction,
+                    key: action.key,
+                    label: action.label,
+                    value: action.value,
+                    actionID: action.actionID,
+                    accessibilityLabel: action.accessibilityLabel,
+                    tone: Wire.StructuredListTone(rawValue: action.tone) ?? .none,
+                    flags: Wire.StructuredListControlFlags(rawValue: action.flags)
+                )
+            }
         )
     }
 }

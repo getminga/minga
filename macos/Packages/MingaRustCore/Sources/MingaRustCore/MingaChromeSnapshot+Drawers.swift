@@ -89,10 +89,33 @@ extension MingaChromeSnapshot {
         return (0..<raw.row_count).compactMap { index in
             var row = CMingaMacosCore.MingaStructuredListRow()
             guard minga_chrome_snapshot_structured_list_instance_row(handle, surfaceID, instanceID, index, &row) else { return nil }
+            let actions = Self.readRowActions(snapshot: self, surfaceID: surfaceID, instanceID: instanceID, rowIndex: index)
             return MingaStructuredListRow(
                 id: row.id, glyph: row.glyph, tone: row.tone, flags: row.flags,
                 title: MingaText.string(row.title), subtitle: MingaText.string(row.subtitle),
-                badge: MingaText.string(row.badge), meta: MingaText.string(row.meta)
+                badge: MingaText.string(row.badge), meta: MingaText.string(row.meta),
+                actions: actions
+            )
+        }
+    }
+
+    static func readRowActions(
+        snapshot: MingaChromeSnapshot, surfaceID: UInt8, instanceID: UInt64, rowIndex: Int
+    ) -> [MingaStructuredListControl] {
+        let count = minga_chrome_snapshot_structured_list_row_action_count(snapshot.handle, surfaceID, instanceID, rowIndex)
+        guard count > 0 else { return [] }
+        return (0..<count).compactMap { actionIndex in
+            var action = CMingaMacosCore.MingaStructuredListControl()
+            guard minga_chrome_snapshot_structured_list_row_action(snapshot.handle, surfaceID, instanceID, rowIndex, actionIndex, &action) else { return nil }
+            return MingaStructuredListControl(
+                kind: action.kind,
+                key: MingaText.string(action.key),
+                label: MingaText.string(action.label),
+                value: MingaText.string(action.value),
+                actionID: MingaText.string(action.action_id),
+                accessibilityLabel: MingaText.string(action.accessibility_label),
+                tone: action.tone,
+                flags: action.flags
             )
         }
     }
@@ -184,10 +207,12 @@ public struct MingaStructuredListRows: RandomAccessCollection, Sendable {
         guard let snapshot, minga_chrome_snapshot_structured_list_row(snapshot.handle, surfaceID, position, &row) else {
             preconditionFailure("structured list row \(position) is out of range")
         }
+        let actions = MingaChromeSnapshot.readRowActions(snapshot: snapshot, surfaceID: surfaceID, instanceID: 0, rowIndex: position)
         return MingaStructuredListRow(
             id: row.id, glyph: row.glyph, tone: row.tone, flags: row.flags,
             title: MingaText.display(row.title), subtitle: MingaText.display(row.subtitle),
-            badge: MingaText.display(row.badge), meta: MingaText.display(row.meta)
+            badge: MingaText.display(row.badge), meta: MingaText.display(row.meta),
+            actions: actions
         )
     }
 
@@ -219,4 +244,21 @@ public struct MingaStructuredListRow: Sendable, Equatable {
     public let subtitle: String
     public let badge: String
     public let meta: String
+    public let actions: [MingaStructuredListControl]
+
+    public init(
+        id: UInt64, glyph: UInt8, tone: UInt8, flags: UInt8,
+        title: String, subtitle: String, badge: String, meta: String,
+        actions: [MingaStructuredListControl] = []
+    ) {
+        self.id = id
+        self.glyph = glyph
+        self.tone = tone
+        self.flags = flags
+        self.title = title
+        self.subtitle = subtitle
+        self.badge = badge
+        self.meta = meta
+        self.actions = actions
+    }
 }

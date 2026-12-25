@@ -26,6 +26,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Commands.Folding
   alias MingaEditor.Effects.ActMenuReviewDiff
   alias MingaEditor.FileTree.Row, as: FileTreeRow
+  alias MingaEditor.FocusOwner
   alias MingaEditor.Frontend
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.Protocol
@@ -51,7 +52,6 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.State
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.FileTree, as: FileTreeState
-  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Prompt
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
@@ -65,11 +65,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.WindowFocus
 
   @spec current(State.t()) :: ActMenu.t() | nil
-  def current(%State{shell_runtime: %Runtime{state: %ShellState{} = shell}}) do
-    case ModalOverlay.tag(shell.modal) do
-      tag when tag in [:conflict, :new_project] -> nil
-      _parent -> shell.act_menu
-    end
+  def current(%State{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state) do
+    if FocusOwner.exclusive_modal(state) in [:conflict, :new_project, :onboarding],
+      do: nil,
+      else: shell.act_menu
   end
 
   def current(%State{}), do: nil
@@ -473,6 +472,10 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
           | {:inline_object, pos_integer(), String.t()}
 
   @spec open_target(State.t(), chrome_target()) :: State.t()
+  def open_target(state, {:picker, _, _} = target) do
+    if FocusOwner.exclusive_modal(state) == :picker, do: open_chrome(state, target), else: state
+  end
+
   def open_target(state, target) do
     if available?(state), do: open_chrome(state, target), else: state
   end
@@ -800,13 +803,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   end
 
   @spec available?(State.t()) :: boolean()
-  defp available?(%State{
-         session: %{pending_quit: nil},
-         shell_runtime: %Runtime{state: %ShellState{} = shell}
-       }),
-       do: ModalOverlay.tag(shell.modal) not in [:conflict, :new_project]
-
-  defp available?(_state), do: false
+  defp available?(%State{} = state), do: FocusOwner.exclusive_modal(state) == :none
 
   @spec file_selection(State.t(), ActMenu.file_source(), non_neg_integer()) ::
           {Minga.Buffer.Process.review_selection(), PendingKeep.continuation(), ActMenu.source()}
