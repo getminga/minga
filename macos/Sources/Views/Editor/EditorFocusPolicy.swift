@@ -548,7 +548,10 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     private func applyDecodedOwner() {
         guard !applyingOwner, decodedOwner != nil else { return }
         pendingOwnerApply = true
-        guard let window = attachedWindow else { return }
+        guard let window = attachedWindow else {
+            syncPromptControlsSuspended()
+            return
+        }
         let target: (responder: NSResponder, view: NSView)?
         if localTextFieldWantsFocus,
            nativeModalDepth == 0,
@@ -566,11 +569,15 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         } else {
             target = nil
         }
-        guard let target else { return }
+        guard let target else {
+            syncPromptControlsSuspended()
+            return
+        }
         let responder = target.responder
         let view = target.view
         if hasFocus(responder, in: window) {
             pendingOwnerApply = false
+            syncPromptControlsSuspended()
             (responder as? any EditorFocusReceiving)?.editorFocusDidApply()
             return
         }
@@ -580,15 +587,32 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if applied { (responder as? any EditorFocusReceiving)?.editorFocusDidApply() }
         applyingOwner = false
         pendingOwnerApply = !applied
+        syncPromptControlsSuspended()
+    }
+
+    private func syncPromptControlsSuspended() {
+        guard decodedOwner?.ownsPrompt == true else {
+            focusOwnerState.publishPromptSuspended(false)
+            return
+        }
+        let composing = attachedWindow.map { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true } ?? false
+        focusOwnerState.publishPromptSuspended(!composing)
     }
 
     private func resolvedKind(in window: NSWindow) -> Wire.FocusOwner.Responder? {
         let alreadyFocused = responderForDecodedOwner().map { hasFocus($0, in: window) } ?? false
-        // A mounted picker or Find field can hand focus to the Act menu.
-        // Do not interrupt marked text or an unrelated native text lease.
-        let overlayFieldHandsOff = decodedOwner?.ownsActMenu == true
-            && (pickerQuery.map { hasFocus($0, in: window) } == true
-                || searchQuery.map { hasFocus($0, in: window) } == true)
+        // A mounted picker or search toolbar field (Find or Replace) can hand focus to the Act menu.
+        // Search toolbar fields, File Tree inline rename, and Git Status commit editor hand focus
+        // to a BEAM prompt modal (such as New Project). Never interrupt marked IME text or unrelated fields.
+        let searchHasFocus = searchQuery.map { hasFocus($0, in: window) } == true
+        let searchReplaceHasFocus = SearchToolbar.isReplaceFieldResponder(window.firstResponder)
+        let inlineEditHasFocus = inlineEdit.map { hasFocus($0, in: window) } == true
+        let gitCommitHasFocus = GitStatusView.isCommitEditorResponder(window.firstResponder)
+        let pickerHasFocus = pickerQuery.map { hasFocus($0, in: window) } == true
+        let searchToolbarHasFocus = searchHasFocus || searchReplaceHasFocus
+        let promptFieldHasFocus = searchToolbarHasFocus || inlineEditHasFocus || gitCommitHasFocus
+        let overlayFieldHandsOff = ((decodedOwner?.ownsActMenu == true && (pickerHasFocus || searchToolbarHasFocus))
+            || (decodedOwner?.ownsPrompt == true && promptFieldHasFocus))
             && (window.firstResponder as? NSTextView)?.hasMarkedText() != true
         let hoverHandsOff = decodedOwner?.retainsNativeHoverSelection == false
             && PopoverCardView.isNativeDocumentResponder(window.firstResponder)

@@ -28,7 +28,8 @@ struct SearchQueryField: NSViewRepresentable {
         field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
         field.lineBreakMode = .byClipping
         field.isSelectable = true
-        field.isEditable = sendAction != nil
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled && sendAction != nil
         field.placeholderString = "Find"
         field.delegate = context.coordinator
         field.cell?.usesSingleLineMode = true
@@ -41,13 +42,18 @@ struct SearchQueryField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: SearchNSTextField, context: Context) {
+        let wasEnabled = field.isEnabled
         context.coordinator.sendAction = sendAction
         context.coordinator.style = style
-        field.isEditable = sendAction != nil
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled && sendAction != nil
         context.coordinator.apply(style: style, to: field)
-        context.coordinator.reconcile(field: field, query: searchState.query)
-
         context.coordinator.reconcileFocusPolicy(focusPolicy, field: field)
+        context.coordinator.flushPendingCommittedQuery(searchState: searchState)
+        context.coordinator.reconcile(field: field, query: searchState.query)
+        if !wasEnabled && field.isEnabled {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
     }
 
     static func dismantleNSView(_ field: SearchNSTextField, coordinator: Coordinator) {
@@ -66,6 +72,7 @@ struct SearchQueryField: NSViewRepresentable {
         var style: InlineEditFieldStyle
         weak var focusPolicy: (any EditorFocusControlling)?
         private var applyingAuthoritativeText = false
+        private var pendingCommittedQuery: (sessionID: UInt32, query: String)?
 
         init(searchState: SearchState, sendAction: ViewActionHandler<Action>?, style: InlineEditFieldStyle) {
             self.searchState = searchState
@@ -80,16 +87,34 @@ struct SearchQueryField: NSViewRepresentable {
             policy?.register(field, as: .searchQuery)
         }
 
+        func flushPendingCommittedQuery(searchState: SearchState) {
+            guard focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt != true,
+                  sendAction != nil,
+                  let pending = pendingCommittedQuery
+            else { return }
+            pendingCommittedQuery = nil
+            guard pending.sessionID == searchState.sessionID,
+                  let edit = searchState.recordQueryEdit(pending.query)
+            else { return }
+            sendAction?(.query(sessionID: edit.sessionID, editSequence: edit.sequence, query: edit.query, flags: edit.flags))
+        }
+
         func reconcile(field: NSTextField, query: String) {
+            let effectiveQuery: String
+            if let pending = pendingCommittedQuery, pending.sessionID == searchState.sessionID {
+                effectiveQuery = pending.query
+            } else {
+                effectiveQuery = query
+            }
             let editor = field.currentEditor() as? NSTextView
-            guard editor?.hasMarkedText() != true, field.stringValue != query else { return }
+            guard editor?.hasMarkedText() != true, field.stringValue != effectiveQuery else { return }
 
             applyingAuthoritativeText = true
             let selection = editor?.selectedRange()
-            field.stringValue = query
+            field.stringValue = effectiveQuery
             if let editor, let selection {
-                editor.string = query
-                editor.setSelectedRange(SearchState.clampSelection(selection, to: query))
+                editor.string = effectiveQuery
+                editor.setSelectedRange(SearchState.clampSelection(selection, to: effectiveQuery))
             }
             applyingAuthoritativeText = false
         }
@@ -117,6 +142,15 @@ struct SearchQueryField: NSViewRepresentable {
         }
 
         func handleTextChange(field: NSTextField, editor: NSTextView) {
+            if !applyingAuthoritativeText, !editor.hasMarkedText(),
+               focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true
+            {
+                if field.isEditable {
+                    pendingCommittedQuery = (sessionID: searchState.sessionID, query: field.stringValue)
+                }
+                focusPolicy?.nativeTextEditingDidEnd()
+                return
+            }
             guard !applyingAuthoritativeText,
                   field.isEditable,
                   let sendAction,
@@ -160,4 +194,136 @@ final class SearchNSTextField: NSTextField {
         guard window != nil, let coordinator = delegate as? SearchQueryField.Coordinator else { return }
         coordinator.focusPolicy?.nativeResponderDidAttach(self, as: .searchQuery)
     }
+}
+
+/// Native single-line Replace editor identified by `SearchToolbar.isReplaceFieldResponder` for overlay handoff.
+struct SearchReplaceField: NSViewRepresentable {
+    @Environment(\.editorFocusPolicy) private var focusPolicy
+
+    @Binding var text: String
+    let style: InlineEditFieldStyle
+    let onSubmit: () -> Void
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, style: style, onSubmit: onSubmit, onDismiss: onDismiss)
+    }
+
+    func makeNSView(context: Context) -> SearchReplaceNSTextField {
+        let field = SearchReplaceNSTextField()
+        field.setAccessibilityIdentifier("minga.search.replace")
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
+        field.lineBreakMode = .byClipping
+        field.isSelectable = true
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled
+        field.placeholderString = "Replace"
+        field.delegate = context.coordinator
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        context.coordinator.apply(style: style, to: field)
+        context.coordinator.reconcile(field: field, text: text)
+        context.coordinator.focusPolicy = focusPolicy
+        return field
+    }
+
+    func updateNSView(_ field: SearchReplaceNSTextField, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.style = style
+        context.coordinator.onSubmit = onSubmit
+        context.coordinator.onDismiss = onDismiss
+        context.coordinator.focusPolicy = focusPolicy
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled
+        context.coordinator.apply(style: style, to: field)
+        context.coordinator.reconcile(field: field, text: text)
+    }
+
+    static func dismantleNSView(_ field: SearchReplaceNSTextField, coordinator: Coordinator) {
+        field.window?.endEditing(for: field)
+        coordinator.focusPolicy?.nativeTextEditingDidEnd()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView field: SearchReplaceNSTextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? field.fittingSize.width, height: field.fittingSize.height)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var style: InlineEditFieldStyle
+        var onSubmit: () -> Void
+        var onDismiss: () -> Void
+        weak var focusPolicy: (any EditorFocusControlling)?
+        private var applyingAuthoritativeText = false
+
+        init(text: Binding<String>, style: InlineEditFieldStyle, onSubmit: @escaping () -> Void, onDismiss: @escaping () -> Void) {
+            self.text = text
+            self.style = style
+            self.onSubmit = onSubmit
+            self.onDismiss = onDismiss
+        }
+
+        func reconcile(field: NSTextField, text: String) {
+            let editor = field.currentEditor() as? NSTextView
+            guard editor?.hasMarkedText() != true, field.stringValue != text else { return }
+
+            applyingAuthoritativeText = true
+            let selection = editor?.selectedRange()
+            field.stringValue = text
+            if let editor, let selection {
+                editor.string = text
+                editor.setSelectedRange(SearchState.clampSelection(selection, to: text))
+            }
+            applyingAuthoritativeText = false
+        }
+
+        func apply(style: InlineEditFieldStyle, to field: NSTextField) {
+            field.textColor = style.nsTextColor
+            guard let editor = field.currentEditor() as? NSTextView else { return }
+            style.apply(to: editor)
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            apply(style: style, to: field)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard !applyingAuthoritativeText,
+                  let field = notification.object as? NSTextField,
+                  field.isEditable,
+                  let editor = field.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText()
+            else { return }
+            text.wrappedValue = field.stringValue
+            if focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true {
+                focusPolicy?.nativeTextEditingDidEnd()
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch NSStringFromSelector(commandSelector) {
+            case "insertNewline:", "insertNewlineIgnoringFieldEditor:":
+                onSubmit()
+                return true
+            case "cancelOperation:":
+                onDismiss()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+final class SearchReplaceNSTextField: NSTextField {
+    override var mouseDownCanMoveWindow: Bool { false }
 }

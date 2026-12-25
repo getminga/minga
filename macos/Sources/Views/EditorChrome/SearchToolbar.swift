@@ -7,6 +7,7 @@
 ///
 /// Committed native edits are reconciled with the complete BEAM-owned search session.
 
+import AppKit
 import SwiftUI
 
 private enum SearchToolbarMetrics {
@@ -22,6 +23,11 @@ private enum SearchToolbarMetrics {
 
 /// Find/replace toolbar view.
 public struct SearchToolbar: View {
+    @_spi(FocusPolicy) public static func isReplaceFieldResponder(_ responder: NSResponder?) -> Bool {
+        if responder is SearchReplaceNSTextField { return true }
+        return (responder as? NSTextView)?.delegate is SearchReplaceNSTextField
+    }
+
     public enum Action: Equatable, Sendable {
         case focus(replaceMode: Bool)
         case query(sessionID: UInt32, editSequence: UInt32, query: String, flags: UInt8)
@@ -32,16 +38,23 @@ public struct SearchToolbar: View {
         case dismiss
     }
 
-    public init(searchState: SearchState, sendAction: ViewActionHandler<Action>?) {
+    public init(searchState: SearchState, suspended: Bool = false, sendAction: ViewActionHandler<Action>?) {
         self.searchState = searchState
+        self.suspended = suspended
         self.sendAction = sendAction
     }
     public let searchState: SearchState
+    public let suspended: Bool
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
 
     public let sendAction: ViewActionHandler<Action>?
 
     @State private var replaceText: String = ""
+
+    private var isSuspended: Bool {
+        suspended || focusPolicy?.focusOwnerState.promptControlsSuspended == true
+    }
 
     /// Formatted match count string, e.g. "3 of 12" or "No results".
     private var matchCountText: String {
@@ -72,6 +85,7 @@ public struct SearchToolbar: View {
         .padding(.vertical, Spacing.sm)
         .background(theme.editorFg.opacity(SearchToolbarMetrics.surfaceWash))
         .background(theme.editorBg)
+        .disabled(isSuspended)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Find and Replace")
     }
@@ -173,23 +187,28 @@ public struct SearchToolbar: View {
                 .frame(width: SearchToolbarMetrics.controlSize, height: SearchToolbarMetrics.controlSize)
 
             // Replace text field
-            TextField("Replace", text: $replaceText)
-                .textFieldStyle(.plain)
-                .font(Typography.font(.emphasis))
-                .foregroundStyle(theme.editorFg)
-                .padding(.horizontal, Spacing.md)
-                .frame(height: SearchToolbarMetrics.fieldHeight)
-                .background(
-                    RoundedRectangle(cornerRadius: Radius.md)
-                        .fill(theme.editorBg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.md)
-                        .stroke(theme.popupBorder.opacity(SearchToolbarMetrics.fieldBorderOpacity), lineWidth: Spacing.pixel)
-                )
-                .onSubmit {
-                    sendAction?(.replace(replaceText))
-                }
+            SearchReplaceField(
+                text: $replaceText,
+                style: InlineEditFieldStyle(
+                    textColor: theme.editorFg,
+                    selectionBackgroundColor: theme.accent.opacity(0.35),
+                    selectionForegroundColor: theme.editorFg,
+                    insertionPointColor: theme.accent
+                ),
+                onSubmit: { sendAction?(.replace(replaceText)) },
+                onDismiss: { sendAction?(.dismiss) }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Spacing.md)
+            .frame(height: SearchToolbarMetrics.fieldHeight)
+            .background(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .fill(theme.editorBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .stroke(theme.popupBorder.opacity(SearchToolbarMetrics.fieldBorderOpacity), lineWidth: Spacing.pixel)
+            )
 
             // Replace
             toolbarButton(icon: "arrow.left.arrow.right", label: "Replace") {

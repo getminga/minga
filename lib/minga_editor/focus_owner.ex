@@ -127,8 +127,11 @@ defmodule MingaEditor.FocusOwner do
   defp modal(%ShellState{modal: modal}), do: modal
   defp modal(_shell_state), do: :none
 
-  # Conflict precedes pending_quit, act_menu, picker, prompt, and inline overlays.
+  # Conflict and New Project cannot be shadowed by an Act menu.
   defp overlay_owner(:conflict, _modal, _state), do: {:editor_view, :conflict, 0}
+
+  defp overlay_owner(:new_project, {:new_project, _payload}, _state),
+    do: {:editor_view, :prompt, 0}
 
   # An explicit ActMenu opened via C-. sits below conflict and pending_quit,
   # and above picker, prompt, completions, search, and inline fields so C-. menus
@@ -160,9 +163,6 @@ defmodule MingaEditor.FocusOwner do
 
   defp overlay_owner(:prompt, {:prompt, %{prompt_ui: %{generation: generation}}}, _state),
     do: {:editor_view, :prompt, generation}
-
-  defp overlay_owner(:new_project, {:new_project, _payload}, _state),
-    do: {:editor_view, :prompt, 0}
 
   defp overlay_owner(:onboarding, {:onboarding, _payload}, _state),
     do: {:editor_view, :prompt, 0}

@@ -14,9 +14,11 @@ package struct LeaderMenuCommands: Commands {
     }
 
     private var state: MenuBarState { appState.gui.menuBarState }
-    private var connected: Bool { appState.encoder != nil }
+    private var modalOwnsInput: Bool { appState.gui.newProjectModalState.visible }
+    private var connected: Bool { appState.encoder != nil && !modalOwnsInput }
 
     private func send(_ command: String) {
+        guard connected else { return }
         appState.encoder?.send(.executeCommand(name: command))
     }
 

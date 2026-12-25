@@ -64,6 +64,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.Search, as: SearchData
   alias MingaEditor.State.Windows
 
@@ -138,6 +139,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                :scroll_to_line,
                :scroll_to_visual_rank
              ],
+      do: state
+
+  def dispatch(
+        %{shell_runtime: %{state: %{modal: {:new_project, %NewProjectPayload{}}}}} = state,
+        action,
+        _opts
+      )
+      when not is_service_action(action) and
+             not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
+                    (is_tuple(action) and
+                       elem(action, 0) in [
+                         :config_update,
+                         :new_project_modal_change,
+                         :space_leader_gesture,
+                         :text_commit,
+                         :font_size_adjust,
+                         :notification_dismiss
+                       ])),
       do: state
 
   def dispatch(state, {:git_stage_all, panel_id}, opts) do
