@@ -2094,6 +2094,71 @@ struct ObservatoryViewTests {
             .trigger(surface: .extensionSidebar, offer: 77, actionID: "clear", rowID: 0),
         ])
     }
+
+    @Test("Narrow sidebar scrolls overflowing keyboard-focused filter controls into view")
+    @MainActor func narrowSidebarScrollsFocusedFilterControlIntoView() throws {
+        var received: [StructuredListView.Action] = []
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let filters = (1...6).map { i in
+            Wire.StructuredListControl(
+                kind: .filter, label: "Filter \(i)", value: "Option \(i)",
+                actionID: "filter_\(i)", accessibilityLabel: "Filter \(i)"
+            )
+        }
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 56,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 88,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Symbols",
+            hints: [],
+            controls: filters,
+            empty: nil,
+            rows: []
+        ))
+
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 180, y: 0, width: 420, height: 300))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
+        let host = NSHostingView(
+            rootView: StructuredListView(state: state, sendAction: sendAction, availableHeight: 300)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 180, height: 300)
+        container.addSubview(host)
+        container.addSubview(editor)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: true))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(state.focusedKeyboardTarget?.stableID == "filter:filter_6")
+        #expect(state.lastScrolledControlID == "filter:filter_6")
+
+        let ret = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        responder.keyDown(with: ret)
+        #expect(received == [
+            .trigger(surface: .extensionSidebar, offer: 88, actionID: "filter_6", rowID: 0),
+        ])
+    }
 }
 
 @MainActor

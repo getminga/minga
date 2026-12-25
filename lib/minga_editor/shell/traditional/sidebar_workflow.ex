@@ -116,10 +116,22 @@ defmodule MingaEditor.Shell.Traditional.SidebarWorkflow do
   @doc "Selects a native sidebar and synchronizes registry focus."
   @spec select(state(), String.t() | nil) :: state()
   def select(%EditorState{} = state, id) when is_binary(id) or is_nil(id) do
+    state =
+      if id == "observatory" and active_id(state) != "observatory" and observatory_visible?(state) do
+        refresh_observatory_offer(state)
+      else
+        state
+      end
+
     sync_file_tree_sidebar(state)
     sync_active_sidebar(state, id)
     update(state, &TraditionalState.select_sidebar(&1, id))
   end
+
+  @doc "Issues a fresh offer identity for an already-visible Observatory sidebar."
+  @spec refresh_observatory_offer(state()) :: state()
+  def refresh_observatory_offer(%EditorState{} = state),
+    do: update(state, &TraditionalState.refresh_observatory_offer/1)
 
   @doc "Returns the Traditional Git status panel."
   @spec git_status_panel(state()) :: GitStatusPanel.t() | nil

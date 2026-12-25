@@ -143,38 +143,53 @@ public struct StructuredListView: View {
             }
 
             if !filters.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Spacing.xs) {
-                        ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
-                            let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
-                            let isActive = control.flags.contains(.active)
-                            let display = control.value.isEmpty ? control.label : control.value
-                            Button {
-                                emit(actionID: control.actionID, rowID: 0, from: list)
-                            } label: {
-                                Text(display)
-                                    .font(Typography.font(.small, weight: isActive ? .semibold : .medium))
-                                    .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (isActive ? theme.accent : theme.treeFg))
-                                    .padding(.horizontal, Spacing.sm)
-                                    .padding(.vertical, Spacing.pixel)
-                                    .background(
-                                        isActive ? theme.accent.opacity(0.14) : theme.treeFg.opacity(0.06),
-                                        in: RoundedRectangle(cornerRadius: Radius.sm)
-                                    )
-                                    .overlay {
-                                        if isFocused(rowID: 0, actionID: control.actionID) {
-                                            RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                ScrollViewReader { filterProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Spacing.xs) {
+                            ForEach(Array(filters.enumerated()), id: \.offset) { _, control in
+                                let isDisabled = sendAction == nil || list.offer == 0 || control.flags.contains(.disabled)
+                                let isActive = control.flags.contains(.active)
+                                let display = control.value.isEmpty ? control.label : control.value
+                                let filterID = "filter:\(control.actionID)"
+                                Button {
+                                    emit(actionID: control.actionID, rowID: 0, from: list)
+                                } label: {
+                                    Text(display)
+                                        .font(Typography.font(.small, weight: isActive ? .semibold : .medium))
+                                        .foregroundStyle(isDisabled ? theme.treeMutedFg.opacity(0.45) : (isActive ? theme.accent : theme.treeFg))
+                                        .padding(.horizontal, Spacing.sm)
+                                        .padding(.vertical, Spacing.pixel)
+                                        .background(
+                                            isActive ? theme.accent.opacity(0.14) : theme.treeFg.opacity(0.06),
+                                            in: RoundedRectangle(cornerRadius: Radius.sm)
+                                        )
+                                        .overlay {
+                                            if isFocused(rowID: 0, actionID: control.actionID) {
+                                                RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
+                                            }
                                         }
-                                    }
+                                }
+                                .id(filterID)
+                                .buttonStyle(.plain)
+                                .disabled(isDisabled)
+                                .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
+                                .accessibilityValue(control.value)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isDisabled)
-                            .accessibilityLabel(control.accessibilityLabel.isEmpty ? control.label : control.accessibilityLabel)
-                            .accessibilityValue(control.value)
+                        }
+                        .padding(.horizontal, Spacing.lg)
+                        .padding(.vertical, Spacing.xs)
+                    }
+                    .onChange(of: state.focusedKeyboardTarget) { _, target in
+                        guard let target, target.rowID == 0, target.stableID.hasPrefix("filter:") else { return }
+                        state.lastScrolledControlID = target.stableID
+                        filterProxy.scrollTo(target.stableID, anchor: .center)
+                    }
+                    .onAppear {
+                        if let target = state.focusedKeyboardTarget, target.rowID == 0, target.stableID.hasPrefix("filter:") {
+                            state.lastScrolledControlID = target.stableID
+                            filterProxy.scrollTo(target.stableID, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.xs)
                 }
                 .background(theme.treeFg.opacity(0.03))
             }

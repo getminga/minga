@@ -686,6 +686,10 @@ defmodule MingaEditor.Shell.Traditional.State do
   def select_observatory_node(%__MODULE__{} = state, pid) when is_pid(pid),
     do: %{state | sidebars: Sidebars.select_observatory_node(state.sidebars, pid)}
 
+  @spec refresh_observatory_offer(t()) :: t()
+  def refresh_observatory_offer(%__MODULE__{} = state),
+    do: %{state | sidebars: Sidebars.refresh_observatory_offer(state.sidebars)}
+
   # ── Tab bar ────────────────────────────────────────────────────────────────
 
   @doc "Returns the tab bar state, or nil."

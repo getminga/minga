@@ -129,6 +129,7 @@ public final class StructuredListState {
     public private(set) var rows: Rows
     public var focusedKeyboardTarget: StructuredListKeyboardTarget?
     public var lastScrolledRowID: UInt64?
+    package var lastScrolledControlID: String?
     @ObservationIgnored let viewport = ListDrawerViewport()
 
     public init(surface: Wire.StructuredListSurface) {
@@ -157,6 +158,7 @@ public final class StructuredListState {
         rows = .empty
         focusedKeyboardTarget = nil
         lastScrolledRowID = nil
+        lastScrolledControlID = nil
     }
 
     public func contains(id: UInt64) -> Bool { rows.contains(id: id) }

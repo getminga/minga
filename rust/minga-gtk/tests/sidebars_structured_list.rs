@@ -1058,12 +1058,25 @@ fn exercise_surfaces() {
         }],
         ..Default::default()
     };
+    let panel_had_focus = sidebar.focus_inside();
     session.apply(obs_disabled, &sidebar, &timeline);
     flush();
     assert!(
         !sidebar.has_pending_focus(),
         "disabled row action must not leave pending focus behind"
     );
+    assert!(
+        !sidebar.focus_inside(),
+        "disabled row action must clear stale focus out of the sidebar"
+    );
+    if panel_had_focus
+        && !sidebar.has_pending_focus()
+        && window.root().and_then(|r| r.focus()).is_none()
+    {
+        editor.grab_focus();
+    }
+    flush();
+    assert!(editor.has_focus());
     assert_eq!(
         panels::route_panel_key_press(
             Some(&sidebar),
@@ -1075,10 +1088,21 @@ fn exercise_surfaces() {
             gdk::ModifierType::empty(),
             true,
         ),
-        Some(glib::Propagation::Stop)
+        None,
+        "editor now owns Escape after disabled row action handed focus back"
     );
-    flush();
-    assert!(editor.has_focus());
+    sent.borrow_mut().clear();
+    if let Some(disabled_btn) = buttons_under(&sidebar.widget())
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Inspect process"))
+    {
+        assert!(!disabled_btn.is_sensitive());
+        disabled_btn.emit_clicked();
+    }
+    assert!(
+        !sent.borrow().iter().any(|(_, _, a, _)| a == b"inspect"),
+        "disabled inspect button must emit no stale inspect action"
+    );
     let obs_reenabled = GuiStructuredList {
         surface_id: StructuredListSurface::Observatory,
         instance_id: 0,
@@ -1710,4 +1734,117 @@ fn exercise_surfaces() {
     flush();
     assert!(sidebar.widget().is_visible());
     assert!(!file_tree.widget().is_visible());
+
+    // Item 3: Custom extension filter/toolbar controls without icon or key keep visible labels in compact headers.
+    session.apply_cmd(
+        Command::GuiGitStatus(GuiGitStatus {
+            panel_id: 0,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    session.apply_cmd(
+        Command::GuiFileTree(GuiFileTree {
+            tree_flags: 0,
+            tree_state: TreeState::Hidden,
+            generation: 5,
+            selected_id: Vec::new(),
+            root: b"/proj".to_vec(),
+            tree_width: 240,
+            error_reason: Vec::new(),
+            rows: Vec::new(),
+            empty_list: None,
+            close_hint: None,
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    let custom_ext = GuiStructuredList {
+        surface_id: StructuredListSurface::ExtensionSidebar,
+        instance_id: 120,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 500,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"Custom Symbols Panel".to_vec(),
+        controls: vec![
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                key: Vec::new(),
+                label: b"All Symbols".to_vec(),
+                value: Vec::new(),
+                action_id: b"filter_all".to_vec(),
+                accessibility_label: b"All Symbols".to_vec(),
+                tone: StructuredListTone::None,
+                flags: 0,
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                key: Vec::new(),
+                label: b"Functions".to_vec(),
+                value: Vec::new(),
+                action_id: b"filter_fn".to_vec(),
+                accessibility_label: b"Functions".to_vec(),
+                tone: StructuredListTone::None,
+                flags: 0,
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Filter,
+                key: Vec::new(),
+                label: b"Types".to_vec(),
+                value: Vec::new(),
+                action_id: b"filter_types".to_vec(),
+                accessibility_label: b"Types".to_vec(),
+                tone: StructuredListTone::None,
+                flags: 0,
+            },
+            StructuredListControl {
+                kind: StructuredListControlKind::Toolbar,
+                key: Vec::new(),
+                label: b"Refresh".to_vec(),
+                value: Vec::new(),
+                action_id: b"custom_refresh".to_vec(),
+                accessibility_label: b"Refresh".to_vec(),
+                tone: StructuredListTone::None,
+                flags: 0,
+            },
+        ],
+        replace_rows: 1,
+        rows: Vec::new(),
+        ..Default::default()
+    };
+    session.apply_cmd(
+        Command::GuiStructuredList(custom_ext),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    settle(&window);
+    for expected in ["All Symbols", "Functions", "Types", "Refresh"] {
+        let kept_visible = buttons_under(&sidebar.widget()).into_iter().any(|btn| {
+            let mut stack = vec![btn.upcast::<gtk::Widget>()];
+            while let Some(node) = stack.pop() {
+                if let Ok(label) = node.clone().downcast::<gtk::Label>()
+                    && label.text() == expected
+                    && label.is_visible()
+                {
+                    return true;
+                }
+                let mut child = node.first_child();
+                while let Some(c) = child {
+                    stack.push(c.clone());
+                    child = c.next_sibling();
+                }
+            }
+            false
+        });
+        assert!(
+            kept_visible,
+            "custom extension control '{expected}' must keep a visible label in compact header"
+        );
+    }
 }

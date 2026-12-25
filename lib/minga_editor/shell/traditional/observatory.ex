@@ -202,4 +202,13 @@ defmodule MingaEditor.Shell.Traditional.Observatory do
   def select_process(%__MODULE__{} = observatory, pid) when is_pid(pid) do
     %{observatory | selected_pid: pid}
   end
+
+  @doc "Issues a fresh offer identity when an already-visible Observatory is reactivated."
+  @spec refresh_offer(t()) :: t()
+  def refresh_offer(%__MODULE__{visible: true} = observatory) do
+    next = observatory.offer_seq + 1
+    %{observatory | offer_id: next, offer_seq: next}
+  end
+
+  def refresh_offer(%__MODULE__{} = observatory), do: observatory
 end

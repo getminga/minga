@@ -920,6 +920,7 @@ struct ControlPill {
     button: gtk::Button,
     content: gtk::Box,
     words: gtk::Label,
+    can_hide_words: bool,
 }
 
 struct HeaderFit {
@@ -936,7 +937,7 @@ impl HeaderFit {
         self.header.remove_css_class("minga-structured-list-tight");
         self.header.set_spacing(metrics::HEADER_GAP_PX as i32);
         for pill in self.pills.borrow().iter() {
-            pill.words.set_visible(!compact);
+            pill.words.set_visible(!compact || !pill.can_hide_words);
             pill.content.set_spacing(spacing::MD as i32);
         }
         let tight = compact && self.header.measure(gtk::Orientation::Horizontal, -1).1 > width;
@@ -2375,10 +2376,12 @@ fn build_control_pill(
         move || (presented_offer != 0).then_some((presented_offer, 0)),
         move |offer, _| actions_send.send_for_offer(offer, action_id.clone(), 0),
     );
+    let can_hide_words = control_icon(&control.action_id).is_some() || !key_text.is_empty();
     ControlPill {
         button,
         content,
         words,
+        can_hide_words,
     }
 }
 

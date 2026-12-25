@@ -155,6 +155,57 @@ defmodule MingaEditor.Input.ObservatoryTest do
       assert Observatory.handle_surface_action(state, offer, "visit", 1) == state
       assert SidebarWorkflow.observatory_visible?(state)
     end
+
+    test "reactivating Observatory refreshes offer_id and rejects actions using the old offer" do
+      sup_pid = self()
+      tree = %TreeNode{pid: sup_pid, snapshot: snapshot(:supervisor), children: [], depth: 0}
+      table = :"observatory_reactivate_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
+
+      state =
+        %{
+          base_state()
+          | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+        }
+        |> SidebarWorkflow.open_observatory(nil)
+        |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
+        |> SidebarWorkflow.select("observatory")
+
+      old_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      assert old_offer > 0
+
+      state = SidebarWorkflow.select(state, "file_tree")
+
+      state =
+        MingaEditor.Sidebar.BuiltinSurfaces.handle_observatory_action(state, "activate", %{})
+
+      new_offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+      assert new_offer > old_offer
+
+      after_stale_close =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 4, old_offer, "close", 0}
+        )
+
+      assert SidebarWorkflow.observatory_visible?(after_stale_close)
+
+      after_stale_row =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 4, old_offer, "inspect", 1}
+        )
+
+      assert inspection(after_stale_row) == nil
+
+      after_fresh_close =
+        MingaEditor.Handlers.GuiActionHandler.dispatch(
+          state,
+          {:surface_action, 4, new_offer, "close", 0}
+        )
+
+      refute SidebarWorkflow.observatory_visible?(after_fresh_close)
+    end
   end
 
   defp base_state do
