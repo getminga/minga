@@ -59,6 +59,7 @@ SubRecoverQuestionDriver, SubDrainCleanup|
 TurnBegin, TurnDispatchResolve,         | session/turn_execution.ex (begin_turn, tool_started, tool_completed,
 TurnStreamStart, TurnSetAutoApprove,    |   request_question, request_approval, resolve_question, resolve_approval,
 TurnRequestInteraction,                 |   begin_completion, finish_completion, send_queued_now, auto_approve/3);
+TurnRequestToolApproval,                |   (Session.request_tool_approval/3 excludes move_to_project from auto_approve)
 TurnResolveInteraction,                 | session/request.ex (turn request phase state & reclaimable? check)
 TurnCompleteRetiringInteraction,        |   interrupt_question, deliver_question_answer,
 TurnRetireProviderQuestion,             |   handle_question_worker_down, terminate/2,
@@ -2687,38 +2688,79 @@ TurnSetAutoApprove(b) ==
                  /\ last_event' = [op |-> "turn_auto_approve", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
 
-TurnRequestInteraction(kind) ==
+\* Non-auto-approvable tools (such as `move_to_project` in `Session.request_tool_approval/3`) pass allow_auto = FALSE and always require explicit one-time interactive approval even when turn.auto_approve is TRUE.
+TurnRequestToolApproval(allow_auto) ==
     /\ EnableTurnExecution
     /\ ~session_stopped
-    /\ kind \in TurnInteractionKinds
+    /\ allow_auto \in BOOLEAN
     /\ turn.interaction = "none"
-    /\ IF kind = "question"
-       THEN /\ turn.ops < MaxTurnOps
-            /\ (IF MaxTurnTools > 0 THEN turn.phase = "tool_execution" ELSE turn.phase \in {"thinking", "tool_execution"})
-            /\ (~(EnableContinuation /\ MaxTurnTools > 0)
-                \/ (cont.checkpoint # 0 /\ \E k \in 1..cont.call_count : cont.calls[k].status = "admitted"))
-            /\ IF turn.provider_ended
-               THEN /\ UNCHANGED <<turn, cont>>
-                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "turn_ended"]
-               ELSE IF EnableSubscriberLifecycle /\ ~HasQuestionOwner
+    /\ IF EnableContinuation /\ MaxTurnTools > 0
+       THEN /\ turn.phase \in {"thinking", "tool_execution"}
+            /\ cont.checkpoint # 0
+            /\ (\E k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required")
+            /\ LET call == CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required"
+               IN IF allow_auto /\ turn.auto_approve
+                  THEN /\ UNCHANGED turn
+                       /\ cont' = [cont EXCEPT !.calls[call].approval = "approved",
+                                               !.saved.calls[call].approval = "approved"]
+                       /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", call |-> call, allow_auto |-> allow_auto, res |-> "auto_approved"]
+                  ELSE LET id == turn.next_interaction_id
+                       IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                                  !.interaction_kind = "tool_approval",
+                                                  !.interaction_id = id,
+                                                  !.interaction_call = call,
+                                                  !.next_interaction_id = @ + 1]
+                          /\ UNCHANGED cont
+                          /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, call |-> call, allow_auto |-> allow_auto, res |-> "pending"]
+       ELSE /\ turn.ops < MaxTurnOps
+            /\ turn.phase \in {"thinking", "tool_execution"}
+            /\ IF allow_auto /\ turn.auto_approve
+               THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
+                    /\ UNCHANGED cont
+                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", allow_auto |-> allow_auto, res |-> "auto_approved"]
+               ELSE LET id == turn.next_interaction_id
+                    IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                               !.interaction_kind = "tool_approval",
+                                               !.interaction_id = id,
+                                               !.interaction_call = 0,
+                                               !.next_interaction_id = @ + 1,
+                                               !.ops = @ + 1]
+                       /\ UNCHANGED cont
+                       /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, allow_auto |-> allow_auto, res |-> "pending"]
+    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
+
+TurnRequestInteraction(kind) ==
+    IF kind = "tool_approval"
+    THEN TurnRequestToolApproval(TRUE)
+    ELSE /\ EnableTurnExecution
+         /\ ~session_stopped
+         /\ kind \in {"question", "provider_question"}
+         /\ turn.interaction = "none"
+         /\ turn.ops < MaxTurnOps
+         /\ IF kind = "question"
+            THEN /\ (IF MaxTurnTools > 0 THEN turn.phase = "tool_execution" ELSE turn.phase \in {"thinking", "tool_execution"})
+                 /\ (~(EnableContinuation /\ MaxTurnTools > 0)
+                     \/ (cont.checkpoint # 0 /\ \E k \in 1..cont.call_count : cont.calls[k].status = "admitted"))
+                 /\ IF turn.provider_ended
                     THEN /\ UNCHANGED <<turn, cont>>
-                         /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "no_question_owner"]
-                    ELSE LET id == turn.next_interaction_id
-                             call == IF EnableContinuation /\ MaxTurnTools > 0
-                                     THEN CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "admitted"
-                                     ELSE 0
-                         IN /\ turn' = [turn EXCEPT !.interaction = "pending",
-                                                    !.interaction_kind = "question",
-                                                    !.interaction_id = id,
-                                                    !.interaction_call = call,
-                                                    !.reply_alive = TRUE,
-                                                    !.next_interaction_id = @ + 1,
-                                                    !.ops = @ + 1]
-                            /\ UNCHANGED cont
-                            /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", id |-> id, res |-> "pending"]
-       ELSE IF kind = "provider_question"
-            THEN /\ turn.ops < MaxTurnOps
-                 /\ turn.phase \in {"thinking", "tool_execution"}
+                         /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "turn_ended"]
+                    ELSE IF EnableSubscriberLifecycle /\ ~HasQuestionOwner
+                         THEN /\ UNCHANGED <<turn, cont>>
+                              /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "no_question_owner"]
+                         ELSE LET id == turn.next_interaction_id
+                                  call == IF EnableContinuation /\ MaxTurnTools > 0
+                                          THEN CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "admitted"
+                                          ELSE 0
+                              IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                                         !.interaction_kind = "question",
+                                                         !.interaction_id = id,
+                                                         !.interaction_call = call,
+                                                         !.reply_alive = TRUE,
+                                                         !.next_interaction_id = @ + 1,
+                                                         !.ops = @ + 1]
+                                 /\ UNCHANGED cont
+                                 /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", id |-> id, res |-> "pending"]
+            ELSE /\ turn.phase \in {"thinking", "tool_execution"}
                  /\ (~EnableContinuation \/ (cont.active_req # 0 /\ cont.checkpoint = 0))
                  /\ IF turn.provider_ended
                     THEN /\ UNCHANGED <<turn, cont>>
@@ -2736,40 +2778,7 @@ TurnRequestInteraction(kind) ==
                                                          !.ops = @ + 1]
                                  /\ UNCHANGED cont
                                  /\ last_event' = [op |-> "turn_request_interaction", kind |-> "provider_question", id |-> id, res |-> "pending"]
-       ELSE IF EnableContinuation /\ MaxTurnTools > 0
-            THEN /\ turn.phase \in {"thinking", "tool_execution"}
-                 /\ cont.checkpoint # 0
-                 /\ (\E k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required")
-                 /\ LET call == CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required"
-                    IN IF turn.auto_approve
-                       THEN /\ UNCHANGED turn
-                            /\ cont' = [cont EXCEPT !.calls[call].approval = "approved",
-                                                    !.saved.calls[call].approval = "approved"]
-                            /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", call |-> call, res |-> "auto_approved"]
-                       ELSE LET id == turn.next_interaction_id
-                            IN /\ turn' = [turn EXCEPT !.interaction = "pending",
-                                                       !.interaction_kind = "tool_approval",
-                                                       !.interaction_id = id,
-                                                       !.interaction_call = call,
-                                                       !.next_interaction_id = @ + 1]
-                               /\ UNCHANGED cont
-                               /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, call |-> call, res |-> "pending"]
-            ELSE /\ turn.ops < MaxTurnOps
-                 /\ turn.phase \in {"thinking", "tool_execution"}
-                 /\ IF turn.auto_approve
-                    THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
-                         /\ UNCHANGED cont
-                         /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", res |-> "auto_approved"]
-                    ELSE LET id == turn.next_interaction_id
-                         IN /\ turn' = [turn EXCEPT !.interaction = "pending",
-                                                    !.interaction_kind = "tool_approval",
-                                                    !.interaction_id = id,
-                                                    !.interaction_call = 0,
-                                                    !.next_interaction_id = @ + 1,
-                                                    !.ops = @ + 1]
-                            /\ UNCHANGED cont
-                            /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, res |-> "pending"]
-    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
+         /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
 
 TurnResolveInteraction(c, kind, target) ==
     /\ EnableTurnExecution
@@ -3218,7 +3227,8 @@ TurnExecutionActions ==
           \/ \E out \in {"admitted", "refused"} : TurnDispatchResolve(out)
           \/ TurnStreamStart
           \/ \E b \in BOOLEAN : TurnSetAutoApprove(b)
-          \/ \E kind \in TurnInteractionKinds : TurnRequestInteraction(kind)
+          \/ \E kind \in {"question", "provider_question"} : TurnRequestInteraction(kind)
+          \/ \E allow_auto \in BOOLEAN : TurnRequestToolApproval(allow_auto)
           \/ \E c \in Clients, kind \in TurnInteractionKinds, tgt \in TurnInteractionTargets :
                  /\ ((EnableSubscriberLifecycle /\ ((IsQuestionInteraction(kind) /\ ~IsQuestionOwner(c)) \/ (kind = "tool_approval" /\ sub.role[c] # "driver"))) => (kind = turn.interaction_kind /\ tgt = turn.interaction_id))
                  /\ (kind # turn.interaction_kind => tgt = turn.interaction_id)
@@ -3542,7 +3552,7 @@ TurnRequestApprovalValid ==
     /\ turn.interaction = "none"
     /\ cont.checkpoint # 0
     /\ \E call \in 1..cont.call_count : cont.calls[call].status = "pending" /\ cont.calls[call].approval = "required"
-    /\ TurnRequestInteraction("tool_approval")
+    /\ \E allow_auto \in BOOLEAN : TurnRequestToolApproval(allow_auto)
 
 ContCompleteToolValid ==
     /\ EnableContinuation
@@ -4456,9 +4466,9 @@ TurnContinuationCoupled ==
 
 TurnGuardsEnforced ==
     [][ EnableTurnExecution =>
-          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ turn.auto_approve)
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ last_event'.allow_auto /\ turn.auto_approve)
               => (last_event'.res = "auto_approved" /\ turn'.interaction = "none"))
-          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ ~turn.auto_approve)
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ (~last_event'.allow_auto \/ ~turn.auto_approve))
               => (last_event'.res = "pending" /\ turn'.interaction = "pending" /\ turn'.interaction_kind = "tool_approval"))
           /\ ((last_event'.op = "turn_request_interaction" /\ IsQuestionInteraction(last_event'.kind) /\ turn.provider_ended)
               => (last_event'.res = "turn_ended" /\ turn' = turn))
