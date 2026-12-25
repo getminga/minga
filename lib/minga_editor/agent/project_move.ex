@@ -6996,6 +6996,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files from #{Project.collapse_home(path)}: #{inspect(reason)}."
   end
 
+  defp format_post_commit_error(_canonical, {:incomplete_transfer, _target, _preserved} = reason) do
+    format_error(reason)
+  end
+
+  defp format_post_commit_error(canonical, {:cannot_move_into_self, path}) do
+    "Moved chat to #{Project.collapse_home(canonical)}, but could not move scratch files: cannot move scratch workspace into itself (#{Project.collapse_home(path)})."
+  end
+
   defp format_post_commit_error(canonical, {:worker_crashed, reason}) do
     "Moved chat to #{Project.collapse_home(canonical)}, but move worker failed (#{inspect(reason)})."
   end

@@ -18972,5 +18972,53 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(retire_dir_late, "b_stuck.txt")) == "moved-b"
       refute File.exists?(Path.join(retire_dir_late, "a_deleted.txt"))
     end
+
+    test "formats post-commit incomplete_transfer and cannot_move_into_self notices without raw tuples",
+         %{tmp_dir: dir} do
+      session_id = "session-post-commit-format-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      kept = Path.join(scratch_dir, "keep.txt")
+      target_dir = Path.join(dir, "format-target")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+      sub_target = Path.join(scratch_dir, "sub")
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      base_state = attach_session(make_state(dir), session_id, session)
+
+      ref_1 = make_ref()
+      state_1 = EditorState.begin_project_move(base_state, session_id, ref_1)
+
+      after_1 =
+        ProjectMove.receive_event(
+          state_1,
+          {:moved, session_id, canon_target, :prompt, ref_1, session, 0,
+           {:committed_with_error, canon_target, {:incomplete_transfer, canon_target, [kept]}}}
+        )
+
+      notice_1 = after_1.shell_runtime.state.notice.message
+      assert notice_1 =~ "kept 1 scratch entry"
+      refute notice_1 =~ "{:incomplete_transfer"
+
+      ref_2 = make_ref()
+      state_2 = EditorState.begin_project_move(base_state, session_id, ref_2)
+
+      after_2 =
+        ProjectMove.receive_event(
+          state_2,
+          {:moved, session_id, canon_target, :prompt, ref_2, session, 0,
+           {:committed_with_error, canon_target, {:cannot_move_into_self, sub_target}}}
+        )
+
+      notice_2 = after_2.shell_runtime.state.notice.message
+      assert notice_2 =~ "cannot move scratch workspace into itself"
+      refute notice_2 =~ "{:cannot_move_into_self"
+    end
   end
 end
