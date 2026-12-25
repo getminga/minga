@@ -606,6 +606,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   @doc "Chooses a presented menu action only if the request it would answer was visible."
   @spec choose_presented(State.t(), ActMenu.t(), ActMenu.action() | nil, boolean()) :: State.t()
+  def choose_presented(state, _menu, {:approval, _}, false), do: state
   def choose_presented(state, _menu, {:task_approval, _}, false), do: state
 
   def choose_presented(state, menu, {:prompt, "Yes"} = action, visible?) do

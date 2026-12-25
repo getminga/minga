@@ -2072,5 +2072,91 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert stored.stored_working_folder == WorkingFolder.stored(scratch)
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
     end
+
+    test "partial scratch transfer failure rolls back already-moved entries, session folder, and provider",
+         %{tmp_dir: dir} do
+      session_id = "session-partial-transfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-partial-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      File.write!(Path.join(scratch_dir, "a-first.txt"), "first")
+      File.write!(Path.join(scratch_dir, "z-second.txt"), "second")
+
+      target = Path.join(dir, "partial-transfer-dest")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+
+      # First entry moves onto disk, second entry fails on a concurrent non-empty directory at dst.
+      move_fn = fn src, dst ->
+        if Path.basename(src) == "z-second.txt" do
+          File.mkdir_p!(Path.join(dst, "occupied"))
+        end
+
+        File.rename(src, dst)
+      end
+
+      assert {:error, {:file_move_failed, _, :eisdir}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: move_fn
+               )
+
+      # First moved entry was rolled back to scratch_dir and second never left scratch_dir.
+      assert File.read!(Path.join(scratch_dir, "a-first.txt")) == "first"
+      assert File.read!(Path.join(scratch_dir, "z-second.txt")) == "second"
+      refute File.exists?(Path.join(canon_target, "a-first.txt"))
+      assert File.dir?(Path.join(canon_target, "z-second.txt/occupied"))
+
+      # Session, provider, and persisted store stayed in the original scratch folder.
+      assert Session.working_folder(session) == scratch
+      provider_after = Session.get_provider(session)
+      assert is_pid(provider_after) and Process.alive?(provider_after)
+      assert :sys.get_state(provider_after)[:project_root] == scratch_dir
+      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+
+      # Reopening from the persisted record recovers the original scratch folder cleanly.
+      stop_and_wait(session)
+
+      reopened =
+        start_session(
+          provider: TransferFailHookProvider,
+          provider_id: "test",
+          persist?: true,
+          session_store_dir: store_dir,
+          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
+          credentials_snapshot_fn: fn ->
+            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
+          end,
+          provider_opts: [working_folder: {:project, dir}, project_root: dir]
+        )
+
+      assert :ok = Session.load_session(reopened, session_id)
+      assert Session.working_folder(reopened) == scratch
+    end
   end
 end

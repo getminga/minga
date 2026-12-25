@@ -111,6 +111,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
   def file_snapshot(%__MODULE__{file_snapshot: snapshot}), do: snapshot
 
   @spec bound_keys?(t()) :: boolean()
+  def bound_keys?(%__MODULE__{source: {:approval, _target}}), do: true
   def bound_keys?(%__MODULE__{source: {:task, _row, {_pid, _target, _offer}}}), do: true
   def bound_keys?(%__MODULE__{source: {:review_confirmation, _generation}}), do: true
   def bound_keys?(%__MODULE__{}), do: false

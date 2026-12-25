@@ -17,6 +17,8 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias Minga.LSP.SyncServer
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.Session.ConnectionSnapshot
+  alias MingaAgent.ToolApproval.MoveBinding
+  alias MingaEditor.Agent.ProjectMove
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
@@ -490,14 +492,29 @@ defmodule MingaEditor.Handlers.EventDispatcher do
     end)
   end
 
-  def background_conversation_event(state, id, {:display_status_changed, status}),
-    do: Conversations.update(state, id, &Conversation.set_status(&1, status))
+  def background_conversation_event(state, id, {:display_status_changed, status}) do
+    state
+    |> Conversations.update(id, &Conversation.set_status(&1, status))
+    |> maybe_run_background_pending_move(id, status)
+  end
 
   def background_conversation_event(state, id, {:status_changed, status}) do
-    Conversations.update(state, id, fn %Conversation{ui: ui} = entry ->
+    state
+    |> Conversations.update(id, fn %Conversation{ui: ui} = entry ->
       activity = MingaEditor.Agent.Activity.apply_status(ui.activity, status)
       Conversation.set_ui(entry, UIState.replace_activity(ui, activity))
     end)
+    |> maybe_run_background_pending_move(id, status)
+  end
+
+  def background_conversation_event(
+        state,
+        _id,
+        {:move_to_project_requested, session_id, _canonical_path, _create?,
+         %MoveBinding{} = binding}
+      )
+      when is_binary(session_id) do
+    ProjectMove.handle_tool_request(state, session_id, binding)
   end
 
   def background_conversation_event(
@@ -524,6 +541,20 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   end
 
   def background_conversation_event(state, _id, _event), do: state
+
+  @spec maybe_run_background_pending_move(EditorState.t(), String.t(), atom()) :: EditorState.t()
+  defp maybe_run_background_pending_move(state, id, status)
+       when status in [:idle, :stopped, :error] do
+    case Conversations.fetch(state, id) do
+      {:ok, %Conversation{session: session}} when is_pid(session) ->
+        ProjectMove.run_pending_if_idle(state, session, status)
+
+      _other ->
+        state
+    end
+  end
+
+  defp maybe_run_background_pending_move(state, _id, _status), do: state
 
   @spec end_conversation(EditorState.t(), String.t(), pid(), term()) :: EditorState.t()
   defp end_conversation(state, id, pid, reason) do

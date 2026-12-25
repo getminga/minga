@@ -16,6 +16,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias MingaAgent.ToolApproval.MoveBinding
   alias MingaAgent.Tools.MoveToProject, as: MoveTool
   alias MingaAgent.WorkingFolder
+  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Entry, as: TaskEntry
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Runtime
@@ -204,7 +206,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec run_pending_if_idle(EditorState.t(), pid() | nil, atom()) :: EditorState.t()
   def run_pending_if_idle(state, session_pid, status)
       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
-    case Conversations.id_for_session(state, session_pid) do
+    case session_id_for_pid(state, session_pid) do
       session_id when is_binary(session_id) ->
         state
         |> clear_idle_retry(session_id)
@@ -216,6 +218,23 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   def run_pending_if_idle(state, _session_pid, _status), do: state
+
+  @doc "Applies move-related events emitted by background sessions outside the active chat view."
+  @spec handle_background_event(EditorState.t(), pid(), term()) :: EditorState.t()
+  def handle_background_event(
+        state,
+        _session_pid,
+        {:move_to_project_requested, session_id, _canonical_path, _create?,
+         %MoveBinding{} = binding}
+      )
+      when is_binary(session_id),
+      do: handle_tool_request(state, session_id, binding)
+
+  def handle_background_event(state, session_pid, {event, status})
+      when event in [:status_changed, :display_status_changed] and is_pid(session_pid),
+      do: run_pending_if_idle(state, session_pid, status)
+
+  def handle_background_event(state, _session_pid, _event), do: state
 
   @doc "Returns the map of currently queued tool-requested move bindings keyed by `session_id`."
   @spec pending_tool_moves(EditorState.t()) :: %{optional(String.t()) => MoveBinding.t()}
@@ -441,7 +460,8 @@ defmodule MingaEditor.Agent.ProjectMove do
           source,
           binding,
           move_files?,
-          Keyword.get(opts, :session_id)
+          Keyword.get(opts, :session_id),
+          Keyword.get(opts, :move_fn, &move_one/2)
         )
 
       nil ->
@@ -471,9 +491,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           MoveBinding.t(),
           boolean(),
-          String.t() | nil
+          String.t() | nil,
+          (String.t(), String.t() -> :ok | {:error, term()})
         ) :: execute_result()
-  defp execute_bound_move_io(session, source, %MoveBinding{} = binding, move_files?, session_id) do
+  defp execute_bound_move_io(
+         session,
+         source,
+         %MoveBinding{} = binding,
+         move_files?,
+         session_id,
+         move_fn
+       ) do
     with :ok <- ensure_session_idle_before_create(session),
          :ok <- validate_bound_target(session, session_id, binding),
          {:ok, source_identity} <- capture_source_identity(source, move_files?),
@@ -486,7 +514,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         source: source,
         source_identity: source_identity,
         binding: binding,
-        move_files?: move_files?
+        move_files?: move_files?,
+        move_fn: move_fn
       }
 
       created_ctx = %{
@@ -507,7 +536,8 @@ defmodule MingaEditor.Agent.ProjectMove do
             source: WorkingFolder.t(),
             source_identity: FileIdentity.t() | nil,
             binding: MoveBinding.t(),
-            move_files?: boolean()
+            move_files?: boolean(),
+            move_fn: (String.t(), String.t() -> :ok | {:error, term()})
           },
           %{
             canonical: String.t(),
@@ -523,7 +553,8 @@ defmodule MingaEditor.Agent.ProjectMove do
            source: source,
            source_identity: source_identity,
            binding: binding,
-           move_files?: move_files?
+           move_files?: move_files?,
+           move_fn: move_fn
          },
          %{
            canonical: canonical,
@@ -550,7 +581,8 @@ defmodule MingaEditor.Agent.ProjectMove do
                  source_identity,
                  canonical,
                  target_identity,
-                 move_files?
+                 move_files?,
+                 move_fn
                )
              end
            ) do
@@ -928,25 +960,45 @@ defmodule MingaEditor.Agent.ProjectMove do
           FileIdentity.t() | nil,
           String.t(),
           FileIdentity.t() | nil,
-          boolean()
+          boolean(),
+          (String.t(), String.t() -> :ok | {:error, term()})
         ) :: :ok | {:error, move_error()}
   defp finalize_bound_scratch_after_move(
          {:scratch, dir},
          source_identity,
          canonical,
          target_identity,
-         true
+         true,
+         move_fn
        )
        when is_tuple(source_identity) and is_tuple(target_identity) do
-    move_bound_scratch_files(dir, source_identity, canonical, target_identity)
+    move_bound_scratch_files(dir, source_identity, canonical, target_identity, move_fn)
   end
 
-  defp finalize_bound_scratch_after_move(source, _src_id, canonical, _dst_id, move_files?),
-    do: finalize_scratch_after_move(source, canonical, move_files?)
+  defp finalize_bound_scratch_after_move(
+         source,
+         _src_id,
+         canonical,
+         _dst_id,
+         move_files?,
+         _move_fn
+       ),
+       do: finalize_scratch_after_move(source, canonical, move_files?)
 
-  @spec move_bound_scratch_files(String.t(), FileIdentity.t(), String.t(), FileIdentity.t()) ::
-          :ok | {:error, move_error()}
-  defp move_bound_scratch_files(scratch_dir, source_identity, target_dir, target_identity) do
+  @spec move_bound_scratch_files(
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t(),
+          (String.t(), String.t() -> :ok | {:error, term()})
+        ) :: :ok | {:error, move_error()}
+  defp move_bound_scratch_files(
+         scratch_dir,
+         source_identity,
+         target_dir,
+         target_identity,
+         move_fn
+       ) do
     with :ok <- verify_directory_identity(scratch_dir, source_identity),
          {:ok, ^target_dir} <- Root.canonical_path(target_dir),
          :ok <- verify_directory_identity(target_dir, target_identity),
@@ -958,7 +1010,8 @@ defmodule MingaEditor.Agent.ProjectMove do
              scratch_dir,
              source_identity,
              target_dir,
-             target_identity
+             target_identity,
+             move_fn
            ) do
       _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
       :ok
@@ -975,24 +1028,97 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           FileIdentity.t(),
           String.t(),
-          FileIdentity.t()
+          FileIdentity.t(),
+          (String.t(), String.t() -> :ok | {:error, term()})
         ) :: :ok | {:error, move_error()}
-  defp move_bound_entries(entries, scratch_dir, source_identity, target_dir, target_identity) do
-    Enum.reduce_while(Enum.sort(entries), :ok, fn name, :ok ->
-      src = Path.join(scratch_dir, name)
-      dst = Path.join(target_dir, name)
+  defp move_bound_entries(
+         entries,
+         scratch_dir,
+         source_identity,
+         target_dir,
+         target_identity,
+         move_fn
+       ) do
+    entries
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, []}, fn name, {:ok, moved} ->
+      move_bound_entry(
+        name,
+        moved,
+        scratch_dir,
+        source_identity,
+        target_dir,
+        target_identity,
+        move_fn
+      )
+    end)
+    |> case do
+      {:ok, _moved} -> :ok
+      {:error, _reason} = err -> err
+    end
+  end
 
+  @spec move_bound_entry(
+          String.t(),
+          [{String.t(), String.t()}],
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t(),
+          (String.t(), String.t() -> :ok | {:error, term()})
+        ) :: {:cont, {:ok, [{String.t(), String.t()}]}} | {:halt, {:error, move_error()}}
+  defp move_bound_entry(
+         name,
+         moved,
+         scratch_dir,
+         source_identity,
+         target_dir,
+         target_identity,
+         move_fn
+       ) do
+    src = Path.join(scratch_dir, name)
+    dst = Path.join(target_dir, name)
+
+    with :ok <- verify_directory_identity(scratch_dir, source_identity),
+         :ok <- verify_directory_identity(target_dir, target_identity),
+         {:error, :enoent} <- File.lstat(dst),
+         :ok <- move_fn.(src, dst) do
+      {:cont, {:ok, [{src, dst} | moved]}}
+    else
+      {:ok, _stat} ->
+        rollback_moved_entries(moved, scratch_dir, source_identity, target_dir, target_identity)
+        {:halt, {:error, {:collision, dst}}}
+
+      {:error, :move_target_changed} ->
+        rollback_moved_entries(moved, scratch_dir, source_identity, target_dir, target_identity)
+        {:halt, {:error, :move_target_changed}}
+
+      {:error, reason} ->
+        rollback_moved_entries(moved, scratch_dir, source_identity, target_dir, target_identity)
+        {:halt, {:error, {:file_move_failed, src, reason}}}
+    end
+  end
+
+  @spec rollback_moved_entries(
+          [{String.t(), String.t()}],
+          String.t(),
+          FileIdentity.t(),
+          String.t(),
+          FileIdentity.t()
+        ) :: :ok
+  defp rollback_moved_entries([], _scratch_dir, _source_id, _target_dir, _target_id), do: :ok
+
+  defp rollback_moved_entries(moved, scratch_dir, source_identity, target_dir, target_identity) do
+    Enum.each(moved, fn {src, dst} ->
       with :ok <- verify_directory_identity(scratch_dir, source_identity),
            :ok <- verify_directory_identity(target_dir, target_identity),
-           {:error, :enoent} <- File.lstat(dst),
-           :ok <- move_one(src, dst) do
-        {:cont, :ok}
-      else
-        {:ok, _stat} -> {:halt, {:error, {:collision, dst}}}
-        {:error, :move_target_changed} -> {:halt, {:error, :move_target_changed}}
-        {:error, reason} -> {:halt, {:error, {:file_move_failed, src, reason}}}
+           {:error, :enoent} <- File.lstat(src),
+           {:ok, _stat} <- File.lstat(dst) do
+        _ = move_one(dst, src)
       end
     end)
+
+    :ok
   end
 
   @spec ensure_movable_destination(WorkingFolder.t()) :: :ok | {:error, :invalid_folder}
@@ -1474,8 +1600,32 @@ defmodule MingaEditor.Agent.ProjectMove do
         session
 
       _ ->
-        nil
+        case find_task_by_session_id(state, session_id) do
+          %TaskEntry{pid: session} when is_pid(session) and node(session) == node() -> session
+          _ -> nil
+        end
     end
+  end
+
+  @spec session_id_for_pid(EditorState.t(), pid()) :: String.t() | nil
+  defp session_id_for_pid(state, session_pid) do
+    case Conversations.id_for_session(state, session_pid) do
+      id when is_binary(id) ->
+        id
+
+      nil ->
+        case Tasks.fetch(state.agent_connection.tasks, session_pid) do
+          {:ok, %TaskEntry{task_id: id}} when is_binary(id) -> id
+          _ -> nil
+        end
+    end
+  end
+
+  @spec find_task_by_session_id(EditorState.t(), String.t()) :: TaskEntry.t() | nil
+  defp find_task_by_session_id(state, session_id) do
+    state.agent_connection.tasks.entries
+    |> Map.values()
+    |> Enum.find(&(&1.task_id == session_id))
   end
 
   @spec focused_session_id(EditorState.t()) :: String.t() | nil
@@ -1498,8 +1648,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec conversation_busy?(EditorState.t(), String.t()) :: boolean()
   defp conversation_busy?(state, session_id) do
     case Conversations.fetch(state, session_id) do
-      {:ok, %Conversation{status: status}} -> status not in [:idle, :stopped, :error]
-      :error -> false
+      {:ok, %Conversation{status: status}} ->
+        status not in [:idle, :stopped, :error]
+
+      :error ->
+        case find_task_by_session_id(state, session_id) do
+          %TaskEntry{status: status} -> status not in [:idle, :stopped, :error]
+          nil -> false
+        end
     end
   end
 
@@ -1551,15 +1707,37 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec move_entries([String.t()], String.t(), String.t()) :: :ok | {:error, move_error()}
   defp move_entries(entries, scratch_dir, target_dir) do
-    Enum.reduce_while(Enum.sort(entries), :ok, fn name, :ok ->
+    entries
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, []}, fn name, {:ok, moved} ->
       src = Path.join(scratch_dir, name)
       dst = Path.join(target_dir, name)
 
       case move_one(src, dst) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, {:file_move_failed, src, reason}}}
+        :ok ->
+          {:cont, {:ok, [{src, dst} | moved]}}
+
+        {:error, reason} ->
+          rollback_unbound_entries(moved)
+          {:halt, {:error, {:file_move_failed, src, reason}}}
       end
     end)
+    |> case do
+      {:ok, _moved} -> :ok
+      {:error, _reason} = err -> err
+    end
+  end
+
+  @spec rollback_unbound_entries([{String.t(), String.t()}]) :: :ok
+  defp rollback_unbound_entries(moved) do
+    Enum.each(moved, fn {src, dst} ->
+      with {:error, :enoent} <- File.lstat(src),
+           {:ok, _stat} <- File.lstat(dst) do
+        _ = move_one(dst, src)
+      end
+    end)
+
+    :ok
   end
 
   @spec move_one(String.t(), String.t()) :: :ok | {:error, term()}
