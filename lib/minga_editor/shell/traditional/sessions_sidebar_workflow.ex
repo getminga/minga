@@ -10,7 +10,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   alias Minga.Project.WorkspaceSnapshot
   alias MingaAgent.SessionStore
   alias MingaAgent.ToolApproval.Offer
+  alias MingaEditor.Agent.ConversationRestore
   alias MingaEditor.Agent.SessionOrganization
+  alias MingaEditor.Agent.Tasks
+  alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
@@ -107,6 +110,27 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec toggle(EditorState.t()) :: EditorState.t()
   def toggle(%EditorState{} = editor) do
     if focused?(editor), do: close(editor), else: open(editor)
+  end
+
+  @doc "Refreshes the active offer and sidebar badge whenever tracked agent tasks change structurally or in approval state."
+  @spec on_tasks_changed(EditorState.t(), Tasks.t(), keyword()) :: EditorState.t()
+  def on_tasks_changed(%EditorState{} = editor, %Tasks{} = before, opts \\ []) do
+    after_tasks = editor.agent_connection.tasks
+
+    if task_signature(before) == task_signature(after_tasks) do
+      editor
+    else
+      sidebar = state(editor)
+
+      if sidebar.visible? do
+        idx = current_index(editor, opts)
+        {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
+        next = update(editor, &SessionsSidebar.publish_offer(&1, offered_rows, offered_approvals))
+        sync_registry_only(next)
+      else
+        sync_registry_only(editor)
+      end
+    end
   end
 
   @doc "Opens and focuses the Sessions sidebar, defaulting to the first Needs you row when newly opened."
@@ -316,7 +340,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
       :rename -> start_rename(editor, entry, opts)
       :archive -> set_archived(editor, entry, true, opts)
       :restore -> set_archived(editor, entry, false, opts)
-      :switch_project -> switch_project_for_entry(editor, entry)
+      :switch_project -> switch_project_for_entry(editor, entry, opts)
       :delete -> confirm_delete(editor, entry)
       _other -> editor
     end
@@ -466,12 +490,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "restore", %{} = entry, _idx, opts),
     do: set_archived(editor, entry, false, opts)
 
-  defp dispatch_surface_action(editor, _sidebar, "switch_project", %{} = entry, _idx, _opts),
-    do: switch_project_for_entry(editor, entry)
+  defp dispatch_surface_action(editor, _sidebar, "switch_project", %{} = entry, _idx, opts),
+    do: switch_project_for_entry(editor, entry, opts)
 
-  defp dispatch_surface_action(editor, sidebar, "switch_project", nil, idx, _opts) do
+  defp dispatch_surface_action(editor, sidebar, "switch_project", nil, idx, opts) do
     case sidebar.peeking_key && Map.get(idx.by_key, sidebar.peeking_key) do
-      %{} = entry -> switch_project_for_entry(editor, entry)
+      %{} = entry -> switch_project_for_entry(editor, entry, opts)
       _missing -> editor
     end
   end
@@ -605,11 +629,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   defp maybe_focus_question(editor, _entry), do: editor
 
-  @spec switch_project_for_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
-          EditorState.t()
+  @spec switch_project_for_entry(
+          EditorState.t(),
+          SessionsSidebarBuilder.row_entry(),
+          keyword()
+        ) :: EditorState.t()
   defp switch_project_for_entry(
          editor,
-         %{project: project, project_path: path, session_id: id}
+         %{project: project, project_path: path, session_id: id},
+         opts
        )
        when is_binary(path) and path != "" and is_binary(id) do
     with {:ok, %Root{} = root} <- Root.directory(path),
@@ -620,7 +648,8 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         |> FileTreeFreshness.update_project_root(installed_root.path)
         |> update(&SessionsSidebar.set_peeking(&1, nil))
 
-      # Close any stale cross-project peek entry so open_session reattaches under the active project root.
+      # Close any stale cross-project peek entry so reload attaches a fresh writable session
+      # under the switched project instead of reusing a read-only SessionManager process.
       editor =
         case Conversations.fetch(editor, id) do
           {:ok, %Conversation{project_root: conv_root}}
@@ -631,8 +660,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
             editor
         end
 
+      restore_opts =
+        maybe_put([], :session_store_dir, Keyword.get(opts, :config_dir))
+
       editor
-      |> AgentCommands.open_session(id)
+      |> ConversationRestore.schedule_reload(id, restore_opts)
       |> release()
     else
       {:error, _reason} ->
@@ -640,10 +672,10 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     end
   end
 
-  defp switch_project_for_entry(editor, %{project: project}) when is_binary(project),
+  defp switch_project_for_entry(editor, %{project: project}, _opts) when is_binary(project),
     do: NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
 
-  defp switch_project_for_entry(editor, _entry), do: editor
+  defp switch_project_for_entry(editor, _entry, _opts), do: editor
 
   @spec start_rename(EditorState.t(), SessionsSidebarBuilder.row_entry(), keyword()) ::
           EditorState.t()
@@ -853,6 +885,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         editor
       end
 
+    sync_registry_only(editor)
+  end
+
+  @spec sync_registry_only(EditorState.t()) :: EditorState.t()
+  defp sync_registry_only(%EditorState{} = editor) do
     sidebar = state(editor)
     badge = SessionsSidebarBuilder.needs_you_count(editor)
     table = Sidebar.table_for(editor)
@@ -860,9 +897,30 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor
   end
 
+  @spec task_signature(Tasks.t()) :: map()
+  defp task_signature(%Tasks{entries: entries}) do
+    Map.new(entries, fn {pid, %Entry{} = entry} ->
+      approval_offer =
+        case entry.approval do
+          %{offer: offer} when is_integer(offer) -> offer
+          _other -> 0
+        end
+
+      {pid, {entry.task_id, Entry.state(entry), approval_offer, entry.parent}}
+    end)
+  end
+
   @spec record_offer_from_index(SessionsSidebar.t(), SessionsSidebarBuilder.index()) ::
           SessionsSidebar.t()
   defp record_offer_from_index(%SessionsSidebar{} = sidebar, idx) do
+    {offered_rows, offered_approvals} = offer_snapshot_from_index(idx)
+    SessionsSidebar.record_offer(sidebar, offered_rows, offered_approvals)
+  end
+
+  @spec offer_snapshot_from_index(SessionsSidebarBuilder.index()) ::
+          {%{pos_integer() => String.t()},
+           %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}}}
+  defp offer_snapshot_from_index(idx) do
     offered_rows = Map.new(idx.entries, fn entry -> {entry.row_id, entry.key} end)
 
     offered_approvals =
@@ -874,7 +932,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
         {entry.row_id, {entry.pid, target, entry.approval_offer}}
       end
 
-    SessionsSidebar.record_offer(sidebar, offered_rows, offered_approvals)
+    {offered_rows, offered_approvals}
   end
 
   @spec resolve_offered_entry(

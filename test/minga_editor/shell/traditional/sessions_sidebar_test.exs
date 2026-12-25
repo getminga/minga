@@ -530,6 +530,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert {:diff, _row, offer} = drawers.view
     assert offer == approval_first.offer
 
+    # Production FrameIntent carries the visible approval diff preview instead of forcing hidden.
+    frame = MingaEditor.RenderPipeline.FrameIntent.from_editor_state(diff_state)
+    assert frame.tasks_drawer.visible?
+    assert frame.tasks_drawer.view == :diff
+    assert frame.tasks_drawer.key_offer == approval_first.offer
+
     # Reorder a newer Needs you row ahead of First approval without refreshing the offered snapshot.
     put_fake_entry(ctx, p_second, %Entry{
       pid: p_second,
@@ -751,6 +757,222 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
       )
 
     refute Enum.any?(live_archived_list.rows, &(&1.title == "Renamed cross-project"))
+  end
+
+  test "Working -> Needs you via TaskWorkflow.observe bumps offer so new approve_once succeeds and stale offer fails",
+       ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    p_agent =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    put_fake_entry(ctx, p_agent, %Entry{
+      pid: p_agent,
+      seq: 1,
+      task_id: "t-transition",
+      title: "Transitioning agent",
+      started_at: now - 5_000,
+      changed_at: now - 1_000,
+      status: :thinking
+    })
+
+    state0 = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    old_offer = list0.offer
+    old_row = Enum.find(list0.rows, &(&1.title == "Transitioning agent"))
+    assert old_row.glyph == :working
+    refute Enum.any?(old_row.actions, &(&1.action_id == "approve_once"))
+
+    # Transition the live task from Working to Needs you via TaskWorkflow.observe/3.
+    n = System.unique_integer([:positive])
+    target = Target.new("t-transition", "tc-#{n}", "req-#{n}")
+    preview = Preview.new(:command, "mix test --only new", ["mix test --only new"])
+    public = Public.new(target, "shell", %{"command" => "mix test --only new"}, preview, %Offer{})
+
+    state1 =
+      MingaEditor.Agent.TaskWorkflow.observe(state0, p_agent, {:approval_pending, public})
+
+    list1 = SessionsSidebarBuilder.build_for_editor(state1, true, now: now, saved_sessions: [])
+    new_offer = list1.offer
+    assert new_offer > old_offer
+
+    new_row = Enum.find(list1.rows, &(&1.title == "Transitioning agent"))
+    assert new_row.glyph == :waiting
+    assert Enum.any?(new_row.actions, &(&1.action_id == "approve_once"))
+
+    # Clicking with the stale Working offer is rejected.
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state1,
+        old_offer,
+        "approve_once",
+        new_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    refute_receive {:approval_decision, _, _}, 50
+
+    # Clicking with the newly published offer answers the approval.
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state1,
+        new_offer,
+        "approve_once",
+        new_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    expected_decision = Offer.decision_for_key(public.offer, "y")
+    assert_receive {:approval_decision, ^target, ^expected_decision}
+  end
+
+  @tag :tmp_dir
+  test "saved cross-project peek retains session key and banner after live attach, and reload replaces the stale session pid",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+    id = "saved-live-cross-1"
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: id,
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test:test-model",
+                 working_folder: {:project, canonical_other.path},
+                 messages: [{:user, "Live cross-project peek"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    state = editor_state(ctx)
+    ft = %{state.workspace.file_tree | project_root: current_project}
+    state = %{state | workspace: %{state.workspace | file_tree: ft}}
+
+    state = SessionsSidebarWorkflow.open(state, now: now, config_dir: dir)
+
+    state =
+      SessionsSidebarWorkflow.run(state, :sessions_toggle_projects, now: now, config_dir: dir)
+
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, config_dir: dir)
+    saved_row = Enum.find(list.rows, &(&1.title == "Live cross-project peek"))
+    assert saved_row != nil
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "visit",
+        saved_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(peeked).peeking_key == "session:#{id}"
+
+    # Simulate the read-only live session attaching for the same saved session ID.
+    p_old = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> if Process.alive?(p_old), do: Process.exit(p_old, :kill) end)
+
+    live_peeked = %{
+      peeked
+      | agent_connection: %{
+          peeked.agent_connection
+          | tasks: %{
+              peeked.agent_connection.tasks
+              | entries:
+                  Map.put(peeked.agent_connection.tasks.entries, p_old, %Entry{
+                    pid: p_old,
+                    seq: 1,
+                    task_id: id,
+                    title: "Live cross-project peek",
+                    started_at: now - 1_000,
+                    changed_at: now - 500,
+                    status: :idle
+                  })
+            }
+        }
+    }
+
+    idx =
+      SessionsSidebarBuilder.index(
+        live_peeked,
+        SessionsSidebarWorkflow.state(live_peeked),
+        now,
+        SessionsSidebarBuilder.load_saved_sessions(config_dir: dir)
+      )
+
+    assert Map.has_key?(idx.by_key, "session:#{id}")
+    refute Map.has_key?(idx.by_key, "live:#{id}")
+
+    live_list =
+      SessionsSidebarBuilder.build_for_editor(live_peeked, true, now: now, config_dir: dir)
+
+    assert live_list.banner != nil
+    assert live_list.banner.message == "Read-only peek · belongs to dfiles"
+    assert live_list.banner.action_id == "switch_project"
+
+    # Verify ConversationRestore.acquire/4 attaches read-only under the old project and,
+    # after switch_project, reload_local?: true stops the stale read-only session and
+    # reattaches writable under the switched project root.
+    build_restore_ctx = fn editor_state ->
+      editor_state
+      |> MingaEditor.Agent.ConversationRestore.context()
+      |> Map.update!(:opts, fn opts ->
+        opts
+        |> Keyword.put(:session_store_dir, dir)
+        |> Keyword.put(:provider, Minga.Test.StubProvider)
+      end)
+    end
+
+    peek_ctx = build_restore_ctx.(peeked)
+
+    assert {:ok, {peek_conv, {:local, _title}}} =
+             MingaEditor.Agent.ConversationRestore.acquire(peek_ctx, {id, nil}, 0, false)
+
+    first_pid = peek_conv.session
+    assert is_pid(first_pid)
+    assert MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(first_pid))
+    assert MingaAgent.Session.source_project_root(first_pid) == nil
+
+    switched =
+      SessionsSidebarWorkflow.handle_surface_action(
+        live_peeked,
+        live_list.offer,
+        "switch_project",
+        0,
+        now: now,
+        config_dir: dir
+      )
+
+    assert switched.workspace.file_tree.project_root == canonical_other.path
+    assert SessionsSidebarWorkflow.state(switched).peeking_key == nil
+
+    switched_ctx = build_restore_ctx.(switched)
+
+    assert {:ok, {conv, {:local, _title}}} =
+             MingaEditor.Agent.ConversationRestore.acquire(switched_ctx, {id, nil}, 0, true)
+
+    assert is_pid(conv.session)
+    assert conv.session != first_pid
+    refute Process.alive?(first_pid)
+    refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(conv.session))
+    assert MingaAgent.Session.source_project_root(conv.session) == canonical_other.path
   end
 
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do

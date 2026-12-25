@@ -50,6 +50,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> EditorState.observe_agent_task_event(session, event, task_time(state, event))
     |> alert(before, session)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
     |> MingaEditor.Control.Sessions.on_task_observed(before, session, event)
   end
 
@@ -94,12 +95,12 @@ defmodule MingaEditor.Agent.TaskWorkflow do
 
   @spec follow_at(EditorState.t(), pid(), integer(), keyword()) :: EditorState.t()
   defp follow_at(state, session, now, opts) do
+    before = state.agent_connection.tasks
+
     state
     |> EditorState.follow_agent_task(session, now, opts)
-    |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(
-      state.agent_connection.tasks,
-      session
-    )
+    |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
   @doc "Follows a background subagent beneath the task that started it."
@@ -482,6 +483,7 @@ defmodule MingaEditor.Agent.TaskWorkflow do
     |> TraditionalWorkflow.resolve_agent_approval(target, session)
     |> alert(before, session)
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.task_changed(before, session)
+    |> MingaEditor.Shell.Traditional.SessionsSidebarWorkflow.on_tasks_changed(before)
   end
 
   @spec alert(EditorState.t(), Tasks.t(), pid()) :: EditorState.t()

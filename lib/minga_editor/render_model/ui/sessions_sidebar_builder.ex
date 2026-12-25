@@ -505,13 +505,14 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
         session_id = entry.task_id
         conv = session_id && Map.get(state.conversations, session_id)
+        saved_meta = session_id && Map.get(saved_by_id, session_id)
 
         {entry_project_path, entry_project_name, cross?, ro?} =
-          entry_project(conv, project_root, project_name)
+          entry_project(conv, saved_meta, project_root, project_name)
 
         state_kind = normalize_entry_state(Entry.state(entry))
         sort_at = entry.changed_at || entry.started_at || now
-        key = "live:#{session_id || inspect(entry.pid)}"
+        key = if is_binary(session_id), do: "session:#{session_id}", else: "live:#{inspect(entry.pid)}"
 
         parent_row = %{
           key: key,
@@ -920,34 +921,74 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp approval_detail(_other), do: ""
 
-  @spec entry_project(Conversation.t() | nil, String.t(), String.t()) ::
+  @spec entry_project(Conversation.t() | nil, map() | nil, String.t(), String.t()) ::
           {String.t() | nil, String.t(), boolean(), boolean()}
-  defp entry_project(nil, project_root, project_name),
+  defp entry_project(nil, saved_meta, project_root, project_name) when is_map(saved_meta),
+    do: saved_meta_project(saved_meta, project_root, project_name, false)
+
+  defp entry_project(nil, _saved_meta, project_root, project_name),
     do: {if(project_root == "", do: nil, else: project_root), project_name, false, false}
 
   defp entry_project(
-         %Conversation{launch_folder: {folder, _}, project_root: conv_root},
+         %Conversation{project_root: conv_root, launch_folder: {folder, _}},
+         _saved_meta,
+         project_root,
+         _project_name
+       )
+       when is_binary(conv_root) and conv_root != "" do
+    cross? = project_root != "" and conv_root != project_root
+    {conv_root, Path.basename(conv_root), cross?, cross? or WorkingFolder.read_only?(folder)}
+  end
+
+  defp entry_project(
+         %Conversation{launch_folder: {{:ok, path}, _}},
+         _saved_meta,
+         project_root,
+         _project_name
+       )
+       when is_binary(path) do
+    cross? = project_root != "" and path != project_root
+    {path, Path.basename(path), cross?, cross?}
+  end
+
+  defp entry_project(
+         %Conversation{launch_folder: {{:unavailable, {:elsewhere, path}}, _}},
+         _saved_meta,
+         _project_root,
+         _project_name
+       )
+       when is_binary(path),
+       do: {path, Path.basename(path), true, true}
+
+  defp entry_project(
+         %Conversation{launch_folder: {folder, _}},
+         saved_meta,
          project_root,
          project_name
-       ) do
-    cond do
-      is_binary(conv_root) and conv_root != "" ->
-        cross? = project_root != "" and conv_root != project_root
-        {conv_root, Path.basename(conv_root), cross?, cross? or WorkingFolder.read_only?(folder)}
+       )
+       when is_map(saved_meta),
+       do: saved_meta_project(saved_meta, project_root, project_name, WorkingFolder.read_only?(folder))
 
-      match?({:ok, path} when is_binary(path), folder) ->
-        {:ok, path} = folder
-        cross? = project_root != "" and path != project_root
-        {path, Path.basename(path), cross?, cross?}
+  defp entry_project(
+         %Conversation{launch_folder: {folder, _}},
+         _saved_meta,
+         project_root,
+         project_name
+       ),
+       do:
+         {if(project_root == "", do: nil, else: project_root), project_name, false,
+          WorkingFolder.read_only?(folder)}
 
-      match?({:unavailable, {:elsewhere, path}} when is_binary(path), folder) ->
-        {:unavailable, {:elsewhere, path}} = folder
-        {path, Path.basename(path), true, true}
+  @spec saved_meta_project(map(), String.t(), String.t(), boolean()) ::
+          {String.t() | nil, String.t(), boolean(), boolean()}
+  defp saved_meta_project(saved_meta, project_root, project_name, extra_ro?) do
+    saved_folder = Map.get(saved_meta, :project_path) || Map.get(saved_meta, :working_dir)
 
-      true ->
-        {if(project_root == "", do: nil, else: project_root), project_name, false,
-         WorkingFolder.read_only?(folder)}
-    end
+    {entry_proj, cross?, ro?} =
+      saved_project_info(saved_meta, saved_folder, project_root, project_name)
+
+    path = if is_binary(saved_folder) and saved_folder != "", do: saved_folder, else: nil
+    {path, entry_proj, cross?, ro? or extra_ro?}
   end
 
   @spec current_project_root(EditorState.t()) :: String.t()

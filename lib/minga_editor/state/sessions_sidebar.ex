@@ -221,6 +221,26 @@ defmodule MingaEditor.State.SessionsSidebar do
     %{state | offered_rows: offered_rows, offered_approvals: offered_approvals}
   end
 
+  @doc "Updates the offered row/approval snapshot and bumps the offer when either changes."
+  @spec publish_offer(
+          t(),
+          %{pos_integer() => String.t()},
+          %{pos_integer() => {pid(), MingaAgent.ToolApproval.Target.t(), non_neg_integer()}}
+        ) :: t()
+  def publish_offer(%__MODULE__{} = state, offered_rows, offered_approvals)
+      when is_map(offered_rows) and is_map(offered_approvals) do
+    if state.offered_rows == offered_rows and state.offered_approvals == offered_approvals do
+      state
+    else
+      %{
+        state
+        | offer: bump_if_visible(state),
+          offered_rows: offered_rows,
+          offered_approvals: offered_approvals
+      }
+    end
+  end
+
   @spec next_offer(non_neg_integer()) :: pos_integer()
   defp next_offer(current) when is_integer(current) and current >= 0,
     do: max(current + 1, System.unique_integer([:positive, :monotonic]))

@@ -650,8 +650,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   end
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
-  defp tasks_drawer(_state, _focused?),
-    do: Minga.RenderModel.UI.TasksDrawer.hidden()
+  defp tasks_drawer(state, focused?),
+    do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
 
   @spec diagnostics_list(EditorState.t(), boolean()) :: Minga.RenderModel.UI.StructuredList.t()
   defp diagnostics_list(
