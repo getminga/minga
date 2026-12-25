@@ -1620,20 +1620,27 @@ defmodule MingaEditor.FilesystemFindFileTest do
 
       {conversation, b, _draft} = add_conversation(base, "Chat before async toggle")
 
-      # Focus loss during loading dismisses the picker immediately and preserves the pane;
-      # the in-flight FetchEffect is rejected as stale when it finishes.
+      # Receive the fetch result without applying it so cancellation and stale claim rejection
+      # are deterministic regardless of task scheduling.
       loading = keys(conversation, " pf")
-      toggled_during_fetch = AgentCommands.toggle_agent_split(loading)
-      assert Conversations.focused_id(toggled_during_fetch) == nil
-      assert toggled_during_fetch.shell_runtime.state.modal == :none
-      assert toggled_during_fetch.workspace.buffers.active == existing_buffer
 
       assert_receive {:effect_result, ^scheduler,
                       %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
                         fetch_outcome}
 
-      # The dismiss canceled the scheduler request; even if the outcome is still delivered,
-      # FetchEffect.apply rejects it as stale without reopening the picker or touching the pane.
+      toggled_during_fetch = AgentCommands.toggle_agent_split(loading)
+      assert Conversations.focused_id(toggled_during_fetch) == nil
+      assert toggled_during_fetch.shell_runtime.state.modal == :none
+      assert toggled_during_fetch.workspace.buffers.active == existing_buffer
+
+      assert_receive {:effect_lifecycle,
+                      %Outcome{
+                        request: %{effect: %FetchEffect{source: DirectorySource}},
+                        value: {:canceled, _reason}
+                      }}
+
+      # Closing the picker retired the request on the scheduler, so the captured result
+      # cannot be claimed and FetchEffect.apply rejects it as stale.
       assert {:error, :not_pending} = EffectScheduler.claim(scheduler, fetch_outcome)
       {after_fetch, applied_fetch} = FetchEffect.apply(toggled_during_fetch, fetch_outcome)
       assert %Outcome{value: {:stale, :picker_closed_or_replaced}} = applied_fetch
