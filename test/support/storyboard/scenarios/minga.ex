@@ -1070,6 +1070,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
       Entry.pending("minga.hosts.empty", 5328, "the remote hosts drawer with no hosts"),
       Entry.pending("minga.hosts.remote_tasks", 5329, "tasks routed to a remote host"),
       Entry.pending(
+        "minga.sessions_sidebar",
+        6189,
+        "left Sessions sidebar projected through StructuredList"
+      ),
+      Entry.pending(
         "minga.notification",
         4045,
         "the background notification when Minga needs you"

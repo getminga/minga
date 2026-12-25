@@ -2717,8 +2717,7 @@ title = "SPC a a / SPC ': switch sessions"
 surfaces = ["picker"]
 states = []
 frontends = ["macos", "tui"]
-status = "designed"
-boards = { macos = "Chrome_Sessions_Sidebar.dc.html", tui = "Chrome_Sessions_Sidebar.dc.html" }
+status = "existing-only"
 transient = true
 list = true
 empty_state = "minga.tasks.empty"
