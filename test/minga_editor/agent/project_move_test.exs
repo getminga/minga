@@ -5013,7 +5013,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         result
       end
 
-      assert {:error, {:file_move_failed, ^src_file, :source_changed}} =
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, ^src_file, :source_changed}, ^canon}} =
                ProjectMove.execute_move_io(
                  session,
                  scratch,
@@ -5026,8 +5027,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                )
 
       assert File.read!(src_file) == "concurrent edit after copy"
-      refute File.exists?(Path.join(canon, "notes.txt"))
-      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(canon, "notes.txt")) == "initial bytes"
+
+      assert Session.working_folder(session) ==
+               {:unavailable, {:interrupted_move, scratch_dir, canon}}
     end
 
     test "refuses moving an empty scratch conversation to a symlink alias of its own scratch directory without deleting it",
@@ -5437,6 +5440,114 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Bitwise.band(File.lstat!(ro_dir).mode, 0o7777) == 0o555
       refute File.exists?(Path.join(ro_sub, "a.txt"))
       assert File.read!(Path.join(canon, "ro_dir/ro_sub/a.txt")) == "restore me"
+    end
+
+    test "cross-volume {:copied, ...} and non-dir :delete_failed rollbacks retain destination when surviving source is edited in place on same inode",
+         %{tmp_dir: dir} do
+      # Case 1: {:copied, ...} rollback detects in-place edit on surviving source inode and preserves dst.
+      session_id_copied = "session-copied-inplace-rb-#{System.unique_integer([:positive])}"
+
+      {:scratch, scratch_copied} =
+        scratch_copied_folder = WorkingFolder.scratch(session_id_copied)
+
+      on_exit(fn -> File.rm_rf(scratch_copied) end)
+
+      src_a = Path.join(scratch_copied, "a.txt")
+      File.write!(src_a, "original staged a")
+      File.write!(Path.join(scratch_copied, "b.txt"), "fail copy b")
+
+      dest_copied = Path.join(dir, "copied-inplace-rb-dest")
+      File.mkdir_p!(Path.join(dest_copied, ".git"))
+      {:ok, binding_copied} = MoveBinding.pin(dest_copied)
+      canon_copied = binding_copied.canonical_path
+
+      session_copied =
+        start_session(
+          session_id: session_id_copied,
+          provider_opts: [working_folder: scratch_copied_folder, project_root: scratch_copied]
+        )
+
+      cp_edit_a_then_fail_b = fn src, stage ->
+        case Path.basename(src) do
+          "a.txt" ->
+            File.cp_r(src, stage)
+
+          "b.txt" ->
+            {:ok, io} = :file.open(String.to_charlist(src_a), [:write, :raw])
+            :ok = :file.write(io, "edited source same inode")
+            :ok = :file.close(io)
+            {:error, :eio, src}
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, {:eio, _}}, ^canon_copied}} =
+               ProjectMove.execute_move_io(
+                 session_copied,
+                 scratch_copied_folder,
+                 binding_copied.target,
+                 true,
+                 move_binding: binding_copied,
+                 session_id: session_id_copied,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: cp_edit_a_then_fail_b
+               )
+
+      assert File.read!(src_a) == "edited source same inode"
+      assert File.read!(Path.join(canon_copied, "a.txt")) == "original staged a"
+
+      assert Session.working_folder(session_copied) ==
+               {:unavailable, {:interrupted_move, scratch_copied, canon_copied}}
+
+      # Case 2: non-dir :delete_failed rollback detects in-place edit on surviving source inode and preserves dst.
+      session_id_del = "session-nondir-del-inplace-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_del} = scratch_del_folder = WorkingFolder.scratch(session_id_del)
+      on_exit(fn -> File.rm_rf(scratch_del) end)
+
+      src_del = Path.join(scratch_del, "note.txt")
+      File.write!(src_del, "original staged note")
+
+      dest_del = Path.join(dir, "nondir-del-inplace-dest")
+      File.mkdir_p!(Path.join(dest_del, ".git"))
+      {:ok, binding_del} = MoveBinding.pin(dest_del)
+      canon_del = binding_del.canonical_path
+
+      session_del =
+        start_session(
+          session_id: session_id_del,
+          provider_opts: [working_folder: scratch_del_folder, project_root: scratch_del]
+        )
+
+      rm_edit_in_place_then_fail = fn path ->
+        if path == src_del do
+          {:ok, io} = :file.open(String.to_charlist(src_del), [:write, :raw])
+          :ok = :file.write(io, "concurrently modified note")
+          :ok = :file.close(io)
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:file_move_failed, ^src_del, {:eacces, ^src_del}},
+               ^canon_del}} =
+               ProjectMove.execute_move_io(
+                 session_del,
+                 scratch_del_folder,
+                 binding_del.target,
+                 true,
+                 move_binding: binding_del,
+                 session_id: session_id_del,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_edit_in_place_then_fail
+               )
+
+      assert File.read!(src_del) == "concurrently modified note"
+      assert File.read!(Path.join(canon_del, "note.txt")) == "original staged note"
+
+      assert Session.working_folder(session_del) ==
+               {:unavailable, {:interrupted_move, scratch_del, canon_del}}
     end
   end
 end

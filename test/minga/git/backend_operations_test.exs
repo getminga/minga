@@ -289,6 +289,53 @@ defmodule Minga.Git.BackendOperationsTest do
     end
   end
 
+  describe "init_repo/1" do
+    @tag :tmp_dir
+    test "clears ambient GIT_* location overrides and initializes only the target directory", %{
+      tmp_dir: dir
+    } do
+      ambient = Path.join(dir, "ambient-hook-repo")
+      target = Path.join(dir, "new-project")
+      File.mkdir_p!(ambient)
+      File.mkdir_p!(target)
+
+      vars = [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+      ]
+
+      previous = Enum.map(vars, fn var -> {var, System.get_env(var)} end)
+
+      on_exit(fn ->
+        Enum.each(previous, fn
+          {var, nil} -> System.delete_env(var)
+          {var, val} -> System.put_env(var, val)
+        end)
+      end)
+
+      System.put_env("GIT_DIR", Path.join(ambient, ".git"))
+      System.put_env("GIT_COMMON_DIR", Path.join(ambient, ".git"))
+      System.put_env("GIT_WORK_TREE", ambient)
+      System.put_env("GIT_INDEX_FILE", Path.join(ambient, "index"))
+      System.put_env("GIT_OBJECT_DIRECTORY", Path.join(ambient, "objects"))
+      System.put_env("GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(ambient, "alt"))
+
+      assert :ok = Minga.Git.System.init_repo(target)
+      assert File.dir?(Path.join(target, ".git"))
+      refute File.exists?(Path.join(ambient, ".git"))
+      refute File.exists?(Path.join(ambient, "index"))
+      refute File.exists?(Path.join(ambient, "objects"))
+
+      symlink = Path.join(dir, "link-to-dir")
+      File.ln_s!(Path.join(dir, "outside-target"), symlink)
+      assert {:error, _msg} = Minga.Git.System.init_repo(symlink)
+    end
+  end
+
   # ── Helpers ──────────────────────────────────────────────────────────────
 
   defp init_git_repo(dir) do

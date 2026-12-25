@@ -1812,10 +1812,30 @@ defmodule MingaAgent.SessionStore do
       token ->
         case read_rollback_record(ctx, token, active_move_token, mode, primary) do
           {:ok, record} -> {:ok, record}
-          :no_rollback -> {:ok, primary}
+          :no_rollback -> recover_missing_pending_rollback(primary, ctx, mode)
           {:error, _reason} = err -> err
         end
     end
+  end
+
+  @spec recover_missing_pending_rollback(map(), map(), :read | :write) ::
+          {:ok, map()} | {:error, term()}
+  defp recover_missing_pending_rollback(primary, ctx, mode) do
+    info = pending_primary_interrupted_info(primary)
+
+    case mode do
+      :write -> {:error, {:interrupted_folder_transfer, info}}
+      :read -> {:ok, put_interrupted_move_folder(primary, info, ctx)}
+    end
+  end
+
+  @spec pending_primary_interrupted_info(map()) :: %{
+          source_dir: String.t() | nil,
+          target_dir: String.t(),
+          entries: [String.t()]
+        }
+  defp pending_primary_interrupted_info(primary) do
+    %{source_dir: nil, target_dir: primary_working_folder_root(primary) || "", entries: []}
   end
 
   @spec resolve_non_pending_primary(map(), map(), String.t() | nil, :read | :write) ::
@@ -2646,10 +2666,35 @@ defmodule MingaAgent.SessionStore do
           {:ok, String.t()} | :create_new | {:error, term()}
   defp existing_pending_rollback_token(path, rollback_path) do
     case primary_rollback_status(path) do
-      {:ok, :pending} -> read_existing_rollback_token(rollback_path)
-      {:ok, :missing} -> read_existing_rollback_token(rollback_path)
-      {:ok, :superseded} -> check_superseded_rollback(path, rollback_path)
-      {:error, _reason} = error -> error
+      {:ok, {:pending, pending_token, primary}} ->
+        read_pending_rollback_token(rollback_path, pending_token, primary)
+
+      {:ok, :missing} ->
+        read_existing_rollback_token(rollback_path)
+
+      {:ok, :superseded} ->
+        check_superseded_rollback(path, rollback_path)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec read_pending_rollback_token(String.t(), String.t(), map()) ::
+          {:ok, String.t()} | {:error, term()}
+  defp read_pending_rollback_token(rollback_path, pending_token, primary) do
+    case read_existing_rollback_token(rollback_path) do
+      {:ok, ^pending_token} ->
+        {:ok, pending_token}
+
+      {:ok, _mismatched_token} ->
+        {:error, {:interrupted_folder_transfer, pending_primary_interrupted_info(primary)}}
+
+      :create_new ->
+        {:error, {:interrupted_folder_transfer, pending_primary_interrupted_info(primary)}}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -2694,13 +2739,14 @@ defmodule MingaAgent.SessionStore do
   end
 
   @spec primary_rollback_status(String.t()) ::
-          {:ok, :pending | :missing | :superseded} | {:error, term()}
+          {:ok, {:pending, String.t(), map()} | :missing | :superseded} | {:error, term()}
   defp primary_rollback_status(path) do
     case read_and_decode_primary(path) do
       {:ok, primary} ->
-        if is_nil(folder_commit_pending_token(primary)),
-          do: {:ok, :superseded},
-          else: {:ok, :pending}
+        case folder_commit_pending_token(primary) do
+          nil -> {:ok, :superseded}
+          token -> {:ok, {:pending, token, primary}}
+        end
 
       {:error, :enoent} ->
         {:ok, :missing}

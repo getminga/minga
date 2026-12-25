@@ -2140,6 +2140,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
          :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
          {:ok, ^src_id} <- capture_entry_identity(src),
+         {:ok, ^expected_digest} <- entry_digest(src),
          :ok <- remove_verified_copied_dst_if_present(dst, dst_id, expected_digest, ctx.ops) do
       :ok
     else
@@ -2228,7 +2229,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           else: :retain_target
 
       {:ok, %File.Stat{} = stat} ->
-        prune_verified_non_dir(dst, stat, src_id, dst_id, expected_digest, ops)
+        prune_verified_non_dir(src, dst, stat, src_id, dst_id, expected_digest, ops)
 
       {:error, _reason} ->
         :retain_target
@@ -2255,6 +2256,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec prune_verified_non_dir(
           String.t(),
+          String.t(),
           File.Stat.t(),
           FileIdentity.t(),
           FileIdentity.t(),
@@ -2262,8 +2264,9 @@ defmodule MingaEditor.Agent.ProjectMove do
           transfer_ops()
         ) ::
           :ok | :retain_target
-  defp prune_verified_non_dir(dst, stat, src_id, dst_id, expected_digest, ops) do
+  defp prune_verified_non_dir(src, dst, stat, src_id, dst_id, expected_digest, ops) do
     if FileIdentity.from_stat(stat) == src_id and
+         entry_digest(src) == {:ok, expected_digest} and
          remove_verified_copied_dst_if_present(dst, dst_id, expected_digest, ops) == :ok,
        do: :ok,
        else: :retain_target

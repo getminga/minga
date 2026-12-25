@@ -3667,6 +3667,92 @@ defmodule MingaAgent.SessionStoreTest do
       assert reopened.stored_working_folder == %{"kind" => "project", "root" => canon_target}
       assert reopened.settled_move_token == token
     end
+
+    test "folder_commit_pending primary with missing or mismatched checkpoint stays read-only uncertain_move and blocks writes",
+         %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch-pending-missing")
+      target_dir = Path.join(dir, "target-pending-missing")
+      File.mkdir_p!(scratch_dir)
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      # Case 1: missing checkpoint for a folder_commit_pending primary.
+      id_missing = "pending-missing-checkpoint"
+      initial = sample_data(id_missing) |> Map.put(:working_folder, {:scratch, scratch_dir})
+      pending = Map.put(initial, :working_folder, {:project, canon_target})
+      assert :ok = SessionStore.save(initial, dir)
+
+      assert {:ok, {:staged, token1}} =
+               SessionStore.stage_folder_rollback(id_missing, dir,
+                 destination_binding: %{source_dir: scratch_dir, target_dir: canon_target}
+               )
+
+      assert :ok =
+               SessionStore.save(pending, dir,
+                 keep_folder_rollback: true,
+                 folder_commit_pending: token1
+               )
+
+      rollback_path_missing =
+        Path.join([SessionStore.sessions_dir(dir), ".folder_rollback", "#{id_missing}.json"])
+
+      File.rm!(rollback_path_missing)
+
+      assert {:ok, recovered_missing} = SessionStore.load_recoverable(id_missing, dir)
+
+      assert recovered_missing.stored_working_folder == %{
+               "kind" => "uncertain_move",
+               "root" => canon_target
+             }
+
+      assert {:error,
+              {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
+               SessionStore.save(pending, dir)
+
+      assert {:error,
+              {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
+               SessionStore.stage_folder_rollback(id_missing, dir)
+
+      # Case 2: mismatched rollback_token in checkpoint for a folder_commit_pending primary.
+      id_mismatch = "pending-mismatched-checkpoint"
+      initial2 = sample_data(id_mismatch) |> Map.put(:working_folder, {:scratch, scratch_dir})
+      pending2 = Map.put(initial2, :working_folder, {:project, canon_target})
+      assert :ok = SessionStore.save(initial2, dir)
+
+      assert {:ok, {:staged, token2}} =
+               SessionStore.stage_folder_rollback(id_mismatch, dir,
+                 destination_binding: %{source_dir: scratch_dir, target_dir: canon_target}
+               )
+
+      assert :ok =
+               SessionStore.save(pending2, dir,
+                 keep_folder_rollback: true,
+                 folder_commit_pending: token2
+               )
+
+      rollback_path_mismatch =
+        Path.join([SessionStore.sessions_dir(dir), ".folder_rollback", "#{id_mismatch}.json"])
+
+      File.write!(
+        rollback_path_mismatch,
+        JSON.encode!(%{"rollback_token" => "wrong-token", "no_previous_record" => true})
+      )
+
+      assert {:ok, recovered_mismatch} = SessionStore.load_recoverable(id_mismatch, dir)
+
+      assert recovered_mismatch.stored_working_folder == %{
+               "kind" => "uncertain_move",
+               "root" => canon_target
+             }
+
+      assert {:error,
+              {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
+               SessionStore.save(pending2, dir)
+
+      assert {:error,
+              {:interrupted_folder_transfer, %{source_dir: nil, target_dir: ^canon_target}}} =
+               SessionStore.stage_folder_rollback(id_mismatch, dir)
+    end
   end
 
   @spec start_faulted_store(
