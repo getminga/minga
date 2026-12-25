@@ -3,6 +3,7 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
 
   alias Minga.Frontend.Adapter.GUI.Caches
   alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
+  alias Minga.Frontend.Adapter.GUI.EncodingError
   alias Minga.Frontend.Adapter.GUI.NewProjectModalEncoder
   alias Minga.RenderModel.UI.EmptyState
   alias Minga.RenderModel.UI.EmptyState.Item
@@ -163,5 +164,116 @@ defmodule Minga.Frontend.Adapter.GUI.EmptyStateEncoderTest do
     assert <<@op_gui_new_project_modal, len::32, payload::binary-size(len)>> = cmd
     assert <<1::8, 0::8, 0::8, 1::8, 11::16, "New project", _rest::binary>> = payload
     assert {nil, _caches} = NewProjectModalEncoder.encode(modal, caches)
+  end
+
+  test "production v3 encoder rejects a 65,535-byte draft whose full Home payload exceeds 65,535 bytes" do
+    oversized = %{model() | composer_text: String.duplicate("a", 65_535)}
+
+    error =
+      assert_raise EncodingError, fn ->
+        EmptyStateEncoder.encode(oversized, Caches.new())
+      end
+
+    assert error.command == :gui_empty_state
+    assert error.field == :payload
+    assert error.max == EmptyStateEncoder.max_payload_bytes()
+    assert error.actual > EmptyStateEncoder.max_payload_bytes()
+  end
+
+  test "production v3 encoder rejects sections with more than 255 items" do
+    too_many_items =
+      for i <- 1..256 do
+        %Item{id: "task-#{i}", kind: :recent_chat, label: "Chat #{i}", icon_kind: :chat}
+      end
+
+    oversized = %{
+      model()
+      | sections: [%Section{id: :recent_chats, title: "Recent chats", items: too_many_items}]
+    }
+
+    error =
+      assert_raise EncodingError, fn ->
+        EmptyStateEncoder.encode(oversized, Caches.new())
+      end
+
+    assert error.command == :gui_empty_state
+    assert error.field == :section_item_count
+    assert error.actual == 256
+    assert error.max == EmptyStateEncoder.max_section_items()
+  end
+
+  test "production v3 encoder encodes the largest supported snapshot inside 65,535 bytes" do
+    next_items =
+      for i <- 1..4 do
+        %Item{
+          id: "action-next-#{i}",
+          kind: :action,
+          label: "Action #{i}",
+          chord: "SPC p #{i}",
+          icon_kind: :action
+        }
+      end
+
+    recent_items =
+      for i <- 1..EmptyState.max_primary_rows() do
+        %Item{
+          id: "recent-#{i}",
+          kind: :recent_file,
+          label: "file_#{i}.ex",
+          detail: "lib/nested/path",
+          meta: "2 h ago",
+          jump_key: Integer.to_string(i),
+          icon_kind: :file,
+          dir_path: "lib/nested/path",
+          filename: "file_#{i}.ex",
+          recency_label: "2h"
+        }
+      end
+
+    chat_items =
+      for i <- 1..EmptyState.max_recent_chats() do
+        %Item{
+          id: "task-session-#{i}",
+          kind: :recent_chat,
+          label: "Refactor subsystem #{i}",
+          detail: "Working · step 2",
+          meta: "just now",
+          jump_key: if(i <= 9 - length(recent_items), do: Integer.to_string(i), else: nil),
+          icon_kind: :chat,
+          live_state: if(i == 1, do: :working, else: :done),
+          group: if(i == 1, do: :active, else: :earlier),
+          target_label: "minga",
+          recency_label: "now",
+          snippet: "Checking encoder frame budgets for row #{i}"
+        }
+      end
+
+    all_sessions = %Item{
+      id: "action-agent_session_history",
+      kind: :action,
+      label: "All sessions",
+      chord: "SPC '",
+      icon_kind: :sessions
+    }
+
+    max_snapshot = %{
+      model()
+      | composer_text: String.duplicate("a", EmptyStateEncoder.max_composer_bytes()),
+        sections: [
+          %Section{id: :next, title: "Next", items: next_items},
+          %Section{id: :recent, title: "Recent files", items: recent_items},
+          %Section{
+            id: :recent_chats,
+            title: "Recent chats",
+            active_count: 1,
+            items: chat_items ++ [all_sessions]
+          }
+        ]
+    }
+
+    {cmd, _caches} = EmptyStateEncoder.encode(max_snapshot, Caches.new())
+    assert <<@op_gui_empty_state, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyStateEncoder.max_payload_bytes()
+    assert EmptyStateEncoder.payload_bytes(max_snapshot) == len
   end
 end

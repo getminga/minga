@@ -127,6 +127,36 @@ extension OutboundAction {
             return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_SUBMIT)
         case .newProjectModalCancel:
             return .guiAction(GUI_ACTION_NEW_PROJECT_MODAL_CANCEL)
+        case .onboardingSelectStep(let stepID):
+            return .guiAction(GUI_ACTION_ONBOARDING_SELECT_STEP, bytes: [Data(stepID.utf8)])
+        case .onboardingNext:
+            return .guiAction(GUI_ACTION_ONBOARDING_NEXT)
+        case .onboardingBack:
+            return .guiAction(GUI_ACTION_ONBOARDING_BACK)
+        case .onboardingFinish:
+            return .guiAction(GUI_ACTION_ONBOARDING_FINISH)
+        case .onboardingSkip:
+            return .guiAction(GUI_ACTION_ONBOARDING_SKIP)
+        case .onboardingCancel:
+            return .guiAction(GUI_ACTION_ONBOARDING_CANCEL)
+        case .onboardingSetEditingModel(let editingModel):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_EDITING_MODEL, u8s: [editingModel])
+        case .onboardingSetTheme(let themeID):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_THEME, bytes: [Data(themeID.utf8)])
+        case .onboardingSetFontFamily(let fontFamily):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_FAMILY, bytes: [Data(fontFamily.utf8)])
+        case .onboardingCustomFontFocus(let focused):
+            return .guiAction(GUI_ACTION_ONBOARDING_CUSTOM_FONT_FOCUS, u8s: [focused ? 1 : 0])
+        case .onboardingCustomFontChange(let text):
+            return .guiAction(GUI_ACTION_ONBOARDING_CUSTOM_FONT_CHANGE, bytes: [Data(text.utf8)])
+        case .onboardingSetFontSize(let fontSize):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_SIZE, u8s: [fontSize])
+        case .onboardingSetFontLigatures(let enabled):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_FONT_LIGATURES, u8s: [enabled ? 1 : 0])
+        case .onboardingCopyConfigPreview:
+            return .guiAction(GUI_ACTION_ONBOARDING_COPY_CONFIG_PREVIEW)
+        case .onboardingSetAvailableFonts(let families):
+            return .guiAction(GUI_ACTION_ONBOARDING_SET_AVAILABLE_FONTS, bytes: [Data(families.utf8)])
         case .tasksDrawerAction(let rowID, let action, let offer, let targetVisible):
             return .guiAction(GUI_ACTION_TASKS_DRAWER_ACTION, kind: 0, flags: [targetVisible], u64s: [offer], bytes: [Data(rowID.utf8), Data(action.utf8)])
         case .tasksDrawerKey(let codepoint, let modifiers, let offer, let targetVisible):
@@ -153,10 +183,6 @@ extension OutboundAction {
                 u64s: [offer, rowID, auxID],
                 bytes: [Data(actionID.utf8), Data(payload.utf8)]
             )
-        case .installOutputDrawerAction(let offer, let kind, let line):
-            return .guiAction(GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION, kind: kind, u32s: [line], u64s: [offer])
-        case .outputDrawerAction(let offer, let stream, let intent):
-            return intent.wireMessage(offer: offer, streamInstance: stream)
         case .agentNotificationOpen(let alert):
             let identity = withUnsafeBytes(of: alert.uuid) { Data($0) }
             return .guiAction(GUI_ACTION_AGENT_NOTIFICATION_OPEN, bytes: [identity])
@@ -428,28 +454,5 @@ private extension AgentApprovalDecision {
         case .approveRuleProject: .approveRuleProject
         }
         return wire.rawValue
-    }
-}
-
-private extension Wire.OutputDrawerIntent {
-    nonisolated func wireMessage(offer: UInt64, streamInstance: UInt32) -> MingaOutboundMessage {
-        let action = GUI_ACTION_OUTPUT_DRAWER_ACTION
-        let u64s = [offer]
-        switch self {
-        case .close: return .guiAction(action, kind: 0, u32s: [streamInstance], u64s: u64s)
-        case .visit(let id): return .guiAction(action, kind: 1, u32s: [streamInstance, id], u64s: u64s)
-        case .toggleLevel(let index): return .guiAction(action, kind: 2, u8s: [index], u32s: [streamInstance], u64s: u64s)
-        case .toggleSubsystem(let index): return .guiAction(action, kind: 3, u8s: [index], u32s: [streamInstance], u64s: u64s)
-        case .query(let query): return .guiAction(action, kind: 4, u32s: [streamInstance], u64s: u64s, bytes: [Data(query.utf8)])
-        case .resetFilters: return .guiAction(action, kind: 5, u32s: [streamInstance], u64s: u64s)
-        case .scrolledAway(let id, let sequence): return .guiAction(action, kind: 6, u32s: [streamInstance, id, sequence], u64s: u64s)
-        case .latest: return .guiAction(action, kind: 7, u32s: [streamInstance], u64s: u64s)
-        case .resize(let percent): return .guiAction(action, kind: 8, u8s: [percent], u32s: [streamInstance], u64s: u64s)
-        case .select(let id): return .guiAction(action, kind: 9, u32s: [streamInstance, id], u64s: u64s)
-        case .openQuery: return .guiAction(action, kind: 10, u32s: [streamInstance], u64s: u64s)
-        case .openLevels: return .guiAction(action, kind: 11, u32s: [streamInstance], u64s: u64s)
-        case .openSubsystems: return .guiAction(action, kind: 12, u32s: [streamInstance], u64s: u64s)
-        case .viewport(let id, let generation): return .guiAction(action, kind: 13, u32s: [streamInstance, id, generation], u64s: u64s)
-        }
     }
 }

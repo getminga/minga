@@ -81,7 +81,7 @@ A few restored conversations cannot continue anywhere:
 - **It ran somewhere too broad.** A conversation from before these rules may have run in your home directory or in `/`. Minga does not work there any more, unless the folder is under version control.
 - **Its record names no folder.** Rare: the saved instructions do not name one.
 
-Legacy conversations saved without a folder continue only where they started without one: with nothing open, or from the same place that was too broad. A tool that needs your files in a legacy no-folder conversation stops before asking for approval and offers **New conversation in folder…** (`agent_folder_recovery`).
+Legacy conversations saved without a folder continue only where they started without one: with nothing open, or from the same place that was too broad. When restored elsewhere, or when a saved record names no folder, they stay read-only with their existing history and explain the restriction. A tool that needs your files stops with its folder refusal without offering to start a replacement chat; writable chats can move into a project in place with `SPC m p` (`:agent_move_to_project`).
 
 ## Known projects
 

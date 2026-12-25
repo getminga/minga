@@ -12,13 +12,13 @@ use minga_wire::outbound::{
     ApplicationQuitRequest, ApprovalDecision, ConfigValue, DropTarget, EditorTextEvent,
     EvidenceBoundary, FileDialogOutcome, FontSizeAdjustment, FrameApplied, FrameRejected,
     FrontendForeground, GitFileRef, GitSection, GuiAction, HorizontalPan, InlineObjectOperation,
-    InputBarrier, InstallOutputDrawerCommand, KeyPress, LogMessage, MouseEvent, NativeOutcome,
-    NativePresentationObservation, OperationNativeResult, Outbound, OutputDrawerCommand,
-    PasteEvent, PresentationLifetime, PromptProportionalMetrics, QuestionActionId, QuestionIndex,
-    QuestionStep, QueueKind, QueueRow, QuitDecision, Ready, ReadyBody, RequestKeyframe, Resize,
-    RibbonUnitKind, ScrollBatch, ScrollDirection, SemanticActivation, SpaceLeaderGesture,
-    StartRemedy, SubagentPeekAction, TaskReviewCommand, TaskReviewDecision, TasksDrawerInput,
-    TextCommit, TextPosition, TextPresentationState, WindowRefMiss,
+    InputBarrier, KeyPress, LogMessage, MouseEvent, NativeOutcome, NativePresentationObservation,
+    OperationNativeResult, Outbound, PasteEvent, PresentationLifetime, PromptProportionalMetrics,
+    QuestionActionId, QuestionIndex, QuestionStep, QueueKind, QueueRow, QuitDecision, Ready,
+    ReadyBody, RequestKeyframe, Resize, RibbonUnitKind, ScrollBatch, ScrollDirection,
+    SemanticActivation, SpaceLeaderGesture, StartRemedy, SubagentPeekAction, TaskReviewCommand,
+    TaskReviewDecision, TasksDrawerInput, TextCommit, TextPosition, TextPresentationState,
+    WindowRefMiss,
 };
 
 use crate::encode::default_macos_capabilities;
@@ -896,22 +896,6 @@ fn build_action(s: &OutboundSlots<'_>) -> Option<GuiAction> {
                 payload,
             }
         }
-        // install_output_drawer_action: u64s[0] offer; kind 0 close, 1 retry, 2 select (u32s[0] line).
-        op::GUI_ACTION_INSTALL_OUTPUT_DRAWER_ACTION => GuiAction::InstallOutputDrawerAction {
-            offer: s.u64s[0],
-            command: match s.kind {
-                0 => InstallOutputDrawerCommand::Close,
-                1 => InstallOutputDrawerCommand::Retry,
-                2 => InstallOutputDrawerCommand::Select { line: s.u32s[0] },
-                _ => return None,
-            },
-        },
-        // output_drawer_action: u64s[0] offer, u32s[0] stream instance, then the command.
-        op::GUI_ACTION_OUTPUT_DRAWER_ACTION => GuiAction::OutputDrawerAction {
-            offer: s.u64s[0],
-            stream_instance: s.u32s[0],
-            command: output_command(s)?,
-        },
         // task_review_action: u16s[0] window, u64s[0] generation; kind 0 a field press (u64s[1] offer, u32s[0] line, u16s[1] field), 1 keep, 2 reject, 3 keep all, 5 diff (each u64s[1] offer), 4 fit (u16s[1] columns, u16s[2] rows).
         op::GUI_ACTION_TASK_REVIEW_ACTION => GuiAction::TaskReviewAction {
             window_id: s.u16s[0],
@@ -1088,36 +1072,6 @@ fn peek_action(s: &OutboundSlots<'_>) -> Option<SubagentPeekAction> {
         _ => return None,
     };
     Some(action)
-}
-
-/// The output drawer command: kind 0 close, 1 visit (u32s[1] row), 2 toggle a level (u8s[0]), 3 toggle a subsystem (u8s[0]), 4 set the query (bytes[0]), 5 reset filters, 6 scroll away (u32s[1] row, u32s[2] scroll seq), 7 follow latest, 8 resize (u8s[0] height percent), 9 select (u32s[1] row), 10 open the query, 11 open levels, 12 open subsystems, 13 observe the viewport (u32s[1] row, u32s[2] resume generation).
-fn output_command(s: &OutboundSlots<'_>) -> Option<OutputDrawerCommand> {
-    let command = match s.kind {
-        0 => OutputDrawerCommand::Close,
-        1 => OutputDrawerCommand::Visit { row_id: s.u32s[1] },
-        2 => OutputDrawerCommand::ToggleLevel { index: s.u8s[0] },
-        3 => OutputDrawerCommand::ToggleSubsystem { index: s.u8s[0] },
-        4 => OutputDrawerCommand::SetQuery { query: s.bytes(0) },
-        5 => OutputDrawerCommand::ResetFilters,
-        6 => OutputDrawerCommand::ScrollAway {
-            row_id: s.u32s[1],
-            scroll_seq: s.u32s[2],
-        },
-        7 => OutputDrawerCommand::FollowLatest,
-        8 => OutputDrawerCommand::Resize {
-            height_percent: s.u8s[0],
-        },
-        9 => OutputDrawerCommand::Select { row_id: s.u32s[1] },
-        10 => OutputDrawerCommand::OpenQuery,
-        11 => OutputDrawerCommand::OpenLevels,
-        12 => OutputDrawerCommand::OpenSubsystems,
-        13 => OutputDrawerCommand::ObserveViewport {
-            row_id: s.u32s[1],
-            resume_generation: s.u32s[2],
-        },
-        _ => return None,
-    };
-    Some(command)
 }
 
 fn parse_prompt_proportional_metrics(bytes: &[u8]) -> Option<PromptProportionalMetrics> {

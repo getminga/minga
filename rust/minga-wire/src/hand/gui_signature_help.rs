@@ -2,10 +2,9 @@
 //!
 //! The LSP signature help popup (docs/GUI_PROTOCOL.md, 0x82): `visible(u8)`, and when it is 1, `anchor_row(u16) + anchor_col(u16) + active_signature(u8) + active_parameter(u8) + signature_count(u8)` signatures, each `label(string16) + documentation(string16) + parameter_count(u8)` parameters of `label(string16) + documentation(string16)`. `visible` is a tag, so the command decodes to `GuiSignatureHelp::Hidden` or `GuiSignatureHelp::Visible`.
 //!
-//! Its `command_fields` entry is marked `prefix = true` and describes `visible`, which `generated::decode::decode_gui_signature_help_prefix` reads.
+//! `visible` is read directly here so the decoder does not depend on generated prefix decoders.
 
 use crate::codec::{Cursor, ErrorKind};
-use crate::generated::decode::decode_gui_signature_help_prefix;
 use crate::hand::skip;
 
 /// One decoded `gui_signature_help` command.
@@ -48,11 +47,11 @@ pub struct Parameter {
 /// Decodes the body of one `gui_signature_help` command. `cursor` starts after the opcode and its bytes run to the end of the packet; the decoder leaves `cursor.pos` where the command ends.
 pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiSignatureHelp, ErrorKind> {
     let start = cursor.pos;
-    let prefix = match decode_gui_signature_help_prefix(cursor) {
+    let visible = match cursor.read_u8() {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match prefix.visible {
+    match visible {
         0 => return Ok(GuiSignatureHelp::Hidden),
         1 => {}
         _ => {

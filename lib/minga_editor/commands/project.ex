@@ -76,7 +76,7 @@ defmodule MingaEditor.Commands.Project do
   end
 
   def execute(state, :project_new) do
-    ModalWorkflow.transition(state, {:new_project, NewProjectPayload.new()})
+    ModalWorkflow.open(state, {:new_project, NewProjectPayload.new()})
   end
 
   def execute(state, :project_remove) do

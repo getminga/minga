@@ -808,45 +808,6 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             },
             other => panic!("unknown act menu target Kind {other}"),
         }),
-        "output_drawer_action" => GuiAction::OutputDrawerAction {
-            offer: uint(v, "Offer"),
-            stream_instance: u32_of(v, "StreamInstance"),
-            command: match uint(v, "Kind") {
-                0 => OutputDrawerCommand::Close,
-                1 => OutputDrawerCommand::Visit {
-                    row_id: u32_of(v, "RowID"),
-                },
-                2 => OutputDrawerCommand::ToggleLevel {
-                    index: u8_of(v, "Index"),
-                },
-                3 => OutputDrawerCommand::ToggleSubsystem {
-                    index: u8_of(v, "Index"),
-                },
-                4 => OutputDrawerCommand::SetQuery {
-                    query: bytes(v, "Query"),
-                },
-                5 => OutputDrawerCommand::ResetFilters,
-                6 => OutputDrawerCommand::ScrollAway {
-                    row_id: u32_of(v, "RowID"),
-                    scroll_seq: u32_of(v, "ScrollSeq"),
-                },
-                7 => OutputDrawerCommand::FollowLatest,
-                8 => OutputDrawerCommand::Resize {
-                    height_percent: u8_of(v, "HeightPercent"),
-                },
-                9 => OutputDrawerCommand::Select {
-                    row_id: u32_of(v, "RowID"),
-                },
-                10 => OutputDrawerCommand::OpenQuery,
-                11 => OutputDrawerCommand::OpenLevels,
-                12 => OutputDrawerCommand::OpenSubsystems,
-                13 => OutputDrawerCommand::ObserveViewport {
-                    row_id: u32_of(v, "RowID"),
-                    resume_generation: u32_of(v, "ResumeGeneration"),
-                },
-                other => panic!("unknown output drawer Kind {other}"),
-            },
-        },
         "surface_action" => GuiAction::SurfaceAction {
             surface_id: u8_of(v, "SurfaceID"),
             offer: uint(v, "Offer"),

@@ -67,7 +67,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec current(State.t()) :: ActMenu.t() | nil
   def current(%State{shell_runtime: %Runtime{state: %ShellState{} = shell}}) do
     case ModalOverlay.tag(shell.modal) do
-      :conflict -> nil
+      tag when tag in [:conflict, :new_project] -> nil
       _parent -> shell.act_menu
     end
   end
@@ -171,6 +171,11 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
 
   def open_for_typing(%State{shell_runtime: %Runtime{state: %ShellState{modal: {:conflict, _}}}}),
     do: :unbound
+
+  def open_for_typing(%State{
+        shell_runtime: %Runtime{state: %ShellState{modal: {:new_project, _}}}
+      }),
+      do: :unbound
 
   def open_for_typing(%State{workspace: %{editing: %{mode: mode, mode_state: input}}} = state)
       when mode in [:command, :search] do
@@ -800,7 +805,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
          session: %{pending_quit: nil},
          shell_runtime: %Runtime{state: %ShellState{} = shell}
        }),
-       do: ModalOverlay.tag(shell.modal) != :conflict
+       do: ModalOverlay.tag(shell.modal) not in [:conflict, :new_project]
 
   defp available?(_state), do: false
 

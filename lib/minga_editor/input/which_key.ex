@@ -121,7 +121,7 @@ defmodule MingaEditor.Input.WhichKey do
     mode = Minga.Editing.mode(state)
 
     cond do
-      tag == :conflict or pending_quit != nil or act_menu != nil ->
+      tag in [:conflict, :new_project] or pending_quit != nil or act_menu != nil ->
         true
 
       mode == :search or visible_completion?(state, modal) ->
@@ -160,6 +160,8 @@ defmodule MingaEditor.Input.WhichKey do
   # The keys come from the same layers a key press resolves through, so a user override or a picker with nothing to
   # filter (whose keys are j, k and q) lists what its keys do.
   def open(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
+
+  def open(%{shell_runtime: %{state: %{modal: {:new_project, _}}}} = state), do: state
 
   def open(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state), do: state
 
