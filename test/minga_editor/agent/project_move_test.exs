@@ -3122,5 +3122,83 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(Path.join(scratch_enoent, "only-copy.txt"))
       assert Session.working_folder(session_enoent) == scratch_enoent_folder
     end
+
+    test "surviving stale rollback checkpoint never masks corrupted primary record on reopen, save, or staging",
+         %{tmp_dir: dir} do
+      session_id = "session-stale-corrupt-primary-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-stale-corrupt-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "moved.txt"), "payload")
+
+      target = Path.join(dir, "corrupt-after-move-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      injector = fn
+        :before_folder_rollback_remove -> {:error, :eacces}
+        _other -> :ok
+      end
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          session_store_fault_injector: injector,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before move")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert {:ok, ^canon_target, false, true} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id
+               )
+
+      stop_and_wait(session)
+
+      rollback_checkpoint =
+        Path.join([
+          SessionStore.sessions_dir(store_dir),
+          ".folder_rollback",
+          "#{session_id}.json"
+        ])
+
+      primary_path = Path.join(SessionStore.sessions_dir(store_dir), "#{session_id}.json")
+      assert File.exists?(rollback_checkpoint)
+
+      # Corrupt the committed primary record; reopening, saving, and staging must surface the
+      # primary read/decode failure instead of reverting to Move 1's stale checkpoint.
+      File.write!(primary_path, "not json{")
+
+      assert {:error, %JSON.DecodeError{}} = SessionStore.load_recoverable(session_id, store_dir)
+
+      assert {:error, %JSON.DecodeError{}} =
+               SessionStore.save(
+                 %{
+                   id: session_id,
+                   model_name: "openai:gpt-6.1-sol",
+                   provider_name: "native",
+                   working_folder: scratch,
+                   messages: [],
+                   usage: %MingaAgent.TurnUsage{},
+                   continuation: MingaAgent.Session.Continuation.new()
+                 },
+                 store_dir
+               )
+
+      assert {:error, %JSON.DecodeError{}} =
+               SessionStore.stage_folder_rollback(session_id, store_dir)
+
+      assert File.read!(primary_path) == "not json{"
+    end
   end
 end

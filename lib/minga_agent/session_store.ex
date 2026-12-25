@@ -1660,12 +1660,15 @@ defmodule MingaAgent.SessionStore do
       {:ok, primary} ->
         resolve_against_rollback(primary, rollback_path)
 
-      {:error, _reason} = primary_err ->
+      {:error, :enoent} ->
         case read_rollback_record(rollback_path, :any) do
           {:ok, record} -> {:ok, record}
-          :no_rollback -> primary_err
+          :no_rollback -> {:error, :enoent}
           {:error, _reason} = err -> err
         end
+
+      {:error, _reason} = primary_err ->
+        primary_err
     end
   end
 
@@ -1990,10 +1993,11 @@ defmodule MingaAgent.SessionStore do
   @spec existing_pending_rollback_token(String.t(), String.t()) ::
           {:ok, String.t()} | :create_new | {:error, term()}
   defp existing_pending_rollback_token(path, rollback_path) do
-    if primary_pending_or_missing?(path) do
-      read_existing_rollback_token(rollback_path)
-    else
-      :create_new
+    case primary_rollback_status(path) do
+      {:ok, :pending} -> read_existing_rollback_token(rollback_path)
+      {:ok, :missing} -> read_existing_rollback_token(rollback_path)
+      {:ok, :superseded} -> :create_new
+      {:error, _reason} = error -> error
     end
   end
 
@@ -2011,11 +2015,20 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec primary_pending_or_missing?(String.t()) :: boolean()
-  defp primary_pending_or_missing?(path) do
+  @spec primary_rollback_status(String.t()) ::
+          {:ok, :pending | :missing | :superseded} | {:error, term()}
+  defp primary_rollback_status(path) do
     case read_and_decode_primary(path) do
-      {:ok, primary} -> not is_nil(folder_commit_pending_token(primary))
-      {:error, _reason} -> true
+      {:ok, primary} ->
+        if is_nil(folder_commit_pending_token(primary)),
+          do: {:ok, :superseded},
+          else: {:ok, :pending}
+
+      {:error, :enoent} ->
+        {:ok, :missing}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
