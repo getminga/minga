@@ -1621,6 +1621,69 @@ defmodule MingaEditor.ProjectHomeTest do
       assert MingaEditor.Input.WhichKey.open(fresh_opened).shell_runtime.state.whichkey.node ==
                nil
     end
+
+    test "live editor renders async New project failure without extra input and opens Home on success",
+         ctx do
+      ro_dir = Path.join(ctx.root, "readonly-parent")
+      File.mkdir_p!(ro_dir)
+      File.chmod!(ro_dir, 0o555)
+      on_exit(fn -> File.chmod(ro_dir, 0o755) end)
+      bad_path = Path.join(ro_dir, "blocked-app")
+
+      editor =
+        start_editor("hello\nworld",
+          empty: false,
+          editing_model: :cua,
+          rendering: :enabled
+        )
+
+      send_gui_action_sync(editor, {:execute_command, "project_new"})
+      send_gui_action_sync(editor, {:new_project_modal_change, bad_path})
+      send_gui_action_sync(editor, :new_project_modal_submit)
+
+      failed =
+        wait_until(editor, fn state ->
+          match?(
+            {:new_project, %{submitting?: false, error: err}} when err != "",
+            state.shell_runtime.state.modal
+          )
+        end)
+
+      assert {:new_project, %{path_text: ^bad_path, error: err}} =
+               failed.shell_runtime.state.modal
+
+      assert err =~ "Could not create"
+
+      # Path remains editable after the async failure.
+      after_backspace = send_key_sync(editor, 127)
+
+      assert {:new_project, %{path_text: edited_path, error: ""}} =
+               after_backspace.shell_runtime.state.modal
+
+      assert edited_path == String.slice(bad_path, 0..-2//1)
+
+      # Submitting a valid new project closes the modal and opens the project's Home.
+      outside =
+        Path.join(System.tmp_dir!(), "minga-live-new-proj-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(outside)
+      on_exit(fn -> File.rm_rf!(outside) end)
+      {:ok, canon_outside} = Minga.Project.Root.canonical_path(outside)
+      good_path = Path.join(outside, "live-home-app")
+      canonical = Path.join(canon_outside, "live-home-app")
+
+      send_gui_action_sync(editor, {:new_project_modal_change, good_path})
+      send_gui_action_sync(editor, :new_project_modal_submit)
+
+      opened_home =
+        wait_until(editor, fn state ->
+          state.shell_runtime.state.modal == :none and
+            match?(%{place: :project, root: ^canonical}, state.workspace.launchpad)
+        end)
+
+      assert opened_home.workspace.buffers.active == nil
+      assert opened_home.workspace.file_tree.project_root == canonical
+    end
   end
 
   defp mode_pill_text(editor) do
