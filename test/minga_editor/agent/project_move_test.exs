@@ -19,15 +19,26 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
   alias MingaEditor.PromptUI
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.State, as: TraditionalState
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Conversation
   alias MingaEditor.State.Conversations
   alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.State.QuitPrompt
   alias MingaEditor.State.Session, as: EditorSessionState
+  alias MingaEditor.State.Tab
+  alias MingaEditor.State.Tab.Context, as: TabContext
+  alias MingaEditor.State.TabBar
+  alias MingaEditor.State.Windows
+  alias MingaEditor.TabWorkflow
   alias MingaEditor.UI.Prompt.MoveToProject, as: MovePrompt
   alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+  alias MingaEditor.VimState
+  alias MingaEditor.Window
+  alias MingaEditor.WindowTree
 
   @moduletag :tmp_dir
 
@@ -1132,17 +1143,19 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Map.has_key?(ProjectMove.pending_scratch_confirmations(settled_while_in_b), id_a)
       assert settled_while_in_b.shell_runtime.state.notice.message =~ "switch back to that chat"
 
-      # Switching back to A opens the retained MoveToProjectConfirm prompt.
+      # Switching back to A opens the retained MoveToProjectConfirm prompt and keeps it pending until answered.
       returned = ConversationWorkflow.open(settled_while_in_b, id_a)
 
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
                returned.shell_runtime.state.modal
 
-      assert ProjectMove.pending_scratch_confirmations(returned) == %{}
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(returned), id_a)
 
       moved =
         MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(returned), context)
         |> await_editor_move_event()
+
+      assert ProjectMove.pending_scratch_confirmations(moved) == %{}
 
       {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
       assert Session.working_folder(session_a) == {:project, canon_a}
@@ -1194,7 +1207,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
                unblocked.shell_runtime.state.modal
 
-      assert ProjectMove.pending_scratch_confirmations(unblocked) == %{}
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(unblocked), id_a)
+
+      # Pressing Escape on MoveToProjectConfirm cancels and clears the retained confirmation.
+      cancelled = Router.route_key(unblocked, 27, 0)
+      assert cancelled.shell_runtime.state.modal == :none
+      assert ProjectMove.pending_scratch_confirmations(cancelled) == %{}
+      assert cancelled.shell_runtime.state.notice.message =~ "cancelled"
     end
 
     test "AC2: retains scratch confirmation during pending_quit and disk conflict, showing once cleared",
@@ -1345,7 +1364,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       resumed = BufferManagement.handle_application_quit_decision(blocked, 42, :cancel)
 
       assert resumed.session.pending_quit == nil
-      assert ProjectMove.pending_scratch_confirmations(resumed) == %{}
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(resumed), id_a)
 
       assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
                resumed.shell_runtime.state.modal
@@ -1386,9 +1405,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert ProjectMove.pending_scratch_confirmations(stopped) == %{}
       assert stopped.shell_runtime.state.notice.message =~ "session ended"
 
-      # Re-confirming with a stale pending struct after stop refuses safely without crashing.
-      stale_confirm = ProjectMove.confirm_scratch_move(stopped, context.pending, true)
-      assert stale_confirm.shell_runtime.state.notice.message =~ "session ended"
+      # Re-confirming with an obsolete pending struct after stop is a safe no-op.
+      assert ProjectMove.confirm_scratch_move(stopped, context.pending, true) == stopped
+      refute_received {:project_move_event, _}
+
+      # Confirming without a request_id against a stopped session notifies the user cleanly.
+      stale_without_ref = Map.delete(context.pending, :request_id)
+      notified = ProjectMove.confirm_scratch_move(stopped, stale_without_ref, true)
+      assert notified.shell_runtime.state.notice.message =~ "session ended"
       refute_received {:project_move_event, _}
 
       # Switching away while MoveToProjectConfirm is open retires it back into retained state.
@@ -1515,6 +1539,283 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_open} = Minga.Project.Root.canonical_path(target_open)
       assert Session.working_folder(new_session_a) == {:project, canon_open}
       assert done.shell_runtime.state.notice.message =~ "moved chat and scratch files"
+    end
+
+    test "rejects obsolete preparation, busy retry, and confirmation results after a newer move request supersedes them",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        session_a: session_a,
+        scratch_a: scratch_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      target_1 = Path.join(dir, "superseded-1")
+      target_2 = Path.join(dir, "superseding-2")
+
+      queued_1 =
+        dispatch_editor_event(
+          state,
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_1, true}}
+        )
+
+      {ref_1, 0} = Map.fetch!(queued_1.agent_connection.project_move_requests, id_a)
+
+      stale_pending = %{
+        session: session_a,
+        session_id: id_a,
+        source: scratch_a,
+        target: {:create, target_1},
+        scratch_entries: ["proto.ex"],
+        origin: :tool,
+        request_id: ref_1
+      }
+
+      superseded =
+        dispatch_editor_event(
+          queued_1,
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_2, true}}
+        )
+
+      assert ProjectMove.pending_tool_moves(superseded) == %{id_a => target_2}
+
+      # Late worker results from ref_1 must not execute, open a confirmation, or requeue target_1.
+      after_stale_events =
+        superseded
+        |> dispatch_editor_event(
+          {:project_move_event,
+           {:prepared, id_a, session_a, target_1, :tool, ref_1,
+            {:ready, scratch_a, {:create, target_1}}}}
+        )
+        |> dispatch_editor_event(
+          {:project_move_event,
+           {:prepared, id_a, session_a, target_1, :tool, ref_1,
+            {:prompt_scratch_confirm, stale_pending}}}
+        )
+        |> dispatch_editor_event(
+          {:project_move_event,
+           {:prepared, id_a, session_a, target_1, :tool, ref_1, {:error, :session_busy}}}
+        )
+        |> dispatch_editor_event(
+          {:project_move_event, {:moved, id_a, target_1, :tool, ref_1, {:error, :session_busy}}}
+        )
+        |> ProjectMove.confirm_scratch_move(stale_pending, true)
+
+      refute_received {:project_move_event, _}
+      assert after_stale_events.shell_runtime.state.modal == :none
+      assert ProjectMove.pending_scratch_confirmations(after_stale_events) == %{}
+      assert ProjectMove.pending_tool_moves(after_stale_events) == %{id_a => target_2}
+      assert Session.working_folder(session_a) == scratch_a
+    end
+
+    test "retains open MoveToProjectConfirm across a preempting file conflict and reopens it when resolved",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      target_a = Path.join(dir, "scratch-conflict-preempt")
+
+      prompted =
+        state
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm}}} =
+               prompted.shell_runtime.state.modal
+
+      buf = start_supervised!({BufferProcess, content: "conflict"})
+      preempted = ModalWorkflow.open(prompted, {:conflict, Conflict.new(buf, "disk conflict")})
+
+      assert {:conflict, _} = preempted.shell_runtime.state.modal
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(preempted), id_a)
+
+      reopened = ModalWorkflow.resolve_conflict(preempted, buf)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               reopened.shell_runtime.state.modal
+
+      done =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(reopened), context)
+        |> await_editor_move_event()
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+      assert Session.working_folder(session_a) == {:project, canon_a}
+      assert File.exists?(Path.join(canon_a, "proto.ex"))
+      assert ProjectMove.pending_scratch_confirmations(done) == %{}
+    end
+
+    test "does not activate project or show confirmation on an ordinary file tab, and resumes when switching back to the chat tab",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir, files_a: [{"proto.ex", "defmodule Proto do end"}])
+
+      repo_b = Path.join(dir, "file-tab-repo")
+      File.mkdir_p!(Path.join(repo_b, ".git"))
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(repo_b)
+      {:ok, root_b} = Minga.Project.Root.directory(canon_b)
+      Project.add(state.interaction.project_server, canon_b)
+      {:ok, _snap} = Project.activate(state.interaction.project_server, root_b)
+
+      file_buf = start_supervised!({BufferProcess, content: "ordinary file"})
+      file_win = Window.new(1, file_buf, 24, 80)
+
+      file_tab_ws = %SessionState{
+        editing: VimState.new(),
+        buffers: %Buffers{active: file_buf, list: [file_buf], active_index: 0},
+        windows: %Windows{
+          tree: WindowTree.new(1),
+          map: %{1 => file_win},
+          active: 1,
+          next_id: 2
+        }
+      }
+
+      tab_bar =
+        Tab.new_file(1, "Chat A")
+        |> TabBar.new()
+        |> TabBar.update_context(1, TabContext.snapshot(state.workspace))
+
+      {tab_bar, file_tab} = TabBar.add(tab_bar, :file, "notes.ex")
+
+      tab_bar =
+        tab_bar
+        |> TabBar.update_context(file_tab.id, Map.from_struct(file_tab_ws))
+        |> TabBar.switch_to(1)
+
+      shell = TraditionalState.install_tab_bar(state.shell_runtime.state, tab_bar)
+
+      two_tab_state = %{
+        state
+        | shell_runtime: Runtime.install_traditional_state(state.shell_runtime, shell)
+      }
+
+      target_confirm = Path.join(dir, "scratch-tab-switch-confirm")
+
+      # While on the ordinary file tab (where last_conversation is still id_a), A settles with scratch files.
+      on_file_tab =
+        two_tab_state
+        |> TabWorkflow.switch(file_tab.id)
+        |> MingaEditor.FileTree.Freshness.update_project_root(canon_b)
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_confirm, true}}
+        )
+        |> dispatch_editor_event({:agent_event, session_a, {:display_status_changed, :idle}})
+        |> await_editor_move_event()
+
+      assert on_file_tab.last_conversation == id_a
+      assert on_file_tab.shell_runtime.state.modal == :none
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(on_file_tab), id_a)
+      assert Project.root(on_file_tab.interaction.project_server) == canon_b
+      assert on_file_tab.workspace.file_tree.project_root == canon_b
+
+      # Switching back to the chat tab opens the retained confirmation even though last_conversation did not change.
+      back_on_chat_tab = TabWorkflow.switch(on_file_tab, 1)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: context}}} =
+               back_on_chat_tab.shell_runtime.state.modal
+
+      # Switching back to the file tab retires the open prompt into retained state again.
+      away_again = TabWorkflow.switch(back_on_chat_tab, file_tab.id)
+      assert away_again.shell_runtime.state.modal == :none
+      assert Map.has_key?(ProjectMove.pending_scratch_confirmations(away_again), id_a)
+
+      # Completing the move in the background while on the file tab must not switch the file tab's project or file tree.
+      moved_on_file_tab =
+        ProjectMove.confirm_scratch_move(away_again, context.pending, true)
+        |> await_editor_move_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_confirm)
+      assert Session.working_folder(session_a) == {:project, canon_target}
+      assert Project.root(moved_on_file_tab.interaction.project_server) == canon_b
+      assert moved_on_file_tab.workspace.file_tree.project_root == canon_b
+    end
+
+    test "retries a tool move once when the session settles before a worker busy reply reaches the Editor",
+         %{tmp_dir: dir} do
+      %{
+        state: state,
+        id_a: id_a,
+        id_b: id_b,
+        session_a: session_a
+      } = setup_two_scratch_conversations(dir)
+
+      target_a = Path.join(dir, "busy-race-retried")
+
+      queued =
+        state
+        |> dispatch_editor_event(
+          {:agent_event, session_a, {:move_to_project_requested, id_a, target_a, true}}
+        )
+        |> ConversationWorkflow.open(id_b)
+
+      {ref, 0} = Map.fetch!(queued.agent_connection.project_move_requests, id_a)
+
+      # Session settles while the pending move was popped into a worker that returns :session_busy.
+      {_popped, settled_without_queue} = EditorState.pop_pending_project_move(queued, id_a)
+
+      settled_without_queue =
+        dispatch_editor_event(
+          settled_without_queue,
+          {:agent_event, session_a, {:display_status_changed, :idle}}
+        )
+
+      refute_received {:project_move_event, _}
+
+      retried_and_moved =
+        settled_without_queue
+        |> dispatch_editor_event(
+          {:project_move_event, {:moved, id_a, target_a, :tool, ref, {:error, :session_busy}}}
+        )
+        |> await_editor_move_event()
+        |> await_editor_move_event()
+
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(target_a)
+      assert Session.working_folder(session_a) == {:project, canon_a}
+      assert ProjectMove.pending_tool_moves(retried_and_moved) == %{}
+
+      # A second consecutive :session_busy for an exhausted ref requeues instead of spinning.
+      target_exhausted = Path.join(dir, "busy-race-exhausted")
+
+      %{
+        state: state2,
+        id_a: id_a2,
+        session_a: session_a2
+      } = setup_two_scratch_conversations(dir)
+
+      seeded =
+        state2
+        |> dispatch_editor_event(
+          {:agent_event, session_a2, {:move_to_project_requested, id_a2, target_exhausted, true}}
+        )
+
+      {ref2, 0} = Map.fetch!(seeded.agent_connection.project_move_requests, id_a2)
+      {:retry, once_retried} = EditorState.consume_project_move_busy_retry(seeded, id_a2, ref2)
+      {_popped2, once_retried} = EditorState.pop_pending_project_move(once_retried, id_a2)
+
+      settled_once =
+        dispatch_editor_event(
+          once_retried,
+          {:agent_event, session_a2, {:display_status_changed, :idle}}
+        )
+
+      exhausted =
+        dispatch_editor_event(
+          settled_once,
+          {:project_move_event,
+           {:moved, id_a2, target_exhausted, :tool, ref2, {:error, :session_busy}}}
+        )
+
+      refute_received {:project_move_event, _}
+      assert ProjectMove.pending_tool_moves(exhausted) == %{id_a2 => target_exhausted}
     end
   end
 

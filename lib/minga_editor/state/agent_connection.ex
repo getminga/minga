@@ -52,7 +52,8 @@ defmodule MingaEditor.State.AgentConnection do
           mcp_sessions: MCPSessions.t(),
           tasks: Tasks.t(),
           pending_project_moves: %{optional(String.t()) => String.t()},
-          pending_project_move_confirms: %{optional(String.t()) => map()}
+          pending_project_move_confirms: %{optional(String.t()) => map()},
+          project_move_requests: %{optional(String.t()) => {reference(), non_neg_integer()}}
         }
 
   defstruct agent_ingest: nil,
@@ -74,7 +75,8 @@ defmodule MingaEditor.State.AgentConnection do
             mcp_sessions: %MCPSessions{},
             tasks: %Tasks{},
             pending_project_moves: %{},
-            pending_project_move_confirms: %{}
+            pending_project_move_confirms: %{},
+            project_move_requests: %{}
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -254,6 +256,87 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
+  @doc "Starts a new move request identity for `session_id`, clearing any superseded pending move or confirmation."
+  @spec begin_project_move(t(), String.t(), reference()) :: t()
+  def begin_project_move(%__MODULE__{} = connection, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    %{
+      connection
+      | project_move_requests: Map.put(connection.project_move_requests, session_id, {ref, 0}),
+        pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
+        pending_project_move_confirms:
+          Map.delete(connection.pending_project_move_confirms, session_id)
+    }
+  end
+
+  @doc "Returns true when `ref` is still the current move request identity for `session_id`."
+  @spec current_project_move?(t(), String.t(), reference()) :: boolean()
+  def current_project_move?(%__MODULE__{project_move_requests: requests}, session_id, ref)
+      when is_binary(session_id) and is_reference(ref) do
+    match?({^ref, _retries}, Map.get(requests, session_id))
+  end
+
+  @doc "Returns `{ref, connection}` for the current move request of `session_id`, allocating one if missing."
+  @spec ensure_project_move_ref(t(), String.t()) :: {reference(), t()}
+  def ensure_project_move_ref(
+        %__MODULE__{project_move_requests: requests} = connection,
+        session_id
+      )
+      when is_binary(session_id) do
+    case Map.get(requests, session_id) do
+      {ref, _retries} when is_reference(ref) ->
+        {ref, connection}
+
+      nil ->
+        ref = make_ref()
+        {ref, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 0})}}
+    end
+  end
+
+  @doc "Consumes the single immediate busy-retry allowance when a session settles before the worker's busy reply arrives."
+  @spec consume_project_move_busy_retry(t(), String.t(), reference() | nil) ::
+          {:retry | :exhausted, t()}
+  def consume_project_move_busy_retry(
+        %__MODULE__{project_move_requests: requests} = connection,
+        session_id,
+        ref
+      )
+      when is_binary(session_id) and is_reference(ref) do
+    case Map.get(requests, session_id) do
+      {^ref, 0} ->
+        {:retry, %{connection | project_move_requests: Map.put(requests, session_id, {ref, 1})}}
+
+      _other ->
+        {:exhausted, connection}
+    end
+  end
+
+  def consume_project_move_busy_retry(%__MODULE__{} = connection, _session_id, _ref),
+    do: {:exhausted, connection}
+
+  @doc "Finishes a move request if `ref` still owns `session_id`."
+  @spec finish_project_move(t(), String.t(), reference() | nil) :: t()
+  def finish_project_move(
+        %__MODULE__{project_move_requests: requests} = connection,
+        session_id,
+        ref
+      )
+      when is_binary(session_id) and is_reference(ref) do
+    if current_project_move?(connection, session_id, ref) do
+      %{
+        connection
+        | project_move_requests: Map.delete(requests, session_id),
+          pending_project_moves: Map.delete(connection.pending_project_moves, session_id),
+          pending_project_move_confirms:
+            Map.delete(connection.pending_project_move_confirms, session_id)
+      }
+    else
+      connection
+    end
+  end
+
+  def finish_project_move(%__MODULE__{} = connection, _session_id, _ref), do: connection
+
   @doc "Pops and returns any queued tool-requested project move for `session_id`."
   @spec pop_pending_project_move(t(), String.t()) :: {String.t() | nil, t()}
   def pop_pending_project_move(%__MODULE__{} = connection, session_id)
@@ -281,18 +364,20 @@ defmodule MingaEditor.State.AgentConnection do
     {pending, %{connection | pending_project_move_confirms: remaining}}
   end
 
-  @doc "Clears any pending project move and retained scratch confirmation for `session_id`."
+  @doc "Clears any pending project move, retained scratch confirmation, and active move request for `session_id`."
   @spec clear_pending_project_move(t(), String.t()) :: {{String.t() | nil, map() | nil}, t()}
   def clear_pending_project_move(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     {move, remaining_moves} = Map.pop(connection.pending_project_moves, session_id)
     {confirm, remaining_confirms} = Map.pop(connection.pending_project_move_confirms, session_id)
+    remaining_requests = Map.delete(connection.project_move_requests, session_id)
 
     {{move, confirm},
      %{
        connection
        | pending_project_moves: remaining_moves,
-         pending_project_move_confirms: remaining_confirms
+         pending_project_move_confirms: remaining_confirms,
+         project_move_requests: remaining_requests
      }}
   end
 

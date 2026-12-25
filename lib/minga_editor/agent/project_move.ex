@@ -22,7 +22,7 @@ defmodule MingaEditor.Agent.ProjectMove do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TaskReviewWorkflow
   alias MingaEditor.State, as: EditorState
-  alias MingaEditor.State.{Conversation, Conversations}
+  alias MingaEditor.State.{Conversation, Conversations, Windows}
   alias MingaEditor.State.ModalOverlay.NewProject, as: NewProjectPayload
   alias MingaEditor.State.ModalOverlay.Prompt, as: PromptPayload
   alias MingaEditor.State.Prompt, as: PromptState
@@ -49,12 +49,13 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "A validated target waiting for scratch-file confirmation."
   @type pending_target :: %{
-          session: pid(),
-          session_id: String.t(),
-          source: WorkingFolder.t(),
-          target: WorkingFolder.move_target(),
-          scratch_entries: [String.t()],
-          origin: origin()
+          required(:session) => pid(),
+          required(:session_id) => String.t(),
+          required(:source) => WorkingFolder.t(),
+          required(:target) => WorkingFolder.move_target(),
+          required(:scratch_entries) => [String.t()],
+          required(:origin) => origin(),
+          optional(:request_id) => reference()
         }
 
   @typedoc "Outcome returned by a background preparation task."
@@ -75,7 +76,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
-          {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
+          {:prepared, String.t(), pid(), String.t(), origin(), reference(), prepare_result()}
+          | {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
+          | {:moved, String.t(), String.t(), origin(), reference(), execute_result()}
           | {:moved, String.t(), String.t(), origin(), execute_result()}
           | {:project_created, create_result()}
 
@@ -125,7 +128,12 @@ defmodule MingaEditor.Agent.ProjectMove do
             NoticeWorkflow.publish(state, unreviewed_message(active_project_label(state)))
 
           true ->
-            start_prepare(state, session_id, session, input, :prompt)
+            ref = make_ref()
+
+            state
+            |> EditorState.begin_project_move(session_id, ref)
+            |> dismiss_open_confirm()
+            |> start_prepare(session_id, session, input, :prompt, ref)
         end
     end
   end
@@ -146,29 +154,33 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc "Completes a move asynchronously after the user answers the single `y/n` confirmation for non-empty scratch files."
   @spec confirm_scratch_move(EditorState.t(), pending_target(), boolean()) :: EditorState.t()
   def confirm_scratch_move(state, pending, move_files?) when is_boolean(move_files?) do
-    case resolve_local_session(state, pending.session_id) do
-      live_session when is_pid(live_session) ->
-        cond do
-          conversation_busy?(state, pending.session_id) ->
-            handle_busy_move(state, pending.session_id, elem(pending.target, 1), pending.origin)
+    request_id = Map.get(pending, :request_id)
 
-          unreviewed_edits?(state, pending.session_id) ->
-            NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
+    if is_reference(request_id) and
+         not EditorState.current_project_move?(state, pending.session_id, request_id) do
+      state
+    else
+      execute_confirmed_scratch_move(state, pending, move_files?, request_id)
+    end
+  end
 
-          true ->
-            start_execute(
-              state,
-              pending.session_id,
-              live_session,
-              pending.source,
-              pending.target,
-              move_files?,
-              pending.origin
-            )
-        end
+  @doc "Cancels an open or retained scratch confirmation if it still belongs to the active request."
+  @spec cancel_scratch_confirm(EditorState.t(), pending_target(), String.t()) :: EditorState.t()
+  def cancel_scratch_confirm(
+        state,
+        pending,
+        message \\ "Move to project cancelled."
+      )
+      when is_binary(message) do
+    request_id = Map.get(pending, :request_id)
 
-      nil ->
-        NoticeWorkflow.publish(state, cannot_show_message(pending, :session_ended))
+    if is_reference(request_id) and
+         not EditorState.current_project_move?(state, pending.session_id, request_id) do
+      state
+    else
+      state
+      |> clear_request_state(pending.session_id, request_id)
+      |> NoticeWorkflow.publish(message)
     end
   end
 
@@ -176,15 +188,16 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec handle_tool_request(EditorState.t(), String.t(), String.t(), boolean()) :: EditorState.t()
   def handle_tool_request(state, session_id, canonical_path, _create?)
       when is_binary(session_id) and is_binary(canonical_path) do
-    {_stale_confirm, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
+    ref = make_ref()
     {_dismissed_pending, state} = dismiss_open_confirm_for_session(state, session_id)
+    state = EditorState.begin_project_move(state, session_id, ref)
 
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
         if conversation_busy?(state, session_id) do
           put_pending_tool_move(state, session_id, canonical_path)
         else
-          start_prepare(state, session_id, session, canonical_path, :tool)
+          start_prepare(state, session_id, session, canonical_path, :tool, ref)
         end
 
       nil ->
@@ -232,11 +245,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def resume_pending_confirm(state, _opts), do: state
 
-  @doc "Retires an open scratch-move confirmation back into retained state when switching away from its chat."
+  @doc "Retires an open scratch-move confirmation back into retained state when its chat is no longer presented."
   @spec retire_confirm_prompt(EditorState.t()) :: EditorState.t()
   def retire_confirm_prompt(
         %{
-          last_conversation: active_id,
           shell_runtime: %{
             state: %{
               modal:
@@ -250,11 +262,14 @@ defmodule MingaEditor.Agent.ProjectMove do
             }
           }
         } = state
-      )
-      when active_id != id do
-    state
-    |> ModalWorkflow.dismiss()
-    |> EditorState.put_pending_project_move_confirm(id, pending)
+      ) do
+    if active_conversation?(state, id) do
+      state
+    else
+      state
+      |> ModalWorkflow.dismiss()
+      |> EditorState.put_pending_project_move_confirm(id, pending)
+    end
   end
 
   def retire_confirm_prompt(state), do: state
@@ -295,46 +310,48 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @doc "Applies the outcome of a supervised task back on the `MingaEditor` process."
   @spec receive_event(EditorState.t(), event()) :: EditorState.t()
-  def receive_event(state, {:prepared, session_id, _session, input, origin, result}) do
-    case result do
-      {:ready, source, target} ->
-        execute_prepared_move(state, session_id, source, target, origin)
+  def receive_event(state, {:prepared, session_id, session, input, origin, result}) do
+    {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
+    receive_event(state, {:prepared, session_id, session, input, origin, ref, result})
+  end
 
-      {:prompt_scratch_confirm, pending} ->
-        if conversation_busy?(state, session_id) do
-          handle_busy_move(state, session_id, elem(pending.target, 1), origin)
-        else
-          state
-          |> present_or_retain_confirm(pending, notify_if_blocked?: true)
-          |> MingaEditor.schedule_render(16)
-        end
-
-      {:error, :session_busy} ->
-        handle_busy_move(state, session_id, input, origin)
-
-      {:error, reason} ->
-        state
-        |> NoticeWorkflow.publish(format_error(reason))
-        |> MingaEditor.schedule_render(16)
+  def receive_event(state, {:prepared, session_id, _session, input, origin, ref, result}) do
+    if EditorState.current_project_move?(state, session_id, ref) do
+      apply_prepared_event(state, session_id, input, origin, ref, result)
+    else
+      state
     end
   end
 
   def receive_event(state, {:moved, session_id, target_path, origin, result}) do
+    {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
+    receive_event(state, {:moved, session_id, target_path, origin, ref, result})
+  end
+
+  def receive_event(state, {:moved, session_id, target_path, origin, ref, result}) do
     case result do
       {:ok, canonical, created?, move_files?} ->
         state
+        |> EditorState.finish_project_move(session_id, ref)
         |> Conversations.update(session_id, &Conversation.in_project(&1, canonical))
         |> register_and_maybe_activate_project(session_id, canonical)
         |> NoticeWorkflow.publish(success_message(canonical, created?, move_files?))
         |> MingaEditor.schedule_render(16)
 
       {:error, :session_busy} ->
-        handle_busy_move(state, session_id, target_path, origin)
+        if EditorState.current_project_move?(state, session_id, ref),
+          do: handle_busy_move(state, session_id, target_path, origin, ref),
+          else: state
 
       {:error, reason} ->
-        state
-        |> NoticeWorkflow.publish(format_error(reason))
-        |> MingaEditor.schedule_render(16)
+        if EditorState.current_project_move?(state, session_id, ref) do
+          state
+          |> EditorState.finish_project_move(session_id, ref)
+          |> NoticeWorkflow.publish(format_error(reason))
+          |> MingaEditor.schedule_render(16)
+        else
+          state
+        end
     end
   end
 
@@ -522,35 +539,177 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   # ── Private helpers ────────────────────────────────────────────────────────
 
+  @spec apply_prepared_event(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          origin(),
+          reference(),
+          prepare_result()
+        ) :: EditorState.t()
+  defp apply_prepared_event(state, session_id, input, origin, ref, result) do
+    case result do
+      {:ready, source, target} ->
+        execute_prepared_move(state, session_id, source, target, origin, ref)
+
+      {:prompt_scratch_confirm, pending} ->
+        pending = Map.put_new(pending, :request_id, ref)
+
+        if conversation_busy?(state, session_id) do
+          handle_busy_move(state, session_id, elem(pending.target, 1), origin, ref)
+        else
+          state
+          |> present_or_retain_confirm(pending, notify_if_blocked?: true)
+          |> MingaEditor.schedule_render(16)
+        end
+
+      {:error, :session_busy} ->
+        handle_busy_move(state, session_id, input, origin, ref)
+
+      {:error, reason} ->
+        state
+        |> EditorState.finish_project_move(session_id, ref)
+        |> NoticeWorkflow.publish(format_error(reason))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
   @spec execute_prepared_move(
           EditorState.t(),
           String.t(),
           WorkingFolder.t(),
           WorkingFolder.move_target(),
-          origin()
+          origin(),
+          reference()
         ) :: EditorState.t()
-  defp execute_prepared_move(state, session_id, source, target, origin) do
+  defp execute_prepared_move(state, session_id, source, target, origin, ref) do
     cond do
       conversation_busy?(state, session_id) ->
-        handle_busy_move(state, session_id, elem(target, 1), origin)
+        handle_busy_move(state, session_id, elem(target, 1), origin, ref)
 
       live_session = resolve_local_session(state, session_id) ->
-        start_execute(state, session_id, live_session, source, target, false, origin)
+        start_execute(state, session_id, live_session, source, target, false, origin, ref)
 
       true ->
         state
+        |> EditorState.finish_project_move(session_id, ref)
         |> NoticeWorkflow.publish(format_error(:no_session))
         |> MingaEditor.schedule_render(16)
     end
   end
 
-  @spec start_prepare(EditorState.t(), String.t(), pid(), String.t(), origin()) :: EditorState.t()
-  defp start_prepare(state, session_id, session, input, origin) do
+  @spec execute_confirmed_scratch_move(
+          EditorState.t(),
+          pending_target(),
+          boolean(),
+          reference() | nil
+        ) :: EditorState.t()
+  defp execute_confirmed_scratch_move(state, pending, move_files?, request_id) do
+    {_popped, state} = EditorState.pop_pending_project_move_confirm(state, pending.session_id)
+
+    case resolve_local_session(state, pending.session_id) do
+      live_session when is_pid(live_session) ->
+        run_confirmed_scratch_move(state, pending, live_session, move_files?, request_id)
+
+      nil ->
+        state
+        |> clear_request_state(pending.session_id, request_id)
+        |> NoticeWorkflow.publish(cannot_show_message(pending, :session_ended))
+    end
+  end
+
+  @spec run_confirmed_scratch_move(
+          EditorState.t(),
+          pending_target(),
+          pid(),
+          boolean(),
+          reference() | nil
+        ) :: EditorState.t()
+  defp run_confirmed_scratch_move(state, pending, live_session, move_files?, request_id) do
+    cond do
+      conversation_busy?(state, pending.session_id) ->
+        handle_busy_move(
+          state,
+          pending.session_id,
+          elem(pending.target, 1),
+          pending.origin,
+          request_id
+        )
+
+      unreviewed_edits?(state, pending.session_id) ->
+        state
+        |> clear_request_state(pending.session_id, request_id)
+        |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
+
+      true ->
+        {ref, state} = ensure_request_ref(state, pending.session_id, request_id)
+
+        start_execute(
+          state,
+          pending.session_id,
+          live_session,
+          pending.source,
+          pending.target,
+          move_files?,
+          pending.origin,
+          ref
+        )
+    end
+  end
+
+  @spec ensure_request_ref(EditorState.t(), String.t(), reference() | nil) ::
+          {reference(), EditorState.t()}
+  defp ensure_request_ref(state, _session_id, ref) when is_reference(ref), do: {ref, state}
+
+  defp ensure_request_ref(state, session_id, nil),
+    do: EditorState.ensure_project_move_ref(state, session_id)
+
+  @spec clear_request_state(EditorState.t(), String.t(), reference() | nil) :: EditorState.t()
+  defp clear_request_state(state, session_id, ref) when is_reference(ref),
+    do: EditorState.finish_project_move(state, session_id, ref)
+
+  defp clear_request_state(state, session_id, nil) do
+    {_popped, next} = EditorState.pop_pending_project_move_confirm(state, session_id)
+    next
+  end
+
+  @spec dismiss_open_confirm(EditorState.t()) :: EditorState.t()
+  defp dismiss_open_confirm(state) do
+    case active_local_session(state) do
+      {session_id, _session} ->
+        {_pending, next} = dismiss_open_confirm_for_session(state, session_id)
+        next
+
+      nil ->
+        state
+    end
+  end
+
+  @spec start_prepare(
+          EditorState.t(),
+          String.t(),
+          pid(),
+          String.t(),
+          origin(),
+          reference()
+        ) :: EditorState.t()
+  defp start_prepare(state, session_id, session, input, origin, ref) do
     editor = self()
 
     work = fn ->
-      result = prepare_move(session_id, session, input, origin)
-      send(editor, {:project_move_event, {:prepared, session_id, session, input, origin, result}})
+      result =
+        case prepare_move(session_id, session, input, origin) do
+          {:prompt_scratch_confirm, pending} ->
+            {:prompt_scratch_confirm, Map.put(pending, :request_id, ref)}
+
+          other ->
+            other
+        end
+
+      send(
+        editor,
+        {:project_move_event, {:prepared, session_id, session, input, origin, ref, result}}
+      )
     end
 
     start_task(state, work, "Could not start move-to-project check.")
@@ -563,15 +722,16 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           WorkingFolder.move_target(),
           boolean(),
-          origin()
+          origin(),
+          reference()
         ) :: EditorState.t()
-  defp start_execute(state, session_id, session, source, target, move_files?, origin) do
+  defp start_execute(state, session_id, session, source, target, move_files?, origin, ref) do
     editor = self()
     target_path = elem(target, 1)
 
     work = fn ->
       result = execute_move_io(session, source, target, move_files?)
-      send(editor, {:project_move_event, {:moved, session_id, target_path, origin, result}})
+      send(editor, {:project_move_event, {:moved, session_id, target_path, origin, ref, result}})
     end
 
     start_task(state, work, "Could not start move to project.")
@@ -798,12 +958,58 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec handle_busy_move(EditorState.t(), String.t(), String.t(), origin()) :: EditorState.t()
-  defp handle_busy_move(state, session_id, target_path, :tool),
-    do: put_pending_tool_move(state, session_id, target_path)
+  @spec handle_busy_move(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          origin(),
+          reference() | nil
+        ) :: EditorState.t()
+  defp handle_busy_move(state, session_id, target_path, :tool, ref) do
+    cond do
+      is_reference(ref) and not EditorState.current_project_move?(state, session_id, ref) ->
+        state
 
-  defp handle_busy_move(state, _session_id, _target_path, :prompt),
-    do: NoticeWorkflow.publish(state, @busy_message)
+      conversation_busy?(state, session_id) ->
+        put_pending_tool_move(state, session_id, target_path)
+
+      unreviewed_edits?(state, session_id) ->
+        state
+        |> clear_request_state(session_id, ref)
+        |> NoticeWorkflow.publish(
+          unreviewed_message(conversation_project_label(state, session_id))
+        )
+
+      true ->
+        retry_settled_busy_move(state, session_id, target_path, ref)
+    end
+  end
+
+  defp handle_busy_move(state, session_id, _target_path, :prompt, ref) do
+    state
+    |> clear_request_state(session_id, ref)
+    |> NoticeWorkflow.publish(@busy_message)
+  end
+
+  @spec retry_settled_busy_move(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          reference() | nil
+        ) :: EditorState.t()
+  defp retry_settled_busy_move(state, session_id, target_path, ref) do
+    with {:retry, next_state} <-
+           EditorState.consume_project_move_busy_retry(state, session_id, ref),
+         live_session when is_pid(live_session) <- resolve_local_session(next_state, session_id) do
+      start_prepare(next_state, session_id, live_session, target_path, :tool, ref)
+    else
+      {:exhausted, next_state} ->
+        put_pending_tool_move(next_state, session_id, target_path)
+
+      nil ->
+        put_pending_tool_move(state, session_id, target_path)
+    end
+  end
 
   @spec run_pending_for_session(EditorState.t(), String.t(), pid()) :: EditorState.t()
   defp run_pending_for_session(state, session_id, session_pid) do
@@ -823,13 +1029,16 @@ defmodule MingaEditor.Agent.ProjectMove do
             )
 
           true ->
-            start_prepare(state, session_id, session_pid, canonical_path, :tool)
+            {ref, state} = EditorState.ensure_project_move_ref(state, session_id)
+            start_prepare(state, session_id, session_pid, canonical_path, :tool, ref)
         end
     end
   end
 
   @spec present_or_retain_confirm(EditorState.t(), pending_target(), keyword()) :: EditorState.t()
   defp present_or_retain_confirm(state, %{session_id: session_id} = pending, opts) do
+    request_id = Map.get(pending, :request_id)
+
     case resolve_local_session(state, session_id) do
       live_session when is_pid(live_session) ->
         pending = %{pending | session: live_session}
@@ -837,33 +1046,47 @@ defmodule MingaEditor.Agent.ProjectMove do
         cond do
           conversation_busy?(state, session_id) ->
             {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
-            handle_busy_move(state, session_id, elem(pending.target, 1), pending.origin)
+
+            handle_busy_move(
+              state,
+              session_id,
+              elem(pending.target, 1),
+              pending.origin,
+              request_id
+            )
 
           unreviewed_edits?(state, session_id) ->
-            {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
-            NoticeWorkflow.publish(state, unreviewed_message(project_label(pending.source)))
+            state
+            |> clear_request_state(session_id, request_id)
+            |> NoticeWorkflow.publish(unreviewed_message(project_label(pending.source)))
 
           true ->
             try_open_confirm(state, pending, opts)
         end
 
       nil ->
-        {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
-        NoticeWorkflow.publish(state, cannot_show_message(pending, :session_ended))
+        state
+        |> clear_request_state(session_id, request_id)
+        |> NoticeWorkflow.publish(cannot_show_message(pending, :session_ended))
     end
   end
 
   @spec try_open_confirm(EditorState.t(), pending_target(), keyword()) :: EditorState.t()
   defp try_open_confirm(state, %{session_id: session_id} = pending, opts) do
     notify? = Keyword.get(opts, :notify_if_blocked?, true)
+    request_id = Map.get(pending, :request_id)
 
     case confirm_presentation_gate(state, session_id) do
+      :already_open ->
+        EditorState.put_pending_project_move_confirm(state, session_id, pending)
+
       :open ->
         open_confirm_prompt(state, pending, notify?)
 
       {:cannot_show, reason} ->
-        {_old, state} = EditorState.pop_pending_project_move_confirm(state, session_id)
-        NoticeWorkflow.publish(state, cannot_show_message(pending, reason))
+        state
+        |> clear_request_state(session_id, request_id)
+        |> NoticeWorkflow.publish(cannot_show_message(pending, reason))
 
       {:defer, reason} ->
         state = EditorState.put_pending_project_move_confirm(state, session_id, pending)
@@ -874,10 +1097,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec open_confirm_prompt(EditorState.t(), pending_target(), boolean()) :: EditorState.t()
   defp open_confirm_prompt(state, %{session_id: session_id} = pending, notify?) do
     target_path = elem(pending.target, 1)
-    {_old, popped} = EditorState.pop_pending_project_move_confirm(state, session_id)
+    # Keep the pending confirmation until answered, canceled, or superseded so a
+    # preempting :conflict modal cannot discard it before the user responds.
+    retained = EditorState.put_pending_project_move_confirm(state, session_id, pending)
 
     opened =
-      PromptUI.open(popped, MoveToProjectConfirm,
+      PromptUI.open(retained, MoveToProjectConfirm,
         context: %{
           pending: pending,
           target_path: target_path,
@@ -888,8 +1113,6 @@ defmodule MingaEditor.Agent.ProjectMove do
     if confirm_prompt_open?(opened, session_id) do
       opened
     else
-      retained = EditorState.put_pending_project_move_confirm(popped, session_id, pending)
-
       if notify?,
         do: NoticeWorkflow.publish(retained, defer_message(pending, :modal_open)),
         else: retained
@@ -897,11 +1120,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec confirm_presentation_gate(EditorState.t(), String.t()) ::
-          :open
+          :already_open
+          | :open
           | {:cannot_show, :unsupported_shell}
           | {:defer, :different_conversation | :pending_quit | :conflict_modal | :modal_open}
   defp confirm_presentation_gate(state, session_id) do
     cond do
+      confirm_prompt_open?(state, session_id) ->
+        :already_open
+
       not match?(%ShellState{}, state.shell_runtime.state) ->
         {:cannot_show, :unsupported_shell}
 
@@ -924,7 +1151,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec active_conversation?(EditorState.t(), String.t()) :: boolean()
   defp active_conversation?(%EditorState{last_conversation: session_id} = state, session_id) do
-    Conversations.focused_id(state) in [nil, session_id]
+    Windows.find_conversation(state.workspace.windows, session_id) != nil and
+      Conversations.focused_id(state) in [nil, session_id]
   end
 
   defp active_conversation?(_state, _session_id), do: false

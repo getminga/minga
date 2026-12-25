@@ -83,7 +83,11 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec activate(EditorState.t(), Conversation.id(), arrival()) :: EditorState.t()
   def activate(state, id, arrival \\ :fetch)
 
-  def activate(%EditorState{last_conversation: id} = state, id, _arrival), do: state
+  def activate(%EditorState{last_conversation: id} = state, id, _arrival) do
+    state
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
+  end
 
   def activate(%EditorState{} = state, id, arrival) do
     case Conversations.fetch(state, id) do
@@ -120,6 +124,8 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
       id -> activate(state, id)
     end
     |> MingaEditor.Agent.ConnectionSetup.retire_prompt()
+    |> ProjectMove.retire_confirm_prompt()
+    |> ProjectMove.resume_pending_confirm(notify_if_blocked?: true)
   end
 
   @spec close_visible(EditorState.t()) :: EditorState.t()

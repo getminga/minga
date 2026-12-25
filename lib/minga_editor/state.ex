@@ -380,6 +380,44 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Starts a new move request identity for `session_id`, clearing superseded pending state."
+  @spec begin_project_move(t(), String.t(), reference()) :: t()
+  def begin_project_move(%__MODULE__{} = state, session_id, ref) do
+    connection = AgentConnection.begin_project_move(state.agent_connection, session_id, ref)
+    %{state | agent_connection: connection}
+  end
+
+  @doc "Returns true when `ref` is still the active move request identity for `session_id`."
+  @spec current_project_move?(t(), String.t(), reference()) :: boolean()
+  def current_project_move?(%__MODULE__{} = state, session_id, ref),
+    do: AgentConnection.current_project_move?(state.agent_connection, session_id, ref)
+
+  @doc "Returns `{ref, state}` for the active move request of `session_id`, allocating one if missing."
+  @spec ensure_project_move_ref(t(), String.t()) :: {reference(), t()}
+  def ensure_project_move_ref(%__MODULE__{} = state, session_id) do
+    {ref, connection} =
+      AgentConnection.ensure_project_move_ref(state.agent_connection, session_id)
+
+    {ref, %{state | agent_connection: connection}}
+  end
+
+  @doc "Consumes the single busy-retry allowance for `session_id` and `ref`."
+  @spec consume_project_move_busy_retry(t(), String.t(), reference() | nil) ::
+          {:retry | :exhausted, t()}
+  def consume_project_move_busy_retry(%__MODULE__{} = state, session_id, ref) do
+    {decision, connection} =
+      AgentConnection.consume_project_move_busy_retry(state.agent_connection, session_id, ref)
+
+    {decision, %{state | agent_connection: connection}}
+  end
+
+  @doc "Finishes a move request if `ref` still owns `session_id`."
+  @spec finish_project_move(t(), String.t(), reference() | nil) :: t()
+  def finish_project_move(%__MODULE__{} = state, session_id, ref) do
+    connection = AgentConnection.finish_project_move(state.agent_connection, session_id, ref)
+    %{state | agent_connection: connection}
+  end
+
   @doc "Queues a tool-requested project move for `session_id`."
   @spec put_pending_project_move(t(), String.t(), String.t()) :: t()
   def put_pending_project_move(%__MODULE__{} = state, session_id, canonical_path) do
