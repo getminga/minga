@@ -211,19 +211,25 @@ struct SidebarContainerViewTests {
         ))
 
         var received: [StructuredListView.Action] = []
+        let guiState = GUIState()
+        let editor = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: guiState.focusOwnerState)
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
         let textField = NSTextField(string: "")
         textField.isEditable = true
         textField.frame = NSRect(x: 0, y: 180, width: 280, height: 24)
         let responder = StructuredListKeyboardResponder()
         responder.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
-        responder.configure(state: state, kind: .sidebar, focusPolicy: nil, sendAction: { received.append($0) })
+        responder.configure(state: state, kind: .sidebar, focusPolicy: policy, sendAction: { received.append($0) })
+        container.addSubview(editor)
         container.addSubview(textField)
         container.addSubview(responder)
 
         let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = container
         window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
         responder.enterPanelFocus(fromEnd: false)
 
         let beforeCount = state.filterFocusRequestCount

@@ -104,6 +104,9 @@ package final class EditorFocusPolicy: EditorFocusControlling {
     /// without replacing any committed `Wire.FocusOwner.Responder` registration.
     package func registerLocalTextField(_ responder: NSResponder, wantsFocus: Bool) {
         if wantsFocus {
+            if activeNativePanel != nil {
+                clearActiveNativePanel()
+            }
             localTextField = responder
             localTextFieldWantsFocus = true
             applyDecodedOwner()
