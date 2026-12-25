@@ -425,6 +425,23 @@ defmodule MingaEditor.RenderModel.UI.OnboardingBuilderTest do
       assert {"New project", "⌃⇧K"} in palette_keys(cua_macos)
       assert {"new project", "⌃⇧K"} in option_hints(cua_macos, :cua)
     end
+
+    test "preserves C-ß as ⌃ß in the onboarding preview on both :gtk4 and :macos" do
+      keymap = start_keymap()
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Active.bind(keymap, {:editor, :cua}, "C-ß", :project_new, "New project")
+
+      for platform <- [:gtk4, :macos] do
+        model =
+          OnboardingBuilder.build(
+            ctx(onboarding(editing_model: :cua), keymap_server: keymap, platform: platform)
+          )
+
+        assert {"Create a new project with git init", "⌃ß"} in preview_keys(model)
+        assert {"New project", "⌃ß"} in palette_keys(model)
+        assert {"new project", "⌃ß"} in option_hints(model, :cua)
+      end
+    end
   end
 
   describe "built-in Vim and CUA previews across platforms" do

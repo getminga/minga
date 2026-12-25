@@ -265,6 +265,20 @@ defmodule Minga.Keymap.ShortcutDisplayTest do
       assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, updated_opts) == "⌃É"
     end
 
+    test "preserves single-key C-ß as ⌃ß when uppercasing expands to two letters on :gtk4 and :macos" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-S-n", :new_buffer, "New buffer")
+      :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "C-ß", :project_new, "New project")
+
+      opts = [
+        cua_trie: Scope.keymap_node(:editor, :cua, keymap_server: keymap),
+        cua_overrides: Minga.Keymap.Active.scope_trie(keymap, :editor, :cua)
+      ]
+
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :gtk4, opts) == "⌃ß"
+      assert ShortcutDisplay.format(nil, :project_new, :cua, :macos, opts) == "⌃ß"
+    end
+
     test "ignores macOS Option+printable chords (M-k) and preserves reachable fallbacks or blank when displaced" do
       keymap = start_supervised!({Minga.Keymap.Active, name: nil})
       :ok = Minga.Keymap.Active.bind(keymap, {:editor, :cua}, "M-k", :keep_minga_change, "Keep")
