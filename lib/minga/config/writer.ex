@@ -190,7 +190,14 @@ defmodule Minga.Config.Writer do
 
     case clear_options_locked(state, names) do
       {:ok, remaining} ->
-        {:reply, :ok, %{state | values: remaining, dirty_keys: MapSet.new(), dirty?: false}}
+        {:reply, :ok,
+         %{
+           state
+           | values: remaining,
+             dirty_keys: MapSet.new(),
+             pending_compensations: [],
+             dirty?: false
+         }}
 
       {:error, reason} ->
         Minga.Log.warning(
@@ -209,7 +216,13 @@ defmodule Minga.Config.Writer do
     case clear_with_compensation_locked(state, names, deadline_ms) do
       {:ok, compensation, remaining} ->
         {:reply, {:ok, compensation},
-         %{state | values: remaining, dirty_keys: MapSet.new(), dirty?: false}}
+         %{
+           state
+           | values: remaining,
+             dirty_keys: MapSet.new(),
+             pending_compensations: [],
+             dirty?: false
+         }}
 
       {:error, reason} ->
         Minga.Log.warning(

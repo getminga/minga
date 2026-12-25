@@ -375,6 +375,45 @@ defmodule Minga.Config.WriterTest do
       assert :released = Task.await(holder)
       assert_receive_file_contains(path, "set :theme, :astrodark", 50)
     end
+
+    test "successful clear_options_with_compensation discards stale queued compensations" do
+      path = tmp_path("stale_comp_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert :ok = Writer.flush(writer)
+      assert {:ok, comp} = Writer.clear_options_with_compensation(writer, [:theme])
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(path, fn ->
+            send(parent, :lock_held)
+
+            receive do
+              :release -> :released
+            end
+          end)
+        end)
+
+      assert_receive :lock_held
+      assert {:error, _reason} = Writer.compensate_overlay(writer, comp, 50)
+      send(holder.pid, :release)
+      assert :released = Task.await(holder)
+
+      # A later successful clear consumes the queued compensation.
+      assert {:ok, _comp2} = Writer.clear_options_with_compensation(writer, [:theme])
+      refute File.read!(path) =~ "set :theme"
+
+      # Flushing an unrelated setting must NOT restore the stale :theme compensation.
+      assert :ok = Writer.persist(writer, :tab_width, 6)
+      assert :ok = Writer.flush(writer)
+      contents = File.read!(path)
+      assert contents =~ "set :tab_width, 6"
+      refute contents =~ "set :theme"
+    end
   end
 
   defp assert_receive_file_contains(_path, expected, 0),

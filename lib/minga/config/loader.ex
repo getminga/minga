@@ -2007,24 +2007,75 @@ defmodule Minga.Config.Loader do
   defp instrument_managed_block(bytes) do
     with {:ok, _ast, comments} <- Code.string_to_quoted_with_comments(bytes, columns: true),
          {:ok, begin_line, end_line} <- find_managed_marker_lines(comments) do
-      bytes
-      |> String.split("\n", trim: false)
-      |> Enum.with_index(1)
-      |> Enum.map_join("\n", &instrument_marker_line(&1, begin_line, end_line))
+      lines = String.split(bytes, "\n", trim: false)
+      begin_target = resolve_marker_line(lines, begin_line, end_line, :enter)
+      end_target = resolve_marker_line(lines, end_line, length(lines) + 1, :exit)
+
+      candidate =
+        lines
+        |> Enum.with_index(1)
+        |> Enum.map_join("\n", &instrument_marker_line(&1, begin_target, end_target))
+
+      case Code.string_to_quoted(candidate) do
+        {:ok, _ast} -> candidate
+        {:error, _reason} -> bytes
+      end
     else
       _no_block_or_invalid -> bytes
     end
   end
 
-  @spec instrument_marker_line({String.t(), pos_integer()}, pos_integer(), pos_integer()) ::
-          String.t()
-  defp instrument_marker_line({line, num}, begin_line, _end_line) when num == begin_line,
+  @spec resolve_marker_line([String.t()], pos_integer(), pos_integer(), :enter | :exit) ::
+          {pos_integer(), :replace_comment | :prefix_code} | nil
+  defp resolve_marker_line(lines, marker_line, limit_line, _kind) do
+    if previous_line_continues?(lines, marker_line) do
+      first_code_line_after(lines, marker_line + 1, limit_line)
+    else
+      {marker_line, :replace_comment}
+    end
+  end
+
+  @spec previous_line_continues?([String.t()], pos_integer()) :: boolean()
+  defp previous_line_continues?(_lines, line_num) when line_num <= 1, do: false
+
+  defp previous_line_continues?(lines, line_num) do
+    prev = Enum.at(lines, line_num - 2, "")
+    String.ends_with?(String.trim_trailing(prev, " \t\r"), "\\")
+  end
+
+  @spec first_code_line_after([String.t()], pos_integer(), pos_integer()) ::
+          {pos_integer(), :prefix_code} | nil
+  defp first_code_line_after(_lines, current, limit) when current >= limit, do: nil
+
+  defp first_code_line_after(lines, current, limit) do
+    line = Enum.at(lines, current - 1, "")
+    trimmed = String.trim(line)
+
+    if trimmed == "" or String.starts_with?(trimmed, "#") do
+      first_code_line_after(lines, current + 1, limit)
+    else
+      {current, :prefix_code}
+    end
+  end
+
+  @spec instrument_marker_line(
+          {String.t(), pos_integer()},
+          {pos_integer(), :replace_comment | :prefix_code} | nil,
+          {pos_integer(), :replace_comment | :prefix_code} | nil
+        ) :: String.t()
+  defp instrument_marker_line({line, num}, {num, :replace_comment}, _end_target),
     do: "Elixir.Minga.Config.Loader.enter_managed_block() " <> String.trim_leading(line)
 
-  defp instrument_marker_line({line, num}, _begin_line, end_line) when num == end_line,
+  defp instrument_marker_line({line, num}, {num, :prefix_code}, _end_target),
+    do: "Elixir.Minga.Config.Loader.enter_managed_block(); " <> String.trim_leading(line)
+
+  defp instrument_marker_line({line, num}, _begin_target, {num, :replace_comment}),
     do: "Elixir.Minga.Config.Loader.exit_managed_block() " <> String.trim_leading(line)
 
-  defp instrument_marker_line({line, _num}, _begin_line, _end_line), do: line
+  defp instrument_marker_line({line, num}, _begin_target, {num, :prefix_code}),
+    do: "Elixir.Minga.Config.Loader.exit_managed_block(); " <> String.trim_leading(line)
+
+  defp instrument_marker_line({line, _num}, _begin_target, _end_target), do: line
 
   @spec find_managed_marker_lines([map()]) :: {:ok, pos_integer(), pos_integer()} | :error
   defp find_managed_marker_lines(comments) do
