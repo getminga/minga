@@ -928,6 +928,27 @@ defmodule MingaEditor.State do
     %{state | agent_connection: connection}
   end
 
+  @doc "Records an unverified early-exit scratch transfer target for `session_id`, returning any displaced entry."
+  @spec put_early_exit_scratch_check(
+          t(),
+          String.t(),
+          reference(),
+          String.t(),
+          :unmoved | :unconfirmed
+        ) :: {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
+  def put_early_exit_scratch_check(%__MODULE__{} = state, session_id, ref, target_path, kind) do
+    {displaced, connection} =
+      AgentConnection.put_early_exit_scratch_check(
+        state.agent_connection,
+        session_id,
+        ref,
+        target_path,
+        kind
+      )
+
+    {displaced, %{state | agent_connection: connection}}
+  end
+
   @doc "Pops any pending unmoved/unconfirmed scratch verification entry recorded for `session_id`."
   @spec pop_early_exit_scratch_check(t(), String.t()) ::
           {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
@@ -962,6 +983,21 @@ defmodule MingaEditor.State do
   @spec has_early_exit_scratch_check?(t(), String.t()) :: boolean()
   def has_early_exit_scratch_check?(%__MODULE__{} = state, session_id),
     do: AgentConnection.has_early_exit_scratch_check?(state.agent_connection, session_id)
+
+  @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
+  @spec folder_unconfirmed?(t(), String.t()) :: boolean()
+  def folder_unconfirmed?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.folder_unconfirmed?(state.agent_connection, session_id)
+
+  @doc "Marks `session_id` as having confirmed its current session folder."
+  @spec confirm_session_folder(t(), String.t()) :: t()
+  def confirm_session_folder(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.confirm_session_folder(state.agent_connection, session_id)
+    }
+  end
 
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::

@@ -93,7 +93,8 @@ defmodule MingaEditor.State.AgentConnection do
           },
           early_exit_scratch_checks: %{
             optional(String.t()) => {reference(), String.t(), :unmoved | :unconfirmed}
-          }
+          },
+          unconfirmed_folder_sessions: MapSet.t(String.t())
         }
 
   defstruct agent_ingest: nil,
@@ -130,7 +131,8 @@ defmodule MingaEditor.State.AgentConnection do
             restart_reconcile_retries: %{},
             restart_reconcile_tokens: %{},
             pending_folder_resyncs: %{},
-            early_exit_scratch_checks: %{}
+            early_exit_scratch_checks: %{},
+            unconfirmed_folder_sessions: MapSet.new()
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -1000,6 +1002,34 @@ defmodule MingaEditor.State.AgentConnection do
     }
   end
 
+  @doc "Records an unverified early-exit scratch transfer target for `session_id`, returning any displaced entry."
+  @spec put_early_exit_scratch_check(
+          t(),
+          String.t(),
+          reference(),
+          String.t(),
+          :unmoved | :unconfirmed
+        ) :: {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
+  def put_early_exit_scratch_check(
+        %__MODULE__{} = connection,
+        session_id,
+        ref,
+        target_path,
+        kind
+      )
+      when is_binary(session_id) and is_reference(ref) and is_binary(target_path) and
+             kind in [:unmoved, :unconfirmed] do
+    displaced = Map.get(connection.early_exit_scratch_checks, session_id)
+
+    updated = %{
+      connection
+      | early_exit_scratch_checks:
+          Map.put(connection.early_exit_scratch_checks, session_id, {ref, target_path, kind})
+    }
+
+    {displaced, updated}
+  end
+
   @doc "Pops any pending unmoved/unconfirmed scratch verification entry recorded for `session_id`."
   @spec pop_early_exit_scratch_check(t(), String.t()) ::
           {{reference(), String.t(), :unmoved | :unconfirmed} | nil, t()}
@@ -1058,6 +1088,21 @@ defmodule MingaEditor.State.AgentConnection do
   def has_early_exit_scratch_check?(%__MODULE__{} = connection, session_id)
       when is_binary(session_id),
       do: Map.has_key?(connection.early_exit_scratch_checks, session_id)
+
+  @doc "Returns true when the current replacement session for `session_id` has not yet reported an authoritative folder."
+  @spec folder_unconfirmed?(t(), String.t()) :: boolean()
+  def folder_unconfirmed?(%__MODULE__{} = connection, session_id) when is_binary(session_id),
+    do: MapSet.member?(connection.unconfirmed_folder_sessions, session_id)
+
+  @doc "Marks `session_id` as having confirmed its current session folder."
+  @spec confirm_session_folder(t(), String.t()) :: t()
+  def confirm_session_folder(%__MODULE__{} = connection, session_id) when is_binary(session_id) do
+    %{
+      connection
+      | unconfirmed_folder_sessions:
+          MapSet.delete(connection.unconfirmed_folder_sessions, session_id)
+    }
+  end
 
   @doc "Removes and returns all scratch-transfer watches belonging to `session_id`."
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
@@ -1214,7 +1259,9 @@ defmodule MingaEditor.State.AgentConnection do
             restart_pending_project_moves: remaining_restart,
             restart_reconcile_retries: remaining_retries,
             restart_reconcile_tokens: remaining_tokens,
-            restart_reconcile_seqs: remaining_reconcile_seqs
+            restart_reconcile_seqs: remaining_reconcile_seqs,
+            unconfirmed_folder_sessions:
+              MapSet.delete(connection.unconfirmed_folder_sessions, session_id)
         },
         &prune_attempt_seq_if_unused(&2, &1)
       )
@@ -1266,10 +1313,16 @@ defmodule MingaEditor.State.AgentConnection do
 
     connection = reconcile_preparing_on_restart(connection, session_id, old_pid)
 
+    unconfirmed =
+      if old_pid != new_pid,
+        do: MapSet.put(connection.unconfirmed_folder_sessions, session_id),
+        else: connection.unconfirmed_folder_sessions
+
     connection = %{
       connection
       | restart_reconcile_tokens: Map.delete(connection.restart_reconcile_tokens, session_id),
-        restart_reconcile_seqs: Map.delete(connection.restart_reconcile_seqs, session_id)
+        restart_reconcile_seqs: Map.delete(connection.restart_reconcile_seqs, session_id),
+        unconfirmed_folder_sessions: unconfirmed
     }
 
     updated =

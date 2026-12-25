@@ -782,10 +782,12 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t()
   def working_folder_changed(state, session_pid, session_id, folder)
       when is_pid(session_pid) and is_binary(session_id) do
-    if resolve_local_session(state, session_id) == session_pid do
+    if resolve_local_session(state, session_id) == session_pid and
+         concrete_working_folder?(folder) do
       activate? = not Map.has_key?(pending_tool_moves(state), session_id)
 
       state
+      |> EditorState.confirm_session_folder(session_id)
       |> EditorState.note_conversation_folder_event(session_id)
       |> record_working_folder_changed_seq(session_id, session_pid, folder)
       |> retire_confirmed_chat_only_watches_for_folder(session_id, folder)
@@ -797,6 +799,13 @@ defmodule MingaEditor.Agent.ProjectMove do
       state
     end
   end
+
+  @spec concrete_working_folder?(WorkingFolder.t() | nil) :: boolean()
+  defp concrete_working_folder?({kind, path})
+       when kind in [:project, :folder, :scratch] and is_binary(path),
+       do: true
+
+  defp concrete_working_folder?(_other), do: false
 
   @spec record_working_folder_changed_seq(
           EditorState.t(),
@@ -975,6 +984,11 @@ defmodule MingaEditor.Agent.ProjectMove do
           target_path,
           move_files?
         )
+
+      result == {:error, :session_timeout} and
+          (EditorState.current_project_move?(state, session_id, ref) or was_in_flight?) ->
+        move_files? = in_flight_move_files?(in_flight_entry, ref, worker_session)
+        handle_execute_timeout(state, session_id, target_path, ref, move_files?, live_session)
 
       EditorState.current_project_move?(state, session_id, ref) ->
         apply_current_moved_result(
@@ -1351,6 +1365,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
 
         state
+        |> EditorState.confirm_session_folder(session_id)
         |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
@@ -1366,6 +1381,7 @@ defmodule MingaEditor.Agent.ProjectMove do
         {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
 
         state
+        |> EditorState.confirm_session_folder(session_id)
         |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
@@ -1397,6 +1413,95 @@ defmodule MingaEditor.Agent.ProjectMove do
         |> MingaEditor.schedule_render(16)
     end
   end
+
+  @spec in_flight_move_files?(term(), reference(), pid()) :: boolean()
+  defp in_flight_move_files?(
+         {ref, worker_session, _mon, _src, _target, move_files?, _phase},
+         ref,
+         worker_session
+       )
+       when is_boolean(move_files?),
+       do: move_files?
+
+  defp in_flight_move_files?(_other, _ref, _worker_session), do: false
+
+  @spec handle_execute_timeout(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          reference(),
+          boolean(),
+          pid()
+        ) :: EditorState.t()
+  defp handle_execute_timeout(state, session_id, target_path, ref, true, live_session) do
+    current? = EditorState.current_project_move?(state, session_id, ref)
+    state = EditorState.finish_project_move(state, session_id, ref)
+    recorded = conversation_project_root(state, session_id)
+
+    already_committed? =
+      not EditorState.folder_unconfirmed?(state, session_id) and is_binary(recorded) and
+        same_canonical_target?(recorded, target_path)
+
+    if already_committed? do
+      state =
+        if current?,
+          do: sync_active_workspace_to_conversation(state, session_id),
+          else: run_pending_for_session(state, session_id, live_session)
+
+      state
+      |> publish_early_exit_scratch_notice(recorded, :unmoved)
+      |> MingaEditor.schedule_render(16)
+    else
+      {displaced_early, state} =
+        EditorState.put_early_exit_scratch_check(state, session_id, ref, target_path, :unmoved)
+
+      state =
+        state
+        |> retire_unresolved_early_failure(session_id, displaced_early)
+        |> publish_displaced_early_stop_notice(displaced_early)
+
+      state =
+        if current?,
+          do: sync_active_workspace_to_conversation(state, session_id),
+          else: run_pending_for_session(state, session_id, live_session)
+
+      display = Project.collapse_home(target_path)
+
+      message =
+        "Move to #{display} timed out before confirming scratch transfer; waiting to see if the chat session confirms the move."
+
+      state
+      |> NoticeWorkflow.publish(message)
+      |> NoticeWorkflow.publish_failure(message, [], id: unresolved_failure_id(session_id, ref))
+      |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  defp handle_execute_timeout(state, session_id, _target_path, ref, false, live_session) do
+    current? = EditorState.current_project_move?(state, session_id, ref)
+    state = EditorState.finish_project_move(state, session_id, ref)
+
+    if current? do
+      state
+      |> sync_active_workspace_to_conversation(session_id)
+      |> NoticeWorkflow.publish(format_error(:session_timeout))
+      |> MingaEditor.schedule_render(16)
+    else
+      state
+      |> run_pending_for_session(session_id, live_session)
+      |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec publish_displaced_early_stop_notice(EditorState.t(), term()) :: EditorState.t()
+  defp publish_displaced_early_stop_notice(state, nil), do: state
+
+  defp publish_displaced_early_stop_notice(state, displaced_early),
+    do: publish_early_exit_stop_notice(state, displaced_early, nil, MapSet.new())
+
+  @spec same_canonical_target?(String.t(), String.t()) :: boolean()
+  defp same_canonical_target?(left, right),
+    do: canonicalize_path(left) == canonicalize_path(right)
 
   @spec maybe_handle_watched_scratch_moved(
           EditorState.t(),
@@ -1853,6 +1958,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
 
     state
+    |> EditorState.confirm_session_folder(session_id)
     |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
@@ -1875,6 +1981,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
 
     state
+    |> EditorState.confirm_session_folder(session_id)
     |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> EditorState.note_conversation_folder_event(session_id)
@@ -1898,6 +2005,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     message = format_superseded_folder_error(committed, reason)
 
     state
+    |> EditorState.confirm_session_folder(session_id)
     |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> EditorState.note_conversation_folder_event(session_id)
@@ -2123,17 +2231,27 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          session_id,
          live_session,
-         nil,
+         committed,
          live_status,
          captured_status_gen,
-         _captured_folder_gen,
+         captured_folder_gen,
          _reconcile_seq
-       ) do
-    {cur_status_gen, _cur_folder_gen} =
+       )
+       when is_nil(committed) or
+              (is_tuple(committed) and tuple_size(committed) == 2 and
+                 elem(committed, 0) == :unavailable) do
+    {cur_status_gen, cur_folder_gen} =
       EditorState.conversation_event_generations(state, session_id)
 
     status_fresh? = cur_status_gen == captured_status_gen
     state = reconcile_restarted_status(state, session_id, live_status, status_fresh?)
+
+    state =
+      if match?({:unavailable, _}, committed) and cur_folder_gen == captured_folder_gen do
+        Conversations.update(state, session_id, &Conversation.in_project(&1, nil))
+      else
+        state
+      end
 
     case maybe_retry_restart_reconcile(state, session_id, live_session) do
       {:retried, next_state} ->
@@ -2700,8 +2818,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     case result_committed_canonical(result) do
       canonical when is_binary(canonical) ->
         resolve_local_session(state, session_id) != nil and
-          EditorState.has_pending_folder_resync?(state, session_id) and
-          conversation_project_root(state, session_id) != canonical
+          (EditorState.has_pending_folder_resync?(state, session_id) or
+             EditorState.folder_unconfirmed?(state, session_id))
 
       nil ->
         false
@@ -2738,7 +2856,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     canonical = result_committed_canonical(watch_result)
 
     if not published? and not stale_folder? and is_binary(canonical) and
-         conversation_project_root(state, session_id) != canonical do
+         (EditorState.folder_unconfirmed?(state, session_id) or
+            conversation_project_root(state, session_id) != canonical) do
       record_awaiting_folder_outcome(state, session_id, retired_ref, watch_result)
     else
       state = EditorState.put_pending_folder_resync(state, session_id, :folder_only)
@@ -2961,6 +3080,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     state =
       state
+      |> EditorState.confirm_session_folder(session_id)
       |> retire_confirmed_chat_only_watches_for_folder(session_id, committed)
       |> reconcile_committed_folder(session_id, committed, activate_if_active?: activate?)
 
@@ -3212,6 +3332,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       state
       |> retire_unresolved_failure(session_id, early_ref)
+      |> EditorState.prune_attempt_seq_if_unused(early_ref)
       |> publish_early_exit_scratch_notice(committed_target, kind)
     end
   end
