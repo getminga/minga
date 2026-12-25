@@ -2143,8 +2143,178 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert MingaAgent.Session.model_selection(live_pid) == model_selection_before
     refute_receive {:agent_event, ^live_pid, {:thinking_level_result, _}}, 50
 
+    # Direct Chat tool approval and question card submissions are guarded during peek.
+    pending_approval = fake_approval(live_pid, "echo blocked")
+
+    {:ok, question} =
+      MingaAgent.Question.from_arguments(%{
+        "questions" => [
+          %{
+            "header" => "Confirm",
+            "prompt" => "Continue?",
+            "options" => [%{"label" => "Yes"}, %{"label" => "No"}],
+            "multi_select" => false
+          }
+        ]
+      })
+
+    q_target = %MingaAgent.Question.Target{
+      session_id: id,
+      request_id: "turn-q",
+      checkpoint_id: "cp-q",
+      tool_call_id: "tc-q"
+    }
+
+    pending_q = MingaEditor.Agent.PendingQuestion.new(live_pid, q_target, question, 0)
+
+    cards_agent =
+      MingaEditor.Shell.Traditional.State.agent(peeked_conn.shell_runtime.state)
+      |> MingaEditor.State.Agent.set_pending_approval(pending_approval)
+      |> Map.put(:pending_question, pending_q)
+
+    peeked_cards =
+      MingaEditor.Shell.Traditional.Workflow.install_agent_state(peeked_conn, cards_agent)
+
+    after_approval =
+      MingaEditor.Commands.AgentSubStates.respond_to_tool_approval(
+        peeked_cards,
+        pending_approval.approval.target,
+        :approve
+      )
+
+    assert after_approval.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    assert MingaEditor.Shell.Traditional.State.agent(after_approval.shell_runtime.state).pending_approval ==
+             pending_approval
+
+    after_displayed_approval =
+      MingaEditor.Commands.AgentSubStates.respond_to_displayed(peeked_cards, :approve)
+
+    assert after_displayed_approval.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    assert MingaEditor.Shell.Traditional.State.agent(after_displayed_approval.shell_runtime.state).pending_approval ==
+             pending_approval
+
+    after_question_submit =
+      MingaEditor.Agent.QuestionResponse.apply_transition(
+        peeked_cards,
+        {:submit, %{pending_q | submitting: true}, :cancel}
+      )
+
+    assert after_question_submit.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    assert MingaEditor.Shell.Traditional.State.agent(after_question_submit.shell_runtime.state).pending_question.submitting ==
+             false
+
     assert Process.alive?(live_pid)
     refute MingaAgent.WorkingFolder.read_only?(MingaAgent.Session.working_folder(live_pid))
+  end
+
+  @tag :tmp_dir
+  test "peeking a cross-project child subagent row keeps the peek read-only",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    current_project = Path.join(dir, "minga")
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(current_project)
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+    parent_id = "cross-parent-session-1"
+    child_id = "cross-child-subagent-1"
+    parent_pid = spawn(fn -> Process.sleep(:infinity) end)
+    child_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+    on_exit(fn ->
+      for pid <- [parent_pid, child_pid], Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    base = editor_state(ctx)
+    ft = %{base.workspace.file_tree | project_root: current_project}
+
+    parent_conv =
+      parent_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(parent_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    child_conv =
+      child_id
+      |> MingaEditor.State.Conversation.new(MingaEditor.Agent.UIState.new())
+      |> MingaEditor.State.Conversation.attach(child_pid)
+      |> MingaEditor.State.Conversation.in_project(canonical_other.path)
+
+    state0 =
+      %{
+        base
+        | conversations:
+            base.conversations
+            |> Map.put(parent_id, parent_conv)
+            |> Map.put(child_id, child_conv),
+          workspace: %{base.workspace | file_tree: ft}
+      }
+      |> put_in([Access.key!(:agent_connection), Access.key!(:tasks), Access.key!(:entries)], %{
+        parent_pid => %Entry{
+          pid: parent_pid,
+          seq: 1,
+          task_id: parent_id,
+          title: "Cross-project parent",
+          started_at: now - 2_000,
+          changed_at: now - 1_000,
+          status: :thinking
+        },
+        child_pid => %Entry{
+          pid: child_pid,
+          parent: parent_pid,
+          seq: 2,
+          task_id: child_id,
+          title: "Cross-project child",
+          started_at: now - 1_500,
+          changed_at: now - 500,
+          status: :thinking
+        }
+      })
+      |> SessionsSidebarWorkflow.open(now: now, saved_sessions: [])
+      |> SessionsSidebarWorkflow.run(:sessions_toggle_projects, now: now, saved_sessions: [])
+
+    list0 = SessionsSidebarBuilder.build_for_editor(state0, true, now: now, saved_sessions: [])
+    parent_row = Enum.find(list0.rows, &(&1.title == "Cross-project parent"))
+
+    expanded =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state0,
+        list0.offer,
+        "toggle_expand",
+        parent_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    list1 = SessionsSidebarBuilder.build_for_editor(expanded, true, now: now, saved_sessions: [])
+    child_row = Enum.find(list1.rows, &(&1.title == "Cross-project child"))
+    refute is_nil(child_row)
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        expanded,
+        list1.offer,
+        "visit",
+        child_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    sidebar_state = SessionsSidebarWorkflow.state(peeked)
+    assert String.starts_with?(sidebar_state.peeking_key, "subagent:")
+    assert sidebar_state.peeking_session_id == child_id
+    assert {:read_only, notice} = SessionsSidebarWorkflow.read_only_peek_notice(peeked)
+    assert notice =~ "Read-only peek"
+
+    after_thinking = MingaEditor.Commands.Agent.set_thinking_level(peeked, "high")
+    assert after_thinking.shell_runtime.state.notice.message =~ "Read-only peek"
+
+    after_submit = MingaEditor.Commands.Agent.submit_prompt(peeked)
+    assert after_submit.shell_runtime.state.notice.message =~ "Read-only peek"
   end
 
   test "clicking back into a source buffer releases Sessions focus so keys route to the editor",

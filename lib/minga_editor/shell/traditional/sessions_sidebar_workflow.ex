@@ -315,8 +315,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     sidebar = state(editor)
     id = Conversations.focused_id(editor) || editor.last_conversation
 
-    if is_binary(id) and sidebar.peeking_key == "session:#{id}" and
-         cross_project_conversation?(editor, id) do
+    peeking_matches? =
+      sidebar.peeking_session_id == id or
+        (is_nil(sidebar.peeking_session_id) and sidebar.peeking_key == "session:#{id}")
+
+    if is_binary(id) and peeking_matches? and cross_project_conversation?(editor, id) do
       message =
         case sidebar.peeking_project do
           project when is_binary(project) and project != "" ->
@@ -747,7 +750,7 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     |> update(fn sidebar ->
       sidebar
       |> SessionsSidebar.set_pending_review(nil)
-      |> SessionsSidebar.set_peeking(entry.key, entry.project)
+      |> SessionsSidebar.set_peeking(entry.key, entry.project, id)
     end)
     |> AgentCommands.open_session(id)
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
@@ -1150,11 +1153,19 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec sync_registry_only(EditorState.t()) :: EditorState.t()
   defp sync_registry_only(%EditorState{} = editor) do
-    sidebar = state(editor)
-    badge = SessionsSidebarBuilder.needs_you_count(editor)
-    table = Sidebar.table_for(editor)
-    _ = BuiltinSurfaces.sync_sessions(sidebar.visible?, sidebar.focused?, badge, table)
-    editor
+    case Sidebar.table_for(editor) do
+      nil ->
+        editor
+
+      table ->
+        if :ets.whereis(table) != :undefined do
+          sidebar = state(editor)
+          badge = SessionsSidebarBuilder.needs_you_count(editor)
+          _ = BuiltinSurfaces.sync_sessions(sidebar.visible?, sidebar.focused?, badge, table)
+        end
+
+        editor
+    end
   end
 
   @spec live_order_signature(Tasks.t()) :: [tuple()]

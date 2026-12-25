@@ -25,6 +25,7 @@ defmodule MingaEditor.State.SessionsSidebar do
           selected_key: String.t() | nil,
           peeking_key: String.t() | nil,
           peeking_project: String.t() | nil,
+          peeking_session_id: String.t() | nil,
           row_ids: %{String.t() => pos_integer()},
           next_row_id: pos_integer(),
           offered_rows: %{pos_integer() => String.t()},
@@ -50,6 +51,7 @@ defmodule MingaEditor.State.SessionsSidebar do
             selected_key: nil,
             peeking_key: nil,
             peeking_project: nil,
+            peeking_session_id: nil,
             row_ids: %{},
             next_row_id: 1,
             offered_rows: %{},
@@ -195,18 +197,25 @@ defmodule MingaEditor.State.SessionsSidebar do
     do: %{state | selected_key: key}
 
   @doc "Records which session key is currently being peeked (read-only cross-project indicator)."
-  @spec set_peeking(t(), String.t() | nil, String.t() | nil) :: t()
-  def set_peeking(state, key, project \\ nil)
+  @spec set_peeking(t(), String.t() | nil, String.t() | nil, String.t() | nil) :: t()
+  def set_peeking(state, key, project \\ nil, session_id \\ nil)
 
-  def set_peeking(%__MODULE__{} = state, nil, _project),
-    do: %{state | peeking_key: nil, peeking_project: nil}
+  def set_peeking(%__MODULE__{} = state, nil, _project, _session_id),
+    do: %{state | peeking_key: nil, peeking_project: nil, peeking_session_id: nil}
 
-  def set_peeking(%__MODULE__{peeking_key: key, peeking_project: project} = state, key, project),
-    do: state
+  def set_peeking(
+        %__MODULE__{peeking_key: key, peeking_project: project, peeking_session_id: session_id} =
+          state,
+        key,
+        project,
+        session_id
+      ),
+      do: state
 
-  def set_peeking(%__MODULE__{} = state, key, project)
-      when is_binary(key) and (is_binary(project) or is_nil(project)),
-      do: %{state | peeking_key: key, peeking_project: project}
+  def set_peeking(%__MODULE__{} = state, key, project, session_id)
+      when is_binary(key) and (is_binary(project) or is_nil(project)) and
+             (is_binary(session_id) or is_nil(session_id)),
+      do: %{state | peeking_key: key, peeking_project: project, peeking_session_id: session_id}
 
   @doc "Toggles expanded state for a parent session's subagents."
   @spec toggle_subagents(t(), String.t()) :: t()
