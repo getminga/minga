@@ -108,12 +108,16 @@ defmodule MingaEditor.Extension.Sidebar.Entry do
 
   @doc "Updates visibility, issuing a fresh offer when a hidden sidebar becomes visible again."
   @spec set_visible(t(), boolean()) :: t()
-  def set_visible(%__MODULE__{visible?: false} = entry, true) do
-    %{entry | visible?: true, offer: System.unique_integer([:monotonic, :positive])}
-  end
+  def set_visible(%__MODULE__{visible?: false} = entry, true),
+    do: refresh_offer(%{entry | visible?: true})
 
   def set_visible(%__MODULE__{} = entry, visible?) when is_boolean(visible?),
     do: %{entry | visible?: visible?}
+
+  @doc "Issues a fresh offer token for this sidebar."
+  @spec refresh_offer(t()) :: t()
+  def refresh_offer(%__MODULE__{} = entry),
+    do: %{entry | offer: System.unique_integer([:monotonic, :positive])}
 
   @doc "Updates focus."
   @spec set_focused(t(), boolean()) :: t()

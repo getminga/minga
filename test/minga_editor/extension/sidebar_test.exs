@@ -324,7 +324,10 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert %{id: "ext_high"} = Sidebar.find_by_offer(table, high_offer)
 
     assert :ok = Sidebar.focus_left(table, "ext_low")
-    assert %{id: "ext_low"} = Sidebar.find_by_offer(table, low_offer)
+    focused_low_offer = Sidebar.get(table, "ext_low").offer
+    assert focused_low_offer != low_offer
+    assert Sidebar.find_by_offer(table, low_offer) == nil
+    assert %{id: "ext_low"} = Sidebar.find_by_offer(table, focused_low_offer)
     assert Sidebar.find_by_offer(table, high_offer) == nil
   end
 
@@ -437,6 +440,66 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert reopened.offer != offer1
     assert Sidebar.find_by_offer(table, offer1) == nil
     assert Sidebar.find_by_offer(table, reopened.offer).id == "reopen_me"
+  end
+
+  test "rotating active left sidebar A -> B -> A rotates A's offer and rejects stale close",
+       %{table: table} do
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_a",
+               display_name: "Sidebar A",
+               priority: 20,
+               visible?: true,
+               focused?: true,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "A1"}])
+             })
+
+    assert :ok =
+             Sidebar.register(table, :config, %{
+               id: "ext_b",
+               display_name: "Sidebar B",
+               priority: 10,
+               visible?: true,
+               focused?: false,
+               snapshot: Snapshot.new(rows: [%{id: "1", text: "B1"}])
+             })
+
+    old_a_offer = Sidebar.get(table, "ext_a").offer
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    # Switch A -> B -> A via focus_left.
+    assert :ok = Sidebar.focus_left(table, "ext_b")
+    assert Sidebar.active_left(table).id == "ext_b"
+    assert :ok = Sidebar.focus_left(table, "ext_a")
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    rotated_a_offer = Sidebar.get(table, "ext_a").offer
+    assert rotated_a_offer != old_a_offer
+    assert Sidebar.find_by_offer(table, old_a_offer) == nil
+    assert Sidebar.find_by_offer(table, rotated_a_offer).id == "ext_a"
+
+    state = %MingaEditor.State{
+      workspace: %MingaEditor.Session.State{},
+      extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             state,
+             {:surface_action, 7, old_a_offer, "close", 0}
+           ) == state
+
+    assert Sidebar.get(table, "ext_a").visible?
+
+    # Also rotate when switching away via set_focused and returning by unregistering higher-priority B.
+    assert :ok = Sidebar.set_focused(table, :config, "ext_a", false)
+    assert Sidebar.active_left(table).id == "ext_b"
+    assert :ok = Sidebar.unregister(table, :config, "ext_b")
+    assert Sidebar.active_left(table).id == "ext_a"
+
+    final_a_offer = Sidebar.get(table, "ext_a").offer
+    assert final_a_offer != rotated_a_offer
+    assert Sidebar.find_by_offer(table, rotated_a_offer) == nil
+    assert Sidebar.find_by_offer(table, final_a_offer).id == "ext_a"
   end
 
   defp activate_source(module) do

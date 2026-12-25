@@ -28,6 +28,9 @@ impl Surface for FileTree {
     }
 
     fn present(&self, model: Presented<'_>) {
-        self.placeholder.present(model);
+        let sidebar_open =
+            model.chrome.is_open(SurfaceKind::Sidebar) || model.chrome.sidebar_open();
+        self.placeholder
+            .set_open(model.chrome.is_open(SurfaceKind::FileTree) && !sidebar_open);
     }
 }

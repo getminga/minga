@@ -168,9 +168,11 @@ struct SidebarContainerViewTests {
             _ = spy.send(FrontendActionComposition.outbound(action))
         }, availableHeight: 320).environment(\.themeColors, ThemeColors())
 
-        let buttons = try sut.inspect().findAll(ViewType.Button.self)
-        let sectionButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Pinned" })
-        #expect(try sectionButton.isDisabled())
+        let inspected = try sut.inspect()
+        let buttons = inspected.findAll(ViewType.Button.self)
+        #expect(!buttons.contains { (try? $0.accessibilityLabel().string()) == "Pinned" })
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Pinned"))
 
         let refreshButton = try #require(buttons.first { (try? $0.accessibilityLabel().string()) == "Refresh outline" })
         try refreshButton.tap()
@@ -1844,6 +1846,44 @@ struct ObservatoryViewTests {
         #expect(strings.contains("Minga.Application"))
         #expect(strings.contains("Supervisor · <0.100.0>"))
         #expect(strings.contains("180.0 KB"))
+
+        let buttons = try sut.inspect().findAll(ViewType.Button.self)
+        let labels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(labels.contains("Minga.Application, Supervisor · <0.100.0>, 180.0 KB"))
+        #expect(labels.contains("MingaEditor, Worker · <0.101.0>, 209.0 KB"))
+    }
+
+    @Test("Section header rows render as headings without wrapping in a Button")
+    @MainActor func sectionHeaderUsesHeadingSemanticsWithoutButton() throws {
+        let state = StructuredListState(surface: .extensionSidebar)
+        state.update(Wire.StructuredList(
+            surface: .extensionSidebar,
+            instanceID: 9,
+            placement: Wire.StructuredListPlacement.sidebar.rawValue,
+            offer: 1,
+            focused: true,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 0,
+            title: "Outline",
+            hints: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, flags: [.sectionHeader], title: "Functions"),
+                Wire.StructuredListRow(id: 2, flags: [.actionable], title: "render/1", subtitle: "public", badge: "line 42"),
+            ]
+        ))
+
+        let sut = StructuredListView(state: state, sendAction: nil, availableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+        let inspected = try sut.inspect()
+        let buttons = inspected.findAll(ViewType.Button.self)
+        let buttonLabels = buttons.compactMap { try? $0.accessibilityLabel().string() }
+        #expect(!buttonLabels.contains(where: { $0.contains("Functions") }))
+        #expect(buttonLabels.contains("render/1, public, line 42"))
+        let texts = inspected.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Functions"))
     }
 }
 

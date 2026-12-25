@@ -98,7 +98,7 @@ impl SurfacePlacement for SurfaceKind {
             K::Settings => over(A::Center, A::Center),
             K::EditTimeline => Placement::Strip,
             K::Picker | K::WhichKey => over(A::Fill, A::Fill),
-            K::FileTree => over(A::Start, A::Fill),
+            K::FileTree => Placement::Sidebar,
             K::Sidebar => Placement::Sidebar,
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue => over(A::End, A::Fill),

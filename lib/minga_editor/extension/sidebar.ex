@@ -400,7 +400,9 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec put_entry(table(), entry()) :: :ok
   defp put_entry(table, %Entry{id: id} = entry) do
+    prev_active_id = active_left_id(table)
     :ets.insert(table, {id, entry})
+    maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
   end
 
@@ -411,7 +413,9 @@ defmodule MingaEditor.Extension.Sidebar do
         :ok
 
       %{source: ^source} ->
+        prev_active_id = active_left_id(table)
         :ets.delete(table, id)
+        maybe_rotate_activated_offer(table, prev_active_id)
         notify_changed(table)
         :ok
 
@@ -422,7 +426,13 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec do_unregister_source(table(), source()) :: :ok
   defp do_unregister_source(table, source) do
-    if remove_source_entries(table, source), do: notify_changed(table)
+    prev_active_id = active_left_id(table)
+
+    if remove_source_entries(table, source) do
+      maybe_rotate_activated_offer(table, prev_active_id)
+      notify_changed(table)
+    end
+
     :ok
   end
 
@@ -537,6 +547,8 @@ defmodule MingaEditor.Extension.Sidebar do
 
   @spec focus_left_entries(table(), String.t() | nil) :: :ok
   defp focus_left_entries(table, id) do
+    prev_active_id = active_left_id(table)
+
     table
     |> :ets.tab2list()
     |> Enum.each(fn {entry_id, entry} ->
@@ -544,7 +556,29 @@ defmodule MingaEditor.Extension.Sidebar do
       :ets.insert(table, {entry_id, Entry.set_focused(entry, focused?)})
     end)
 
+    maybe_rotate_activated_offer(table, prev_active_id)
     notify_changed(table)
+  end
+
+  @spec active_left_id(table()) :: String.t() | nil
+  defp active_left_id(table) do
+    case active_left(table) do
+      %Entry{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @spec maybe_rotate_activated_offer(table(), String.t() | nil) :: :ok
+  defp maybe_rotate_activated_offer(table, prev_active_id) do
+    case active_left(table) do
+      %Entry{id: id} = entry
+      when id != prev_active_id and id not in ["file_tree", @git_status_id, "observatory"] ->
+        :ets.insert(table, {id, Entry.refresh_offer(entry)})
+        :ok
+
+      _ ->
+        :ok
+    end
   end
 
   @spec remove_source_entries(table(), source()) :: boolean()
@@ -605,7 +639,9 @@ defmodule MingaEditor.Extension.Sidebar do
         {:error, {:reserved_sidebar_id, @git_status_id}}
 
       %{source: ^source} = entry ->
+        prev_active_id = active_left_id(table)
         :ets.insert(table, {id, fun.(entry)})
+        maybe_rotate_activated_offer(table, prev_active_id)
         notify_changed(table)
         :ok
 

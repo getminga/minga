@@ -566,6 +566,7 @@ impl RowWidgets {
         let row = &entry.row;
         *self.bound.borrow_mut() = Some(entry.clone());
 
+        let raw_title = safe_text(&row.title);
         self.main_row
             .set_margin_start(i32::from(row.depth) * TREE_INDENT_PX);
         let is_expandable = row.flags & ROW_EXPANDABLE != 0;
@@ -575,9 +576,22 @@ impl RowWidgets {
             self.chevron.set_label(if is_expanded { "▾" } else { "▸" });
             self.chevron
                 .update_state(&[gtk::accessible::State::Expanded(Some(is_expanded))]);
+            let chevron_label = if is_expanded {
+                if raw_title.is_empty() {
+                    "Collapse".to_string()
+                } else {
+                    format!("Collapse {raw_title}")
+                }
+            } else if raw_title.is_empty() {
+                "Expand".to_string()
+            } else {
+                format!("Expand {raw_title}")
+            };
+            self.chevron.set_tooltip_text(Some(&chevron_label));
+            self.chevron
+                .update_property(&[gtk::accessible::Property::Label(&chevron_label)]);
         }
 
-        let raw_title = safe_text(&row.title);
         if state.is_install_output {
             let display = if raw_title.is_empty() {
                 " "
@@ -969,6 +983,7 @@ pub struct StructuredListDrawer {
     pending_focus: Rc<RefCell<Option<(u64, DrawerFocus)>>>,
     viewport: Option<Rc<Viewport>>,
     revealed: Cell<u64>,
+    revealed_row_key: RefCell<Option<String>>,
 }
 
 impl StructuredListDrawer {
@@ -1125,9 +1140,7 @@ impl StructuredListDrawer {
             if let Some((matched_offer, btn)) = focus_match {
                 let frame = bind_frame_weak.borrow().as_ref().and_then(|w| w.upgrade());
                 if let Some(frame) = frame {
-                    if !can_grab_pending_focus(&frame) {
-                        *bind_pending_focus.borrow_mut() = None;
-                    } else if btn.grab_focus() {
+                    if !can_grab_pending_focus(&frame) || btn.grab_focus() {
                         *bind_pending_focus.borrow_mut() = None;
                     } else {
                         let btn_weak = btn.downgrade();
@@ -1400,6 +1413,7 @@ impl StructuredListDrawer {
             pending_focus,
             viewport,
             revealed: Cell::new(0),
+            revealed_row_key: RefCell::new(None),
         }
     }
 
@@ -1527,6 +1541,7 @@ impl StructuredListDrawer {
             self.actions.resizable.set(false);
             self.view_state.set(RowViewState::default());
             self.revealed.set(0);
+            *self.revealed_row_key.borrow_mut() = None;
             if let Some(vp) = &self.viewport {
                 vp.clear();
             }
@@ -1608,7 +1623,9 @@ impl StructuredListDrawer {
         self.actions.resizable.set(resizable);
         self.view_state.set(next_state);
         if !same_offer {
-            self.revealed.set(0);
+            if self.surface != StructuredListSurface::Observatory {
+                self.revealed.set(0);
+            }
             self.frame.set_preview(None);
         }
 
@@ -1639,6 +1656,7 @@ impl StructuredListDrawer {
             self.empty_scroller.set_visible(true);
             self.store.remove_all();
             self.revealed.set(0);
+            *self.revealed_row_key.borrow_mut() = None;
         } else if next_state.is_output && next.rows.is_empty() {
             self.empty_scroller.set_visible(false);
             self.clear_empty();
@@ -1646,6 +1664,7 @@ impl StructuredListDrawer {
             self.output_empty.set_visible(true);
             self.store.remove_all();
             self.revealed.set(0);
+            *self.revealed_row_key.borrow_mut() = None;
         } else {
             self.empty_scroller.set_visible(false);
             self.clear_empty();
@@ -2025,12 +2044,21 @@ impl StructuredListDrawer {
             return;
         }
         let target_id = drawer.selected_id;
-        if target_id == 0 || target_id == self.revealed.replace(target_id) {
+        if target_id == 0 {
             return;
         }
         let Some(index) = list.row_index(target_id) else {
             return;
         };
+        if self.surface == StructuredListSurface::Observatory {
+            let key = row_stable_key(self.surface, &list.rows[index]);
+            if self.revealed_row_key.borrow().as_deref() == Some(key.as_str()) {
+                return;
+            }
+            *self.revealed_row_key.borrow_mut() = Some(key);
+        } else if target_id == self.revealed.replace(target_id) {
+            return;
+        }
         if index < self.store.n_items() as usize {
             self.list_view
                 .scroll_to(index as u32, gtk::ListScrollFlags::empty(), None);

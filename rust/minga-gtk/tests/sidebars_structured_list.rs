@@ -18,6 +18,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::file_tree::FileTree;
 use minga_gtk::surface::panels::{self, Panel};
 use minga_gtk::surface::{
     Chrome, IntentSink, Placement, Presented, Surface, SurfaceKind, SurfacePlacement,
@@ -33,10 +34,13 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     GuiStructuredList, StructuredListControl, StructuredListHint, StructuredListRow,
 };
+use minga_wire::hand::gui_file_tree::{GuiFileTree, TreeState};
 use minga_wire::outbound::{GuiAction, Outbound};
 
 const CHILD: &str = "MINGA_SIDEBARS_STRUCTURED_LIST_TEST_CHILD";
 const ROW_ACTIONABLE: u8 = 0x10;
+const ROW_EXPANDABLE: u8 = 0x20;
+const ROW_EXPANDED: u8 = 0x40;
 const ROW_SECTION_HEADER: u8 = 0x80;
 const CONTROL_DISABLED: u8 = 0x02;
 
@@ -159,6 +163,22 @@ struct Session {
     frame_seq: u32,
 }
 
+fn find_scrolled_window(root: &gtk::Widget) -> Option<gtk::ScrolledWindow> {
+    if let Ok(sw) = root.clone().downcast::<gtk::ScrolledWindow>()
+        && sw.is_visible()
+    {
+        return Some(sw);
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find_scrolled_window(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
 impl Session {
     fn new() -> Self {
         Self {
@@ -169,11 +189,21 @@ impl Session {
     }
 
     fn apply(&mut self, list: GuiStructuredList, sidebar: &Panel, timeline: &Panel) {
+        self.apply_cmd(Command::GuiStructuredList(list), None, sidebar, timeline);
+    }
+
+    fn apply_cmd(
+        &mut self,
+        command: Command,
+        file_tree: Option<&FileTree>,
+        sidebar: &Panel,
+        timeline: &Panel,
+    ) {
         let mut commands = Vec::new();
         if self.frame_seq == 0 {
             commands.push(theme(1));
         }
-        commands.push(Command::GuiStructuredList(list));
+        commands.push(command);
         let frame = ReferenceFrame::committed(1, self.frame_seq + 1, self.frame_seq, commands);
         let minga_reference::FrameEnd::Commit(end) = frame.end() else {
             unreachable!("committed test frame")
@@ -193,6 +223,9 @@ impl Session {
             committed: self.model.committed(),
             chrome: &self.chrome,
         };
+        if let Some(ft) = file_tree {
+            ft.present(presented);
+        }
         sidebar.present(presented);
         timeline.present(presented);
     }
@@ -200,6 +233,7 @@ impl Session {
 
 fn exercise_surfaces() {
     assert_eq!(SurfaceKind::Sidebar.placement(), Placement::Sidebar);
+    assert_eq!(SurfaceKind::FileTree.placement(), Placement::Sidebar);
     assert_eq!(SurfaceKind::EditTimeline.placement(), Placement::Strip);
 
     let roles = bundled_themes()
@@ -212,6 +246,7 @@ fn exercise_surfaces() {
     let _sheet = Stylesheet::install(&display, &roles);
 
     let (sink, sent) = recording_sink();
+    let file_tree = FileTree::new(sink.clone());
     let sidebar = Rc::new(Panel::new(SurfaceKind::Sidebar, sink.clone()));
     let timeline = Rc::new(Panel::new(SurfaceKind::EditTimeline, sink));
     let editor = gtk::Box::builder()
@@ -226,6 +261,7 @@ fn exercise_surfaces() {
         .hexpand(true)
         .vexpand(true)
         .build();
+    body_box.append(&file_tree.widget());
     body_box.append(&sidebar.widget());
     body_box.append(&editor);
 
@@ -1167,4 +1203,177 @@ fn exercise_surfaces() {
     );
     flush();
     assert!(editor.has_focus());
+
+    // Item 6: Expand/collapse chevron exposes accessible label text reflecting row title and state.
+    let obs_collapsed = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 250,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE | ROW_EXPANDABLE,
+            title: b"RootSup".to_vec(),
+            subtitle: b"Supervisor #PID<0.10.0>".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_collapsed, &sidebar, &timeline);
+    flush();
+    let has_expand_label = buttons_under(&sidebar.widget())
+        .iter()
+        .any(|b| b.tooltip_text().as_deref() == Some("Expand RootSup"));
+    assert!(
+        has_expand_label,
+        "collapsed chevron should expose 'Expand RootSup'"
+    );
+
+    let obs_expanded = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 251,
+        focused: 1,
+        flags: 0,
+        status: StructuredListStatus::Ready,
+        title: b"BEAM Observatory".to_vec(),
+        replace_rows: 1,
+        rows: vec![StructuredListRow {
+            id: 1,
+            flags: ROW_ACTIONABLE | ROW_EXPANDABLE | ROW_EXPANDED,
+            title: b"RootSup".to_vec(),
+            subtitle: b"Supervisor #PID<0.10.0>".to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    session.apply(obs_expanded, &sidebar, &timeline);
+    flush();
+    let has_collapse_label = buttons_under(&sidebar.widget())
+        .iter()
+        .any(|b| b.tooltip_text().as_deref() == Some("Collapse RootSup"));
+    assert!(
+        has_collapse_label,
+        "expanded chevron should expose 'Collapse RootSup'"
+    );
+
+    // Item 5: Observatory preserves user scroll position across sample refreshes for the same selected PID.
+    let make_many_rows = |offer: u64, selected_id: u64| {
+        let rows: Vec<StructuredListRow> = (1u64..=40)
+            .map(|i| StructuredListRow {
+                id: i,
+                flags: ROW_ACTIONABLE,
+                title: format!("Worker {i}").into_bytes(),
+                subtitle: format!("Worker #PID<0.{i}.0>").into_bytes(),
+                badge: format!("{offer} KB").into_bytes(),
+                ..Default::default()
+            })
+            .collect();
+        GuiStructuredList {
+            surface_id: StructuredListSurface::Observatory,
+            instance_id: 0,
+            placement: StructuredListPlacement::Sidebar,
+            offer,
+            focused: 1,
+            flags: 0,
+            selected_id,
+            status: StructuredListStatus::Ready,
+            title: b"BEAM Observatory".to_vec(),
+            replace_rows: 1,
+            rows,
+            ..Default::default()
+        }
+    };
+    session.apply(make_many_rows(300, 1), &sidebar, &timeline);
+    flush();
+    let scroller = find_scrolled_window(&sidebar.widget()).expect("Observatory ScrolledWindow");
+    let vadj = scroller.vadjustment();
+    assert!(
+        vadj.upper() > vadj.page_size(),
+        "Observatory list must overflow vertically to test scroll preservation"
+    );
+    let scrolled_to = ((vadj.upper() - vadj.page_size()) * 0.5).max(10.0);
+    vadj.set_value(scrolled_to);
+    flush();
+    let baseline = vadj.value();
+    assert!(baseline > 0.0);
+    session.apply(make_many_rows(301, 1), &sidebar, &timeline);
+    flush();
+    session.apply(make_many_rows(302, 1), &sidebar, &timeline);
+    flush();
+    assert!(
+        (vadj.value() - baseline).abs() < 1.0,
+        "Observatory refreshes with the same selected PID must preserve scroll (was {baseline}, now {})",
+        vadj.value()
+    );
+    session.apply(make_many_rows(303, 40), &sidebar, &timeline);
+    flush();
+    assert!(
+        vadj.value() > baseline,
+        "changing selected_id to row 40 should reveal it (baseline {baseline}, now {})",
+        vadj.value()
+    );
+
+    // Item 4: FileTree and Sidebar share one leading slot; Observatory hides FileTree until closed.
+    let hide_obs_final = GuiStructuredList {
+        surface_id: StructuredListSurface::Observatory,
+        instance_id: 0,
+        placement: StructuredListPlacement::Sidebar,
+        offer: 0,
+        ..Default::default()
+    };
+    session.apply_cmd(
+        Command::GuiStructuredList(hide_obs_final),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    let open_tree = Command::GuiFileTree(GuiFileTree {
+        tree_flags: 0x01,
+        tree_state: TreeState::Empty,
+        generation: 1,
+        selected_id: Vec::new(),
+        root: b"/proj".to_vec(),
+        tree_width: 240,
+        error_reason: Vec::new(),
+        rows: Vec::new(),
+        empty_list: None,
+        close_hint: None,
+    });
+    session.apply_cmd(open_tree, Some(&file_tree), &sidebar, &timeline);
+    flush();
+    assert!(file_tree.widget().is_visible());
+    assert!(!sidebar.widget().is_visible());
+
+    session.apply_cmd(
+        Command::GuiStructuredList(make_many_rows(400, 1)),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    flush();
+    assert!(!file_tree.widget().is_visible());
+    assert!(sidebar.widget().is_visible());
+
+    session.apply_cmd(
+        Command::GuiStructuredList(GuiStructuredList {
+            surface_id: StructuredListSurface::Observatory,
+            instance_id: 0,
+            placement: StructuredListPlacement::Sidebar,
+            offer: 0,
+            ..Default::default()
+        }),
+        Some(&file_tree),
+        &sidebar,
+        &timeline,
+    );
+    flush();
+    assert!(file_tree.widget().is_visible());
+    assert!(!sidebar.widget().is_visible());
 }

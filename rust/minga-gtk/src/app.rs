@@ -190,6 +190,20 @@ thread_local! {
     static PUMP: RefCell<Option<std::rc::Weak<Shell>>> = const { RefCell::new(None) };
 }
 
+fn focus_owner_blocks_panel_focus(
+    focus: Option<&minga_wire::generated::messages::GuiFocusOwner>,
+    act_menu_visible: bool,
+    which_key_open: bool,
+    minibuffer_open: bool,
+) -> bool {
+    act_menu_visible
+        || which_key_open
+        || minibuffer_open
+        || focus.is_some_and(|f| {
+            f.responder != 0 || matches!(f.surface, 4 | 5 | 6 | 7 | 8 | 10 | 11 | 16)
+        })
+}
+
 impl Shell {
     fn build(app: &gtk::Application) -> Rc<Shell> {
         Shell::build_with(app, None)
@@ -976,10 +990,16 @@ impl Shell {
 
     fn committed_owner_blocks_panel_focus(&self) -> bool {
         let chrome = self.chrome.borrow();
-        chrome.focus().is_some_and(|f| f.surface == 16)
-            || chrome.act_menu().is_some_and(|m| m.visible != 0)
-            || chrome.which_key().is_some()
-            || chrome.which_key_panel().is_some_and(|p| p.visible != 0)
+        let act_menu_visible = chrome.act_menu().is_some_and(|m| m.visible != 0);
+        let which_key_open = chrome.which_key().is_some()
+            || chrome.which_key_panel().is_some_and(|p| p.visible != 0);
+        let minibuffer_open = chrome.minibuffer().is_some();
+        focus_owner_blocks_panel_focus(
+            chrome.focus(),
+            act_menu_visible,
+            which_key_open,
+            minibuffer_open,
+        )
     }
 
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
@@ -1885,6 +1905,68 @@ fn picker_focus_transition(
 mod tests {
     use super::*;
     use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
+    use minga_wire::generated::messages::GuiFocusOwner;
+
+    #[test]
+    fn focus_owner_blocks_panel_focus_for_prompts_modals_and_non_editor_responders() {
+        let owner = |responder, surface| GuiFocusOwner {
+            responder,
+            surface,
+            window_id: 1,
+            generation: 1,
+        };
+        let editor = owner(0, 0);
+        assert!(!focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            false,
+            false
+        ));
+        assert!(!focus_owner_blocks_panel_focus(None, false, false, false));
+
+        // Command prompt (minibuffer_open + surface 10).
+        let cmd_prompt = owner(0, 10);
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&cmd_prompt),
+            false,
+            false,
+            true
+        ));
+        // Confirmation prompt (7), conflict (4), search (11), picker (8), act menu (16), inline edit/ask (5/6).
+        for surface in [4, 5, 6, 7, 8, 10, 11, 16] {
+            let f = owner(0, surface);
+            assert!(
+                focus_owner_blocks_panel_focus(Some(&f), false, false, false),
+                "surface {surface} should block panel focus"
+            );
+        }
+        // Any non-zero responder blocks panel focus.
+        let non_editor = owner(1, 0);
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&non_editor),
+            false,
+            false,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            true,
+            false,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            true,
+            false
+        ));
+        assert!(focus_owner_blocks_panel_focus(
+            Some(&editor),
+            false,
+            false,
+            true
+        ));
+    }
 
     type RecordedKeys = Rc<RefCell<Vec<(char, u8)>>>;
 

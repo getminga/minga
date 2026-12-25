@@ -195,8 +195,69 @@ public struct StructuredListView: View {
         .accessibilityLabel(list.title)
     }
 
+    private func rowAccessibleLabel(_ row: Wire.StructuredListRow) -> String {
+        [row.title, row.subtitle, row.badge].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     private func isFocused(rowID: UInt64, actionID: String) -> Bool {
         state.focusedKeyboardTarget?.rowID == rowID && state.focusedKeyboardTarget?.actionID == actionID
+    }
+
+    @ViewBuilder
+    private func sidebarRowContent(
+        _ row: Wire.StructuredListRow,
+        list: Wire.StructuredList,
+        isSection: Bool,
+        iconName: String?,
+        statusColor: Color
+    ) -> some View {
+        HStack(spacing: Spacing.xs) {
+            if let iconName {
+                Image(systemName: iconName)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(list.surface == .observatory ? observatoryGlyphColor(row.glyph) : statusColor)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+            }
+
+            VStack(alignment: .leading, spacing: Spacing.hairline) {
+                HStack(spacing: Spacing.xs) {
+                    if list.surface == .observatory {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                    }
+                    Text(row.title)
+                        .font(Typography.font(isSection ? .small : .emphasis, weight: isSection ? .semibold : .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(isSection ? theme.treeMutedFg : theme.treeFg)
+                }
+                if !row.subtitle.isEmpty {
+                    Text(row.subtitle)
+                        .font(Typography.font(.body).monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(theme.treeMutedFg)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !row.badge.isEmpty {
+                Text(row.badge)
+                    .font(Typography.font(.body).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(theme.treeMutedFg)
+                    .padding(.horizontal, Spacing.xs)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(theme.treeSelectionBg.opacity(0.35), in: RoundedRectangle(cornerRadius: Radius.sm))
+            }
+
+            if !row.samples.isEmpty {
+                SparklineView(data: row.samples, color: statusColor)
+                    .frame(width: 32, height: 14)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     private func sidebarRow(_ row: Wire.StructuredListRow, list: Wire.StructuredList) -> some View {
@@ -229,67 +290,28 @@ public struct StructuredListView: View {
                 Color.clear.frame(width: 14).allowsHitTesting(false)
             }
 
-            Button {
-                emit(actionID: "visit", rowID: row.id, from: list)
-            } label: {
-                HStack(spacing: Spacing.xs) {
-                    if let iconName {
-                        Image(systemName: iconName)
-                            .font(Typography.font(.body))
-                            .foregroundStyle(list.surface == .observatory ? observatoryGlyphColor(row.glyph) : statusColor)
-                            .frame(width: 16)
-                            .accessibilityHidden(true)
-                    }
-
-                    VStack(alignment: .leading, spacing: Spacing.hairline) {
-                        HStack(spacing: Spacing.xs) {
-                            if list.surface == .observatory {
-                                Circle()
-                                    .fill(statusColor)
-                                    .frame(width: 6, height: 6)
-                            }
-                            Text(row.title)
-                                .font(Typography.font(isSection ? .small : .emphasis, weight: isSection ? .semibold : .medium))
-                                .lineLimit(1)
-                                .foregroundStyle(isSection ? theme.treeMutedFg : theme.treeFg)
-                        }
-                        if !row.subtitle.isEmpty {
-                            Text(row.subtitle)
-                                .font(Typography.font(.body).monospacedDigit())
-                                .lineLimit(1)
-                                .foregroundStyle(theme.treeMutedFg)
-                        }
-                    }
+            if isSection {
+                sidebarRowContent(row, list: list, isSection: true, iconName: iconName, statusColor: statusColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !row.badge.isEmpty {
-                        Text(row.badge)
-                            .font(Typography.font(.body).monospacedDigit())
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(theme.treeMutedFg)
-                            .padding(.horizontal, Spacing.xs)
-                            .padding(.vertical, Spacing.pixel)
-                            .background(theme.treeSelectionBg.opacity(0.35), in: RoundedRectangle(cornerRadius: Radius.sm))
-                    }
-
-                    if !row.samples.isEmpty {
-                        SparklineView(data: row.samples, color: statusColor)
-                            .frame(width: 32, height: 14)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(rowAccessibleLabel(row))
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Button {
+                    emit(actionID: "visit", rowID: row.id, from: list)
+                } label: {
+                    sidebarRowContent(row, list: list, isSection: false, iconName: iconName, statusColor: statusColor)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay {
+                    if isFocused(rowID: row.id, actionID: "visit") {
+                        RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
                     }
                 }
-                .contentShape(Rectangle())
+                .accessibilityLabel(rowAccessibleLabel(row))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-            .buttonStyle(.plain)
-            .disabled(isSection)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay {
-                if !isSection, isFocused(rowID: row.id, actionID: "visit") {
-                    RoundedRectangle(cornerRadius: Radius.sm).stroke(theme.accent, lineWidth: 1)
-                }
-            }
-            .accessibilityLabel(row.subtitle.isEmpty ? row.title : "\(row.title), \(row.subtitle)")
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             ForEach(Array(row.actions.enumerated()), id: \.offset) { _, control in
                 if control.kind == .rowAction {
