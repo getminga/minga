@@ -2262,7 +2262,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         File.rm_rf(path)
       end
 
-      assert {:error, :move_target_changed} =
+      assert {:error,
+              {:retain_target_failure, {:staged_cleanup_failed, _, :move_target_changed},
+               ^canon_existing}} =
                ProjectMove.execute_move_io(
                  session,
                  scratch,
@@ -2433,8 +2435,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
     test "failed transfer and post-transfer persist failure keep original durable SessionStore record authoritative",
          %{tmp_dir: dir} do
-      # Case 1: transfer fails while store_dir is unwritable (rollback save would also fail);
-      # original scratch record on disk was never overwritten.
+      # Case 1: store_dir is unwritable before move begins; pre-transfer rollback checkpoint fails
+      # before any scratch file is moved and original scratch record on disk is never overwritten.
       session_id = "session-durable-transfer-fail-#{System.unique_integer([:positive])}"
       {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
       store_dir = Path.join(dir, "store-blocked-#{System.unique_integer([:positive])}")
@@ -2444,9 +2446,24 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       on_exit(fn -> File.rm_rf(store_aside) end)
       File.write!(Path.join(scratch_dir, "notes.txt"), "keep durable")
 
+      arm_save_fault? = :atomics.new(1, [])
+
+      injector = fn
+        :before_session_snapshot_rename ->
+          if :atomics.get(arm_save_fault?, 1) == 1 do
+            {:error, :eacces}
+          else
+            :ok
+          end
+
+        _other ->
+          :ok
+      end
+
       session =
         start_native_scratch_session(dir, store_dir,
           session_id: session_id,
+          session_store_fault_injector: injector,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
@@ -2460,52 +2477,39 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       target = Path.join(dir, "durable-fail-target")
       {:ok, binding} = MoveBinding.pin(target)
 
-      block_store = fn ->
-        File.rename!(store_dir, store_aside)
-        File.write!(store_dir, "not a directory")
-      end
+      File.rename!(store_dir, store_aside)
+      File.write!(store_dir, "not a directory")
 
-      restore_store = fn ->
-        if File.dir?(store_aside) do
-          File.rm_rf!(store_dir)
-          File.rename!(store_aside, store_dir)
-        end
-      end
-
-      failing_after_blocked_store = fn _src, _dst ->
-        block_store.()
-        {:error, :eacces}
-      end
-
-      assert {:error, {:file_move_failed, _, :eacces}} =
+      assert {:error, _reason} =
                ProjectMove.execute_move_io(
                  session,
                  scratch,
                  binding.target,
                  true,
                  move_binding: binding,
-                 session_id: session_id,
-                 move_fn: failing_after_blocked_store
+                 session_id: session_id
                )
 
-      restore_store.()
+      File.rm_rf!(store_dir)
+      File.rename!(store_aside, store_dir)
+
       assert Session.working_folder(session) == scratch
       assert File.read!(Path.join(scratch_dir, "notes.txt")) == "keep durable"
       refute File.exists?(binding.canonical_path)
       assert {:ok, reloaded_stored} = SessionStore.load(session_id, store_dir)
       assert reloaded_stored.stored_working_folder == WorkingFolder.stored(scratch)
 
-      # Case 2: transfer succeeds, then SessionStore write fails; transferred file rolls back
-      # to scratch_dir and original durable record remains intact.
+      # Case 2: transfer succeeds, then primary SessionStore write fails; transferred file rolls
+      # back to scratch_dir, checkpoint cleans up, and original durable record remains intact.
       canon_target = binding.canonical_path
 
-      move_then_block_store = fn src, dst ->
+      move_then_arm_save_fault = fn src, dst ->
         res = File.rename(src, dst)
-        block_store.()
+        :atomics.put(arm_save_fault?, 1, 1)
         res
       end
 
-      assert {:error, _persist_reason} =
+      assert {:error, :eacces} =
                ProjectMove.execute_move_io(
                  session,
                  scratch,
@@ -2513,10 +2517,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true,
                  move_binding: binding,
                  session_id: session_id,
-                 move_fn: move_then_block_store
+                 move_fn: move_then_arm_save_fault
                )
 
-      restore_store.()
       assert Session.working_folder(session) == scratch
       assert File.read!(Path.join(scratch_dir, "notes.txt")) == "keep durable"
       refute File.exists?(canon_target)
@@ -3356,8 +3359,9 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       :atomics.put(arm_final_b?, 1, 1)
 
       assert {:error,
-              {:rollback_persist_failed, {:snapshot_commit_uncertain, :final_post_rename_fault},
-               :compensating_save_failed}} =
+              {:folder_commit_uncertain, ^canon_b,
+               {:snapshot_commit_uncertain, :final_post_rename_fault}, :compensating_save_failed}} =
+               result_b =
                ProjectMove.execute_move_io(
                  session_b,
                  scratch_b_folder,
@@ -3367,6 +3371,11 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  session_id: session_id_b
                )
 
+      assert ProjectMove.format_error(elem(result_b, 1)) =~ Minga.Project.collapse_home(canon_b)
+      assert Session.working_folder(session_b) == {:unavailable, {:uncertain_move, canon_b}}
+      assert WorkingFolder.read_only?(Session.working_folder(session_b))
+      assert {:error, :read_only} = Session.change_working_folder(session_b, {:project, canon_b})
+      assert {:error, {:conversation_read_only, _}} = Session.send_prompt(session_b, "Blocked")
       assert File.read!(Path.join(canon_b, "keep-b.txt")) == "subcase b payload"
       refute File.exists?(Path.join(scratch_b, "keep-b.txt"))
       stop_and_wait(session_b)
@@ -3518,6 +3527,209 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       assert File.read!(Path.join(canon_enoent, "a.txt")) == "renamed payload"
       assert Session.working_folder(session_enoent) == scratch_enoent_folder
+    end
+
+    test "persists transfer_pending checkpoint before moving files and detects interrupted mid-transfer reopen",
+         %{tmp_dir: dir} do
+      session_id = "session-interrupted-transfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-interrupted-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "a.txt"), "moved half")
+      File.write!(Path.join(scratch_dir, "b.txt"), "unmoved half")
+
+      target = Path.join(dir, "interrupted-target")
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before interrupted transfer")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      parent = self()
+
+      rollback_path =
+        Path.join([
+          SessionStore.sessions_dir(store_dir),
+          ".folder_rollback",
+          "#{session_id}.json"
+        ])
+
+      interrupt_mid_transfer = fn src, dst ->
+        case Path.basename(src) do
+          "a.txt" ->
+            assert File.exists?(rollback_path)
+            :ok = File.rename(src, dst)
+            send(parent, :moved_first_entry)
+
+            receive do
+              :resume -> :ok
+            end
+
+          "b.txt" ->
+            File.rename(src, dst)
+        end
+      end
+
+      mover =
+        spawn(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            scratch,
+            binding.target,
+            true,
+            move_binding: binding,
+            session_id: session_id,
+            move_fn: interrupt_mid_transfer
+          )
+        end)
+
+      assert_receive :moved_first_entry, 2_000
+
+      # Simulate process crash/kill mid-transfer after a.txt moved and b.txt stayed in scratch.
+      Process.exit(mover, :kill)
+      ref_session = Process.monitor(session)
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, ^ref_session, :process, ^session, _}
+
+      assert File.read!(Path.join(canon_target, "a.txt")) == "moved half"
+      assert File.read!(Path.join(scratch_dir, "b.txt")) == "unmoved half"
+
+      expected_info = %{
+        source_dir: scratch_dir,
+        target_dir: canon_target,
+        entries: ["a.txt", "b.txt"]
+      }
+
+      assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
+               SessionStore.load_recoverable(session_id, store_dir)
+
+      assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
+               SessionStore.scratch_cleanup_status(scratch_dir, store_dir)
+
+      assert ProjectMove.format_error({:interrupted_folder_transfer, expected_info}) =~
+               Minga.Project.collapse_home(canon_target)
+
+      reopened =
+        start_native_scratch_session(dir, store_dir,
+          provider_opts: [working_folder: {:project, dir}, project_root: dir]
+        )
+
+      assert {:error, {:interrupted_folder_transfer, ^expected_info}} =
+               Session.load_session(reopened, session_id)
+    end
+
+    test "propagates :retain_target from non-dir :delete_failed rm_rf error and staged copy cleanup failure",
+         %{tmp_dir: dir} do
+      # Case 1: non-directory :delete_failed entry fails rm_rf_fn.(dst) during rollback.
+      session_id_nondir = "session-nondir-rm-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_nd} = scratch_nd_folder = WorkingFolder.scratch(session_id_nondir)
+      on_exit(fn -> File.rm_rf(scratch_nd) end)
+      File.write!(Path.join(scratch_nd, "file.txt"), "payload")
+
+      dest_nd = Path.join(dir, "nondir-rm-fail-dest")
+      File.mkdir_p!(Path.join(dest_nd, ".git"))
+      {:ok, binding_nd} = MoveBinding.pin(dest_nd)
+      canon_nd = binding_nd.canonical_path
+
+      session_nd =
+        start_session(
+          session_id: session_id_nondir,
+          provider_opts: [working_folder: scratch_nd_folder, project_root: scratch_nd]
+        )
+
+      rm_fail_both = fn path ->
+        cond do
+          Path.basename(path) == "file.txt" and String.starts_with?(path, scratch_nd) ->
+            {:error, :eacces, path}
+
+          Path.basename(path) == "file.txt" and String.starts_with?(path, canon_nd) ->
+            {:error, :eperm, path}
+
+          true ->
+            File.rm_rf(path)
+        end
+      end
+
+      assert {:error, {:retain_target_failure, {:file_move_failed, _, {:eacces, _}}, ^canon_nd}} =
+               ProjectMove.execute_move_io(
+                 session_nd,
+                 scratch_nd_folder,
+                 binding_nd.target,
+                 true,
+                 move_binding: binding_nd,
+                 session_id: session_id_nondir,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: &File.cp_r/2,
+                 rm_rf_fn: rm_fail_both
+               )
+
+      assert File.read!(Path.join(canon_nd, "file.txt")) == "payload"
+      assert File.read!(Path.join(scratch_nd, "file.txt")) == "payload"
+      assert Session.working_folder(session_nd) == scratch_nd_folder
+
+      # Case 2: staged :exdev copy fails after cp_r and rm_rf_fn fails removing the staged directory/file.
+      session_id_stage = "session-stage-cleanup-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_st} = scratch_st_folder = WorkingFolder.scratch(session_id_stage)
+      on_exit(fn -> File.rm_rf(scratch_st) end)
+      File.write!(Path.join(scratch_st, "payload.txt"), "staged payload")
+
+      dest_st = Path.join(dir, "stage-cleanup-fail-dest")
+      File.mkdir_p!(Path.join(dest_st, ".git"))
+      {:ok, binding_st} = MoveBinding.pin(dest_st)
+      canon_st = binding_st.canonical_path
+
+      session_st =
+        start_session(
+          session_id: session_id_stage,
+          provider_opts: [working_folder: scratch_st_folder, project_root: scratch_st]
+        )
+
+      cp_then_collide = fn src, stage ->
+        with {:ok, files} <- File.cp_r(src, stage) do
+          File.write!(Path.join(canon_st, "payload.txt"), "concurrent collision")
+          {:ok, files}
+        end
+      end
+
+      rm_fail_stage = fn path ->
+        if String.contains?(Path.basename(path), ".minga-move-stage-") do
+          {:error, :eacces, path}
+        else
+          File.rm_rf(path)
+        end
+      end
+
+      assert {:error,
+              {:retain_target_failure, {:staged_cleanup_failed, stage_path, {:collision, _}},
+               ^canon_st}} =
+               result_st =
+               ProjectMove.execute_move_io(
+                 session_st,
+                 scratch_st_folder,
+                 binding_st.target,
+                 true,
+                 move_binding: binding_st,
+                 session_id: session_id_stage,
+                 move_fn: fn _src, _dst -> {:error, :exdev} end,
+                 cp_r_fn: cp_then_collide,
+                 rm_rf_fn: rm_fail_stage
+               )
+
+      assert File.read!(stage_path) == "staged payload"
+
+      assert ProjectMove.format_error(elem(result_st, 1)) =~
+               Minga.Project.collapse_home(stage_path)
+
+      assert Session.working_folder(session_st) == scratch_st_folder
     end
   end
 end

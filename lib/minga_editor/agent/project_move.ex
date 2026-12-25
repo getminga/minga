@@ -521,15 +521,20 @@ defmodule MingaEditor.Agent.ProjectMove do
           keyword()
         ) :: execute_result()
   defp perform_unbound_move(session, source, canonical, created?, move_files?, ops, call_opts) do
+    manifest = build_transfer_manifest(source, canonical, move_files?)
+
     with new_folder <- WorkingFolder.at(canonical),
          :ok <- ensure_movable_destination(new_folder),
          :ok <-
            call_change_working_folder(
              session,
              new_folder,
-             Keyword.put(call_opts, :before_commit, fn ->
-               finalize_scratch_after_move(source, canonical, move_files?, ops)
-             end)
+             Keyword.merge(call_opts,
+               transfer_manifest: manifest,
+               before_commit: fn ->
+                 finalize_scratch_after_move(source, canonical, move_files?, ops)
+               end
+             )
            ) do
       _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
@@ -629,6 +634,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          }
        ) do
     target_identity = created_identity || binding.identity
+    manifest = build_transfer_manifest(source, canonical, move_files?)
 
     with :ok <- verify_directory_identity(canonical, target_identity),
          new_folder <- WorkingFolder.at(canonical),
@@ -641,6 +647,7 @@ defmodule MingaEditor.Agent.ProjectMove do
              Keyword.merge(call_opts,
                move_binding: binding,
                created_identity: created_identity,
+               transfer_manifest: manifest,
                before_commit: fn ->
                  finalize_bound_scratch_after_move(
                    source,
@@ -656,6 +663,12 @@ defmodule MingaEditor.Agent.ProjectMove do
       _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
+      {:error,
+       {:retain_target_failure, {:staged_cleanup_failed, _stage, :move_target_changed}} =
+           retain} ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, put_elem_target(retain, canonical)}
+
       {:error, {:retain_target_failure, :move_target_changed}} ->
         notify_stale_move(session, session_id, canonical)
         {:error, {:retain_target_failure, :move_target_changed, canonical}}
@@ -811,6 +824,18 @@ defmodule MingaEditor.Agent.ProjectMove do
   def format_error({:retain_target_failure, reason, target_dir}),
     do:
       "#{format_error(reason)} Moved files could not be safely restored to scratch; last known destination path is #{Project.collapse_home(target_dir)}."
+
+  def format_error({:staged_cleanup_failed, stage, reason}),
+    do:
+      "#{format_error(reason)} Staged transfer data could not be cleaned up at #{Project.collapse_home(stage)}."
+
+  def format_error({:folder_commit_uncertain, target_dir, _uncertain_reason, _persist_reason}),
+    do:
+      "Move could not be confirmed on disk; any transferred files were left at #{Project.collapse_home(target_dir)}. Reopen the conversation before continuing."
+
+  def format_error({:interrupted_folder_transfer, %{source_dir: src, target_dir: dst}}),
+    do:
+      "Previous folder move was interrupted while transferring files from #{Project.collapse_home(src)} to #{Project.collapse_home(dst)}."
 
   def format_error({:rollback_persist_failed, reason, persist_reason}),
     do:
@@ -1190,6 +1215,25 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
+  @spec build_transfer_manifest(WorkingFolder.t(), String.t(), boolean()) ::
+          %{source_dir: String.t(), target_dir: String.t(), entries: [String.t()]} | nil
+  defp build_transfer_manifest({:scratch, dir}, canonical, true) do
+    case File.ls(dir) do
+      {:ok, [_ | _] = entries} ->
+        %{source_dir: dir, target_dir: canonical, entries: Enum.sort(entries)}
+
+      _empty_or_error ->
+        nil
+    end
+  end
+
+  defp build_transfer_manifest(_source, _canonical, _move_files?), do: nil
+
+  @spec put_elem_target({:retain_target_failure, term()}, String.t()) ::
+          {:retain_target_failure, term(), String.t()}
+  defp put_elem_target({:retain_target_failure, reason}, canonical),
+    do: {:retain_target_failure, reason, canonical}
+
   @spec transfer_single_entry(String.t(), [moved_entry()], transfer_ctx()) ::
           {:cont, {:ok, [moved_entry()]}} | {:halt, {:error, move_error()}}
   defp transfer_single_entry(name, moved, ctx) do
@@ -1207,6 +1251,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
       {:error, {:collision, _} = collision} ->
         rollback_transfer_halt(moved, ctx, collision)
+
+      {:error, {:retain_target_failure, _} = retain} ->
+        _ = rollback_transfer(moved, ctx)
+        {:halt, {:error, retain}}
 
       {:error, reason} ->
         rollback_transfer_halt(moved, ctx, {:file_move_failed, src, reason})
@@ -1258,18 +1306,36 @@ defmodule MingaEditor.Agent.ProjectMove do
       {:ok, {:copied, src, dst}}
     else
       {:error, reason} ->
-        cleanup_staged_copy(stage, ctx)
-        {:error, reason}
+        case cleanup_staged_copy(stage, ctx) do
+          :ok ->
+            {:error, reason}
+
+          {:error, _cleanup_err} ->
+            outer = stage_failure_outer_reason(src, reason)
+            {:error, {:retain_target_failure, {:staged_cleanup_failed, stage, outer}}}
+        end
     end
   end
 
-  @spec cleanup_staged_copy(String.t(), transfer_ctx()) :: :ok
-  defp cleanup_staged_copy(stage, ctx) do
-    if verify_optional_identity(ctx.target_dir, ctx.target_identity) == :ok do
-      _ = normalize_file_result(ctx.ops.rm_rf_fn.(stage))
-    end
+  @spec stage_failure_outer_reason(String.t(), term()) :: move_error()
+  defp stage_failure_outer_reason(_src, :move_target_changed), do: :move_target_changed
+  defp stage_failure_outer_reason(_src, {:collision, _} = collision), do: collision
+  defp stage_failure_outer_reason(src, reason), do: {:file_move_failed, src, reason}
 
-    :ok
+  @spec cleanup_staged_copy(String.t(), transfer_ctx()) :: :ok | {:error, term()}
+  defp cleanup_staged_copy(stage, ctx) do
+    case File.lstat(stage) do
+      {:error, :enoent} ->
+        :ok
+
+      {:ok, _stat} ->
+        with :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity) do
+          normalize_file_result(ctx.ops.rm_rf_fn.(stage))
+        end
+
+      {:error, _reason} = err ->
+        err
+    end
   end
 
   @spec delete_exdev_sources([moved_entry()], transfer_ctx()) :: :ok | {:error, move_error()}
@@ -1387,8 +1453,10 @@ defmodule MingaEditor.Agent.ProjectMove do
         end
 
       {:ok, %File.Stat{type: type}} when type != :directory ->
-        _ = normalize_file_result(ops.rm_rf_fn.(dst))
-        :ok
+        case normalize_file_result(ops.rm_rf_fn.(dst)) do
+          :ok -> :ok
+          {:error, _reason} -> :retain_target
+        end
 
       {:ok, %File.Stat{type: :directory}} ->
         restore_partial_directory_from_copy(dst, src, ops)

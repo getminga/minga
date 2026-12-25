@@ -18599,17 +18599,16 @@ defmodule MingaAgent.Session do
          opts
        ) do
     with :ok <- validate_move_binding_for_change(new_folder, opts),
-         {:ok, transfer_rollback} <- run_before_commit(opts) do
-      finalize_folder_commit(%{
-        previous: previous,
-        restarted: restarted,
-        candidate: restarted,
-        previous_running?: previous_running?,
-        new_folder: new_folder,
-        new_root: new_root,
-        transfer_rollback: transfer_rollback,
-        opts: opts
-      })
+         {:ok, stage_result} <- stage_persisted_folder_rollback(restarted, opts) do
+      run_staged_folder_commit(
+        previous,
+        restarted,
+        previous_running?,
+        new_folder,
+        new_root,
+        stage_result,
+        opts
+      )
     else
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
@@ -18617,23 +18616,81 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec finalize_folder_commit(%{
-          previous: state(),
-          restarted: state(),
-          candidate: state(),
-          previous_running?: boolean(),
-          new_folder: MingaAgent.WorkingFolder.t(),
-          new_root: String.t(),
-          transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
-          opts: keyword()
-        }) :: {:reply, :ok | {:error, term()}, state()}
-  defp finalize_folder_commit(ctx) do
-    with :ok <- validate_move_binding_for_change(ctx.new_folder, ctx.opts),
-         {:ok, stage_result} <- stage_persisted_folder_rollback(ctx.candidate) do
-      persist_staged_folder_candidate(ctx, stage_result)
-    else
+  @spec run_staged_folder_commit(
+          state(),
+          state(),
+          boolean(),
+          MingaAgent.WorkingFolder.t(),
+          String.t(),
+          {:staged | :already_staged, String.t()} | :disabled,
+          keyword()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp run_staged_folder_commit(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         stage_result,
+         opts
+       ) do
+    case run_before_commit(opts) do
+      {:ok, transfer_rollback} ->
+        finalize_folder_commit(
+          %{
+            previous: previous,
+            restarted: restarted,
+            candidate: restarted,
+            previous_running?: previous_running?,
+            new_folder: new_folder,
+            new_root: new_root,
+            transfer_rollback: transfer_rollback,
+            opts: opts
+          },
+          stage_result
+        )
+
+      {:error, reason} ->
+        unless retained_target_error?(reason) do
+          clear_persisted_folder_transfer_pending(restarted)
+          clear_newly_staged_folder_rollback(restarted, stage_result)
+        end
+
+        restored = rollback_working_folder_change(restarted, previous, previous_running?)
+        reply_folder_change_failure(restored, reason)
+    end
+  end
+
+  @spec retained_target_error?(term()) :: boolean()
+  defp retained_target_error?({:retain_target_failure, _}), do: true
+  defp retained_target_error?({:retain_target_failure, _, _}), do: true
+  defp retained_target_error?(_other), do: false
+
+  @spec finalize_folder_commit(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            new_root: String.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          {:staged | :already_staged, String.t()} | :disabled
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp finalize_folder_commit(ctx, stage_result) do
+    case validate_move_binding_for_change(ctx.new_folder, ctx.opts) do
+      :ok ->
+        persist_staged_folder_candidate(ctx, stage_result)
+
       {:error, reason} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        if rollback_reason == reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        end
 
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
@@ -18666,8 +18723,12 @@ defmodule MingaAgent.Session do
         handle_uncertain_folder_commit(ctx, uncertain_reason, stage_result)
 
       {:error, reason} ->
-        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        if rollback_reason == reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        end
 
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
@@ -18682,18 +18743,41 @@ defmodule MingaAgent.Session do
   defp candidate_save_opts({_mode, token}) when is_binary(token),
     do: [keep_folder_rollback: true, folder_commit_pending: token]
 
-  @spec stage_persisted_folder_rollback(state()) ::
+  @spec stage_persisted_folder_rollback(state(), keyword()) ::
           {:ok, {:staged | :already_staged, String.t()} | :disabled} | {:error, term()}
-  defp stage_persisted_folder_rollback(state) do
+  defp stage_persisted_folder_rollback(state, opts) do
     if Persistence.enabled?(state.persistence) and
          not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
+      stage_opts = Keyword.take(opts, [:transfer_manifest]) ++ artifact_store_opts(state)
+
       SessionStore.stage_folder_rollback(
         state.session_id,
         state.session_store_dir,
-        artifact_store_opts(state)
+        stage_opts
       )
     else
       {:ok, :disabled}
+    end
+  end
+
+  @spec clear_persisted_folder_transfer_pending(state()) :: :ok
+  defp clear_persisted_folder_transfer_pending(state) do
+    if Persistence.enabled?(state.persistence) and
+         not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
+      case SessionStore.clear_folder_transfer_pending(state.session_id, state.session_store_dir) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Minga.Log.warning(
+            :agent,
+            "[Agent.Session] failed to clear transfer_pending flag for #{state.session_id}: #{inspect(reason)}"
+          )
+
+          :ok
+      end
+    else
+      :ok
     end
   end
 
@@ -18754,7 +18838,10 @@ defmodule MingaAgent.Session do
 
     case loaded do
       {:error, :enoent} ->
-        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        end
 
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
@@ -18762,7 +18849,10 @@ defmodule MingaAgent.Session do
         reply_folder_change_failure(restored, rollback_reason)
 
       {:ok, %{stored_working_folder: disk_folder}} when disk_folder == previous_folder ->
-        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        end
 
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
@@ -18770,6 +18860,10 @@ defmodule MingaAgent.Session do
         reply_folder_change_failure(restored, rollback_reason)
 
       _candidate_or_uncertain ->
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+        end
+
         rollback_persisted_folder_change(
           ctx.restarted,
           ctx.previous,
@@ -18811,7 +18905,8 @@ defmodule MingaAgent.Session do
     with :ok <- validate_move_binding_for_change(ctx.new_folder, ctx.opts),
          notice = "Working folder changed to #{Minga.Project.collapse_home(ctx.new_root)}.",
          noticed = append_system_message(persisted, notice, :info),
-         {:ok, committed} <- persist_session_transition(noticed) do
+         {:ok, committed} <-
+           persist_session_transition(noticed, supersede_save_opts(stage_result)) do
       complete_verified_folder_commit(committed, ctx.new_folder)
     else
       {:error, {:snapshot_commit_uncertain, _sync_reason} = uncertain_reason} ->
@@ -18819,6 +18914,10 @@ defmodule MingaAgent.Session do
 
       {:error, reason} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        if rollback_reason == reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+        end
 
         rollback_persisted_folder_change(
           ctx.restarted,
@@ -18828,6 +18927,12 @@ defmodule MingaAgent.Session do
         )
     end
   end
+
+  @spec supersede_save_opts({:staged | :already_staged, String.t()} | :disabled) :: keyword()
+  defp supersede_save_opts(:disabled), do: []
+
+  defp supersede_save_opts({_mode, token}) when is_binary(token),
+    do: [supersede_folder_rollback: token]
 
   @spec complete_verified_folder_commit(state(), MingaAgent.WorkingFolder.t()) ::
           {:reply, :ok, state()}
@@ -18871,8 +18976,12 @@ defmodule MingaAgent.Session do
         complete_verified_folder_commit(finish_synchronous_save(noticed), ctx.new_folder)
 
       {:error, :enoent} ->
-        clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+          clear_newly_staged_folder_rollback(ctx.candidate, stage_result)
+        end
 
         restored =
           rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
@@ -18882,6 +18991,10 @@ defmodule MingaAgent.Session do
       {:ok, %{stored_working_folder: disk_folder}} when disk_folder == previous_folder ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
 
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+        end
+
         rollback_persisted_folder_change(
           ctx.restarted,
           ctx.previous,
@@ -18890,7 +19003,7 @@ defmodule MingaAgent.Session do
         )
 
       _unreadable_or_other ->
-        compensate_unreadable_final_commit(ctx, uncertain_reason)
+        compensate_unreadable_final_commit(ctx, uncertain_reason, stage_result)
     end
   end
 
@@ -18905,22 +19018,35 @@ defmodule MingaAgent.Session do
             transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
             opts: keyword()
           },
-          {:snapshot_commit_uncertain, term()}
+          {:snapshot_commit_uncertain, term()},
+          {:staged | :already_staged, String.t()} | :disabled
         ) :: {:reply, {:error, term()}, state()}
-  defp compensate_unreadable_final_commit(ctx, uncertain_reason) do
+  defp compensate_unreadable_final_commit(ctx, uncertain_reason, stage_result) do
     restored =
       rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
 
-    case persist_session_transition(restored) do
+    case persist_session_transition(restored, supersede_save_opts(stage_result)) do
       {:ok, saved} ->
         rollback_reason = rollback_with_transfer(ctx.transfer_rollback, uncertain_reason)
+
+        if rollback_reason == uncertain_reason do
+          clear_persisted_folder_transfer_pending(ctx.candidate)
+        end
+
         reply_folder_change_failure(saved, rollback_reason)
 
       {:error, persist_reason} ->
         # Primary on disk may already hold the non-pending `noticed` record, so keep any
-        # transferred scratch files at the destination rather than splitting them from disk.
-        reported = report_session_transition_failure(restored, persist_reason)
-        {:reply, {:error, {:rollback_persist_failed, uncertain_reason, persist_reason}}, reported}
+        # transferred scratch files at the destination and lock this unverified live session.
+        locked =
+          restored
+          |> stop_provider_lifecycle()
+          |> Map.put(:working_folder, {:unavailable, {:uncertain_move, ctx.new_root}})
+          |> report_session_transition_failure(persist_reason)
+
+        {:reply,
+         {:error, {:folder_commit_uncertain, ctx.new_root, uncertain_reason, persist_reason}},
+         locked}
     end
   end
 

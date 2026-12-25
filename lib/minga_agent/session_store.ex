@@ -162,7 +162,8 @@ defmodule MingaAgent.SessionStore do
              validate_artifact_opts(opts, [
                :confirm_queue_commit,
                :keep_folder_rollback,
-               :folder_commit_pending
+               :folder_commit_pending,
+               :supersede_folder_rollback
              ]) do
         with_record_workflow(path, fn -> commit_conversation(path, id, data, opts) end)
       end
@@ -1546,7 +1547,9 @@ defmodule MingaAgent.SessionStore do
          boolean_opt?(opts, :confirm_queue_commit) and
          boolean_opt?(opts, :keep_folder_rollback) and
          boolean_opt?(opts, :ignore_folder_rollback) and
-         valid_pending_token?(Keyword.get(opts, :folder_commit_pending)) do
+         valid_pending_token?(Keyword.get(opts, :folder_commit_pending)) and
+         valid_pending_token?(Keyword.get(opts, :supersede_folder_rollback)) and
+         valid_transfer_manifest?(Keyword.get(opts, :transfer_manifest)) do
       :ok
     else
       {:error, :invalid_artifact_options}
@@ -1560,6 +1563,15 @@ defmodule MingaAgent.SessionStore do
   defp valid_pending_token?(nil), do: true
   defp valid_pending_token?(token) when is_binary(token), do: token != ""
   defp valid_pending_token?(_other), do: false
+
+  @spec valid_transfer_manifest?(term()) :: boolean()
+  defp valid_transfer_manifest?(nil), do: true
+
+  defp valid_transfer_manifest?(%{source_dir: src, target_dir: dst, entries: entries})
+       when is_binary(src) and src != "" and is_binary(dst) and dst != "" and is_list(entries),
+       do: Enum.all?(entries, &is_binary/1)
+
+  defp valid_transfer_manifest?(_other), do: false
 
   @spec fault_injector(keyword()) :: FaultInjector.t()
   defp fault_injector(opts), do: Keyword.get(opts, :fault_injector)
@@ -1648,20 +1660,23 @@ defmodule MingaAgent.SessionStore do
     if Keyword.get(opts, :ignore_folder_rollback, false) do
       read_and_decode_primary(path)
     else
-      resolve_effective_record(path)
+      active_move_token =
+        Keyword.get(opts, :folder_commit_pending) || Keyword.get(opts, :supersede_folder_rollback)
+
+      resolve_effective_record(path, active_move_token)
     end
   end
 
-  @spec resolve_effective_record(String.t()) :: {:ok, map()} | {:error, term()}
-  defp resolve_effective_record(path) do
+  @spec resolve_effective_record(String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
+  defp resolve_effective_record(path, active_move_token) do
     rollback_path = folder_rollback_path_for_record(path)
 
     case read_and_decode_primary(path) do
       {:ok, primary} ->
-        resolve_against_rollback(primary, rollback_path)
+        resolve_against_rollback(primary, rollback_path, active_move_token)
 
       {:error, :enoent} ->
-        case read_rollback_record(rollback_path, :any) do
+        case read_rollback_record(rollback_path, :any, active_move_token) do
           {:ok, record} -> {:ok, record}
           :no_rollback -> {:error, :enoent}
           {:error, _reason} = err -> err
@@ -1672,18 +1687,71 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec resolve_against_rollback(map(), String.t()) :: {:ok, map()} | {:error, term()}
-  defp resolve_against_rollback(primary, rollback_path) do
+  @spec resolve_against_rollback(map(), String.t(), String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  defp resolve_against_rollback(primary, rollback_path, active_move_token) do
     case folder_commit_pending_token(primary) do
       nil ->
-        {:ok, primary}
+        resolve_non_pending_primary(primary, rollback_path, active_move_token)
 
       token ->
-        case read_rollback_record(rollback_path, token) do
+        case read_rollback_record(rollback_path, token, active_move_token) do
           {:ok, record} -> {:ok, record}
           :no_rollback -> {:ok, primary}
           {:error, _reason} = err -> err
         end
+    end
+  end
+
+  @spec resolve_non_pending_primary(map(), String.t(), String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  defp resolve_non_pending_primary(primary, rollback_path, active_move_token) do
+    case read_transfer_pending_for_primary(rollback_path, primary, active_move_token) do
+      :none -> {:ok, primary}
+      {:interrupted, info} -> {:error, {:interrupted_folder_transfer, info}}
+      {:error, _reason} = err -> err
+    end
+  end
+
+  @spec read_transfer_pending_for_primary(String.t(), map(), String.t() | nil) ::
+          :none | {:interrupted, map()} | {:error, term()}
+  defp read_transfer_pending_for_primary(rollback_path, primary, active_move_token) do
+    case File.read(rollback_path) do
+      {:ok, json} -> check_transfer_pending_envelope(json, primary, active_move_token)
+      {:error, :enoent} -> :none
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec check_transfer_pending_envelope(String.t(), map(), String.t() | nil) ::
+          :none | {:interrupted, map()} | {:error, term()}
+  defp check_transfer_pending_envelope(json, primary, active_move_token) do
+    case decode_json(json) do
+      {:ok,
+       %{
+         "rollback_token" => token,
+         "transfer_pending" => %{"source_dir" => src, "target_dir" => dst} = info
+       }}
+      when is_binary(src) and is_binary(dst) ->
+        if active_move_token == token or primary_working_folder_root(primary) == dst do
+          :none
+        else
+          {:interrupted, normalize_transfer_pending(info)}
+        end
+
+      {:ok, _envelope} ->
+        :none
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec primary_working_folder_root(map()) :: String.t() | nil
+  defp primary_working_folder_root(data) do
+    case record_conversation(data) do
+      %{"working_folder" => %{"root" => root}} when is_binary(root) -> root
+      _other -> nil
     end
   end
 
@@ -1703,23 +1771,23 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec read_rollback_record(String.t(), String.t() | :any) ::
+  @spec read_rollback_record(String.t(), String.t() | :any, String.t() | nil) ::
           {:ok, map()} | :no_rollback | {:error, term()}
-  defp read_rollback_record(rollback_path, expected_token) do
+  defp read_rollback_record(rollback_path, expected_token, active_move_token) do
     case File.read(rollback_path) do
-      {:ok, json} -> decode_rollback_envelope(json, expected_token)
+      {:ok, json} -> decode_rollback_envelope(json, expected_token, active_move_token)
       {:error, :enoent} -> :no_rollback
       {:error, _reason} = error -> error
     end
   end
 
-  @spec decode_rollback_envelope(String.t(), String.t() | :any) ::
+  @spec decode_rollback_envelope(String.t(), String.t() | :any, String.t() | nil) ::
           {:ok, map()} | :no_rollback | {:error, term()}
-  defp decode_rollback_envelope(json, expected_token) do
+  defp decode_rollback_envelope(json, expected_token, active_move_token) do
     case decode_json(json) do
       {:ok, %{"rollback_token" => token} = envelope} ->
         if expected_token == :any or expected_token == token do
-          extract_rollback_payload(envelope)
+          extract_rollback_payload(envelope, active_move_token == token)
         else
           :no_rollback
         end
@@ -1732,13 +1800,36 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec extract_rollback_payload(map()) :: {:ok, map()} | {:error, term()}
-  defp extract_rollback_payload(%{"no_previous_record" => true}), do: {:error, :enoent}
+  @spec extract_rollback_payload(map(), boolean()) :: {:ok, map()} | {:error, term()}
+  defp extract_rollback_payload(
+         %{"transfer_pending" => %{"source_dir" => src, "target_dir" => dst} = info},
+         false
+       )
+       when is_binary(src) and is_binary(dst),
+       do: {:error, {:interrupted_folder_transfer, normalize_transfer_pending(info)}}
 
-  defp extract_rollback_payload(%{"previous_json" => prev_json}) when is_binary(prev_json),
-    do: decode_primary_json(prev_json)
+  defp extract_rollback_payload(%{"no_previous_record" => true}, _ignore_transfer_pending),
+    do: {:error, :enoent}
 
-  defp extract_rollback_payload(_other), do: {:error, :invalid_session_record}
+  defp extract_rollback_payload(%{"previous_json" => prev_json}, _ignore_transfer_pending)
+       when is_binary(prev_json),
+       do: decode_primary_json(prev_json)
+
+  defp extract_rollback_payload(_other, _ignore_transfer_pending),
+    do: {:error, :invalid_session_record}
+
+  @spec normalize_transfer_pending(map()) :: %{
+          source_dir: String.t(),
+          target_dir: String.t(),
+          entries: [String.t()]
+        }
+  defp normalize_transfer_pending(%{"source_dir" => src, "target_dir" => dst} = info) do
+    %{
+      source_dir: src,
+      target_dir: dst,
+      entries: Map.get(info, "entries", [])
+    }
+  end
 
   @spec folder_commit_pending_token(map()) :: String.t() | nil
   defp folder_commit_pending_token(data) do
@@ -1938,9 +2029,25 @@ defmodule MingaAgent.SessionStore do
     path = session_record_path(session_id, config_dir)
 
     with :ok <- validate_presentation_id(session_id),
-         :ok <- validate_artifact_opts(opts) do
+         :ok <- validate_artifact_opts(opts, [:transfer_manifest]) do
       with_record_workflow(path, fn ->
-        write_folder_rollback_checkpoint(path, synchronous_mode(opts))
+        write_folder_rollback_checkpoint(
+          path,
+          Keyword.get(opts, :transfer_manifest),
+          synchronous_mode(opts)
+        )
+      end)
+    end
+  end
+
+  @doc "Clears the pending file-transfer flag from a staged rollback checkpoint after all files return cleanly to scratch."
+  @spec clear_folder_transfer_pending(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def clear_folder_transfer_pending(session_id, config_dir \\ nil) when is_binary(session_id) do
+    path = session_record_path(session_id, config_dir)
+
+    with :ok <- validate_presentation_id(session_id) do
+      with_record_workflow(path, fn ->
+        drop_transfer_pending_from_checkpoint(path, synchronous_mode([]))
       end)
     end
   end
@@ -1957,29 +2064,56 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec write_folder_rollback_checkpoint(String.t(), :full | :off) ::
+  @spec write_folder_rollback_checkpoint(String.t(), map() | nil, :full | :off) ::
           {:ok, {:staged | :already_staged, String.t()}} | {:error, term()}
-  defp write_folder_rollback_checkpoint(path, synchronous) do
+  defp write_folder_rollback_checkpoint(path, transfer_manifest, synchronous) do
     rollback_path = folder_rollback_path_for_record(path)
 
     case existing_pending_rollback_token(path, rollback_path) do
       {:ok, existing_token} ->
-        {:ok, {:already_staged, existing_token}}
+        maybe_attach_transfer_pending(
+          rollback_path,
+          transfer_manifest,
+          existing_token,
+          synchronous
+        )
 
       :create_new ->
-        create_folder_rollback_checkpoint(path, rollback_path, synchronous)
+        create_folder_rollback_checkpoint(path, rollback_path, transfer_manifest, synchronous)
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  @spec create_folder_rollback_checkpoint(String.t(), String.t(), :full | :off) ::
+  @spec maybe_attach_transfer_pending(String.t(), map() | nil, String.t(), :full | :off) ::
+          {:ok, {:already_staged, String.t()}} | {:error, term()}
+  defp maybe_attach_transfer_pending(_rollback_path, nil, existing_token, _synchronous),
+    do: {:ok, {:already_staged, existing_token}}
+
+  defp maybe_attach_transfer_pending(
+         rollback_path,
+         transfer_manifest,
+         existing_token,
+         synchronous
+       ) do
+    with {:ok, json} <- File.read(rollback_path),
+         {:ok, envelope} when is_map(envelope) <- decode_json(json) do
+      updated = put_transfer_pending(envelope, transfer_manifest)
+
+      case atomic_write_private_result(rollback_path, JSON.encode!(updated), nil, synchronous) do
+        {:ok, :durable} -> {:ok, {:already_staged, existing_token}}
+        {:error, reason, _phase} -> {:error, reason}
+      end
+    end
+  end
+
+  @spec create_folder_rollback_checkpoint(String.t(), String.t(), map() | nil, :full | :off) ::
           {:ok, {:staged, String.t()}} | {:error, term()}
-  defp create_folder_rollback_checkpoint(path, rollback_path, synchronous) do
+  defp create_folder_rollback_checkpoint(path, rollback_path, transfer_manifest, synchronous) do
     token = new_folder_rollback_token()
 
-    with {:ok, contents} <- previous_envelope_for_rollback(path, token),
+    with {:ok, contents} <- previous_envelope_for_rollback(path, token, transfer_manifest),
          :ok <- ensure_private_dir(Path.dirname(rollback_path)),
          {:ok, :durable} <-
            atomic_write_private_result(rollback_path, contents, nil, synchronous) do
@@ -1996,7 +2130,18 @@ defmodule MingaAgent.SessionStore do
     case primary_rollback_status(path) do
       {:ok, :pending} -> read_existing_rollback_token(rollback_path)
       {:ok, :missing} -> read_existing_rollback_token(rollback_path)
-      {:ok, :superseded} -> :create_new
+      {:ok, :superseded} -> check_superseded_rollback(path, rollback_path)
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec check_superseded_rollback(String.t(), String.t()) :: :create_new | {:error, term()}
+  defp check_superseded_rollback(path, rollback_path) do
+    with {:ok, primary} <- read_and_decode_primary(path),
+         :none <- read_transfer_pending_for_primary(rollback_path, primary, nil) do
+      :create_new
+    else
+      {:interrupted, info} -> {:error, {:interrupted_folder_transfer, info}}
       {:error, _reason} = error -> error
     end
   end
@@ -2005,9 +2150,16 @@ defmodule MingaAgent.SessionStore do
           {:ok, String.t()} | :create_new | {:error, term()}
   defp read_existing_rollback_token(rollback_path) do
     with {:ok, json} <- File.read(rollback_path),
-         {:ok, %{"rollback_token" => token}} when is_binary(token) and token != "" <-
-           decode_json(json) do
-      {:ok, token}
+         {:ok, %{"rollback_token" => token} = envelope}
+         when is_binary(token) and token != "" <- decode_json(json) do
+      case envelope do
+        %{"transfer_pending" => %{"source_dir" => src, "target_dir" => dst} = info}
+        when is_binary(src) and is_binary(dst) ->
+          {:error, {:interrupted_folder_transfer, normalize_transfer_pending(info)}}
+
+        _other ->
+          {:ok, token}
+      end
     else
       {:error, :enoent} -> :create_new
       {:ok, _other} -> :create_new
@@ -2036,20 +2188,58 @@ defmodule MingaAgent.SessionStore do
   defp new_folder_rollback_token,
     do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
-  @spec previous_envelope_for_rollback(String.t(), String.t()) ::
+  @spec previous_envelope_for_rollback(String.t(), String.t(), map() | nil) ::
           {:ok, String.t()} | {:error, term()}
-  defp previous_envelope_for_rollback(path, token) do
-    case File.read(path) do
-      {:ok, json} ->
-        {:ok, JSON.encode!(%{"rollback_token" => token, "previous_json" => json})}
+  defp previous_envelope_for_rollback(path, token, transfer_manifest) do
+    base =
+      case File.read(path) do
+        {:ok, json} -> {:ok, %{"rollback_token" => token, "previous_json" => json}}
+        {:error, :enoent} -> {:ok, %{"rollback_token" => token, "no_previous_record" => true}}
+        {:error, _reason} = error -> error
+      end
 
-      {:error, :enoent} ->
-        {:ok, JSON.encode!(%{"rollback_token" => token, "no_previous_record" => true})}
-
-      {:error, _reason} = error ->
-        error
+    case base do
+      {:ok, envelope} -> {:ok, JSON.encode!(put_transfer_pending(envelope, transfer_manifest))}
+      {:error, _reason} = error -> error
     end
   end
+
+  @spec put_transfer_pending(map(), map() | nil) :: map()
+  defp put_transfer_pending(envelope, nil), do: envelope
+
+  defp put_transfer_pending(envelope, %{source_dir: src, target_dir: dst, entries: entries}) do
+    Map.put(envelope, "transfer_pending", %{
+      "source_dir" => src,
+      "target_dir" => dst,
+      "entries" => entries
+    })
+  end
+
+  @spec drop_transfer_pending_from_checkpoint(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp drop_transfer_pending_from_checkpoint(path, synchronous) do
+    rollback_path = folder_rollback_path_for_record(path)
+
+    with {:ok, json} <- File.read(rollback_path),
+         {:ok, envelope} when is_map(envelope) <- decode_json(json) do
+      write_cleaned_checkpoint(rollback_path, envelope, synchronous)
+    else
+      {:error, :enoent} -> :ok
+      {:ok, _other} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec write_cleaned_checkpoint(String.t(), map(), :full | :off) :: :ok | {:error, term()}
+  defp write_cleaned_checkpoint(rollback_path, %{"transfer_pending" => _} = envelope, synchronous) do
+    cleaned = Map.delete(envelope, "transfer_pending")
+
+    case atomic_write_private_result(rollback_path, JSON.encode!(cleaned), nil, synchronous) do
+      {:ok, :durable} -> :ok
+      {:error, reason, _phase} -> {:error, reason}
+    end
+  end
+
+  defp write_cleaned_checkpoint(_rollback_path, _envelope, _synchronous), do: :ok
 
   @spec remove_folder_rollback_file(String.t(), keyword(), :full | :off) :: :ok | {:error, term()}
   defp remove_folder_rollback_file(path, opts, synchronous) do

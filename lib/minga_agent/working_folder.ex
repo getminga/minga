@@ -26,6 +26,7 @@ defmodule MingaAgent.WorkingFolder do
           | {:elsewhere, t()}
           | {:gone, :project | :folder | :scratch, String.t()}
           | {:refused, String.t()}
+          | {:uncertain_move, String.t()}
           | :not_recorded
 
   @typedoc "A folder as a saved conversation records it. `nil` is a record without a folder entry."
@@ -322,6 +323,9 @@ defmodule MingaAgent.WorkingFolder do
   def stored({:unavailable, {:gone, kind, root}}),
     do: %{"kind" => Atom.to_string(kind), "root" => root}
 
+  def stored({:unavailable, {:uncertain_move, path}}),
+    do: %{"kind" => "uncertain_move", "root" => path}
+
   # A conversation shown somewhere else keeps the folder its record names, never this session's.
   def stored({:unavailable, {:elsewhere, recorded}}), do: stored(recorded)
   def stored({:unavailable, :not_recorded}), do: nil
@@ -463,6 +467,7 @@ defmodule MingaAgent.WorkingFolder do
   def read_only?({:unavailable, {:elsewhere, _recorded}}), do: true
   def read_only?({:unavailable, {:gone, _kind, _path}}), do: true
   def read_only?({:unavailable, {:refused, _path}}), do: true
+  def read_only?({:unavailable, {:uncertain_move, _path}}), do: true
   def read_only?({:unavailable, :not_recorded}), do: true
   def read_only?(_folder_or_new_without), do: false
 
@@ -591,6 +596,10 @@ defmodule MingaAgent.WorkingFolder do
   def refusal({:unavailable, {:refused, path}}) do
     "This conversation can only be read: its folder is too broad for Minga to work in. " <>
       "Start a new conversation. The folder was #{Project.collapse_home(path)}."
+  end
+
+  def refusal({:unavailable, {:uncertain_move, path}}) do
+    "This conversation can only be read: the last folder move could not be confirmed on disk, and transferred files may remain at #{Project.collapse_home(path)}. Reopen the conversation before continuing."
   end
 
   def refusal({:unavailable, :not_recorded}) do
