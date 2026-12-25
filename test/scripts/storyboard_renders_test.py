@@ -712,6 +712,21 @@ class GtkTranscriptSelectionTest(unittest.TestCase):
         selected = renders.select_gtk_transcripts(self.out)
         self.assertEqual(selected, [basic_gtk])
 
+    def test_onboarding_scenario_requires_and_selects_paired_compact_480_gtk4_transcript(self):
+        self.write_manifest(
+            ["start.onboarding.keys"],
+            [{"id": "start.onboarding.keys", "status": "built"}],
+        )
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-1440.json")
+        self.touch_transcript("start.onboarding.keys", "macos-catppuccin_frappe-480.json")
+        gtk_1440 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-1440.json")
+        with self.assertRaisesRegex(renders.Failure, "gtk4-catppuccin_frappe-480.json"):
+            renders.select_gtk_transcripts(self.out)
+
+        gtk_480 = self.touch_transcript("start.onboarding.keys", "gtk4-catppuccin_frappe-480.json")
+        selected = renders.select_gtk_transcripts(self.out)
+        self.assertEqual(selected, [gtk_1440, gtk_480])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ defmodule Minga.Storyboard.RegistryTest do
   alias Minga.Test.Storyboard.Inventory
   alias Minga.Test.Storyboard.Model
   alias Minga.Test.Storyboard.Registry
+  alias Minga.Test.Storyboard.Render
   alias Minga.Test.Storyboard.Session
 
   @moduletag :storyboard
@@ -520,34 +521,64 @@ defmodule Minga.Storyboard.RegistryTest do
       test "#{entry.id} is reached by its key path and matches its design checks" do
         entry = Registry.fetch!(@id)
 
-        Explorer.with_session(fn -> Registry.drive(entry) end, fn session ->
-          model = Session.model(session)
-          classified = Registry.classify(model)
+        for opts <- drive_options(entry.id) do
+          Explorer.with_session(fn -> Registry.drive(entry, opts) end, fn session ->
+            model = Session.model(session)
+            classified = Registry.classify(model)
 
-          assert classified == entry.id,
-                 "#{entry.id} via #{inspect(entry.reach)} classified as #{inspect(classified)}: " <>
-                   Minga.Test.Storyboard.Model.signature(model)
+            assert classified == entry.id,
+                   "#{entry.id} via #{inspect(entry.reach)} classified as #{inspect(classified)}: " <>
+                     Minga.Test.Storyboard.Model.signature(model)
 
-          if entry.checks != [] do
-            failures =
-              for %Check{pending: nil} = check <- entry.checks,
-                  {:error, message} <- [Check.run(check, model)],
-                  do: "#{check.name}: #{message}"
+            if entry.checks != [] do
+              failures =
+                for %Check{pending: nil} = check <- entry.checks,
+                    {:error, message} <- [Check.run(check, model)],
+                    do: "#{check.name}: #{message}"
 
-            assert failures == [],
-                   "#{entry.id} differs from its design:\n" <> Enum.join(failures, "\n")
+              assert failures == [],
+                     "#{entry.id} differs from its design:\n" <> Enum.join(failures, "\n")
 
-            promoted =
-              for %Check{pending: issue} = check <- entry.checks,
-                  issue != nil,
-                  Check.run(check, model) == :ok,
-                  do: "#{check.name} (##{issue})"
+              promoted =
+                for %Check{pending: issue} = check <- entry.checks,
+                    issue != nil,
+                    Check.run(check, model) == :ok,
+                    do: "#{check.name} (##{issue})"
 
-            assert promoted == [],
-                   "#{entry.id}: pending checks now pass; make them active with Check.new/2: #{inspect(promoted)}"
-          end
-        end)
+              assert promoted == [],
+                     "#{entry.id}: pending checks now pass; make them active with Check.new/2: #{inspect(promoted)}"
+            end
+          end)
+        end
       end
+    end
+  end
+
+  test "desktop-only onboarding scenarios are driven with explicit supported desktop capabilities" do
+    assert drive_options("start.onboarding.keys") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.appearance") == [
+             [capabilities: Render.capabilities(:macos)],
+             [capabilities: Render.capabilities(:gtk4)]
+           ]
+
+    assert drive_options("start.onboarding.ai") == [
+             [capabilities: Render.capabilities(:macos)]
+           ]
+
+    assert drive_options("edit.plain") == [[]]
+  end
+
+  @spec drive_options(String.t()) :: [keyword()]
+  defp drive_options(id) do
+    if Render.desktop_only?(id) do
+      for frontend <- Render.desktop_frontends(id),
+          do: [capabilities: Render.capabilities(frontend)]
+    else
+      [[]]
     end
   end
 

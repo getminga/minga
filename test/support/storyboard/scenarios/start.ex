@@ -11,6 +11,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
   alias Minga.Test.Storyboard.Check
   alias Minga.Test.Storyboard.Entry
   alias Minga.Test.Storyboard.Model
+  alias Minga.Test.Storyboard.Render
 
   @doc "Every `start` entry."
   @spec entries() :: [Entry.t()]
@@ -261,7 +262,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.onboarding.keys",
         reach: "esc : setup ↩",
-        start: [place: :outside, no_projects: true],
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
         recognize: &onboarding_step?(&1, "keys"),
         click_reach: {:pending, 6096},
         checks: [
@@ -277,7 +278,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Start do
       ),
       Entry.built("start.onboarding.appearance",
         reach: "esc : setup ↩ ↩",
-        start: [place: :outside, no_projects: true],
+        start: [place: :outside, no_projects: true, capabilities: Render.capabilities(:macos)],
         recognize: &onboarding_step?(&1, "appearance"),
         click_reach: {:pending, 6096},
         checks: [
