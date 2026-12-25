@@ -441,8 +441,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         resolve_unconfirmed_clear(commit_token, :write_outcome_unconfirmed, ctx, receipt)
 
       {:error, :noproc} ->
-        drain_commit_observer(commit_token)
-        reconcile_unconfirmed_clear(:noproc, :noproc, ctx, receipt)
+        resolve_writer_exit(commit_token, :noproc, ctx, receipt)
 
       {:error, reason} ->
         drain_commit_observer(commit_token)

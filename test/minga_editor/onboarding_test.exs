@@ -1162,6 +1162,47 @@ defmodule MingaEditor.OnboardingTest do
       assert File.read!(config_path) == original_config
     end
 
+    test "Finish rolls back config.exs on :noproc even if gui_settings.exs was externally edited after preflight" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      File.write!(config_path, original_config)
+
+      File.write!(
+        gui_path,
+        "use Minga.Config\n\nset :theme, :catppuccin_latte\nset :wrap, true\n"
+      )
+
+      writer_name = :"onboarding_noproc_writer_#{System.unique_integer([:positive])}"
+      {:ok, _writer} = Writer.start_link(name: writer_name, path: gui_path, debounce_ms: 10_000)
+
+      external_gui = "use Minga.Config\n\nset :tab_width, 4\n"
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(
+          writer_server: writer_name,
+          config_write_opts: [
+            before_commit: fn ->
+              :ok = GenServer.stop(writer_name, :normal)
+              File.write!(gui_path, external_gui)
+            end
+          ]
+        )
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "settings writer process is not running"
+      assert File.read!(config_path) == original_config
+      assert File.read!(gui_path) == external_gui
+    end
+
     test "Finish treats writer exit with lost commit worker as explicit uncertain outcome" do
       dir = tmp_dir()
       config_path = Path.join(dir, "config.exs")
