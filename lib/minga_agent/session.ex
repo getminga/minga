@@ -3419,7 +3419,8 @@ defmodule MingaAgent.Session do
   end
 
   # Trust for the whole shell tool is bound to the sandbox settings like every other shell grant.
-  defp session_call({:set_tool_trust, "shell", scope}, _from, state) do
+  defp session_call({:set_tool_trust, "shell", scope}, _from, state)
+       when scope in [:session, :turn] do
     execution =
       TurnExecution.put_bound_trust(
         state.turn_execution,
@@ -3431,9 +3432,14 @@ defmodule MingaAgent.Session do
     {:reply, :ok, revise_tool_policy(state, execution)}
   end
 
-  defp session_call({:set_tool_trust, name, scope}, _from, state) do
+  defp session_call({:set_tool_trust, name, scope}, _from, state)
+       when is_binary(name) and scope in [:session, :turn] do
     execution = TurnExecution.put_trust(state.turn_execution, name, scope)
     {:reply, :ok, revise_tool_policy(state, execution)}
+  end
+
+  defp session_call({:set_tool_trust, _name, _scope}, _from, state) do
+    {:reply, {:error, :invalid_scope}, state}
   end
 
   defp session_call(:restart_provider, _from, state) do
@@ -5562,7 +5568,7 @@ defmodule MingaAgent.Session do
       # or a per-tool permission), and the standard card with exact-command trust answers it.
       {nil, Offer.standard()}
     else
-      escalation_terms(state, command, access, {reason, cause, root, home}, values)
+      escalation_terms(state, command, access, {reason, cause, home}, values)
     end
   end
 
@@ -5570,10 +5576,10 @@ defmodule MingaAgent.Session do
           state(),
           String.t(),
           Access.t(),
-          {String.t(), Offer.unconfined_cause(), String.t() | nil, String.t() | nil},
+          {String.t(), Offer.unconfined_cause(), String.t() | nil},
           map()
         ) :: {TurnExecution.rule_context(), Offer.t()}
-  defp escalation_terms(state, command, access, {reason, cause, root, home}, values) do
+  defp escalation_terms(state, command, access, {reason, cause, home}, values) do
     offer_opts = [
       access: access,
       reason: reason,
@@ -5583,9 +5589,10 @@ defmodule MingaAgent.Session do
     ]
 
     if rules_apply?(values) do
-      project_rules = project_rules(root)
+      rule_root = project_rule_root(state)
+      project_rules = project_rules(rule_root)
       trusted = TurnExecution.session_rules(state.turn_execution) ++ project_rules
-      project_root = if ProjectRules.savable?(root), do: root
+      project_root = if ProjectRules.savable?(rule_root), do: rule_root
 
       offer =
         Offer.shell([
@@ -5623,7 +5630,16 @@ defmodule MingaAgent.Session do
   defp session_root(%{working_folder: nil}), do: nil
   defp session_root(%{working_folder: folder}), do: MingaAgent.WorkingFolder.root(folder)
 
+  # Scratch and unavailable folders never load, offer, or save project-local shell trust rules.
+  @spec project_rule_root(state()) :: String.t() | nil
+  defp project_rule_root(%{working_folder: folder}) do
+    if MingaAgent.WorkingFolder.project_config_allowed?(folder),
+      do: MingaAgent.WorkingFolder.root(folder)
+  end
+
   @spec project_rules(String.t() | nil) :: [MingaAgent.ShellRules.Rule.t()]
+  defp project_rules(nil), do: []
+
   defp project_rules(root) do
     case ProjectRules.load(root) do
       {:ok, rules} ->
@@ -5681,20 +5697,24 @@ defmodule MingaAgent.Session do
        )
        when is_binary(root) do
     state =
-      case ProjectRules.add(root, rules) do
-        {:ok, _saved} ->
-          append_system_message(
-            state,
-            "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
-            :info
-          )
+      if project_rule_root(state) == root do
+        case ProjectRules.add(root, rules) do
+          {:ok, _saved} ->
+            append_system_message(
+              state,
+              "Saved for this project: #{ShellRules.describe(rules)} runs without asking (#{Minga.Project.collapse_home(ProjectRules.path(root))}).",
+              :info
+            )
 
-        {:error, reason} ->
-          append_system_message(
-            state,
-            "Could not save the rule for this project (#{inspect(reason)}). #{ShellRules.describe(rules)} is trusted for this session only.",
-            :error
-          )
+          {:error, reason} ->
+            append_system_message(
+              state,
+              "Could not save the rule for this project (#{inspect(reason)}). #{ShellRules.describe(rules)} is trusted for this session only.",
+              :error
+            )
+        end
+      else
+        state
       end
 
     {state, approval, :approve_rule_project}
@@ -14497,8 +14517,14 @@ defmodule MingaAgent.Session do
       thinking_level: provider_thinking_level(provider_state),
       active_skill_names:
         selected_skill_names(state, provider_active_skill_names(provider_state)),
-      project_root: provider_project_root(provider_state, state)
+      project_root: provider_project_root(provider_state, state),
+      working_folder: subagent_working_folder(state)
     )
+  end
+
+  @spec subagent_working_folder(state()) :: MingaAgent.WorkingFolder.t() | nil
+  defp subagent_working_folder(state) do
+    state.working_folder || Keyword.get(state.provider.opts, :working_folder)
   end
 
   @spec selected_skill_names(state(), [String.t()]) :: [String.t()]
@@ -18384,7 +18410,7 @@ defmodule MingaAgent.Session do
          :ok <- ensure_matching_move_fence(state, expected_fence),
          :ok <- ensure_valid_move_destination(new_folder),
          :ok <- run_before_commit(before_commit) do
-      perform_working_folder_change(state, new_folder)
+      perform_working_folder_change(state, new_folder, deadline_ms, before_commit)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -18439,9 +18465,13 @@ defmodule MingaAgent.Session do
     if MingaAgent.WorkingFolder.available?(folder), do: :ok, else: {:error, :invalid_folder}
   end
 
-  @spec perform_working_folder_change(state(), MingaAgent.WorkingFolder.t()) ::
-          {:reply, :ok | {:error, term()}, state()}
-  defp perform_working_folder_change(state, new_folder) do
+  @spec perform_working_folder_change(
+          state(),
+          MingaAgent.WorkingFolder.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp perform_working_folder_change(state, new_folder, deadline_ms, before_commit) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
     updated_opts = rebind_provider_folder_opts(state.provider.opts, new_folder, new_root)
@@ -18474,7 +18504,9 @@ defmodule MingaAgent.Session do
           restarted,
           previous_provider_running?,
           new_folder,
-          new_root
+          new_root,
+          deadline_ms,
+          before_commit
         )
 
       {failed, {:error, reason}} ->
@@ -18488,25 +18520,42 @@ defmodule MingaAgent.Session do
           state(),
           boolean(),
           MingaAgent.WorkingFolder.t(),
-          String.t()
+          String.t(),
+          integer() | nil,
+          (-> :ok | {:error, term()}) | nil
         ) :: {:reply, :ok | {:error, term()}, state()}
-  defp commit_working_folder_change(previous, restarted, previous_running?, new_folder, new_root) do
-    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
-    candidate = append_system_message(restarted, notice, :info)
+  defp commit_working_folder_change(
+         previous,
+         restarted,
+         previous_running?,
+         new_folder,
+         new_root,
+         deadline_ms,
+         before_commit
+       ) do
+    with :ok <- ensure_move_deadline(deadline_ms),
+         :ok <- run_before_commit(before_commit),
+         {:ok, persisted} <- persist_moved_session(restarted, new_root) do
+      final =
+        persisted
+        |> notify_messages_changed()
+        |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
 
-    case persist_session_transition(candidate) do
-      {:ok, persisted} ->
-        final =
-          persisted
-          |> notify_messages_changed()
-          |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
-
-        {:reply, :ok, final}
-
+      {:reply, :ok, final}
+    else
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         {:reply, {:error, reason}, restored}
     end
+  end
+
+  @spec persist_moved_session(state(), String.t()) :: {:ok, state()} | {:error, term()}
+  defp persist_moved_session(restarted, new_root) do
+    notice = "Working folder changed to #{Minga.Project.collapse_home(new_root)}."
+
+    restarted
+    |> append_system_message(notice, :info)
+    |> persist_session_transition()
   end
 
   @spec rollback_working_folder_change(state(), state(), boolean()) :: state()

@@ -195,6 +195,21 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case newProjectModalChange(pathText: String)
     case newProjectModalSubmit
     case newProjectModalCancel
+    case onboardingSelectStep(stepID: String)
+    case onboardingNext
+    case onboardingBack
+    case onboardingFinish
+    case onboardingSkip
+    case onboardingCancel
+    case onboardingSetEditingModel(editingModel: UInt8)
+    case onboardingSetTheme(themeID: String)
+    case onboardingSetFontFamily(fontFamily: String)
+    case onboardingCustomFontFocus(focused: Bool)
+    case onboardingCustomFontChange(text: String)
+    case onboardingSetFontSize(fontSize: UInt8)
+    case onboardingSetFontLigatures(enabled: Bool)
+    case onboardingCopyConfigPreview
+    case onboardingSetAvailableFonts(families: String)
     /// A pointer interaction with the committed row and its approval offer, if any.
     case tasksDrawerAction(rowID: String, action: String, offer: UInt64, targetVisible: Bool = false)
     /// A raw key in the committed Tasks drawer. The BEAM resolves the binding.
@@ -204,9 +219,6 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case surfaceAction(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64)
     /// Payload-bearing semantic intent from a shared structured list (0..127) or popover card (128..255) surface (`0x8A`).
     case surfaceActionPayload(surface: Wire.SurfaceID, offer: UInt64, actionID: String, rowID: UInt64, auxID: UInt64, payload: String)
-    /// Close (0), retry (1) or put the cursor on a line (2, with its 1-based id) in the exact Show output run on screen.
-    case installOutputDrawerAction(offer: UInt64, kind: UInt8, line: UInt32)
-    case outputDrawerAction(offer: UInt64, streamInstance: UInt32, intent: Wire.OutputDrawerIntent)
     /// A click on a "needs you" notification: the BEAM opens the tasks drawer on the alert's task.
     case agentNotificationOpen(alert: UUID)
     case pickerQueryChanged(generation: UInt32, editSequence: UInt32, text: String)

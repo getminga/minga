@@ -1,6 +1,8 @@
 defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
   use ExUnit.Case, async: true
 
+  alias Minga.Frontend.Adapter.GUI.Caches
+  alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.RenderModel.UI.EmptyList
   alias Minga.RenderModel.UI.EmptyState
   alias MingaEditor.RenderModel.UI.EmptyStateBuilder
@@ -325,6 +327,214 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilderTest do
              outside_chats.items
 
     assert outside_chats.empty == "No conversations yet. Type a prompt to start in Scratch."
+  end
+
+  test "large recent chat lists are bounded, keep active chats first and All sessions last, and encode inside 65,535 bytes with a max draft" do
+    chats =
+      for i <- 1..300 do
+        %{
+          id: "chat-#{i}",
+          label: "Conversation #{i}: " <> String.duplicate("w", 200),
+          live_state: if(i in [280, 299], do: :needs_you, else: :done),
+          group: if(i in [280, 299], do: :active, else: :earlier),
+          target_label: "minga",
+          recency_label: "2m",
+          snippet: String.duplicate("s", 250)
+        }
+      end
+
+    long_files = for i <- 1..50, do: "lib/" <> String.duplicate("nested/", 10) <> "file_#{i}.ex"
+
+    lp =
+      home(
+        place: :project,
+        project_root: "/work/" <> String.duplicate("long-project-", 10),
+        git: %{branch: "feature/" <> String.duplicate("branch-", 20), changed: 42},
+        recents: long_files,
+        recent_chats: chats,
+        composer_text: String.duplicate("λ", div(EmptyState.max_composer_bytes(), 2))
+      )
+
+    model = EmptyStateBuilder.build(ctx(lp))
+
+    recent = section(model, :recent)
+    assert length(recent.items) == EmptyState.max_primary_rows()
+
+    chats_section = section(model, :recent_chats)
+    assert length(chats_section.items) <= EmptyState.max_recent_chats() + 1
+    assert length(chats_section.items) <= EmptyState.max_section_items()
+
+    [first_chat, second_chat | _rest] = chats_section.items
+    assert first_chat.id == "task-chat-280"
+    assert second_chat.id == "task-chat-299"
+    assert List.last(chats_section.items).id == "action-agent_session_history"
+    assert List.last(chats_section.items).label == "All sessions"
+
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
+  end
+
+  test "retains the same recent chat rows when focus moves onto a max-length chat ID or composer focus toggles" do
+    max_raw_id = fn i -> "#{String.duplicate("c", 247)}-#{String.pad_leading("#{i}", 2, "0")}" end
+
+    base_chats =
+      for i <- 1..EmptyState.max_recent_chats() do
+        %{
+          id: max_raw_id.(i),
+          label: "Chat #{i} #{String.duplicate("l", 100)}",
+          live_state: :done,
+          group: :earlier,
+          target_label: String.duplicate("p", 64),
+          recency_label: String.duplicate("r", 32),
+          snippet: if(i == 50, do: "", else: String.duplicate("s", 50))
+        }
+      end
+
+    # Use a long project root, git branch, and recents so 50 chats sit close to the 32,767-byte non-composer budget.
+    long_files =
+      for i <- 1..EmptyState.max_primary_rows(),
+          do: "lib/#{String.duplicate("dir_", 35)}file_#{i}.ex"
+
+    max_composer = String.duplicate("a", EmptyState.max_composer_bytes())
+
+    build_with = fn chats, focused_id, composer_focused? ->
+      lp =
+        home(
+          place: :project,
+          project_root: "/work/#{String.duplicate("p", 120)}",
+          git: %{branch: String.duplicate("b", 120), changed: 12},
+          recents: long_files,
+          recent_chats: chats,
+          composer_text: max_composer
+        )
+
+      lp = %{lp | focused_id: focused_id, composer_focused?: composer_focused?}
+      EmptyStateBuilder.build(ctx(lp))
+    end
+
+    # First prove the exact 65,535-byte ceiling: all 50 chats fit when focused on chat 50's 255-byte ID.
+    probe_chats = base_chats
+
+    last_item_id = Launchpad.task_id(max_raw_id.(50))
+    assert byte_size(last_item_id) == 255
+
+    probe_model = build_with.(probe_chats, last_item_id, false)
+
+    probe_retained =
+      probe_model
+      |> section(:recent_chats)
+      |> Map.fetch!(:items)
+      |> Enum.filter(&(&1.kind == :recent_chat))
+      |> Enum.map(& &1.id)
+
+    assert length(probe_retained) == 50
+
+    {probe_cmd, _} = EmptyStateEncoder.encode(probe_model, Caches.new())
+    <<_op::8, probe_len::16, _::binary-size(probe_len)>> = probe_cmd
+    slack = EmptyState.max_payload_bytes() - probe_len
+    assert slack >= 0
+
+    # Spread slack across snippets (up to 160 bytes each) until chat 50 hits the exact 65,535-byte ceiling.
+    {exact_chats, left} =
+      probe_chats
+      |> Enum.reverse()
+      |> Enum.map_reduce(slack, fn chat, remaining ->
+        room = 160 - byte_size(chat.snippet)
+        add = min(remaining, room)
+        {%{chat | snippet: chat.snippet <> String.duplicate("x", add)}, remaining - add}
+      end)
+
+    assert left == 0
+    exact_chats = Enum.reverse(exact_chats)
+
+    on_action = build_with.(exact_chats, "action-project_find_file", false)
+    on_last = build_with.(exact_chats, last_item_id, false)
+    on_composer = build_with.(exact_chats, nil, true)
+
+    chat_ids = fn model ->
+      model
+      |> section(:recent_chats)
+      |> Map.fetch!(:items)
+      |> Enum.filter(&(&1.kind == :recent_chat))
+      |> Enum.map(& &1.id)
+    end
+
+    assert chat_ids.(on_action) == chat_ids.(on_last)
+    assert chat_ids.(on_action) == chat_ids.(on_composer)
+    assert on_last.focused_id == last_item_id
+    assert length(chat_ids.(on_last)) == 50
+
+    {exact_cmd, _} = EmptyStateEncoder.encode(on_last, Caches.new())
+    <<_op::8, exact_len::16, _::binary-size(exact_len)>> = exact_cmd
+    assert exact_len == EmptyState.max_payload_bytes()
+    assert on_composer.composer_focus_hint == ""
+    assert on_last.composer_focus_hint == "i"
+
+    # Second, push chat 50 just inside the unreserved 24-byte-focus budget (over the fixed 255-byte reservation).
+    # Both short and long focus must agree on the exact same retained rows.
+    chats_over_reserved =
+      Enum.map(exact_chats, fn chat ->
+        if chat.id == max_raw_id.(50) do
+          %{chat | label: chat.label <> "z"}
+        else
+          chat
+        end
+      end)
+
+    over_on_action = build_with.(chats_over_reserved, "action-project_find_file", false)
+    over_on_last = build_with.(chats_over_reserved, last_item_id, false)
+    over_on_49 = build_with.(chats_over_reserved, Launchpad.task_id(max_raw_id.(49)), false)
+
+    assert length(chat_ids.(over_on_action)) == 49
+    assert chat_ids.(over_on_action) == chat_ids.(over_on_last)
+    assert chat_ids.(over_on_action) == chat_ids.(over_on_49)
+    assert over_on_49.focused_id == Launchpad.task_id(max_raw_id.(49))
+  end
+
+  test "bounds live Vim shortcuts at UTF-8 boundaries before sizing and encoding" do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC '")
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC a a")
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC SPC")
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC p f")
+    :ok = Minga.Keymap.Active.unbind(keymap, :normal, "SPC a r")
+
+    # Distinct multi-byte `λ` sequences each format well over 255 bytes and cross byte 61 mid-codepoint.
+    long_tail = Enum.join(List.duplicate("λ", 100), " ")
+    sessions_seq = "SPC a " <> long_tail
+    find_seq = "SPC b " <> long_tail
+    review_seq = "SPC c " <> long_tail
+    assert byte_size(sessions_seq) > 255
+
+    :ok =
+      Minga.Keymap.Active.bind(keymap, :normal, sessions_seq, :agent_session_history, "Sessions")
+
+    :ok = Minga.Keymap.Active.bind(keymap, :normal, find_seq, :project_find_file, "Find")
+    :ok = Minga.Keymap.Active.bind(keymap, :normal, review_seq, :task_review, "Review")
+
+    context = ctx(home(review_count: 2), editing_model: :vim, platform: :macos)
+    context = put_in(context.intent.frame.keymap_server, keymap)
+
+    model = EmptyStateBuilder.build(context)
+
+    find_item =
+      model
+      |> section(:next)
+      |> Map.fetch!(:items)
+      |> Enum.find(&(&1.id == "action-project_find_file"))
+
+    sessions_item = model |> section(:recent_chats) |> Map.fetch!(:items) |> List.last()
+
+    for label <- [model.review_shortcut, find_item.chord, sessions_item.chord] do
+      assert String.valid?(label)
+      assert byte_size(label) <= 64
+      assert String.ends_with?(label, "…")
+    end
+
+    {cmd, _caches} = EmptyStateEncoder.encode(model, Caches.new())
+    <<_op::8, len::16, _payload::binary-size(len)>> = cmd
+    assert len <= EmptyState.max_payload_bytes()
   end
 
   describe "empty_list/4" do

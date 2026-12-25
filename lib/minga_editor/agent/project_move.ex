@@ -90,12 +90,15 @@ defmodule MingaEditor.Agent.ProjectMove do
           acquire_opts: keyword()
         }
 
+  @typedoc "Identity of a project-creation request."
+  @type create_attempt :: {:modal, reference()} | :prompt
+
   @typedoc "Message payload delivered from supervised tasks back to `MingaEditor`."
   @type event ::
           {:open_checked, String.t(), pid(), {:ok, WorkingFolder.t()} | {:error, move_error()}}
           | {:prepared, String.t(), pid(), String.t(), origin(), prepare_result()}
           | {:moved, String.t(), String.t(), origin(), execute_result()}
-          | {:project_created, create_result()}
+          | {:project_created, create_attempt(), create_result()}
 
   @doc "The refusal sentence shown when a turn is actively running."
   @spec busy_message() :: String.t()
@@ -142,13 +145,14 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec start_create_project(EditorState.t(), String.t()) :: EditorState.t()
   def start_create_project(state, input) when is_binary(input) do
     editor = self()
+    attempt = create_attempt(state)
 
     work = fn ->
       result = create_project_io(input)
-      send(editor, {:project_move_event, {:project_created, result}})
+      send(editor, {:project_move_event, {:project_created, attempt, result}})
     end
 
-    start_task(state, work, "Could not start project creation.")
+    start_task(state, work, "Could not start project creation.", attempt)
   end
 
   @doc "Completes a move asynchronously after the user answers the single `y/n` confirmation for non-empty scratch files."
@@ -261,31 +265,42 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  def receive_event(state, {:project_created, {:ok, canonical, true}}) do
-    state
-    |> close_new_project_modal()
-    |> register_and_activate_project(canonical)
-    |> NoticeWorkflow.publish("Created project: #{Project.collapse_home(canonical)}")
-    |> MingaEditor.schedule_render(16)
+  def receive_event(state, {:project_created, attempt, {:ok, canonical, created?}}) do
+    case resolve_create_target(state, attempt) do
+      :matching_modal ->
+        state
+        |> ModalWorkflow.close()
+        |> finish_created_project(canonical, created?)
+
+      :prompt_active ->
+        finish_created_project(state, canonical, created?)
+
+      :stale ->
+        state
+        |> register_known_project(canonical)
+        |> NoticeWorkflow.publish(stale_created_notice(canonical, created?))
+        |> MingaEditor.schedule_render(16)
+    end
   end
 
-  def receive_event(state, {:project_created, {:ok, canonical, false}}) do
-    state
-    |> close_new_project_modal()
-    |> register_and_activate_project(canonical)
-    |> NoticeWorkflow.publish("Activated project: #{Project.collapse_home(canonical)}")
-    |> MingaEditor.schedule_render(16)
-  end
-
-  def receive_event(state, {:project_created, {:error, reason}}) do
+  def receive_event(state, {:project_created, attempt, {:error, reason}}) do
     message = format_error(reason)
 
-    case new_project_modal(state) do
-      %NewProjectPayload{} = payload ->
-        ModalWorkflow.transition(state, {:new_project, NewProjectPayload.fail(payload, message)})
+    case resolve_create_target(state, attempt) do
+      :matching_modal ->
+        payload = new_project_modal(state)
 
-      nil ->
-        NoticeWorkflow.publish(state, message)
+        state
+        |> ModalWorkflow.transition({:new_project, NewProjectPayload.fail(payload, message)})
+        |> MingaEditor.schedule_render(16)
+
+      :prompt_active ->
+        state
+        |> NoticeWorkflow.publish_failure("Project creation failed: #{message}")
+        |> MingaEditor.schedule_render(16)
+
+      :stale ->
+        report_stale_create_error(state, message)
     end
   end
 
@@ -350,12 +365,78 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @spec close_new_project_modal(EditorState.t()) :: EditorState.t()
-  defp close_new_project_modal(state) do
+  @spec create_attempt(EditorState.t()) :: create_attempt()
+  defp create_attempt(state) do
     case new_project_modal(state) do
-      %NewProjectPayload{} -> ModalWorkflow.close(state)
-      nil -> state
+      %NewProjectPayload{attempt: ref} when is_reference(ref) -> {:modal, ref}
+      _other -> :prompt
     end
+  end
+
+  @spec resolve_create_target(EditorState.t(), create_attempt()) ::
+          :matching_modal | :prompt_active | :stale
+  defp resolve_create_target(state, {:modal, ref}) when is_reference(ref) do
+    case new_project_modal(state) do
+      %NewProjectPayload{attempt: ^ref, submitting?: true} -> :matching_modal
+      _other -> :stale
+    end
+  end
+
+  defp resolve_create_target(state, :prompt) do
+    case new_project_modal(state) do
+      nil -> :prompt_active
+      %NewProjectPayload{} -> :stale
+    end
+  end
+
+  @spec finish_created_project(EditorState.t(), String.t(), boolean()) :: EditorState.t()
+  defp finish_created_project(state, canonical, created?) do
+    case activate_created_project(state, canonical) do
+      {:ok, updated} ->
+        updated
+        |> NoticeWorkflow.publish(created_notice(canonical, created?))
+        |> MingaEditor.schedule_render(16)
+
+      {:error, reason} ->
+        state
+        |> NoticeWorkflow.publish_failure(activation_failure_message(canonical, created?, reason))
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec report_stale_create_error(EditorState.t(), String.t()) :: EditorState.t()
+  defp report_stale_create_error(state, message) do
+    case new_project_modal(state) do
+      %NewProjectPayload{} ->
+        state
+
+      nil ->
+        state
+        |> NoticeWorkflow.publish(message)
+        |> MingaEditor.schedule_render(16)
+    end
+  end
+
+  @spec created_notice(String.t(), boolean()) :: String.t()
+  defp created_notice(canonical, true), do: "Created project: #{Project.collapse_home(canonical)}"
+
+  defp created_notice(canonical, false),
+    do: "Activated project: #{Project.collapse_home(canonical)}"
+
+  @spec stale_created_notice(String.t(), boolean()) :: String.t()
+  defp stale_created_notice(canonical, true),
+    do: "Created project: #{Project.collapse_home(canonical)}"
+
+  defp stale_created_notice(canonical, false),
+    do: "Registered project: #{Project.collapse_home(canonical)}"
+
+  @spec activation_failure_message(String.t(), boolean(), term()) :: String.t()
+  defp activation_failure_message(canonical, true, reason) do
+    "Project activation failed: created #{Project.collapse_home(canonical)}, but could not activate it (#{inspect(reason)})"
+  end
+
+  defp activation_failure_message(canonical, false, reason) do
+    "Project activation failed: #{Project.collapse_home(canonical)} (#{inspect(reason)})"
   end
 
   @spec new_project_modal(EditorState.t()) :: NewProjectPayload.t() | nil
@@ -593,14 +674,12 @@ defmodule MingaEditor.Agent.ProjectMove do
     editor = self()
     target_path = elem(target, 1)
     review_context = capture_review_context(state, session_id)
-    refresh_review_context = editor_refresh_fn(editor, session_id)
 
     work = fn ->
       result =
         execute_move_io(session, source, target, move_files?,
           session_id: session_id,
-          review_context: review_context,
-          refresh_review_context: refresh_review_context
+          review_context: review_context
         )
 
       send(editor, {:project_move_event, {:moved, session_id, target_path, origin, result}})
@@ -609,40 +688,38 @@ defmodule MingaEditor.Agent.ProjectMove do
     start_task(state, work, "Could not start move to project.")
   end
 
-  @spec editor_refresh_fn(pid(), String.t()) ::
-          (-> {:ok, review_context()} | {:error, :no_session | :refresh_failed}) | nil
-  defp editor_refresh_fn(editor, session_id) do
-    if match?({MingaEditor, :init, 1}, Process.get(:"$initial_call")) do
-      fn ->
-        try do
-          {:ok, GenServer.call(editor, {:project_move_review_context, session_id}, 1_500)}
-        catch
-          :exit, :noproc -> {:error, :no_session}
-          :exit, {:noproc, _reason} -> {:error, :no_session}
-          :exit, _reason -> {:error, :refresh_failed}
-        end
-      end
-    end
-  end
-
-  @spec start_task(EditorState.t(), (-> term()), String.t()) :: EditorState.t()
-  defp start_task(state, work, failure_message) do
+  @spec start_task(EditorState.t(), (-> term()), String.t(), create_attempt() | nil) ::
+          EditorState.t()
+  defp start_task(state, work, failure_message, attempt \\ nil) do
     case Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, work) do
       {:ok, _worker} ->
         state
 
       {:error, _reason} ->
-        case new_project_modal(state) do
-          %NewProjectPayload{} = payload ->
-            ModalWorkflow.transition(
-              state,
-              {:new_project, NewProjectPayload.fail(payload, failure_message)}
-            )
-
-          nil ->
-            NoticeWorkflow.publish(state, failure_message)
-        end
+        handle_start_task_failure(state, failure_message, attempt)
     end
+  end
+
+  @spec handle_start_task_failure(EditorState.t(), String.t(), create_attempt() | nil) ::
+          EditorState.t()
+  defp handle_start_task_failure(state, failure_message, {:modal, _ref} = attempt) do
+    if resolve_create_target(state, attempt) == :matching_modal do
+      payload = new_project_modal(state)
+
+      state
+      |> ModalWorkflow.transition(
+        {:new_project, NewProjectPayload.fail(payload, failure_message)}
+      )
+      |> MingaEditor.schedule_render(16)
+    else
+      report_stale_create_error(state, failure_message)
+    end
+  end
+
+  defp handle_start_task_failure(state, failure_message, _attempt) do
+    state
+    |> NoticeWorkflow.publish(failure_message)
+    |> MingaEditor.schedule_render(16)
   end
 
   @spec classify_prepared_move(
@@ -847,13 +924,19 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec source_scope(WorkingFolder.t()) :: Recovery.scope() | nil
-  defp source_scope({kind, root}) when kind in [:project, :folder] do
-    roots = ReviewIndex.project_roots(root)
-    {:any, Enum.map(roots, &{:project, &1})}
+  defp source_scope(source) do
+    case source_roots(source) do
+      [] -> nil
+      roots -> {:any, Enum.map(roots, &{:project, &1})}
+    end
   end
 
-  defp source_scope({:scratch, dir}), do: {:project, dir}
-  defp source_scope(_other), do: nil
+  @spec source_roots(WorkingFolder.t()) :: [String.t()]
+  defp source_roots({kind, root}) when kind in [:project, :folder],
+    do: ReviewIndex.project_roots(root)
+
+  defp source_roots({:scratch, dir}), do: [dir]
+  defp source_roots(_other), do: []
 
   @spec persisted_swap_opts(keyword()) :: {:ok, keyword()} | :disabled
   defp persisted_swap_opts(acquire_opts) do
@@ -1354,11 +1437,44 @@ defmodule MingaEditor.Agent.ProjectMove do
           {:ok, %{} = context} -> {:ok, Keyword.put(opts, :review_context, context)}
           %{} = context -> {:ok, Keyword.put(opts, :review_context, context)}
           {:error, :no_session} -> {:error, :no_session}
-          {:error, :refresh_failed} -> {:error, {:unreviewed_edits, project_label(source)}}
+          {:error, :refresh_failed} -> {:error, {:review_unavailable, project_label(source)}}
         end
 
       _none ->
-        {:ok, opts}
+        {:ok, merge_live_registered_buffers(opts, source)}
+    end
+  end
+
+  @spec merge_live_registered_buffers(keyword(), WorkingFolder.t()) :: keyword()
+  defp merge_live_registered_buffers(opts, source) do
+    case Keyword.get(opts, :review_context) do
+      %{} = context ->
+        updated = %{
+          context
+          | buffers: Enum.uniq(context.buffers ++ live_registered_buffers_in(source))
+        }
+
+        Keyword.put(opts, :review_context, updated)
+
+      _none ->
+        opts
+    end
+  end
+
+  @spec live_registered_buffers_in(WorkingFolder.t()) :: [pid()]
+  defp live_registered_buffers_in(source) do
+    with [_ | _] = roots <- source_roots(source),
+         pid when is_pid(pid) <- Process.whereis(Minga.Buffer.Registry) do
+      entries =
+        Registry.select(Minga.Buffer.Registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+
+      for {path, buf_pid} <- entries,
+          is_binary(path),
+          is_pid(buf_pid),
+          Enum.any?(roots, &Recovery.in_project?(path, &1)),
+          do: buf_pid
+    else
+      _none -> []
     end
   end
 
@@ -1634,6 +1750,45 @@ defmodule MingaEditor.Agent.ProjectMove do
     {:ok, Session.working_folder(session, probe_timeout)}
   catch
     :exit, _reason -> :unavailable
+  end
+
+  @spec register_known_project(EditorState.t(), String.t()) :: EditorState.t()
+  defp register_known_project(state, canonical) do
+    Project.add(state.interaction.project_server, canonical)
+    state
+  catch
+    :exit, _reason -> state
+  end
+
+  @spec activate_created_project(EditorState.t(), String.t()) ::
+          {:ok, EditorState.t()} | {:error, term()}
+  defp activate_created_project(state, canonical) do
+    server = state.interaction.project_server
+
+    try do
+      case Root.directory(canonical) do
+        {:ok, root} ->
+          case Project.activate(server, root) do
+            {:ok, %WorkspaceSnapshot{root: installed_root}} ->
+              Project.add(server, installed_root.path)
+
+              updated =
+                state
+                |> FileTreeFreshness.update_project_root(installed_root.path)
+                |> MingaEditor.TabWorkflow.leave_to_home()
+
+              {:ok, updated}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    catch
+      :exit, reason -> {:error, reason}
+    end
   end
 
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()

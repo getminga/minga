@@ -11,7 +11,7 @@ defmodule MingaEditor.State.LaunchpadTest do
   end
 
   describe "item_ids/2" do
-    test "recent files, then Minga's tasks, then the next actions" do
+    test "recent files, then Minga's tasks, then the next actions, then All sessions" do
       lp = home(recents: ["a.ex", "b.ex"])
 
       assert Launchpad.item_ids(lp, ["task-7"]) == [
@@ -21,7 +21,8 @@ defmodule MingaEditor.State.LaunchpadTest do
                "action-project_find_file",
                "action-toggle_file_tree",
                "action-git_status",
-               "action-project_switch"
+               "action-project_switch",
+               "action-agent_session_history"
              ]
     end
 
@@ -33,7 +34,20 @@ defmodule MingaEditor.State.LaunchpadTest do
                "project-2",
                "action-project_new",
                "action-project_switch",
-               "action-find_file"
+               "action-find_file",
+               "action-agent_session_history"
+             ]
+    end
+
+    test "an empty home still includes All sessions at the end of the focus order" do
+      lp = home(recents: [])
+
+      assert Launchpad.item_ids(lp, []) == [
+               "action-project_find_file",
+               "action-toggle_file_tree",
+               "action-git_status",
+               "action-project_switch",
+               "action-agent_session_history"
              ]
     end
 
@@ -82,7 +96,7 @@ defmodule MingaEditor.State.LaunchpadTest do
 
       assert Launchpad.move_focus(lp, :prev, []).focused_id == "recent-1"
       assert Launchpad.move_focus(lp, :next, ["task-3"]).focused_id == "task-3"
-      assert Launchpad.move_focus(lp, :last, []).focused_id == "action-project_switch"
+      assert Launchpad.move_focus(lp, :last, []).focused_id == "action-agent_session_history"
     end
 
     test "gg goes to the first row" do
@@ -91,6 +105,28 @@ defmodule MingaEditor.State.LaunchpadTest do
 
       assert lp.focused_id == "recent-1"
       refute lp.pending_g?
+    end
+
+    test "blur_composer resets stale focus when the previously focused chat is no longer retained" do
+      lp =
+        home(recents: ["a.ex"], composer_focused?: true)
+        |> Map.put(:focused_id, "task-trimmed")
+        |> Launchpad.blur_composer(["task-kept"])
+
+      refute lp.composer_focused?
+      assert lp.focused_id == "recent-1"
+    end
+
+    test "numbered_activation_for_chat_ids ignores chats omitted from retained_chat_ids" do
+      lp = home(recents: ["a.ex"])
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 1, ["task-c1"]) ==
+               {:edit, "/work/minga/a.ex"}
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 2, ["task-c1"]) ==
+               {:conversation, "c1"}
+
+      assert Launchpad.numbered_activation_for_chat_ids(lp, 3, ["task-c1"]) == nil
     end
   end
 

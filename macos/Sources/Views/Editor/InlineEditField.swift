@@ -62,6 +62,8 @@ public struct InlineEditField: NSViewRepresentable {
         field.drawsBackground = false
         field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
         field.focusRingType = .none
+        field.isEnabled = context.environment.isEnabled
+        field.isEditable = context.environment.isEnabled
         field.stringValue = initialText
         field.delegate = context.coordinator
         field.focusCoordinator = context.coordinator
@@ -76,9 +78,15 @@ public struct InlineEditField: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: NSTextField, context: Context) {
+        let wasEnabled = nsView.isEnabled
+        nsView.isEnabled = context.environment.isEnabled
+        nsView.isEditable = context.environment.isEnabled
         context.coordinator.style = style
         Self.applyStyle(style, to: nsView)
         context.coordinator.reconcileFocusPolicy(focusPolicy, field: nsView)
+        if !wasEnabled && nsView.isEnabled {
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
         // Don't update stringValue on subsequent SwiftUI updates;
         // the user is actively typing and we'd reset their input.
     }
@@ -152,8 +160,22 @@ public struct InlineEditField: NSViewRepresentable {
             style.apply(to: editor)
         }
 
+        public func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField,
+                  let editor = field.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText(),
+                  focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true
+            else { return }
+            focusPolicy?.nativeTextEditingDidEnd()
+        }
+
         public func controlTextDidEndEditing(_ obj: Notification) {
             focusPolicy?.nativeTextEditingDidEnd()
+            if focusPolicy?.focusOwnerState.decodedOwner?.ownsPrompt == true {
+                // Focus yielded to a prompt modal (such as New Project): preserve the
+                // draft without submitting a partial rename or retiring the field.
+                return
+            }
             guard !committed else { return }
             committed = true
 

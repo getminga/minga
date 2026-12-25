@@ -1028,19 +1028,30 @@ defmodule MingaEditor.Agent.SlashCommand do
       |> Enum.map(fn {key, scope} -> {:session, key, scope} end)
 
     # minga:allow-blocking — Editor, user-run /trust; one-shot read
-    project_entries =
-      case Session.source_project_root(session) do
-        root when is_binary(root) ->
-          case MingaAgent.ProjectRules.load(root) do
-            {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
-            {:error, _reason} -> []
-          end
-
-        nil ->
-          []
-      end
+    project_entries = session_project_entries(session)
 
     session_entries ++ project_entries
+  end
+
+  @spec session_project_entries(pid()) :: [trust_entry()]
+  defp session_project_entries(session) do
+    folder = Session.working_folder(session)
+
+    if MingaAgent.WorkingFolder.project_config_allowed?(folder) do
+      load_project_trust_entries(MingaAgent.WorkingFolder.root(folder))
+    else
+      []
+    end
+  end
+
+  @spec load_project_trust_entries(String.t() | nil) :: [trust_entry()]
+  defp load_project_trust_entries(nil), do: []
+
+  defp load_project_trust_entries(root) do
+    case MingaAgent.ProjectRules.load(root) do
+      {:ok, rules} -> Enum.map(rules, &{:project, root, &1})
+      {:error, _reason} -> []
+    end
   end
 
   @spec revoke_numbered(state(), pid(), integer()) :: {:ok, state()} | {:error, String.t()}

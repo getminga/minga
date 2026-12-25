@@ -20,6 +20,7 @@ public struct FileTreeRowView: View {
     }
     public let entry: FileTreeEntry
     @Environment(\.themeColors) private var theme
+    @Environment(\.editorFocusPolicy) private var focusPolicy
     public let rowHeight: CGFloat
     public let indentWidth: CGFloat
     public let chevronWidth: CGFloat
@@ -93,6 +94,7 @@ public struct FileTreeRowView: View {
                     onCommit: onEditCommit,
                     onCancel: onEditCancel
                 )
+                .disabled(focusPolicy?.focusOwnerState.promptControlsSuspended == true)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(height: rowHeight)
             } else {

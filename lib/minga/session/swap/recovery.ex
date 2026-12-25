@@ -353,13 +353,19 @@ defmodule Minga.Session.Swap.Recovery do
   @doc """
   The files whose latest review record says Minga's changes in them are unreviewed, sorted.
 
-  This is what a project's index of unreviewed files is rebuilt from (`Minga.Session.ReviewIndex`). A record counts when this run wrote it or its run has ended, and the latest such record for a file decides, as it does when the file is opened (`clean_for/3`). `:scope` limits the files, as in `scan/1`. Records moved aside because they could not be read do not count.
+  This is what a project's index of unreviewed files is rebuilt from (`Minga.Session.ReviewIndex`). A record counts when this run wrote it or its run has ended, and the latest such record for a file decides, as it does when the file is opened (`clean_for/3`). `:scope` limits the files, as in `scan/1`. Unreadable records are skipped so intact pending files stay visible.
   """
   @spec unreviewed_files([option()]) :: [String.t()]
   def unreviewed_files(opts \\ []) do
-    case unreviewed_files_result(opts) do
-      {:ok, files} -> files
-      {:error, _reason} -> []
+    case resolve_swap_dir(opts) do
+      nil ->
+        []
+
+      dir ->
+        case scan_unreviewed_files(dir, opts, :skip) do
+          {:ok, files} -> files
+          {:error, _reason} -> []
+        end
     end
   end
 
@@ -368,14 +374,24 @@ defmodule Minga.Session.Swap.Recovery do
   """
   @spec unreviewed_files_result([option()]) :: {:ok, [String.t()]} | {:error, term()}
   def unreviewed_files_result(opts \\ []) do
-    case Swap.swap_dir(opts) do
+    case resolve_swap_dir(opts) do
       nil -> {:ok, []}
-      dir -> scan_unreviewed_files(dir, opts)
+      dir -> scan_unreviewed_files(dir, opts, :halt)
     end
   end
 
-  @spec scan_unreviewed_files(String.t(), [option()]) :: {:ok, [String.t()]} | {:error, term()}
-  defp scan_unreviewed_files(dir, opts) do
+  @spec resolve_swap_dir([option()]) :: String.t() | nil
+  defp resolve_swap_dir(opts) do
+    case Keyword.fetch(opts, :swap_dir) do
+      {:ok, nil} -> nil
+      {:ok, dir} when is_binary(dir) -> dir
+      :error -> Swap.swap_dir(opts)
+    end
+  end
+
+  @spec scan_unreviewed_files(String.t(), [option()], :skip | :halt) ::
+          {:ok, [String.t()]} | {:error, term()}
+  defp scan_unreviewed_files(dir, opts, on_unreadable) do
     own_pid = Swap.os_pid()
     owner_alive? = owner_check(opts)
     scope = Keyword.get(opts, :scope, :all)
@@ -385,7 +401,14 @@ defmodule Minga.Session.Swap.Recovery do
         names
         |> Enum.filter(&String.ends_with?(&1, ".swap"))
         |> Enum.reduce_while({:ok, %{}}, fn name, {:ok, acc} ->
-          collect_in_scope(Path.join(dir, name), acc, own_pid, owner_alive?, scope)
+          collect_in_scope(
+            Path.join(dir, name),
+            acc,
+            own_pid,
+            owner_alive?,
+            scope,
+            on_unreadable
+          )
         end)
         |> format_unreviewed_result()
 
@@ -435,9 +458,9 @@ defmodule Minga.Session.Swap.Recovery do
   end
 
   # Keeps only the metadata: a scan of every record must not hold every file's text at once.
-  @spec collect_in_scope(String.t(), map(), integer(), owner_check(), scope()) ::
+  @spec collect_in_scope(String.t(), map(), integer(), owner_check(), scope(), :skip | :halt) ::
           {:cont, {:ok, map()}} | {:halt, {:error, term()}}
-  defp collect_in_scope(swap_path, latest, own_pid, owner_alive?, scope) do
+  defp collect_in_scope(swap_path, latest, own_pid, owner_alive?, scope, on_unreadable) do
     case Swap.read(swap_path) do
       {:ok, %{path: path} = meta, content} ->
         updated =
@@ -448,6 +471,9 @@ defmodule Minga.Session.Swap.Recovery do
         {:cont, {:ok, updated}}
 
       {:error, :enoent} ->
+        {:cont, {:ok, latest}}
+
+      {:error, _reason} when on_unreadable == :skip ->
         {:cont, {:ok, latest}}
 
       {:error, reason} ->

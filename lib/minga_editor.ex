@@ -823,11 +823,6 @@ defmodule MingaEditor do
     {:reply, :ok, Renderer.render_or_async(state)}
   end
 
-  def handle_call({:project_move_review_context, session_id}, _from, state)
-      when is_binary(session_id) do
-    {:reply, MingaEditor.Agent.ProjectMove.review_context(state, session_id), state}
-  end
-
   @spec handle_open_native(state(), String.t(), boolean()) ::
           {:reply, :ok | {:error, term()}, state()}
   defp handle_open_native(state, path, editor_mode?) do

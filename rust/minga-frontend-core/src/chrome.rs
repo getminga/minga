@@ -63,19 +63,15 @@ use crate::surface::SurfaceKind;
 
 mod drawers;
 mod extensions;
-mod install_output_drawer;
-mod output_drawer;
 mod popover_cards;
 mod shell;
-pub use install_output_drawer::InstallOutputDrawer;
 pub use popover_cards::PopoverCardChrome;
 use popover_cards::stage_popover_card;
 pub use shell::NOTIFICATIONS_VERSION;
 mod sidebar;
 
 pub use drawers::StructuredListChrome;
-use drawers::{check_output_drawer, check_structured_list, stage_structured_list};
-pub use output_drawer::OutputDrawer;
+use drawers::{check_structured_list, stage_structured_list};
 use shell::{check_config_state, check_empty_state, check_menu_bar, check_notifications, held};
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
@@ -188,8 +184,6 @@ pub struct Chrome {
     picker_preview: Option<Arc<Vec<PreviewLine>>>,
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
-    output_drawer: Option<Arc<OutputDrawer>>,
-    install_output_drawer: Option<Arc<InstallOutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -485,43 +479,6 @@ impl Chrome {
         }
     }
 
-    /// Whether `self` and `other` hold the output drawer of the very command one frame sent.
-    pub fn same_output_drawer_command(&self, other: &Chrome) -> bool {
-        same_arc(self.output_drawer.as_ref(), other.output_drawer.as_ref())
-    }
-
-    /// Whether `self` and `other` hold the very output rows: a command since that neither replaced, pruned nor appended a row keeps them.
-    pub fn same_output_drawer_rows(&self, other: &Chrome) -> bool {
-        match (
-            self.output_drawer.as_deref(),
-            other.output_drawer.as_deref(),
-        ) {
-            (Some(drawer), Some(other)) => drawer.same_rows(other),
-            (None, None) => true,
-            _ => false,
-        }
-    }
-
-    /// Whether `self` and `other` hold the install output drawer of the very command one frame sent.
-    pub fn same_install_output_drawer_command(&self, other: &Chrome) -> bool {
-        same_arc(
-            self.install_output_drawer.as_ref(),
-            other.install_output_drawer.as_ref(),
-        )
-    }
-
-    /// Whether `self` and `other` hold the very install output lines: a command since that neither replaced, pruned nor appended a line keeps them.
-    pub fn same_install_output_drawer_lines(&self, other: &Chrome) -> bool {
-        match (
-            self.install_output_drawer.as_deref(),
-            other.install_output_drawer.as_deref(),
-        ) {
-            (Some(drawer), Some(other)) => drawer.same_lines(other),
-            (None, None) => true,
-            _ => false,
-        }
-    }
-
     /// The last structured list command that landed for singleton `(surface, 0)`.
     pub fn structured_list(&self, surface: StructuredListSurface) -> Option<&StructuredListChrome> {
         self.structured_list_instance(surface, 0)
@@ -668,16 +625,6 @@ impl Chrome {
 
     pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
         self.tasks_drawer.as_deref()
-    }
-
-    /// The committed Messages or Warnings drawer, shared until another drawer command.
-    pub fn output_drawer(&self) -> Option<&Arc<OutputDrawer>> {
-        self.output_drawer.as_ref()
-    }
-
-    /// The committed Show output run for one extension install, shared until another drawer command.
-    pub fn install_output_drawer(&self) -> Option<&Arc<InstallOutputDrawer>> {
-        self.install_output_drawer.as_ref()
     }
 
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
@@ -1026,25 +973,6 @@ impl Chrome {
                     let open = drawer.visible != 0;
                     chrome.open.insert(SurfaceKind::TasksDrawer, open);
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
-                }
-                Command::GuiOutputDrawer(drawer) => {
-                    check_output_drawer(drawer)?;
-                    chrome.output_drawer =
-                        OutputDrawer::stage(chrome.output_drawer.as_deref(), drawer).map(Arc::new);
-                    chrome
-                        .open
-                        .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
-                }
-                Command::GuiInstallOutputDrawer(drawer) => {
-                    chrome.install_output_drawer = InstallOutputDrawer::stage(
-                        chrome.install_output_drawer.as_deref(),
-                        drawer,
-                    )?
-                    .map(Arc::new);
-                    chrome.open.insert(
-                        SurfaceKind::InstallOutputDrawer,
-                        chrome.install_output_drawer.is_some(),
-                    );
                 }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;
