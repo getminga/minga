@@ -43,22 +43,34 @@ public struct EmptyStateView: View {
             let availableInnerWidth = max(0, paneWidth - HomeMetrics.outerPaddingH * 2)
             let contentWidth = min(availableInnerWidth, HomeMetrics.maxWidth)
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: HomeMetrics.headerToGridGap) {
-                    heroHeader(isStacked: isStacked)
-                    if isStacked {
-                        stackedBody
+            ScrollViewReader { outerProxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: HomeMetrics.headerToGridGap) {
+                        heroHeader(isStacked: isStacked)
+                        if isStacked {
+                            stackedBody
+                        } else {
+                            twoColumnBody(contentWidth: contentWidth)
+                        }
+                    }
+                    .frame(width: contentWidth, alignment: .leading)
+                    .padding(.horizontal, HomeMetrics.outerPaddingH)
+                    .padding(.top, HomeMetrics.outerPaddingTop)
+                    .padding(.bottom, HomeMetrics.outerPaddingBottom)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .scrollIndicators(.never)
+                .onChange(of: state.focusedId, initial: true) { _, newFocusedId in
+                    revealFocusedItem(newFocusedId, outerProxy: outerProxy)
+                }
+                .onChange(of: state.composerFocused, initial: true) { _, focused in
+                    if focused {
+                        outerProxy.scrollTo("home.composerSection", anchor: .top)
                     } else {
-                        twoColumnBody(contentWidth: contentWidth)
+                        revealFocusedItem(state.focusedId, outerProxy: outerProxy)
                     }
                 }
-                .frame(width: contentWidth, alignment: .leading)
-                .padding(.horizontal, HomeMetrics.outerPaddingH)
-                .padding(.top, HomeMetrics.outerPaddingTop)
-                .padding(.bottom, HomeMetrics.outerPaddingBottom)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .scrollIndicators(.never)
             .background(theme.roleColor(.surface))
             .background {
                 Color.clear
@@ -66,6 +78,20 @@ public struct EmptyStateView: View {
                     .accessibilityHidden(true)
                     .allowsHitTesting(false)
             }
+        }
+    }
+
+    private func outerItemAnchor(_ itemId: String) -> String {
+        "outer-\(itemId)"
+    }
+
+    private func revealFocusedItem(_ focusedId: String, outerProxy: ScrollViewProxy) {
+        guard !state.composerFocused, !focusedId.isEmpty else { return }
+        if let chats = chatsSection,
+           chats.items.contains(where: { !$0.isAllSessionsAction && $0.itemId == focusedId }) {
+            outerProxy.scrollTo("home.chatsCard")
+        } else {
+            outerProxy.scrollTo(outerItemAnchor(focusedId))
         }
     }
 
@@ -362,6 +388,7 @@ public struct EmptyStateView: View {
                 composerLegend
             }
         }
+        .id("home.composerSection")
     }
 
     private var composerBorderColor: Color {
@@ -712,6 +739,7 @@ public struct EmptyStateView: View {
         }
         .pointingHandCursor(isEnabled: true)
         .fixedSize(horizontal: true, vertical: false)
+        .id(outerItemAnchor(item.itemId))
         .anatomyPart("home.quickAction", text: item.label, font: .body)
     }
 
@@ -841,6 +869,7 @@ public struct EmptyStateView: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
+        .id(outerItemAnchor(item.itemId))
         .anatomyPart("home.primaryRow", text: item.label, font: .emphasis)
     }
 
@@ -925,6 +954,7 @@ public struct EmptyStateView: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
+        .id(outerItemAnchor(item.itemId))
         .anatomyPart("home.primaryRow", text: displayName, font: .emphasis)
     }
 
@@ -965,6 +995,7 @@ public struct EmptyStateView: View {
             RoundedRectangle(cornerRadius: HomeMetrics.cardRadius)
                 .stroke(theme.roleColor(.border).opacity(HomeMetrics.borderOpacity), lineWidth: Spacing.pixel)
         )
+        .id("home.chatsCard")
         .anatomyPart("home.chatsCard")
     }
 
@@ -1214,6 +1245,7 @@ public struct EmptyStateView: View {
                 .fill(theme.roleColor(.border).opacity(HomeMetrics.subtleBorderOpacity))
                 .frame(height: Spacing.pixel)
         }
+        .id(outerItemAnchor(item.itemId))
         .anatomyPart("home.chatsFooter")
     }
 

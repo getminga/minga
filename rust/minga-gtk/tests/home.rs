@@ -287,4 +287,166 @@ fn child() {
         !footer_btn_after.has_css_class("minga-home-footer-btn-focused"),
         "All sessions footer must clear focused class when composer holds focus"
     );
+
+    // 4. In a narrow 430x440 Home window, navigating from top to All sessions reveals the footer inside the viewport.
+    let narrow_sink = IntentSink::new(|_| true);
+    let narrow_surface = HomeSurface::new(narrow_sink);
+    let narrow_root = narrow_surface.widget();
+    let narrow_window = gtk::Window::builder()
+        .default_width(430)
+        .default_height(440)
+        .child(&narrow_root)
+        .build();
+    narrow_window.present();
+
+    let mut narrow_model = Model::default();
+    let narrow_chrome = Chrome::default();
+    let mut narrow_home = home_payload(b"");
+    narrow_home.composer_focused = 1;
+    narrow_home.focused_id.clear();
+    narrow_home.sections = vec![
+        EmptyStateSection {
+            section_id: SectionId::NextActions,
+            title: b"Next".to_vec(),
+            empty: Vec::new(),
+            active_count: 0,
+            items: vec![
+                EmptyStateItem {
+                    kind: ItemKind::Action,
+                    id: b"action-project_find_file".to_vec(),
+                    label: b"Find a file".to_vec(),
+                    chord: b"Ctrl+P".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+                EmptyStateItem {
+                    kind: ItemKind::Action,
+                    id: b"action-toggle_file_tree".to_vec(),
+                    label: b"File tree".to_vec(),
+                    chord: b"Ctrl+B".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+            ],
+        },
+        EmptyStateSection {
+            section_id: SectionId::RecentFiles,
+            title: b"Recent files".to_vec(),
+            empty: Vec::new(),
+            active_count: 0,
+            items: vec![
+                EmptyStateItem {
+                    kind: ItemKind::RecentFile,
+                    id: b"recent-1".to_vec(),
+                    label: b"a.ex".to_vec(),
+                    detail: b"lib".to_vec(),
+                    jump_key: b"1".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+                EmptyStateItem {
+                    kind: ItemKind::RecentFile,
+                    id: b"recent-2".to_vec(),
+                    label: b"b.ex".to_vec(),
+                    detail: b"lib".to_vec(),
+                    jump_key: b"2".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+            ],
+        },
+        EmptyStateSection {
+            section_id: SectionId::RecentChats,
+            title: b"Recent chats".to_vec(),
+            empty: Vec::new(),
+            active_count: 0,
+            items: vec![
+                EmptyStateItem {
+                    kind: ItemKind::RecentChat,
+                    id: b"task-1".to_vec(),
+                    label: b"First chat".to_vec(),
+                    detail: b"Done".to_vec(),
+                    jump_key: b"3".to_vec(),
+                    group: 2,
+                    ..EmptyStateItem::default()
+                },
+                EmptyStateItem {
+                    kind: ItemKind::Action,
+                    id: b"action-agent_session_history".to_vec(),
+                    label: b"All sessions".to_vec(),
+                    chord: b"Ctrl+'".to_vec(),
+                    ..EmptyStateItem::default()
+                },
+            ],
+        },
+    ];
+
+    let narrow_chrome = stage_home(&mut narrow_model, &narrow_chrome, 1, narrow_home.clone());
+    narrow_surface.present(Presented {
+        committed: narrow_model.committed(),
+        chrome: &narrow_chrome,
+    });
+    narrow_surface.set_pane_width(430);
+
+    let outer_scroller =
+        find_descendant::<gtk::ScrolledWindow>(&narrow_root).expect("outer Scroller exists");
+    pump_until(|| {
+        let adj = outer_scroller.vadjustment();
+        adj.page_size() > 0.0 && adj.upper() > adj.page_size()
+    });
+
+    let initial_footer = find_descendant_matching::<gtk::Button>(&narrow_root, &|b| {
+        b.has_css_class("minga-home-footer-btn")
+    })
+    .expect("footer button exists");
+    let initial_bounds = initial_footer
+        .compute_bounds(&narrow_root)
+        .expect("initial footer bounds");
+    assert!(
+        f64::from(initial_bounds.y() + initial_bounds.height()) > 440.0,
+        "footer must start below the 440px viewport: {initial_bounds:?}"
+    );
+
+    // Blur composer and step down onto All sessions.
+    narrow_home.composer_focused = 0;
+    let mut seq = 2;
+    let mut cur_chrome = narrow_chrome;
+    for id in [
+        b"recent-1".as_slice(),
+        b"recent-2".as_slice(),
+        b"task-1".as_slice(),
+        b"action-project_find_file".as_slice(),
+        b"action-toggle_file_tree".as_slice(),
+        b"action-agent_session_history".as_slice(),
+    ] {
+        narrow_home.focused_id = id.to_vec();
+        cur_chrome = stage_home(&mut narrow_model, &cur_chrome, seq, narrow_home.clone());
+        narrow_surface.present(Presented {
+            committed: narrow_model.committed(),
+            chrome: &cur_chrome,
+        });
+        seq += 1;
+    }
+
+    pump_until(|| {
+        let adj = outer_scroller.vadjustment();
+        if adj.value() <= 0.0 {
+            return false;
+        }
+        let Some(btn) = find_descendant_matching::<gtk::Button>(&narrow_root, &|b| {
+            b.has_css_class("minga-home-footer-btn")
+        }) else {
+            return false;
+        };
+        btn.compute_bounds(&narrow_root).is_some_and(|bounds| {
+            bounds.y() >= -0.5 && f64::from(bounds.y() + bounds.height()) <= 440.5
+        })
+    });
+
+    let revealed_footer = find_descendant_matching::<gtk::Button>(&narrow_root, &|b| {
+        b.has_css_class("minga-home-footer-btn")
+    })
+    .expect("footer button exists after focus");
+    assert!(revealed_footer.has_css_class("minga-home-footer-btn-focused"));
+    let revealed_bounds = revealed_footer
+        .compute_bounds(&narrow_root)
+        .expect("revealed footer bounds");
+    assert!(revealed_bounds.y() >= -0.5);
+    assert!(f64::from(revealed_bounds.y() + revealed_bounds.height()) <= 440.5);
 }

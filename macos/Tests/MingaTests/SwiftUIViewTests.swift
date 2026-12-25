@@ -4353,6 +4353,114 @@ struct HomeHubViewTests {
         let unfocusedTraits = try unfocusedButton.accessibilityTraits()
         #expect(!unfocusedTraits.contains(.isSelected))
     }
+
+    @Test("Narrow Home scrolls All sessions footer into view when keyboard focus reaches it")
+    @MainActor func narrowHomeRevealsFocusedAllSessionsFooter() async throws {
+        let state = EmptyStateState()
+        state.update(snapshot: EmptyStateSnapshot(
+            place: EmptyStatePlace.project.rawValue,
+            title: "minga",
+            path: "~/code/minga",
+            focusedId: "",
+            composerFocused: true,
+            composerTargetLabel: "minga",
+            composerIsScratch: false,
+            providerStatus: EmptyStateProviderStatus.connected.rawValue,
+            sections: [
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.next.rawValue,
+                    title: "Next",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-project_find_file", label: "Find a file", detail: "", jumpKey: "", chord: "⌘P", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.search.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-toggle_file_tree", label: "File tree", detail: "", jumpKey: "", chord: "⌘B", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.tree.rawValue),
+                    ]
+                ),
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recent.rawValue,
+                    title: "Recent files",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-1", label: "a.ex", detail: "lib", jumpKey: "1", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentFile.rawValue, itemId: "recent-2", label: "b.ex", detail: "lib", jumpKey: "2", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.file.rawValue),
+                    ]
+                ),
+                EmptyStateSectionModel(
+                    sectionId: EmptyStateSectionKind.recentChats.rawValue,
+                    title: "Recent chats",
+                    items: [
+                        EmptyStateItemModel(kind: EmptyStateItemKind.recentChat.rawValue, itemId: "task-1", label: "First chat", detail: "Done", jumpKey: "3", chord: "", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.chat.rawValue, group: EmptyStateChatGroup.earlier.rawValue),
+                        EmptyStateItemModel(kind: EmptyStateItemKind.action.rawValue, itemId: "action-agent_session_history", label: "All sessions", detail: "", jumpKey: "", chord: "⇧⌘'", icon: "", iconColor: nil, iconKind: EmptyStateIconKind.sessions.rawValue),
+                    ]
+                )
+            ]
+        ))
+
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let host = NSHostingView(
+            rootView: EmptyStateView(state: state, sendAction: nil)
+                .environment(\.themeColors, PreviewFixtures.theme())
+                .environment(\.displayScale, 2)
+        )
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 430, height: 440),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+
+        func footerFrame() -> CGRect? {
+            recorder.frames.first { $0.name == "home.allSessions" }?.frame
+        }
+
+        func outerScrollView() -> NSScrollView? {
+            func find(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView {
+                    return scroll
+                }
+                return view.subviews.lazy.compactMap(find(in:)).first
+            }
+            return find(in: host)
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let footer = footerFrame(), footer.maxY > 440 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let initialFooter = try #require(footerFrame())
+        #expect(initialFooter.maxY > 440, "Footer starts below the 440pt narrow viewport")
+
+        // Simulate Tab out of composer, then Down navigation to All sessions.
+        state.composerFocused = false
+        for id in ["recent-1", "recent-2", "task-1", "action-project_find_file", "action-toggle_file_tree", "action-agent_session_history"] {
+            state.focusedId = id
+            host.layoutSubtreeIfNeeded()
+        }
+
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let footer = footerFrame(),
+               footer.minY >= -0.5,
+               footer.maxY <= 440.5 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let revealedFooter = try #require(footerFrame())
+        #expect(revealedFooter.minY >= -0.5)
+        #expect(revealedFooter.maxY <= 440.5)
+
+        let outerScroll = try #require(outerScrollView())
+        let visibleMinY = outerScroll.contentView.bounds.minY
+        #expect(visibleMinY > 0 || (outerScroll.documentView?.isFlipped == false))
+    }
 }
 
 // MARK: - Window-level NewProjectModalView (#6094)

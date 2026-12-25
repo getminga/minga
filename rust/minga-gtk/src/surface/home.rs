@@ -338,6 +338,30 @@ pub fn is_primary_action(home: &EmptyStateHome, item: &EmptyStateItem) -> bool {
         || (home.place == PLACE_FOLDER && id == ADD_PROJECT_ITEM_ID.as_bytes())
 }
 
+/// Computes the next vertical scroll adjustment value to keep `[target_top, target_bottom]` inside the visible viewport `[current, current + page]`.
+pub fn next_scroll_offset(
+    current: f64,
+    page: f64,
+    upper: f64,
+    target_top: f64,
+    target_bottom: f64,
+) -> Option<f64> {
+    if page <= 0.0 || target_bottom > upper + 0.5 {
+        return None;
+    }
+    if upper <= page {
+        return None;
+    }
+    if target_top < current {
+        Some(target_top.max(0.0))
+    } else if target_bottom > current + page {
+        let max_scroll = (upper - page).max(0.0);
+        Some((target_bottom - page).clamp(0.0, max_scroll))
+    } else {
+        None
+    }
+}
+
 /// Returns whether the pinned `All sessions` footer action owns list focus.
 pub fn is_footer_focused(home: &EmptyStateHome, footer_id: &[u8]) -> bool {
     home.composer_focused == 0
@@ -360,6 +384,33 @@ pub fn pick_model_action() -> GuiAction {
 /// Returns the outbound `GuiAction` for clicking `Review N files`.
 pub fn review_action() -> GuiAction {
     GuiAction::EmptyStateReview
+}
+
+fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget) -> bool {
+    let Some(child) = scroller.child() else {
+        return false;
+    };
+    let adj = scroller.vadjustment();
+    let page = adj.page_size();
+    let upper = adj.upper();
+    if page <= 0.0 || target.height() <= 0 {
+        return false;
+    }
+    let Some(bounds) = target.compute_bounds(&child) else {
+        return false;
+    };
+    if bounds.height() <= 0.0 {
+        return false;
+    }
+    let top = f64::from(bounds.y());
+    let bottom = top + f64::from(bounds.height());
+    if bottom > upper + 0.5 {
+        return false;
+    }
+    if let Some(next) = next_scroll_offset(adj.value(), page, upper, top, bottom) {
+        adj.set_value(next);
+    }
+    true
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -386,6 +437,7 @@ pub struct HomeSurface {
 struct HomeInner {
     sink: IntentSink,
     root: gtk::Overlay,
+    scroller: gtk::ScrolledWindow,
     content_box: gtk::Box,
     header_box: gtk::Box,
     two_col_grid: gtk::Grid,
@@ -405,6 +457,7 @@ struct HomeInner {
     primary_body: gtk::Box,
     chats_card: gtk::Box,
     chats_header: gtk::Box,
+    chats_scroll: gtk::ScrolledWindow,
     chats_body: gtk::Box,
     chats_footer: gtk::Box,
     pane_width: Cell<i32>,
@@ -415,6 +468,11 @@ struct HomeInner {
     pending_user_action_change: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
+    pending_outer_scroll: Cell<bool>,
+    pending_chat_scroll: Cell<bool>,
+    last_focus_key: RefCell<Option<(u8, Vec<u8>)>>,
+    focused_outer_target: RefCell<Option<gtk::Widget>>,
+    focused_chat_target: RefCell<Option<gtk::Widget>>,
     last_home: RefCell<Option<EmptyStateHome>>,
 }
 
@@ -671,6 +729,7 @@ impl HomeSurface {
         let inner = Rc::new(HomeInner {
             sink,
             root,
+            scroller,
             content_box,
             header_box,
             two_col_grid,
@@ -690,6 +749,7 @@ impl HomeSurface {
             primary_body,
             chats_card,
             chats_header,
+            chats_scroll,
             chats_body,
             chats_footer,
             pane_width: Cell::new(0),
@@ -700,6 +760,11 @@ impl HomeSurface {
             pending_user_action_change: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
+            pending_outer_scroll: Cell::new(false),
+            pending_chat_scroll: Cell::new(false),
+            last_focus_key: RefCell::new(None),
+            focused_outer_target: RefCell::new(None),
+            focused_chat_target: RefCell::new(None),
             last_home: RefCell::new(None),
         });
 
@@ -728,6 +793,20 @@ impl HomeInner {
                 inner.apply_pane_width(width);
             }
         });
+
+        for adj in [self.scroller.vadjustment(), self.chats_scroll.vadjustment()] {
+            for prop in ["upper", "page-size"] {
+                let weak = Rc::downgrade(self);
+                adj.connect_notify_local(Some(prop), move |_, _| {
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(inner) = weak.upgrade() {
+                            inner.try_reveal_focused();
+                        }
+                    });
+                });
+            }
+        }
 
         // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
         let buf = self.composer_view.buffer();
@@ -883,6 +962,8 @@ impl HomeInner {
                 self.chats_card.remove_css_class("minga-home-chats-stacked");
                 self.chats_card
                     .set_height_request(metrics::home::CHATS_MIN_HEIGHT_PX as i32);
+                self.chats_scroll.set_propagate_natural_height(false);
+                self.chats_scroll.set_max_content_height(-1);
                 let half_gap_l = (metrics::home::COLUMN_GAP_PX / 2 + 2) as i32;
                 let half_gap_r = (metrics::home::COLUMN_GAP_PX as i32) - half_gap_l;
                 self.left_col.set_margin_end(half_gap_l);
@@ -902,6 +983,12 @@ impl HomeInner {
             HomeLayoutMode::Stacked => {
                 self.chats_card.add_css_class("minga-home-chats-stacked");
                 self.chats_card.set_height_request(-1);
+                let max_stacked_scroll = (metrics::home::CHATS_MIN_HEIGHT_PX
+                    - metrics::home::CARD_HEADER_HEIGHT_PX
+                    - metrics::home::CARD_FOOTER_HEIGHT_PX)
+                    as i32;
+                self.chats_scroll.set_propagate_natural_height(true);
+                self.chats_scroll.set_max_content_height(max_stacked_scroll);
                 self.left_col.set_margin_end(0);
                 self.right_col.set_margin_start(0);
                 self.stacked_box.append(&self.left_col);
@@ -913,11 +1000,51 @@ impl HomeInner {
     }
 
     fn render_home(self: &Rc<Self>, home: &EmptyStateHome) {
+        let next_focus_key = (home.composer_focused, home.focused_id.clone());
+        let focus_changed = self.last_focus_key.borrow().as_ref() != Some(&next_focus_key);
+        *self.last_focus_key.borrow_mut() = Some(next_focus_key);
+        *self.focused_outer_target.borrow_mut() = None;
+        *self.focused_chat_target.borrow_mut() = None;
+
         self.render_header(home);
         self.render_composer(home);
         self.render_actions(home);
         self.render_primary_card(home);
         self.render_chats_card(home);
+
+        if home.composer_focused != 0 {
+            *self.focused_outer_target.borrow_mut() = Some(self.composer_card.clone().upcast());
+        }
+
+        if focus_changed {
+            self.pending_outer_scroll
+                .set(self.focused_outer_target.borrow().is_some());
+            self.pending_chat_scroll
+                .set(self.focused_chat_target.borrow().is_some());
+            if self.pending_outer_scroll.get() || self.pending_chat_scroll.get() {
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.try_reveal_focused();
+                    }
+                });
+            }
+        }
+    }
+
+    fn try_reveal_focused(&self) {
+        if self.pending_chat_scroll.get()
+            && let Some(target) = self.focused_chat_target.borrow().as_ref()
+            && scroll_widget_into_view(&self.chats_scroll, target)
+        {
+            self.pending_chat_scroll.set(false);
+        }
+        if self.pending_outer_scroll.get()
+            && let Some(target) = self.focused_outer_target.borrow().as_ref()
+            && scroll_widget_into_view(&self.scroller, target)
+        {
+            self.pending_outer_scroll.set(false);
+        }
     }
 
     fn render_header(&self, home: &EmptyStateHome) {
@@ -1338,6 +1465,12 @@ impl HomeInner {
             btn.connect_clicked(move |_| {
                 sink.action(activate_action(id.clone()));
             });
+            if home.composer_focused == 0
+                && !home.focused_id.is_empty()
+                && item.id == home.focused_id
+            {
+                *self.focused_outer_target.borrow_mut() = Some(btn.clone().upcast());
+            }
             self.actions_flow.insert(&btn, -1);
         }
     }
@@ -1390,6 +1523,9 @@ impl HomeInner {
             } else {
                 self.build_file_row(item, focused)
             };
+            if focused {
+                *self.focused_outer_target.borrow_mut() = Some(row.clone().upcast());
+            }
             self.primary_body.append(&row);
         }
     }
@@ -1746,7 +1882,13 @@ impl HomeInner {
                         let focused = home.composer_focused == 0
                             && !home.focused_id.is_empty()
                             && item.id == home.focused_id;
-                        self.chats_body.append(&self.build_chat_row(item, focused));
+                        let row = self.build_chat_row(item, focused);
+                        if focused {
+                            *self.focused_chat_target.borrow_mut() = Some(row.clone().upcast());
+                            *self.focused_outer_target.borrow_mut() =
+                                Some(self.chats_card.clone().upcast());
+                        }
+                        self.chats_body.append(&row);
                     }
                 }
                 if !split.earlier.is_empty() {
@@ -1759,7 +1901,13 @@ impl HomeInner {
                         let focused = home.composer_focused == 0
                             && !home.focused_id.is_empty()
                             && item.id == home.focused_id;
-                        self.chats_body.append(&self.build_chat_row(item, focused));
+                        let row = self.build_chat_row(item, focused);
+                        if focused {
+                            *self.focused_chat_target.borrow_mut() = Some(row.clone().upcast());
+                            *self.focused_outer_target.borrow_mut() =
+                                Some(self.chats_card.clone().upcast());
+                        }
+                        self.chats_body.append(&row);
                     }
                 }
             }
@@ -1817,6 +1965,9 @@ impl HomeInner {
         footer_btn.connect_clicked(move |_| {
             sink.action(activate_action(footer_id.clone()));
         });
+        if footer_focused {
+            *self.focused_outer_target.borrow_mut() = Some(footer_btn.clone().upcast());
+        }
         self.chats_footer.append(&footer_btn);
     }
 
@@ -2605,6 +2756,24 @@ mod tests {
         assert_eq!(composer_height_for_lines(3), 79);
         assert_eq!(composer_height_for_lines(6), 142);
         assert_eq!(composer_height_for_lines(12), 142);
+    }
+
+    #[test]
+    fn next_scroll_offset_reveals_below_and_above_viewport() {
+        // Below the current viewport -> scroll down so bottom aligns with page bottom.
+        assert_eq!(
+            next_scroll_offset(0.0, 440.0, 900.0, 720.0, 756.0),
+            Some(316.0)
+        );
+        // Already visible -> no change.
+        assert_eq!(next_scroll_offset(316.0, 440.0, 900.0, 720.0, 756.0), None);
+        // Above the current viewport -> scroll up so top aligns with page top.
+        assert_eq!(
+            next_scroll_offset(316.0, 440.0, 900.0, 100.0, 136.0),
+            Some(100.0)
+        );
+        // Stale upper before GTK allocation catches up -> wait before scrolling.
+        assert_eq!(next_scroll_offset(0.0, 440.0, 440.0, 720.0, 756.0), None);
     }
 
     #[test]
