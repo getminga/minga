@@ -39,6 +39,7 @@ defmodule Minga.Config.Writer do
   @type state :: %{
           path: String.t(),
           values: %{option_name() => term()},
+          dirty_values: %{option_name() => term()},
           load_error: term() | nil,
           loaded_revision: loaded_revision(),
           pending_options: %{Options.server() => %{option_name() => term()}},
@@ -159,6 +160,7 @@ defmodule Minga.Config.Writer do
      %{
        path: path,
        values: values,
+       dirty_values: %{},
        load_error: load_error,
        loaded_revision: loaded_revision,
        pending_options: %{},
@@ -172,7 +174,8 @@ defmodule Minga.Config.Writer do
   @impl true
   def handle_call({:persist, name, value}, _from, state) do
     values = Map.put(state.values, name, value)
-    state = %{state | values: values, dirty?: true}
+    dirty_values = Map.put(state.dirty_values, name, value)
+    state = %{state | values: values, dirty_values: dirty_values, dirty?: true}
     {:reply, :ok, schedule_flush(state)}
   end
 
@@ -189,6 +192,7 @@ defmodule Minga.Config.Writer do
     state = %{
       state
       | values: Map.merge(state.values, values),
+        dirty_values: Map.merge(state.dirty_values, values),
         pending_options: pending,
         dirty?: true
     }
@@ -262,9 +266,7 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:reconcile_cleared_options, names, preflight}, _from, state) do
-    state = cancel_timer(state)
-
-    if not state.dirty? and matches_preflight_revision?(state.loaded_revision, preflight) do
+    if matches_preflight_revision?(state.loaded_revision, preflight) do
       reconciled_state = reconcile_cleared_state(state, names, preflight)
       {:reply, :ok, reconciled_state}
     else
@@ -358,12 +360,24 @@ defmodule Minga.Config.Writer do
   defp flush_state(%{reloading?: true} = state), do: state
 
   defp flush_state(
-         %{path: path, values: values, load_error: load_error, loaded_revision: loaded_revision} =
-           state
+         %{
+           path: path,
+           values: values,
+           dirty_values: dirty_values,
+           load_error: load_error,
+           loaded_revision: loaded_revision
+         } = state
        ) do
     with :ok <- verify_loaded_overlay(load_error),
-         {:ok, next_revision} <- write_values(path, values, loaded_revision) do
-      %{state | dirty?: false, loaded_revision: next_revision}
+         {:ok, next_revision, next_values} <-
+           write_or_rebase_values(path, values, dirty_values, loaded_revision) do
+      %{
+        state
+        | values: next_values,
+          dirty_values: %{},
+          dirty?: false,
+          loaded_revision: next_revision
+      }
     else
       {:error, reason} ->
         Minga.Log.warning(
@@ -375,20 +389,121 @@ defmodule Minga.Config.Writer do
     end
   end
 
-  @spec write_values(String.t(), %{option_name() => term()}, loaded_revision()) ::
-          {:ok, loaded_revision()} | {:error, term()}
-  defp write_values(path, values, loaded_revision) do
+  @spec write_or_rebase_values(
+          String.t(),
+          %{option_name() => term()},
+          %{option_name() => term()},
+          loaded_revision()
+        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp write_or_rebase_values(path, values, dirty_values, loaded_revision) do
     with {:ok, target_info} <- inspect_target(path),
-         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
-         :ok <-
-           verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
-      write_target_values(
+         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info) do
+      dispatch_write_or_rebase(
         target_info,
+        current_stamp,
+        current_hash,
         values,
-        loaded_revision_write_opts(target_info, loaded_revision)
+        dirty_values,
+        loaded_revision
       )
     end
   end
+
+  @spec dispatch_write_or_rebase(
+          target_info(),
+          WriteTarget.stamp() | nil,
+          binary() | nil,
+          %{option_name() => term()},
+          %{option_name() => term()},
+          loaded_revision()
+        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp dispatch_write_or_rebase(
+         target_info,
+         current_stamp,
+         current_hash,
+         values,
+         dirty_values,
+         loaded_revision
+       ) do
+    case verify_loaded_revision(target_info, current_stamp, current_hash, loaded_revision) do
+      :ok ->
+        write_verified_values(target_info, values, loaded_revision)
+
+      {:error, :write_target_changed} ->
+        rebase_onto_target(target_info, current_stamp, current_hash, dirty_values)
+    end
+  end
+
+  @spec write_verified_values(target_info(), %{option_name() => term()}, loaded_revision()) ::
+          {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp write_verified_values(target_info, values, loaded_revision) do
+    native_opts = loaded_revision_write_opts(target_info, loaded_revision)
+
+    with {:ok, next_revision} <- write_target_values(target_info, values, native_opts) do
+      {:ok, next_revision, values}
+    end
+  end
+
+  @spec rebase_onto_target(
+          target_info(),
+          WriteTarget.stamp() | nil,
+          binary() | nil,
+          %{option_name() => term()}
+        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp rebase_onto_target(target_info, current_stamp, current_hash, dirty_values) do
+    with {:ok, disk_revision, disk_values} <-
+           read_disk_overlay_for_rebase(target_info, current_stamp, current_hash) do
+      commit_rebased_values(target_info, disk_revision, disk_values, dirty_values)
+    end
+  end
+
+  @spec commit_rebased_values(
+          target_info(),
+          loaded_revision(),
+          %{option_name() => term()},
+          %{option_name() => term()}
+        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp commit_rebased_values(_target_info, disk_revision, disk_values, dirty_values)
+       when dirty_values == %{} do
+    {:ok, disk_revision, disk_values}
+  end
+
+  defp commit_rebased_values(target_info, disk_revision, disk_values, dirty_values) do
+    rebased_values = Map.merge(disk_values, dirty_values)
+    native_opts = loaded_revision_write_opts(target_info, disk_revision)
+
+    with {:ok, next_revision} <- write_target_values(target_info, rebased_values, native_opts) do
+      {:ok, next_revision, rebased_values}
+    end
+  end
+
+  @spec read_disk_overlay_for_rebase(target_info(), WriteTarget.stamp() | nil, binary() | nil) ::
+          {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+  defp read_disk_overlay_for_rebase(%{exists?: false}, _current_stamp, _current_hash) do
+    {:ok, :missing, %{}}
+  end
+
+  defp read_disk_overlay_for_rebase(
+         %{exists?: true, target_path: target_path},
+         current_stamp,
+         current_hash
+       )
+       when is_tuple(current_stamp) and is_binary(current_hash) do
+    with {:ok, content} <- File.read(target_path),
+         {:ok, ^current_stamp} <- WriteTarget.file_stamp(target_path) do
+      if :crypto.hash(:sha256, content) == current_hash do
+        {:ok, {current_stamp, current_hash}, parse_existing_values(content)}
+      else
+        {:error, :write_target_changed}
+      end
+    else
+      {:ok, _changed} -> {:error, :write_target_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp read_disk_overlay_for_rebase(_target_info, _current_stamp, _current_hash),
+    do: {:error, :write_target_changed}
 
   @spec loaded_revision_write_opts(target_info(), loaded_revision()) :: keyword()
   defp loaded_revision_write_opts(%{exists?: true}, {stamp, hash})
@@ -642,6 +757,7 @@ defmodule Minga.Config.Writer do
          %{
            state
            | values: remaining,
+             dirty_values: %{},
              pending_options: pending_options,
              dirty?: false,
              loaded_revision: loaded_revision
@@ -680,6 +796,7 @@ defmodule Minga.Config.Writer do
          %{
            state
            | values: remaining,
+             dirty_values: %{},
              pending_options: pending_options,
              dirty?: false,
              loaded_revision: new_revision
@@ -697,22 +814,45 @@ defmodule Minga.Config.Writer do
 
   @spec reconcile_cleared_state(state(), [option_name()], preflight_result()) :: state()
   defp reconcile_cleared_state(state, names, preflight) do
-    remaining = Map.drop(state.values, names)
     expected_bytes = preflight.expected_bytes
 
     case verified_committed_revision(state.path, expected_bytes, state.loaded_revision) do
       {:ok, new_revision} ->
-        %{
+        disk_values = parse_existing_values(expected_bytes)
+        remaining_dirty = Map.drop(state.dirty_values, names)
+        values = Map.merge(disk_values, remaining_dirty)
+        pending_options = drop_pending_options(state.pending_options, names)
+
+        base = %{
           state
-          | values: remaining,
-            pending_options: drop_pending_options(state.pending_options, names),
-            dirty?: false,
+          | values: values,
+            dirty_values: remaining_dirty,
+            pending_options: pending_options,
             loaded_revision: new_revision
         }
+
+        finish_reconciled_timer(base, remaining_dirty != %{})
 
       :unverified ->
         state
     end
+  end
+
+  @spec finish_reconciled_timer(state(), boolean()) :: state()
+  defp finish_reconciled_timer(state, true) do
+    dirty_state = %{state | dirty?: true}
+
+    if dirty_state.timer == nil and not dirty_state.reloading? do
+      schedule_flush(dirty_state)
+    else
+      dirty_state
+    end
+  end
+
+  defp finish_reconciled_timer(state, false) do
+    state
+    |> cancel_timer()
+    |> Map.put(:dirty?, false)
   end
 
   @spec matches_preflight_revision?(loaded_revision(), preflight_result()) :: boolean()
@@ -730,20 +870,17 @@ defmodule Minga.Config.Writer do
   @spec verified_committed_revision(String.t(), binary(), loaded_revision()) ::
           {:ok, loaded_revision()} | :unverified
   defp verified_committed_revision(path, expected_bytes, previous_revision) do
+    expected_hash = :crypto.hash(:sha256, expected_bytes)
+
     with {:ok, %{exists?: true} = current} <- inspect_target(path),
-         {:ok, current_stamp, current_hash} <- capture_target_revision(current),
-         {:ok, content} <- File.read(current.target_path) do
+         {:ok, current_stamp, ^expected_hash} <- capture_target_revision(current) do
       stamp_advanced? =
         case previous_revision do
           {pre_stamp, _pre_hash} -> current_stamp != pre_stamp
           _other -> true
         end
 
-      if stamp_advanced? and content == expected_bytes do
-        {:ok, {current_stamp, current_hash}}
-      else
-        :unverified
-      end
+      if stamp_advanced?, do: {:ok, {current_stamp, expected_hash}}, else: :unverified
     else
       _unconfirmed -> :unverified
     end
