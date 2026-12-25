@@ -5,10 +5,15 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   Surface actions arrive from the generic `StructuredList` sidebar via `surface_action` (`0x89`) and `surface_action_payload` (`0x8A`) on `surface_id: :extension_sidebar` (`7`), gated against the exact active `offer`.
   """
 
+  alias Minga.Project
+  alias Minga.Project.Root
+  alias Minga.Project.WorkspaceSnapshot
   alias MingaAgent.SessionStore
+  alias MingaAgent.ToolApproval.Offer
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Commands.Agent, as: AgentCommands
   alias MingaEditor.Extension.Sidebar
+  alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.Layout
   alias MingaEditor.RenderModel.UI.SessionsSidebarBuilder
   alias MingaEditor.Shell.Runtime
@@ -106,7 +111,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
     editor = leave_text_entry(editor)
     current = state(editor)
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
-    saved = Keyword.get(opts, :saved_sessions, [])
+
+    saved =
+      Keyword.get_lazy(opts, :saved_sessions, fn ->
+        SessionsSidebarBuilder.load_saved_sessions(opts)
+      end)
+
     idx = SessionsSidebarBuilder.index(editor, current, now, saved)
 
     selected_key =
@@ -446,6 +456,13 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   defp dispatch_surface_action(editor, _sidebar, "switch_project", %{} = entry, _idx, _opts),
     do: switch_project_for_entry(editor, entry)
 
+  defp dispatch_surface_action(editor, sidebar, "switch_project", nil, idx, _opts) do
+    case sidebar.peeking_key && Map.get(idx.by_key, sidebar.peeking_key) do
+      %{} = entry -> switch_project_for_entry(editor, entry)
+      _missing -> editor
+    end
+  end
+
   defp dispatch_surface_action(editor, _sidebar, "act_menu", %{} = entry, _idx, opts),
     do: open_act_menu(editor, entry.key, opts)
 
@@ -511,11 +528,18 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           EditorState.t()
   defp answer_approval(
          editor,
-         %{state: :needs_you, pid: pid, approval: %{approval: %{target: target}}},
+         %{
+           state: :needs_you,
+           pid: pid,
+           approval: %{approval: %{target: target, offer: %Offer{} = offer}}
+         },
          key
        )
        when is_pid(pid) do
-    TaskWorkflow.answer_presented(editor, pid, target, key)
+    case Offer.decision_for_key(offer, key) do
+      nil -> editor
+      decision -> TaskWorkflow.answer_presented(editor, pid, target, decision)
+    end
   end
 
   defp answer_approval(editor, _entry, _key), do: editor
@@ -524,10 +548,11 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
           EditorState.t()
   defp open_entry(editor, %{session_id: nil}, _focus_chat?), do: editor
 
-  defp open_entry(editor, %{cross_project?: true} = entry, _focus_chat?) do
-    # Cross-project peeks remain read-only without switching the window's active project.
+  defp open_entry(editor, %{cross_project?: true, session_id: id} = entry, _focus_chat?) do
+    # Cross-project peeks open read-only in Chat without switching the window's active project.
     editor
     |> update(&SessionsSidebar.set_peeking(&1, entry.key))
+    |> AgentCommands.open_session(id)
     |> NoticeWorkflow.publish("Read-only peek · belongs to #{entry.project}")
   end
 
@@ -566,11 +591,27 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
 
   @spec switch_project_for_entry(EditorState.t(), SessionsSidebarBuilder.row_entry()) ::
           EditorState.t()
-  defp switch_project_for_entry(editor, %{project: project, session_id: id}) when is_binary(id) do
-    editor
-    |> update(&SessionsSidebar.set_peeking(&1, nil))
-    |> NoticeWorkflow.publish("Switch to #{project} to continue this session.")
+  defp switch_project_for_entry(
+         editor,
+         %{project: project, project_path: path, session_id: id}
+       )
+       when is_binary(path) and path != "" and is_binary(id) do
+    with {:ok, %Root{} = root} <- Root.directory(path),
+         {:ok, %WorkspaceSnapshot{root: installed_root}} <-
+           Project.activate(editor.interaction.project_server, root) do
+      editor
+      |> FileTreeFreshness.update_project_root(installed_root.path)
+      |> update(&SessionsSidebar.set_peeking(&1, nil))
+      |> AgentCommands.open_session(id)
+      |> release()
+    else
+      {:error, _reason} ->
+        NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
+    end
   end
+
+  defp switch_project_for_entry(editor, %{project: project}) when is_binary(project),
+    do: NoticeWorkflow.publish(editor, "Could not switch to #{project}.")
 
   defp switch_project_for_entry(editor, _entry), do: editor
 
@@ -698,7 +739,12 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarWorkflow do
   @spec current_index(EditorState.t(), keyword()) :: SessionsSidebarBuilder.index()
   defp current_index(editor, opts \\ []) do
     now = Keyword.get_lazy(opts, :now, fn -> TaskWorkflow.task_time(editor) end)
-    saved = Keyword.get(opts, :saved_sessions, [])
+
+    saved =
+      Keyword.get_lazy(opts, :saved_sessions, fn ->
+        SessionsSidebarBuilder.load_saved_sessions(opts)
+      end)
+
     SessionsSidebarBuilder.index(editor, state(editor), now, saved)
   end
 

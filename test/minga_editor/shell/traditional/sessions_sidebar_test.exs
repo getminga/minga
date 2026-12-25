@@ -267,6 +267,187 @@ defmodule MingaEditor.Shell.Traditional.SessionsSidebarTest do
     assert delete_row.detail == "Removes saved transcript"
   end
 
+  test "approve_once and deny_once resolve shortcut keys through Offer.decision_for_key", ctx do
+    test_pid = self()
+    now = System.os_time(:millisecond)
+
+    start_stub = fn ->
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:respond_to_approval, target, decision}} ->
+            send(test_pid, {:approval_decision, target, decision})
+            GenServer.reply(from, :ok)
+        end
+      end)
+    end
+
+    p_allow = start_stub.()
+    p_deny = start_stub.()
+    approval_allow = fake_approval(p_allow, "mix test --only allow")
+    approval_deny = fake_approval(p_deny, "mix test --only deny")
+    expected_allow = Offer.decision_for_key(approval_allow.approval.offer, "y")
+    expected_deny = Offer.decision_for_key(approval_deny.approval.offer, "n")
+
+    put_fake_entry(ctx, p_allow, %Entry{
+      pid: p_allow,
+      seq: 1,
+      task_id: "t-allow",
+      title: "Allow me",
+      started_at: now - 2_000,
+      changed_at: now - 1_000,
+      status: :tool_executing,
+      approval: approval_allow
+    })
+
+    put_fake_entry(ctx, p_deny, %Entry{
+      pid: p_deny,
+      seq: 2,
+      task_id: "t-deny",
+      title: "Deny me",
+      started_at: now - 4_000,
+      changed_at: now - 3_000,
+      status: :tool_executing,
+      approval: approval_deny
+    })
+
+    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, saved_sessions: [])
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: [])
+    allow_row = Enum.find(list.rows, &(&1.title == "Allow me"))
+    deny_row = Enum.find(list.rows, &(&1.title == "Deny me"))
+
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "approve_once",
+        allow_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    allow_target = approval_allow.approval.target
+    assert_receive {:approval_decision, ^allow_target, ^expected_allow}
+
+    _ =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "deny_once",
+        deny_row.id,
+        now: now,
+        saved_sessions: []
+      )
+
+    deny_target = approval_deny.approval.target
+    assert_receive {:approval_decision, ^deny_target, ^expected_deny}
+  end
+
+  @tag :tmp_dir
+  test "saved-only session loads and opens through handle_surface_action without saved_sessions opt",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+
+    assert :ok =
+             MingaAgent.SessionStore.save(
+               %{
+                 id: "saved-click-1",
+                 timestamp: "2026-11-01T12:00:00Z",
+                 model_name: "test-model",
+                 messages: [{:user, "Saved sidebar session"}],
+                 usage: MingaAgent.TurnUsage.new(),
+                 continuation: MingaAgent.Session.Continuation.new()
+               },
+               dir
+             )
+
+    state = SessionsSidebarWorkflow.open(editor_state(ctx), now: now, config_dir: dir)
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, config_dir: dir)
+    saved_row = Enum.find(list.rows, &(&1.title == "Saved sidebar session"))
+    assert saved_row != nil
+
+    next =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "visit",
+        saved_row.id,
+        now: now,
+        config_dir: dir
+      )
+
+    assert SessionsSidebarWorkflow.state(next).selected_key == "session:saved-click-1"
+    # Single-click visit previews without stealing sidebar focus.
+    assert SessionsSidebarWorkflow.focused?(next)
+
+    opened = SessionsSidebarWorkflow.run(next, :sessions_open, now: now, config_dir: dir)
+    refute SessionsSidebarWorkflow.focused?(opened)
+  end
+
+  @tag :tmp_dir
+  test "cross-project peek keeps project root unchanged and banner switch_project activates the target project",
+       %{tmp_dir: dir} = ctx do
+    now = System.os_time(:millisecond)
+    other_project = Path.join(dir, "dfiles")
+    File.mkdir_p!(other_project)
+    {:ok, canonical_other} = Minga.Project.Root.directory(other_project)
+
+    saved = [
+      %{
+        id: "dfiles-switch-1",
+        title: "Switch project session",
+        project_path: canonical_other.path,
+        archived?: false,
+        model_name: "GPT-5.6",
+        last_message_at: now - 120_000
+      }
+    ]
+
+    state = editor_state(ctx)
+    ft = %{state.workspace.file_tree | project_root: Path.join(dir, "minga")}
+    File.mkdir_p!(ft.project_root)
+    state = %{state | workspace: %{state.workspace | file_tree: ft}}
+    original_root = state.workspace.file_tree.project_root
+
+    state = SessionsSidebarWorkflow.open(state, now: now, saved_sessions: saved)
+
+    state =
+      SessionsSidebarWorkflow.run(state, :sessions_toggle_projects,
+        now: now,
+        saved_sessions: saved
+      )
+
+    list = SessionsSidebarBuilder.build_for_editor(state, true, now: now, saved_sessions: saved)
+    target_row = Enum.find(list.rows, &(&1.title == "Switch project session"))
+
+    peeked =
+      SessionsSidebarWorkflow.handle_surface_action(
+        state,
+        list.offer,
+        "visit",
+        target_row.id,
+        now: now,
+        saved_sessions: saved
+      )
+
+    assert SessionsSidebarWorkflow.state(peeked).peeking_key == "session:dfiles-switch-1"
+    assert peeked.workspace.file_tree.project_root == original_root
+
+    # Banner click sends row_id: 0 with action_id: "switch_project".
+    switched =
+      SessionsSidebarWorkflow.handle_surface_action(
+        peeked,
+        list.offer,
+        "switch_project",
+        0,
+        now: now,
+        saved_sessions: saved
+      )
+
+    assert SessionsSidebarWorkflow.state(switched).peeking_key == nil
+    assert switched.workspace.file_tree.project_root == canonical_other.path
+    refute SessionsSidebarWorkflow.focused?(switched)
+  end
+
   test "pure SessionsSidebar state transitions cycle scopes and clear filters" do
     s = %SessionsSidebar{}
     assert s.scope == :all

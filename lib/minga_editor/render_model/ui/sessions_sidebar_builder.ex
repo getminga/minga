@@ -986,8 +986,9 @@ defmodule MingaEditor.RenderModel.UI.SessionsSidebarBuilder do
 
   defp parse_unix_ms(_value, now), do: now
 
+  @doc false
   @spec load_saved_sessions(keyword()) :: [map()]
-  defp load_saved_sessions(opts) do
+  def load_saved_sessions(opts \\ []) do
     dir = Keyword.get(opts, :config_dir)
     SessionStore.list(dir)
   rescue

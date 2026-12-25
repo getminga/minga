@@ -16,6 +16,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.RenderModel.UI.StructuredListBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ActMenu
+  alias MingaEditor.Shell.Traditional.SessionsSidebarWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle.FileIdentities
@@ -297,13 +298,23 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       task_titles: task_titles(state),
       transcript_source_scope: TranscriptSourceTarget.scope(state),
       tasks_drawer: tasks_drawer,
-      structured_lists: [
-        diagnostics_list(state, focus_owner.surface == :diagnostics),
-        quickfix_list(state, focus_owner.surface == :quickfix),
-        output_list(state),
-        install_output_list(state, focus_owner.surface == :install_output),
-        SessionsSidebarBuilder.build_for_editor(state, focus_owner.surface == :sessions_sidebar)
-      ],
+      structured_lists:
+        [
+          diagnostics_list(state, focus_owner.surface == :diagnostics),
+          quickfix_list(state, focus_owner.surface == :quickfix),
+          output_list(state),
+          install_output_list(state, focus_owner.surface == :install_output)
+        ] ++
+          if SessionsSidebarWorkflow.state(state).visible? do
+            [
+              SessionsSidebarBuilder.build_for_editor(
+                state,
+                focus_owner.surface == :sessions_sidebar
+              )
+            ]
+          else
+            []
+          end,
       install_output_drawer: install_output_drawer(state, focus_owner.surface == :install_output),
       output_drawer: output_drawer(state),
       quit_prompt: state.session.pending_quit,
