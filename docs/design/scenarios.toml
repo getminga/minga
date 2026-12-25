@@ -755,6 +755,7 @@ exits = [
   { key = "SPC g x", click = "mode pill › Git › Conflicts (macOS: also the menu bar)", to = "git.conflict" },
   { key = "SPC g z", click = "mode pill › Git › Stash (macOS: also the menu bar)", to = "git.stash" },
   { key = "SPC a l", click = "modeline needs-you segment, or mode pill › Agent › Agents", to = "minga.tasks.empty", note = "nothing else is happening, so no agents yet" },
+  { key = "SPC a l (Sessions sidebar, planned)", click = "mode pill › Agent › Sessions sidebar (planned)", to = "minga.sessions_sidebar", note = "replaces the Agents drawer in #6189" },
   { key = "SPC a t", click = "mode pill › Agent › New background agent (macOS: also the menu bar)", to = "minga.task.new.empty" },
   { key = "SPC a v", click = "modeline Minga segment", to = "minga.conversation" },
   { key = "SPC a r (with an agent and its source file)", click = "mode pill › Agent › Review (macOS: also the menu bar)", to = "minga.review.buffer" },
