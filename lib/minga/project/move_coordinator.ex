@@ -94,7 +94,7 @@ defmodule Minga.Project.MoveCoordinator do
 
   @doc "Records `canonical` as adopted while already holding its lock, returning `:ok` only when confirmed."
   @spec record_adopted(String.t(), claim() | reference() | nil, GenServer.server() | nil) ::
-          :ok | {:error, :coordinator_unavailable}
+          :ok | {:error, :coordinator_unavailable | :missing_directory}
   def record_adopted(canonical, claim \\ nil, server \\ __MODULE__)
   def record_adopted(_canonical, _claim, nil), do: {:error, :coordinator_unavailable}
 
@@ -108,7 +108,7 @@ defmodule Minga.Project.MoveCoordinator do
           claim() | reference() | nil,
           GenServer.server(),
           timeout()
-        ) :: :ok | {:error, :coordinator_unavailable}
+        ) :: :ok | {:error, :coordinator_unavailable | :missing_directory}
   def confirm_adopted(canonical, claim \\ nil, server \\ __MODULE__, timeout \\ 30_000)
       when is_binary(canonical) do
     case resolve_server(server) do
@@ -278,7 +278,8 @@ defmodule Minga.Project.MoveCoordinator do
      }}
   end
 
-  def handle_call({:mark_adopted, canonical, identity, claim_ref}, _from, state) do
+  def handle_call({:mark_adopted, canonical, identity, claim_ref}, _from, state)
+      when is_tuple(identity) do
     entry =
       state.destinations
       |> Map.get(canonical, empty_entry())
@@ -288,7 +289,7 @@ defmodule Minga.Project.MoveCoordinator do
 
     updated = %{
       entry
-      | identity: identity || entry.identity,
+      | identity: identity,
         claims: updated_claims,
         adopted?: true
     }
@@ -299,6 +300,23 @@ defmodule Minga.Project.MoveCoordinator do
        | destinations: Map.put(state.destinations, canonical, updated),
          monitors: monitors
      }}
+  end
+
+  def handle_call({:mark_adopted, canonical, _missing_identity, claim_ref}, _from, state) do
+    next_state =
+      case Map.get(state.destinations, canonical) do
+        nil ->
+          state
+
+        entry ->
+          {updated_claims, monitors} =
+            drop_claim(entry.claims, state.monitors, canonical, claim_ref)
+
+          updated = %{entry | claims: updated_claims}
+          put_or_prune_entry(%{state | monitors: monitors}, canonical, updated)
+      end
+
+    {:reply, {:error, :missing_directory}, next_state}
   end
 
   def handle_call({:release_claim, canonical, claim_ref}, _from, state) do
@@ -550,7 +568,7 @@ defmodule Minga.Project.MoveCoordinator do
           claim() | reference() | nil,
           GenServer.server(),
           timeout()
-        ) :: :ok | {:error, :coordinator_unavailable}
+        ) :: :ok | {:error, :coordinator_unavailable | :missing_directory}
   defp do_record_adopted(canonical, claim, server, timeout \\ 30_000)
 
   defp do_record_adopted(canonical, {coord_pid, claim_ref}, _server, timeout)
@@ -586,13 +604,14 @@ defmodule Minga.Project.MoveCoordinator do
       canonical,
       fn locked_pid ->
         if is_pid(locked_pid) do
-          GenServer.call(
-            locked_pid,
-            {:mark_adopted, canonical, dir_identity(canonical), claim_ref}
-          )
-        else
-          :ok
+          _ =
+            GenServer.call(
+              locked_pid,
+              {:mark_adopted, canonical, dir_identity(canonical), claim_ref}
+            )
         end
+
+        :ok
       end,
       coord_pid
     )

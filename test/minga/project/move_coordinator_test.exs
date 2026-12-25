@@ -244,5 +244,13 @@ defmodule Minga.Project.MoveCoordinatorTest do
 
     {:ok, coord} = MoveCoordinator.start_link(name: nil)
     assert :ok = MoveCoordinator.confirm_adopted(target, nil, coord, 1_000)
+
+    missing = Path.join(dir, "missing-adopted-target")
+
+    assert {:error, :missing_directory} =
+             MoveCoordinator.confirm_adopted(missing, nil, coord, 1_000)
+
+    assert {:error, :missing_directory} =
+             MoveCoordinator.record_adopted(missing, nil, coord)
   end
 end

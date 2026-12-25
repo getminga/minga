@@ -661,7 +661,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           )
         end)
 
-      assert_receive {:dying_lock_held, _holder_2_pid}
+      assert_receive {:dying_lock_held, holder_2_pid}
 
       {:new_project, %NewProjectPayload{} = failed_payload} = failed.shell_runtime.state.modal
 
@@ -690,7 +690,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         end
 
       GenServer.stop(dying_coord, :normal)
-      _ = catch_exit(Task.await(holder_2))
+      send(holder_2_pid, :never)
+      assert :ok = Task.await(holder_2)
 
       failed_2 = await_event(submitting_2)
 
@@ -795,6 +796,76 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       send(holder_pid, :release_existing_lock)
       assert :ok = Task.await(holder)
+    end
+
+    test "returns missing-directory error in New project dialog when a concurrent rollback deletes the target before adoption acquires its lock",
+         %{tmp_dir: dir} do
+      existing_path = Path.join(dir, "rollback-deleted-before-adopt")
+      File.mkdir_p!(Path.join(existing_path, ".git"))
+      {:ok, canon_existing} = Minga.Project.Root.canonical_path(existing_path)
+
+      {:ok, coord} = Minga.Project.MoveCoordinator.start_link(name: nil)
+      test_pid = self()
+
+      # Concurrent move holds the destination lock to run rollback.
+      rollback_holder =
+        Task.async(fn ->
+          Minga.Project.MoveCoordinator.with_lock(
+            canon_existing,
+            fn ->
+              send(test_pid, {:rollback_lock_held, self()})
+
+              receive do
+                :finish_rollback ->
+                  File.rm_rf!(canon_existing)
+                  :ok
+              end
+            end,
+            coord
+          )
+        end)
+
+      assert_receive {:rollback_lock_held, holder_pid}
+
+      # New Project classifies existing_path as {:existing, canon_existing} and queues for adoption lock.
+      base_state = make_state(dir)
+      :erlang.trace(coord, true, [:receive])
+
+      submitting =
+        try do
+          state =
+            base_state
+            |> enter_submitting(existing_path)
+            |> ProjectMove.start_create_project(existing_path,
+              move_coordinator: coord,
+              lock_timeout: 5_000
+            )
+
+          assert_receive {:trace, ^coord, :receive,
+                          {:"$gen_call", _, {:acquire_lock, ^canon_existing, _, _}}}
+
+          state
+        after
+          :erlang.trace(coord, false, [:receive])
+        end
+
+      # Rollback deletes the directory under its lock before releasing to adoption.
+      send(holder_pid, :finish_rollback)
+      assert :ok = Task.await(rollback_holder)
+
+      failed = await_event(submitting)
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^existing_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "no longer exists"
+      refute canon_existing in Project.known_projects(base_state.interaction.project_server)
+      refute File.exists?(canon_existing)
     end
   end
 

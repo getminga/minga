@@ -57,6 +57,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           | {:unreviewed_edits, String.t()}
           | {:review_unavailable, String.t()}
           | {:coordinator_unavailable, String.t()}
+          | {:missing_directory, String.t()}
           | {:before_commit_failed, term()}
           | {:collision, String.t()}
           | {:mkdir_failed, String.t(), term()}
@@ -589,8 +590,14 @@ defmodule MingaEditor.Agent.ProjectMove do
     timeout = Keyword.get(opts, :lock_timeout, 30_000)
 
     case MoveCoordinator.confirm_adopted(resolve_canonical_dir(canonical), nil, coord, timeout) do
-      :ok -> {:ok, canonical, false}
-      {:error, :coordinator_unavailable} -> {:error, {:coordinator_unavailable, canonical}}
+      :ok ->
+        {:ok, canonical, false}
+
+      {:error, :missing_directory} ->
+        {:error, {:missing_directory, canonical}}
+
+      {:error, :coordinator_unavailable} ->
+        {:error, {:coordinator_unavailable, canonical}}
     end
   end
 
@@ -622,6 +629,9 @@ defmodule MingaEditor.Agent.ProjectMove do
            :ok <- MoveCoordinator.record_adopted(canonical, nil, coord_pid) do
         {:ok, canonical, created_dirs != []}
       else
+        {:error, :missing_directory} ->
+          {:error, {:missing_directory, path}}
+
         {:error, :coordinator_unavailable} ->
           {:error, {:coordinator_unavailable, path}}
 
@@ -719,6 +729,9 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:coordinator_unavailable, path}),
     do: "Could not coordinate project at #{Project.collapse_home(path)}. Try again."
+
+  def format_error({:missing_directory, path}),
+    do: "#{Project.collapse_home(path)} no longer exists. Submit again to create it."
 
   def format_error({:before_commit_failed, reason}),
     do: "Could not validate pending changes before moving chat (#{inspect(reason)})."
