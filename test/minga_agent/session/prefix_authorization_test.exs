@@ -1413,6 +1413,99 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  test "moving a configured relative agent_system_prompt file (top-level or in a moved subdirectory) updates the prefix and continues",
+       context do
+    alias Minga.Project
+    alias MingaEditor.Agent.ProjectMove
+    alias MingaEditor.RenderPipeline.TestHelpers
+    alias MingaEditor.State.{Conversation, Conversations}
+    alias MingaEditor.UI.Prompt.MoveToProjectConfirm
+
+    assert :ok = Project.close()
+    previous_prompt = Options.get(:agent_system_prompt)
+    on_exit(fn -> Options.set(:agent_system_prompt, previous_prompt) end)
+
+    for {label, rel_path, prompt_text} <- [
+          {"top-level", "prompt.md", "Top-level scratch prompt for 6116.\n"},
+          {"nested", "prompts/custom.md", "Nested directory scratch prompt for 6116.\n"}
+        ] do
+      assert {:ok, _} = Options.set(:agent_system_prompt, rel_path)
+
+      dest = Path.join(context.dir, "dest-custom-prompt-#{label}")
+      File.mkdir_p!(dest)
+      {_, 0} = System.cmd("git", ["init"], cd: dest)
+      {:ok, canon_dest} = Project.Root.canonical_path(dest)
+
+      session_id = "moved-prompt-#{label}-#{context.suffix}"
+      {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf!(scratch_dir) end)
+
+      src_prompt = Path.join(scratch_dir, rel_path)
+      File.mkdir_p!(Path.dirname(src_prompt))
+      File.write!(src_prompt, prompt_text)
+
+      session =
+        start_session(context,
+          tool_call?: false,
+          session_opts: [session_id: session_id],
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      assert :ok = Session.send_prompt(session, "draft with #{label} prompt")
+      assert_receive {:transport_request, _, req1_messages, _options}
+      await_idle(session)
+
+      req1_system = Enum.map_join(hd(req1_messages).content, "", &(&1.text || ""))
+      assert req1_system =~ prompt_text
+      assert req1_system =~ "- Project root: #{scratch_dir}"
+
+      config_file = Path.join(context.dir, "known-projects-prompt-#{label}")
+
+      project_server =
+        start_supervised!(
+          {Project, name: nil, known_projects_file: config_file},
+          id: {:project_server_prompt, label, context.suffix}
+        )
+
+      base = TestHelpers.base_state(rendering: :disabled)
+      base = %{base | interaction: %{base.interaction | project_server: project_server}}
+
+      editor_state =
+        base
+        |> Conversations.open(
+          Conversation.new(session_id, base.workspace.agent_ui)
+          |> Conversation.attach(session)
+        )
+        |> Conversations.open_in_split(session_id)
+
+      submitted = ProjectMove.submit_target(editor_state, dest)
+      assert_receive {:project_move_event, prepared_event}
+      prompted = ProjectMove.receive_event(submitted, prepared_event)
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: confirm_context}}} =
+               prompted.shell_runtime.state.modal
+
+      executing = MoveToProjectConfirm.on_submit("y", prompted, confirm_context)
+      assert_receive {:project_move_event, moved_event}
+      _done = ProjectMove.receive_event(executing, moved_event)
+
+      assert Session.working_folder(session) == {:project, canon_dest}
+      assert File.read!(Path.join(canon_dest, rel_path)) == prompt_text
+      refute File.exists?(scratch_dir)
+
+      # Follow-up must succeed without :portable_context_transition_required.
+      assert :ok = Session.send_prompt(session, "follow up with #{label} prompt")
+      assert_receive {:transport_request, _, req2_messages, _options}
+      await_idle(session)
+
+      req2_system = Enum.map_join(hd(req2_messages).content, "", &(&1.text || ""))
+      assert req2_system =~ prompt_text
+      assert req2_system =~ "- Project root: #{canon_dest}"
+
+      assert :ok = stop_supervised!({:session, context.suffix})
+    end
+  end
+
   test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
        context do
     alias MingaEditor.Agent.ProjectMove

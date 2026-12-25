@@ -9368,27 +9368,23 @@ defmodule MingaEditor.Agent.ProjectMove do
     end
   end
 
-  @prefix_sensitive_entries MapSet.new(["AGENTS.md", ".minga"])
-
   @spec maybe_refresh_session_prefix(pid(), String.t(), [String.t()], keyword()) ::
           :ok | {:error, move_error()}
-  defp maybe_refresh_session_prefix(session, canonical, moved_names, opts) do
-    if Enum.any?(moved_names, &MapSet.member?(@prefix_sensitive_entries, &1)) do
-      refresh_opts =
-        case Keyword.get(opts, :prefix_refresh_timeout) do
-          nil -> []
-          timeout -> [timeout: timeout]
-        end
+  defp maybe_refresh_session_prefix(_session, _canonical, [], _opts), do: :ok
 
-      try do
-        Session.refresh_working_folder_prefix(session, WorkingFolder.at(canonical), refresh_opts)
-      catch
-        :exit, :noproc -> {:error, :no_session}
-        :exit, {:noproc, _reason} -> {:error, :no_session}
-        :exit, reason -> {:error, {:session_exited, reason}}
+  defp maybe_refresh_session_prefix(session, canonical, _moved_names, opts) do
+    refresh_opts =
+      case Keyword.get(opts, :prefix_refresh_timeout) do
+        nil -> []
+        timeout -> [timeout: timeout]
       end
-    else
-      :ok
+
+    try do
+      Session.refresh_working_folder_prefix(session, WorkingFolder.at(canonical), refresh_opts)
+    catch
+      :exit, :noproc -> {:error, :no_session}
+      :exit, {:noproc, _reason} -> {:error, :no_session}
+      :exit, reason -> {:error, {:session_exited, reason}}
     end
   end
 

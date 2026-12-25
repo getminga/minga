@@ -3346,6 +3346,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           GenServer.reply(from, {folder, seq})
           deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
 
+        {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+          GenServer.reply(from, :ok)
+          deferred_cwf_session_loop(owner, folder, seq, hold, hold_fence?)
+
         {:"$gen_call", from, cwf_msg}
         when is_tuple(cwf_msg) and elem(cwf_msg, 0) == :change_working_folder ->
           {new_folder, before_commit, receipt?} = normalize_blocking_cwf(cwf_msg)
@@ -14250,6 +14254,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         GenServer.reply(from, {blocking_snapshot_folder(folder, mode), 0, :not_committed})
         blocking_session_loop(owner, folder, mode)
 
+      {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+        GenServer.reply(from, :ok)
+        blocking_session_loop(owner, folder, mode)
+
       {:"$gen_call", from, :working_folder} when mode == :block_reconcile_read ->
         {caller_pid, _tag} = from
         mon = Process.monitor(caller_pid)
@@ -19272,6 +19280,10 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:"$gen_call", from, {:working_folder_snapshot, commit_token}} ->
         GenServer.reply(from, {folder, 1, Map.get(receipts, commit_token, :not_committed)})
+        delayed_shim_loop(state)
+
+      {:"$gen_call", from, {:refresh_working_folder_prefix, _expected_folder}} ->
+        GenServer.reply(from, :ok)
         delayed_shim_loop(state)
 
       {:"$gen_call", _from,
