@@ -1854,8 +1854,8 @@ impl PickerInner {
         }
 
         let shows_active_column = picker.items.iter().any(|it| it.flags & FLAG_IS_ACTIVE != 0);
-        let shows_annotation_column = !is_switcher
-            && picker.items.iter().any(|it| !it.annotation.is_empty());
+        let shows_annotation_column =
+            !is_switcher && picker.items.iter().any(|it| !it.annotation.is_empty());
         let shows_icon_column = picker.items.iter().any(|it| {
             !split_leading_icon(checked_text(&it.label).as_ref())
                 .0

@@ -84,8 +84,7 @@ public struct PickerOverlay: View {
             let panelW = min(panelWidth, max(geo.size.width - 40, 280))
             ZStack(alignment: .top) {
                 if state.empty == nil {
-                    Color.black
-                        .opacity(theme.isLightSurface ? 0.14 : 0.34)
+                    theme.overlayScrim
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                 }
@@ -124,7 +123,7 @@ public struct PickerOverlay: View {
                             .strokeBorder(theme.roleColor(.border).opacity(0.55), lineWidth: Spacing.pixel)
                     )
                     .shadow(
-                        color: state.empty == nil ? .black.opacity(theme.isLightSurface ? 0.20 : 0.48) : .clear,
+                        color: state.empty == nil ? theme.overlayShadow : .clear,
                         radius: state.empty == nil ? 14 : 0,
                         y: state.empty == nil ? 6 : 0
                     )

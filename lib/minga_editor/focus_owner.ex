@@ -302,20 +302,21 @@ defmodule MingaEditor.FocusOwner do
   # yields those keys to the leader; they must never become untagged editor keys.
   defp drawer_owner(_state, :tasks), do: {:editor_view, :tasks, 0}
 
-  # Extensions shares the wire surface_id `:install_output` (without contiguous_ids) to avoid protocol expansion.
-  defp drawer_owner(state, :extensions), do: drawer_owner(state, :install_output)
-
   defp drawer_owner(%{workspace: %{editing: %{mode: :normal}}} = state, kind) do
     if Minga.Editing.in_leader?(state),
       do: {:editor_view, :editor, 0},
-      else: {:editor_view, kind, 0}
+      else: {:editor_view, drawer_surface(kind), 0}
   end
 
   defp drawer_owner(state, kind) do
     if Minga.Editing.prompt_mode?(state),
       do: {:editor_view, :editor, 0},
-      else: {:editor_view, kind, 0}
+      else: {:editor_view, drawer_surface(kind), 0}
   end
+
+  # Extensions shares the wire surface_id `:install_output` (without contiguous_ids) to avoid protocol expansion.
+  defp drawer_surface(:extensions), do: :install_output
+  defp drawer_surface(kind), do: kind
 
   defp surface_owner(%{workspace: %{keymap_scope: :file_tree, file_tree: ft}} = state) do
     case MingaEditor.State.FileTree.editing(ft) do

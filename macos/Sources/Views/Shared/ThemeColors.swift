@@ -203,6 +203,12 @@ public final class ThemeColors {
         return (r * 299 + g * 587 + b * 114) > 128_000
     }
 
+    /// Scrim tint behind modal overlays, lighter on light surfaces.
+    public var overlayScrim: Color { Color.black.opacity(isLightSurface ? 0.14 : 0.34) }
+
+    /// Elevation shadow colour beneath modal overlays, lighter on light surfaces.
+    public var overlayShadow: Color { Color.black.opacity(isLightSurface ? 0.20 : 0.48) }
+
     /// The theme's colour for a state, through the state's colour role.
     public func stateColor(_ state: SpineState) -> Color {
         roleColor(state.role)

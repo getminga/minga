@@ -147,7 +147,7 @@ public struct StructuredListView: View {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         Text(part)
                             .font(Typography.font(.body))
-                            .foregroundStyle(part.contains("failed") ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
+                            .foregroundStyle(part.localizedCaseInsensitiveContains(SpineState.failed.word) ? theme.roleColor(.failure) : theme.roleColor(.textMuted))
                             .lineLimit(1)
                             .fixedSize()
                     }
