@@ -1097,6 +1097,31 @@ defmodule MingaEditor.State do
     }
   end
 
+  @doc "Returns true when a move with `move_files?: true` has already transferred scratch files for `session_id`."
+  @spec scratch_transferred?(t(), String.t()) :: boolean()
+  def scratch_transferred?(%__MODULE__{} = state, session_id),
+    do: AgentConnection.scratch_transferred?(state.agent_connection, session_id)
+
+  @doc "Records that scratch files have been transferred out of Scratch for `session_id`."
+  @spec mark_scratch_transferred(t(), String.t()) :: t()
+  def mark_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.mark_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
+  @doc "Clears scratch-transferred tracking for `session_id`."
+  @spec clear_scratch_transferred(t(), String.t()) :: t()
+  def clear_scratch_transferred(%__MODULE__{} = state, session_id) do
+    %{
+      state
+      | agent_connection:
+          AgentConnection.clear_scratch_transferred(state.agent_connection, session_id)
+    }
+  end
+
   @doc "Returns true when `session_id` has a pending scratch-transfer watch."
   @spec has_pending_scratch_transfer_watch?(t(), String.t()) :: boolean()
   def has_pending_scratch_transfer_watch?(%__MODULE__{} = state, session_id),

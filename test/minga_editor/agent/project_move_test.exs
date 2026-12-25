@@ -10441,6 +10441,215 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute after_unconfirmed_to.shell_runtime.state.notice.message =~ "chat stayed in Scratch"
     end
 
+    test "late timeout arriving after a newer move transferred files out of Scratch does not claim files remain in Scratch",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-late-timeout-after-transfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_a = Path.join(dir, "late-xfer-proj-a-#{System.unique_integer([:positive])}")
+      proj_b = Path.join(dir, "late-xfer-proj-b-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, canon_b} = Minga.Project.Root.canonical_path(proj_b)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule LateTimeoutAfterTransfer do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      old_session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, true) end)
+      on_exit(fn -> send(old_session, :stop) end)
+
+      prompted_a =
+        make_state(dir)
+        |> attach_session(id, old_session)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.handle_tool_request(id, canon_a, old_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_a}}} =
+               prompted_a.shell_runtime.state.modal
+
+      in_flight_a = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_a), ctx_a)
+      {ref_a, _epoch_a} = Map.fetch!(in_flight_a.agent_connection.project_move_requests, id)
+      assert_receive {:change_working_folder_blocked, _wa, {:project, ^canon_a}}
+
+      new_session = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+      on_exit(fn -> send(new_session, :stop) end)
+
+      reconciled =
+        in_flight_a
+        |> Conversations.update(
+          id,
+          &Conversation.refresh_session_pid(&1, old_session, new_session)
+        )
+        |> ProjectMove.session_restarted(id, old_session, new_session)
+        |> await_editor_move_event()
+
+      # Move B accepts transfer ("y") and moves proto.ex out of Scratch into canon_b.
+      send(new_session, :recover_folder)
+
+      prompted_b =
+        reconciled
+        |> ProjectMove.handle_tool_request(id, canon_b, new_session)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_b}}} =
+               prompted_b.shell_runtime.state.modal
+
+      after_b =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_b), ctx_b)
+        |> await_editor_move_event()
+
+      assert File.exists?(Path.join(canon_b, "proto.ex"))
+      refute File.exists?(scratch_dir)
+      assert {:ok, %{project_root: ^canon_b}} = Conversations.fetch(after_b, id)
+
+      # Late timeout from Move A must report that Move A timed out without claiming files are in Scratch.
+      after_late_timeout =
+        ProjectMove.receive_event(
+          after_b,
+          {:moved, id, canon_a, :tool, ref_a, old_session, 0, {:error, :session_timeout}}
+        )
+
+      expected =
+        "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{Project.collapse_home(canon_b)}."
+
+      assert after_late_timeout.shell_runtime.state.notice.message == expected
+      refute after_late_timeout.shell_runtime.state.notice.message =~ "remain in Scratch"
+      assert after_late_timeout.feedback.notifications.items == []
+    end
+
+    test "same-target timeout after an earlier move already transferred files out of Scratch does not claim files remain in Scratch",
+         %{tmp_dir: dir} do
+      parent = self()
+      id = "session-same-target-timeout-after-xfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = WorkingFolder.scratch(id)
+      proj_a = Path.join(dir, "same-xfer-proj-a-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      File.mkdir_p!(scratch_dir)
+      File.write!(Path.join(scratch_dir, "proto.ex"), "defmodule SameTargetAfterXfer do end")
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      # Move 0 (canon_a, move_files?: true) completes and transfers files out of Scratch.
+      # 1) Live Move 1 timeout on the same canon_a (already_committed? == true branch at :1525).
+      session_live =
+        spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_dir}, false) end)
+
+      on_exit(fn -> send(session_live, :stop) end)
+
+      prompted_0 =
+        make_state(dir)
+        |> attach_session(id, session_live)
+        |> ConversationWorkflow.open(id)
+        |> ProjectMove.handle_tool_request(id, canon_a, session_live)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_0}}} =
+               prompted_0.shell_runtime.state.modal
+
+      after_move_0 =
+        MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_0), ctx_0)
+        |> await_editor_move_event()
+
+      assert EditorState.scratch_transferred?(after_move_0, id)
+      assert File.exists?(Path.join(canon_a, "proto.ex"))
+      refute File.exists?(scratch_dir)
+
+      # Seed an in-flight Move 1 targeting canon_a with move_files?: true whose timeout arrives after Move 0.
+      {ref_1, _epoch_1, with_move_1} =
+        after_move_0
+        |> EditorState.ensure_project_move_attempt(id)
+
+      in_flight_1 =
+        EditorState.start_in_flight_project_move(
+          with_move_1,
+          id,
+          {ref_1, session_live, make_ref()},
+          {WorkingFolder.scratch(id), canon_a, true}
+        )
+
+      after_live_timeout =
+        ProjectMove.receive_event(
+          in_flight_1,
+          {:moved, id, canon_a, :tool, ref_1, session_live, 0, {:error, :session_timeout}}
+        )
+
+      expected =
+        "Move to #{Project.collapse_home(canon_a)} timed out before transferring scratch files; chat remains in #{Project.collapse_home(canon_a)}."
+
+      assert after_live_timeout.shell_runtime.state.notice.message == expected
+      refute after_live_timeout.shell_runtime.state.notice.message =~ "remain in Scratch"
+      assert after_live_timeout.feedback.notifications.items == []
+
+      # 2) Watched post-restart Move 1 timeout on canon_a with not stale_folder? (:1804 and :4231).
+      id_w = "session-same-target-watch-xfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_w} = WorkingFolder.scratch(id_w)
+      File.mkdir_p!(scratch_w)
+      File.write!(Path.join(scratch_w, "proto_w.ex"), "defmodule SameTargetWatchXfer do end")
+      on_exit(fn -> File.rm_rf(scratch_w) end)
+
+      old_w = spawn(fn -> blocking_session_loop(parent, {:scratch, scratch_w}, true) end)
+      on_exit(fn -> send(old_w, :stop) end)
+      new_w = spawn(fn -> blocking_session_loop(parent, {:project, canon_a}, false) end)
+      on_exit(fn -> send(new_w, :stop) end)
+
+      prompted_w =
+        make_state(dir)
+        |> attach_session(id_w, old_w)
+        |> ConversationWorkflow.open(id_w)
+        |> ProjectMove.handle_tool_request(id_w, canon_a, old_w)
+        |> await_editor_move_event()
+
+      assert {:prompt, %{prompt_ui: %{handler: MoveToProjectConfirm, context: ctx_w}}} =
+               prompted_w.shell_runtime.state.modal
+
+      in_flight_w = MoveToProjectConfirm.on_submit("y", ModalWorkflow.close(prompted_w), ctx_w)
+      {ref_w, _epoch_w} = Map.fetch!(in_flight_w.agent_connection.project_move_requests, id_w)
+      assert_receive {:change_working_folder_blocked, _ww, {:project, ^canon_a}}
+
+      restarted_w =
+        in_flight_w
+        |> Conversations.update(id_w, &Conversation.refresh_session_pid(&1, old_w, new_w))
+        |> ProjectMove.session_restarted(id_w, old_w, new_w)
+
+      reconcile_w =
+        receive do
+          {:project_move_event,
+           {:session_restarted_reconciled, ^id_w, ^new_w, _, _, _, _, _} = msg} ->
+            msg
+        after
+          1_000 -> flunk("expected reconcile message for new_w")
+        end
+
+      # Mark scratch transferred from an earlier move and commit canon_a before watched timeout/reconcile.
+      # 2a) Reconcile arrives while timeout is buffered (:4231 branch).
+      after_reconcile_first =
+        restarted_w
+        |> EditorState.mark_scratch_transferred(id_w)
+        |> ProjectMove.receive_event(
+          {:moved, id_w, canon_a, :tool, ref_w, old_w, 0, {:error, :session_timeout}}
+        )
+        |> ProjectMove.receive_event(reconcile_w)
+
+      assert after_reconcile_first.shell_runtime.state.notice.message == expected
+      refute after_reconcile_first.shell_runtime.state.notice.message =~ "remain in Scratch"
+      assert after_reconcile_first.feedback.notifications.items == []
+
+      # 2b) Reconcile arrives first (establishing canon_a with matching ref_w seq), then timeout (:1804 branch).
+      after_watch_later =
+        restarted_w
+        |> ProjectMove.receive_event(reconcile_w)
+        |> EditorState.mark_scratch_transferred(id_w)
+        |> ProjectMove.receive_event(
+          {:moved, id_w, canon_a, :tool, ref_w, old_w, 0, {:error, :session_timeout}}
+        )
+
+      assert after_watch_later.shell_runtime.state.notice.message == expected
+      refute after_watch_later.shell_runtime.state.notice.message =~ "remain in Scratch"
+      assert after_watch_later.feedback.notifications.items == []
+    end
+
     test "folder broadcast while retrying a timed-out destination keeps both current and retained checks pending and retires both when retry succeeds",
          %{tmp_dir: dir} do
       parent = self()
@@ -10657,11 +10866,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       # Now Move 3 fails (simulate worker failure / crash before scratch transfer finishes).
       Process.exit(worker_3, :kill)
 
-      # Deliver the failure outcome directly via :committed_with_error and :error paths to prove
-      # both exit paths retire ref_1 and ref_2 provisional cards cleanly with zero stuck cards.
+      # Deliver the failure outcome directly via :committed_with_error, :error, and :session_timeout
+      # paths to prove all exit paths retire ref_1 and ref_2 provisional cards cleanly.
       for outcome <- [
             {:committed_with_error, canon_1, {:file_move_failed, scratch_dir, :eacces}},
-            {:error, :session_unavailable}
+            {:error, :session_unavailable},
+            {:error, :session_timeout}
           ] do
         failed =
           ProjectMove.receive_event(
@@ -10682,6 +10892,13 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
         refute Enum.any?(cards, &(&1.id in [provisional_1, provisional_2]))
         assert Enum.any?(cards, &(&1.title =~ "scratch files were not moved"))
+
+        if outcome == {:error, :session_timeout} do
+          assert [timeout_card] = cards
+          assert timeout_card.repeat_count == 1
+          assert timeout_card.title =~ Project.collapse_home(canon_1)
+          assert timeout_card.title =~ "scratch files were not moved and remain in Scratch"
+        end
       end
     end
 

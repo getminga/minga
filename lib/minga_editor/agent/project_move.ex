@@ -401,6 +401,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       stop_in_flight,
       remaining_watches
     )
+    |> EditorState.clear_scratch_transferred(session_id)
   end
 
   @spec unretired_if_resolved(term(), MapSet.t(reference())) :: term()
@@ -1425,6 +1426,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
         state
         |> EditorState.confirm_session_folder(session_id)
+        |> maybe_mark_scratch_transferred(session_id, move_files?)
         |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
         |> EditorState.finish_project_move(session_id, ref)
         |> retire_unresolved_failure(session_id, ref)
@@ -1506,17 +1508,26 @@ defmodule MingaEditor.Agent.ProjectMove do
         same_canonical_target?(recorded, target_path)
 
     if already_committed? do
+      {displaced_resync, state} = EditorState.pop_pending_folder_resync(state, session_id)
+
+      state =
+        state
+        |> maybe_clear_stale_early_exit_scratch_check(session_id, ref, recorded, true)
+        |> resolve_displaced_resync(session_id, displaced_resync)
+        |> settle_deferred_checks_on_folder(session_id, {:project, recorded})
+
       state =
         if current?,
           do: sync_active_workspace_to_conversation(state, session_id),
           else: run_pending_for_session(state, session_id, live_session)
 
       state
-      |> publish_early_exit_scratch_notice(recorded, :unmoved)
+      |> publish_same_target_timeout_unmoved_notice(session_id, target_path, recorded)
       |> MingaEditor.schedule_render(16)
     else
       state =
         state
+        |> settle_deferred_checks_after_error(session_id)
         |> spill_early_exit_scratch_check(session_id, ref, target_path, :unmoved)
         |> spill_or_clear_displaced_resync(session_id)
         |> EditorState.put_pending_folder_resync(
@@ -1745,6 +1756,8 @@ defmodule MingaEditor.Agent.ProjectMove do
          stale_folder?,
          result
        ) do
+    state = maybe_mark_scratch_transferred_from_result(state, session_id, result)
+
     if defer_until_authoritative_folder?(state, session_id, stale_folder?, result) do
       record_awaiting_folder_outcome(state, session_id, ref, result)
     else
@@ -1788,7 +1801,7 @@ defmodule MingaEditor.Agent.ProjectMove do
              same_canonical_target?(recorded, target_path) do
           state
           |> EditorState.downgrade_pending_folder_resync(session_id, ref)
-          |> publish_early_exit_scratch_notice(recorded, :unmoved)
+          |> publish_same_target_timeout_unmoved_notice(session_id, target_path, recorded)
           |> MingaEditor.schedule_render(16)
         else
           state
@@ -1810,19 +1823,68 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec timeout_unmoved_rollback_message(EditorState.t(), String.t(), String.t()) :: String.t()
   defp timeout_unmoved_rollback_message(state, session_id, target_path) do
-    if EditorState.folder_unconfirmed?(state, session_id) do
-      display = Project.collapse_home(target_path)
-      "Move to #{display} timed out; scratch files were not moved and remain in Scratch."
-    else
-      recorded_folder =
+    display = Project.collapse_home(target_path)
+
+    cond do
+      EditorState.folder_unconfirmed?(state, session_id) ->
+        "Move to #{display} timed out before transferring scratch files."
+
+      EditorState.scratch_transferred?(state, session_id) ->
         case conversation_project_root(state, session_id) do
-          path when is_binary(path) -> {:project, path}
-          nil -> nil
+          path when is_binary(path) ->
+            "Move to #{display} timed out before transferring scratch files; chat remains in #{Project.collapse_home(path)}."
+
+          nil ->
+            "Move to #{display} timed out before transferring scratch files; chat stayed in Scratch."
         end
 
-      timeout_rollback_message(target_path, recorded_folder)
+      true ->
+        recorded_folder =
+          case conversation_project_root(state, session_id) do
+            path when is_binary(path) -> {:project, path}
+            nil -> nil
+          end
+
+        timeout_rollback_message(target_path, recorded_folder)
     end
   end
+
+  @spec publish_same_target_timeout_unmoved_notice(
+          EditorState.t(),
+          String.t(),
+          String.t(),
+          String.t()
+        ) :: EditorState.t()
+  defp publish_same_target_timeout_unmoved_notice(state, session_id, target_path, committed_path) do
+    if EditorState.scratch_transferred?(state, session_id) do
+      NoticeWorkflow.publish(
+        state,
+        timeout_unmoved_rollback_message(state, session_id, target_path)
+      )
+    else
+      publish_early_exit_scratch_notice(state, committed_path, :unmoved)
+    end
+  end
+
+  @spec maybe_mark_scratch_transferred(EditorState.t(), String.t(), boolean()) :: EditorState.t()
+  defp maybe_mark_scratch_transferred(state, session_id, true),
+    do: EditorState.mark_scratch_transferred(state, session_id)
+
+  defp maybe_mark_scratch_transferred(state, _session_id, false), do: state
+
+  @spec maybe_mark_scratch_transferred_from_result(
+          EditorState.t(),
+          String.t(),
+          watched_result() | safe_execute_result()
+        ) :: EditorState.t()
+  defp maybe_mark_scratch_transferred_from_result(
+         state,
+         session_id,
+         {:ok, _canonical, _created?, true}
+       ),
+       do: EditorState.mark_scratch_transferred(state, session_id)
+
+  defp maybe_mark_scratch_transferred_from_result(state, _session_id, _result), do: state
 
   @spec flush_resolved_scratch_watches(EditorState.t(), String.t()) ::
           {MapSet.t(reference()), EditorState.t()}
@@ -2243,6 +2305,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     state
     |> EditorState.confirm_session_folder(session_id)
+    |> maybe_mark_scratch_transferred(session_id, move_files?)
     |> EditorState.record_confirmed_folder_seq_for_ref(session_id, ref)
     |> EditorState.prune_attempt_seq_if_unused(ref)
     |> maybe_clear_stale_early_exit_scratch_check(session_id, nil, canonical, move_files?)
@@ -3942,10 +4005,15 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: EditorState.t()
   defp apply_unmatched_retained_checks(state, session_id, unmatched, folder) do
     Enum.reduce(unmatched, state, fn {r, target, _tag}, acc ->
+      message =
+        if EditorState.scratch_transferred?(acc, session_id),
+          do: timeout_unmoved_rollback_message(acc, session_id, target),
+          else: timeout_rollback_message(target, folder)
+
       acc
       |> retire_unresolved_failure(session_id, r)
       |> EditorState.prune_attempt_seq_if_unused(r)
-      |> NoticeWorkflow.publish(timeout_rollback_message(target, folder))
+      |> NoticeWorkflow.publish(message)
     end)
   end
 
@@ -4045,7 +4113,13 @@ defmodule MingaEditor.Agent.ProjectMove do
                   recorded == committed_target) do
             publish_early_exit_scratch_notice(state, committed_target, kind)
           else
-            publish_stale_early_exit_scratch_notice(state, committed_target, recorded, kind)
+            publish_stale_early_exit_scratch_notice(
+              state,
+              session_id,
+              committed_target,
+              recorded,
+              kind
+            )
           end
 
         {notice_state, early_ref}
@@ -4069,22 +4143,39 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec publish_stale_early_exit_scratch_notice(
           EditorState.t(),
           String.t(),
+          String.t(),
           String.t() | nil,
           :unmoved | :unconfirmed
         ) :: EditorState.t()
-  defp publish_stale_early_exit_scratch_notice(state, earlier_target, recorded, :unmoved) do
+  defp publish_stale_early_exit_scratch_notice(
+         state,
+         session_id,
+         earlier_target,
+         recorded,
+         :unmoved
+       ) do
     display = Project.collapse_home(earlier_target)
     recorded_display = recorded_location_display(recorded)
 
     message =
-      "Earlier move attempt to #{display} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{recorded_display}."
+      if EditorState.scratch_transferred?(state, session_id) do
+        "Earlier move attempt to #{display} completed before restart without transferring scratch files; chat remains in #{recorded_display}."
+      else
+        "Earlier move attempt to #{display} completed before restart, but scratch files were not moved and remain in Scratch; chat remains in #{recorded_display}."
+      end
 
     state
     |> NoticeWorkflow.publish(message)
     |> NoticeWorkflow.publish_failure(message)
   end
 
-  defp publish_stale_early_exit_scratch_notice(state, earlier_target, recorded, :unconfirmed) do
+  defp publish_stale_early_exit_scratch_notice(
+         state,
+         _session_id,
+         earlier_target,
+         recorded,
+         :unconfirmed
+       ) do
     display = Project.collapse_home(earlier_target)
     recorded_display = recorded_location_display(recorded)
 
@@ -4154,10 +4245,21 @@ defmodule MingaEditor.Agent.ProjectMove do
           |> NoticeWorkflow.publish_failure(message)
 
         not stale_folder? and recorded == committed_target ->
-          publish_early_exit_scratch_notice(state, committed_target, :unmoved)
+          publish_same_target_timeout_unmoved_notice(
+            state,
+            session_id,
+            timeout_target,
+            committed_target
+          )
 
         true ->
-          publish_stale_early_exit_scratch_notice(state, committed_target, recorded, :unmoved)
+          publish_stale_early_exit_scratch_notice(
+            state,
+            session_id,
+            committed_target,
+            recorded,
+            :unmoved
+          )
       end
     else
       NoticeWorkflow.publish(
@@ -4175,6 +4277,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          stale_folder?,
          {:ok, canonical, created?, move_files?}
        ) do
+    state = maybe_mark_scratch_transferred(state, session_id, move_files?)
     recorded = conversation_project_root(state, session_id)
 
     message =

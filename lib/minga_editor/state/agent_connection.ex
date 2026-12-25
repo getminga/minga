@@ -101,7 +101,8 @@ defmodule MingaEditor.State.AgentConnection do
           retained_timeout_resyncs: %{
             optional(String.t()) => [{reference(), String.t(), boolean()}]
           },
-          unconfirmed_folder_sessions: MapSet.t(String.t())
+          unconfirmed_folder_sessions: MapSet.t(String.t()),
+          scratch_transferred_sessions: MapSet.t(String.t())
         }
 
   defstruct agent_ingest: nil,
@@ -141,7 +142,8 @@ defmodule MingaEditor.State.AgentConnection do
             early_exit_scratch_checks: %{},
             retained_early_exit_scratch_checks: %{},
             retained_timeout_resyncs: %{},
-            unconfirmed_folder_sessions: MapSet.new()
+            unconfirmed_folder_sessions: MapSet.new(),
+            scratch_transferred_sessions: MapSet.new()
 
   @spec put_task_receipts(t(), TaskReceipts.t()) :: t()
   def put_task_receipts(%__MODULE__{} = connection, %TaskReceipts{} = receipts),
@@ -1270,6 +1272,33 @@ defmodule MingaEditor.State.AgentConnection do
       connection
       | unconfirmed_folder_sessions:
           MapSet.delete(connection.unconfirmed_folder_sessions, session_id)
+    }
+  end
+
+  @doc "Returns true when a move with `move_files?: true` has already transferred scratch files for `session_id`."
+  @spec scratch_transferred?(t(), String.t()) :: boolean()
+  def scratch_transferred?(%__MODULE__{} = connection, session_id) when is_binary(session_id),
+    do: MapSet.member?(connection.scratch_transferred_sessions, session_id)
+
+  @doc "Records that scratch files have been transferred out of Scratch for `session_id`."
+  @spec mark_scratch_transferred(t(), String.t()) :: t()
+  def mark_scratch_transferred(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | scratch_transferred_sessions:
+          MapSet.put(connection.scratch_transferred_sessions, session_id)
+    }
+  end
+
+  @doc "Clears scratch-transferred tracking for `session_id`."
+  @spec clear_scratch_transferred(t(), String.t()) :: t()
+  def clear_scratch_transferred(%__MODULE__{} = connection, session_id)
+      when is_binary(session_id) do
+    %{
+      connection
+      | scratch_transferred_sessions:
+          MapSet.delete(connection.scratch_transferred_sessions, session_id)
     }
   end
 
