@@ -18432,6 +18432,17 @@ defmodule MingaAgent.Session do
     end
   end
 
+  @spec pin_validated_move_launch(MingaAgent.WorkingFolder.t(), keyword()) ::
+          {:ok, MingaAgent.WorkingFolder.launch_selection() | nil}
+          | {:error, :move_target_changed}
+  defp pin_validated_move_launch(new_folder, opts) do
+    launch = MingaAgent.WorkingFolder.pin_launch(new_folder)
+
+    with :ok <- validate_pinned_launch_identity(launch, opts) do
+      {:ok, launch}
+    end
+  end
+
   @spec validate_pinned_launch_identity(
           MingaAgent.WorkingFolder.launch_selection() | nil,
           keyword()
@@ -18467,9 +18478,8 @@ defmodule MingaAgent.Session do
   defp perform_working_folder_change(state, new_folder, opts) do
     previous_provider_running? = is_pid(ProviderLifecycle.pid(state.provider))
     new_root = MingaAgent.WorkingFolder.root(new_folder)
-    launch = MingaAgent.WorkingFolder.pin_launch(new_folder)
 
-    with :ok <- validate_pinned_launch_identity(launch, opts),
+    with {:ok, launch} <- pin_validated_move_launch(new_folder, opts),
          {:ok, updated_opts} <-
            rebind_provider_folder_opts(state.provider.opts, new_folder, new_root, launch) do
       stopped = stop_provider_lifecycle(state)

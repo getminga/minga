@@ -30,6 +30,7 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @busy_message "Stop the current turn before moving this chat."
   @pending_key :pending_project_moves
+  @idle_retried_key :pending_project_move_retried
 
   @typedoc "Where a move request originated."
   @type origin :: :prompt | :tool
@@ -184,6 +185,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec handle_tool_request(EditorState.t(), String.t(), MoveBinding.t()) :: EditorState.t()
   def handle_tool_request(state, session_id, %MoveBinding{} = binding)
       when is_binary(session_id) do
+    state = clear_idle_retry(state, session_id)
+
     case resolve_local_session(state, session_id) do
       session when is_pid(session) ->
         if conversation_busy?(state, session_id) do
@@ -203,7 +206,9 @@ defmodule MingaEditor.Agent.ProjectMove do
       when is_pid(session_pid) and status in [:idle, :stopped, :error] do
     case Conversations.id_for_session(state, session_pid) do
       session_id when is_binary(session_id) ->
-        run_pending_for_session(state, session_id, session_pid)
+        state
+        |> clear_idle_retry(session_id)
+        |> run_pending_for_session(session_id, session_pid)
 
       _unknown ->
         state
@@ -812,6 +817,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> NoticeWorkflow.publish(failure_message)
     |> MingaEditor.schedule_render(16)
   end
+
   @spec classify_prepared_move(
           String.t(),
           pid(),
@@ -1347,6 +1353,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       :exit, reason -> {:error, reason}
     end
   end
+
   @spec register_and_activate_project(EditorState.t(), String.t()) :: EditorState.t()
   defp register_and_activate_project(state, canonical) do
     server = state.interaction.project_server
@@ -1386,11 +1393,70 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec handle_busy_move(EditorState.t(), String.t(), String.t() | MoveBinding.t(), origin()) ::
           EditorState.t()
-  defp handle_busy_move(state, session_id, %MoveBinding{} = binding, :tool),
-    do: put_pending_tool_move(state, session_id, binding)
+  defp handle_busy_move(state, session_id, %MoveBinding{} = binding, :tool) do
+    state = put_pending_tool_move(state, session_id, binding)
+
+    case resolve_local_session(state, session_id) do
+      session when is_pid(session) ->
+        if conversation_busy?(state, session_id),
+          do: state,
+          else: maybe_retry_idle_move(state, session_id, session)
+
+      nil ->
+        state
+    end
+  end
 
   defp handle_busy_move(state, _session_id, _target_path, :prompt),
     do: NoticeWorkflow.publish(state, @busy_message)
+
+  # Retries at most once when :idle arrived ahead of :session_busy so stale status cannot spin.
+  @spec maybe_retry_idle_move(EditorState.t(), String.t(), pid()) :: EditorState.t()
+  defp maybe_retry_idle_move(state, session_id, session) do
+    retried = idle_retried_sessions(state)
+
+    if MapSet.member?(retried, session_id) do
+      state
+    else
+      state
+      |> put_idle_retried_sessions(MapSet.put(retried, session_id))
+      |> run_pending_for_session(session_id, session)
+    end
+  end
+
+  @spec idle_retried_sessions(EditorState.t()) :: MapSet.t(String.t())
+  defp idle_retried_sessions(state) do
+    case MingaEditor.Session.State.get_feature_state(state.workspace, :builtin, @idle_retried_key) do
+      %MapSet{} = set -> set
+      _other -> MapSet.new()
+    end
+  end
+
+  @spec clear_idle_retry(EditorState.t(), String.t()) :: EditorState.t()
+  defp clear_idle_retry(state, session_id) do
+    retried = idle_retried_sessions(state)
+
+    if MapSet.member?(retried, session_id),
+      do: put_idle_retried_sessions(state, MapSet.delete(retried, session_id)),
+      else: state
+  end
+
+  @spec put_idle_retried_sessions(EditorState.t(), MapSet.t(String.t())) :: EditorState.t()
+  defp put_idle_retried_sessions(state, set) do
+    workspace =
+      if MapSet.size(set) == 0 do
+        MingaEditor.Session.State.drop_feature_state(state.workspace, :builtin, @idle_retried_key)
+      else
+        MingaEditor.Session.State.put_feature_state(
+          state.workspace,
+          :builtin,
+          @idle_retried_key,
+          set
+        )
+      end
+
+    %{state | workspace: workspace}
+  end
 
   @spec run_pending_for_session(EditorState.t(), String.t(), pid()) :: EditorState.t()
   defp run_pending_for_session(state, session_id, session_pid) do

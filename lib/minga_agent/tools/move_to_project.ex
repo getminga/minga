@@ -56,57 +56,92 @@ defmodule MingaAgent.Tools.MoveToProject do
   def preview(path) do
     shown = inspect(path)
 
-    Preview.new(:target, shown, [
-      "target: #{shown}",
-      "refused: enter an absolute path or ~/…"
-    ])
+    Preview.new(
+      :target,
+      shown,
+      [
+        "target: #{shown}",
+        "refused: enter an absolute path or ~/…"
+      ],
+      move_status: :refused
+    )
   end
 
   @doc "Builds the approval card preview for an already validated move target."
   @spec preview_for_target(WorkingFolder.move_target()) :: Preview.t()
   def preview_for_target({:existing, canonical}) do
-    Preview.new(:target, canonical, [
-      "target: #{canonical}",
-      "status: existing directory"
-    ])
+    Preview.new(
+      :target,
+      canonical,
+      [
+        "target: #{canonical}",
+        "status: existing directory"
+      ],
+      move_status: :existing
+    )
   end
 
   def preview_for_target({:create, canonical}) do
-    Preview.new(:target, canonical, [
-      "target: #{canonical}",
-      "status: will be created and initialized with git init"
-    ])
+    Preview.new(
+      :target,
+      canonical,
+      [
+        "target: #{canonical}",
+        "status: will be created and initialized with git init"
+      ],
+      move_status: :create
+    )
   end
 
   @doc "Builds the refusal preview for an invalid or unresolvable move target."
   @spec preview_for_error(String.t(), WorkingFolder.move_target_error() | :move_target_changed) ::
           Preview.t()
   def preview_for_error(path, {:too_broad, canonical}) do
-    Preview.new(:target, path, [
-      "target: #{canonical}",
-      "refused: #{Project.collapse_home(canonical)} is too broad"
-    ])
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{canonical}",
+        "refused: #{Project.collapse_home(canonical)} is too broad"
+      ],
+      move_status: :refused
+    )
   end
 
   def preview_for_error(path, {:not_a_directory, canonical}) do
-    Preview.new(:target, path, [
-      "target: #{canonical}",
-      "refused: target exists and is not a directory"
-    ])
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{canonical}",
+        "refused: target exists and is not a directory"
+      ],
+      move_status: :refused
+    )
   end
 
   def preview_for_error(path, :invalid_path) do
-    Preview.new(:target, path, [
-      "target: #{path}",
-      "refused: enter an absolute path or ~/…"
-    ])
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{path}",
+        "refused: enter an absolute path or ~/…"
+      ],
+      move_status: :refused
+    )
   end
 
   def preview_for_error(path, :move_target_changed) do
-    Preview.new(:target, path, [
-      "target: #{path}",
-      "refused: destination changed while preparing approval"
-    ])
+    Preview.new(
+      :target,
+      path,
+      [
+        "target: #{path}",
+        "refused: destination changed while preparing approval"
+      ],
+      move_status: :refused
+    )
   end
 
   @doc "Builds the single-request approval offer showing the canonical destination and creation status."

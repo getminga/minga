@@ -523,7 +523,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     lines =
       case approval.offer.access_lines do
         [_ | _] = offered -> offered
-        [] -> approval.preview.lines
+        [] -> move_status_lines(approval.preview)
       end
 
     Enum.map(lines, &fit/1)
@@ -533,6 +533,18 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
     do: Enum.map(approval.offer.access_lines, &fit/1)
 
   defp access_lines(_entry), do: []
+
+  @spec move_status_lines(Preview.t()) :: [String.t()]
+  defp move_status_lines(%Preview{move_status: :create, summary: summary}),
+    do: ["Destination: #{summary}", "Will create and initialize with git init"]
+
+  defp move_status_lines(%Preview{move_status: :existing, summary: summary}),
+    do: ["Destination: #{summary}", "Existing directory"]
+
+  defp move_status_lines(%Preview{move_status: :refused, summary: summary}),
+    do: ["Destination: #{summary}", "Refused destination"]
+
+  defp move_status_lines(%Preview{lines: lines}), do: lines
 
   @spec request_fits?(Entry.t()) :: boolean()
   defp request_fits?(entry) do
@@ -760,6 +772,10 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp wants(:run, _preview), do: "wants to run a command"
   defp wants(:move_create, preview), do: "wants to create #{preview.summary} and move chat"
   defp wants(:move_existing, preview), do: "wants to move chat to #{preview.summary}"
+
+  defp wants(:move_refused, preview),
+    do: "wants to move chat to #{preview.summary} (unavailable)"
+
   defp wants({:use, name}, _preview), do: "wants to use #{name}"
 
   # The exact size of a file change, counted over the whole change rather than the lines shown.
@@ -775,6 +791,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp scope(:write, preview), do: "replaces the whole file · #{changed(preview)}"
   defp scope(:move_create, _preview), do: "creates directory and initializes with git init"
   defp scope(:move_existing, _preview), do: "existing directory"
+  defp scope(:move_refused, _preview), do: "unavailable destination"
   defp scope(operation, preview) when operation in [:edit, :change], do: changed(preview)
   defp scope(_operation, _preview), do: ""
 
@@ -807,6 +824,7 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilder do
   defp question(:run, _preview), do: "Run this command?"
   defp question(:move_create, preview), do: "Create #{preview.summary} and move chat?"
   defp question(:move_existing, preview), do: "Move chat to #{preview.summary}?"
+  defp question(:move_refused, preview), do: "Deny unavailable move to #{preview.summary}?"
   defp question({:use, name}, _preview), do: "Allow #{name}?"
 
   # A header or question is one wire string; a path is not bounded upstream.

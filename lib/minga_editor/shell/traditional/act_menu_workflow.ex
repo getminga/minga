@@ -1526,8 +1526,16 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   @spec approval_menu_title(MingaAgent.ToolApproval.Public.t()) :: String.t()
   defp approval_menu_title(%{name: "move_to_project", preview: preview, offer: offer}) do
     case offer.access_lines do
-      [_ | _] = lines -> "Needs you · " <> Enum.join(lines, " · ")
-      [] -> "Needs you · #{preview.summary}"
+      [_ | _] = lines ->
+        "Needs you · " <> Enum.join(lines, " · ")
+
+      [] ->
+        case preview.move_status do
+          :create -> "Needs you · #{preview.summary} · Will create and initialize with git init"
+          :existing -> "Needs you · #{preview.summary} · Existing directory"
+          :refused -> "Needs you · #{preview.summary} · Refused destination"
+          nil -> "Needs you · #{preview.summary}"
+        end
     end
   end
 

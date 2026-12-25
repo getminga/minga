@@ -115,11 +115,12 @@ defmodule MingaAgent.ToolApproval do
   defp resolve_preview_and_move("move_to_project", args, opts) do
     case {Keyword.get(opts, :preview), Keyword.fetch(opts, :move_binding)} do
       {%Preview{} = preview, {:ok, binding}} when binding != nil ->
-        {preview, binding}
+        {with_move_status(preview, binding), binding}
 
       {supplied_preview, _missing_binding} ->
         {prepared_preview, result} = prepare_move(args)
-        {supplied_preview || prepared_preview, normalize_move_result(result)}
+        binding = normalize_move_result(result)
+        {with_move_status(supplied_preview || prepared_preview, binding), binding}
     end
   end
 
@@ -127,6 +128,22 @@ defmodule MingaAgent.ToolApproval do
     preview = Keyword.get(opts, :preview) || build_preview(name, args, opts[:working_directory])
     {preview, Keyword.get(opts, :move_binding)}
   end
+
+  @spec with_move_status(preview(), MoveBinding.t() | {:error, term()} | nil) :: preview()
+  defp with_move_status(%Preview{kind: :target, move_status: nil} = preview, %MoveBinding{
+         create?: true
+       }),
+       do: %{preview | move_status: :create}
+
+  defp with_move_status(%Preview{kind: :target, move_status: nil} = preview, %MoveBinding{
+         create?: false
+       }),
+       do: %{preview | move_status: :existing}
+
+  defp with_move_status(%Preview{kind: :target, move_status: nil} = preview, {:error, _reason}),
+    do: %{preview | move_status: :refused}
+
+  defp with_move_status(preview, _binding), do: preview
 
   @spec normalize_move_result({:ok, MoveBinding.t()} | {:error, term()}) ::
           MoveBinding.t() | {:error, term()}

@@ -1771,5 +1771,90 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert %{project_root: ^canon_target, launch_folder: ^launch} =
                Keyword.get(session_state.provider.opts, :project_view)
     end
+
+    test "stale :session_busy reply arriving after :idle transition still executes the pending move without spinning",
+         %{tmp_dir: dir} do
+      session_id = "session-idle-before-busy-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      session =
+        start_session(
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      target = Path.join(dir, "idle-first-target")
+      {:ok, binding} = MoveBinding.pin(target)
+      canon_target = binding.canonical_path
+
+      # Session finishes its turn and sends :idle to the editor BEFORE the Task's :session_busy reply arrives.
+      idle_first =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.run_pending_if_idle(session, :idle)
+
+      assert ProjectMove.pending_tool_moves(idle_first) == %{}
+
+      # Now the delayed {:error, :session_busy} arrives while the session is already idle.
+      retried =
+        idle_first
+        |> ProjectMove.receive_event(
+          {:moved, session_id, binding, :tool, {:error, :session_busy}}
+        )
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert File.dir?(Path.join(canon_target, ".git"))
+      assert ProjectMove.pending_tool_moves(retried) == %{}
+
+      # If the session is busy while editor status is :idle, retry once and park until :idle arrives.
+      session_id_busy = "session-busy-mismatch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_busy} = WorkingFolder.scratch(session_id_busy)
+      on_exit(fn -> File.rm_rf(scratch_busy) end)
+
+      busy_session =
+        start_session(
+          session_id: session_id_busy,
+          provider_opts: [working_folder: {:scratch, scratch_busy}, project_root: scratch_busy]
+        )
+
+      :sys.replace_state(busy_session, fn s ->
+        {:ok, active} = MingaAgent.Session.TurnExecution.begin_turn(s.turn_execution)
+        %{s | turn_execution: active}
+      end)
+
+      target_busy = Path.join(dir, "busy-mismatch-target")
+      {:ok, binding_busy} = MoveBinding.pin(target_busy)
+
+      parked =
+        make_state(dir)
+        |> attach_session(session_id_busy, busy_session)
+        |> Conversations.update(session_id_busy, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.receive_event(
+          {:moved, session_id_busy, binding_busy, :tool, {:error, :session_busy}}
+        )
+        |> await_event()
+        |> await_event()
+
+      assert ProjectMove.pending_tool_moves(parked) == %{session_id_busy => binding_busy}
+      assert Session.working_folder(busy_session) == {:scratch, scratch_busy}
+
+      # Clearing the turn and delivering :idle drains the parked move.
+      :sys.replace_state(busy_session, fn s ->
+        %{s | turn_execution: MingaAgent.Session.TurnExecution.reset(s.turn_execution)}
+      end)
+
+      drained =
+        parked
+        |> ProjectMove.run_pending_if_idle(busy_session, :idle)
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(busy_session) == {:project, binding_busy.canonical_path}
+      assert ProjectMove.pending_tool_moves(drained) == %{}
+    end
   end
 end

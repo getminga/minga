@@ -705,10 +705,8 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   def save_wait_words(%__MODULE__{}), do: nil
 
   @spec request_words(PendingApproval.t()) :: String.t()
-  defp request_words(%PendingApproval{
-         approval: %PublicApproval{name: name, preview: preview, offer: offer}
-       }),
-       do: request_verb(approval_operation(preview, name, offer))
+  defp request_words(%PendingApproval{approval: %PublicApproval{name: name, preview: preview}}),
+    do: request_verb(approval_operation(preview, name))
 
   @typedoc "What a pending approval asks to do: a file change by its kind, a command, a project move, or another tool by name."
   @type operation ::
@@ -719,40 +717,30 @@ defmodule MingaEditor.Agent.Tasks.Entry do
           | :run
           | :move_create
           | :move_existing
+          | :move_refused
           | {:use, String.t()}
 
   @doc "What the task's pending approval asks to do, or nil when it asks for no approval."
   @spec operation(t()) :: operation() | nil
   def operation(%__MODULE__{
-        approval: %PendingApproval{
-          approval: %PublicApproval{name: name, preview: preview, offer: offer}
-        }
+        approval: %PendingApproval{approval: %PublicApproval{name: name, preview: preview}}
       }),
-      do: approval_operation(preview, name, offer)
+      do: approval_operation(preview, name)
 
   def operation(%__MODULE__{}), do: nil
 
   # A write names whether it creates its file, as the preview found the file when the request was presented.
-  @spec approval_operation(
-          MingaAgent.ToolApproval.Preview.t(),
-          String.t(),
-          MingaAgent.ToolApproval.Offer.t()
-        ) :: operation()
-  defp approval_operation(%{kind: :diff}, "edit_file", _offer), do: :edit
-  defp approval_operation(%{kind: :diff, creates_file?: true}, "write_file", _offer), do: :create
-  defp approval_operation(%{kind: :diff}, "write_file", _offer), do: :write
-  defp approval_operation(%{kind: :diff}, _name, _offer), do: :change
-  defp approval_operation(%{kind: :command}, _name, _offer), do: :run
-
-  defp approval_operation(%{lines: lines}, "move_to_project", offer) do
-    create? =
-      Enum.any?(lines, &(&1 =~ "will be created")) or
-        Enum.any?(offer.access_lines, &(&1 =~ "Will create"))
-
-    if create?, do: :move_create, else: :move_existing
-  end
-
-  defp approval_operation(_preview, name, _offer), do: {:use, name}
+  @spec approval_operation(MingaAgent.ToolApproval.Preview.t(), String.t()) :: operation()
+  defp approval_operation(%{kind: :diff}, "edit_file"), do: :edit
+  defp approval_operation(%{kind: :diff, creates_file?: true}, "write_file"), do: :create
+  defp approval_operation(%{kind: :diff}, "write_file"), do: :write
+  defp approval_operation(%{kind: :diff}, _name), do: :change
+  defp approval_operation(%{kind: :command}, _name), do: :run
+  defp approval_operation(%{move_status: :create}, "move_to_project"), do: :move_create
+  defp approval_operation(%{move_status: :existing}, "move_to_project"), do: :move_existing
+  defp approval_operation(%{move_status: :refused}, "move_to_project"), do: :move_refused
+  defp approval_operation(_preview, "move_to_project"), do: :move_existing
+  defp approval_operation(_preview, name), do: {:use, name}
 
   @spec request_verb(operation()) :: String.t()
   defp request_verb(:edit), do: "wants to edit a file"
@@ -762,6 +750,7 @@ defmodule MingaEditor.Agent.Tasks.Entry do
   defp request_verb(:run), do: "wants to run a command"
   defp request_verb(:move_create), do: "wants to create and move to a project"
   defp request_verb(:move_existing), do: "wants to move to a project"
+  defp request_verb(:move_refused), do: "wants to move to an unavailable project"
   defp request_verb({:use, name}), do: "wants to use #{name}"
 
   @doc "What the task is asking about, or nil when it asks nothing: an approval's preview summary, such as the path `test/a_test.exs` a write targets, or a question's first prompt."

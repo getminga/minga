@@ -628,4 +628,93 @@ defmodule MingaEditor.RenderModel.UI.TasksDrawerBuilderTest do
     assert diff.view_title =~ "creates directory and initializes with git init"
     assert diff.prompt == "Create #{dest} and move chat?"
   end
+
+  test "move_to_project existing directory named with creation phrases still reports as existing and refused reports as unavailable" do
+    pid = spawn(fn -> :ok end)
+    {drawers, _hidden} = Drawers.open(%Drawers{}, :tasks)
+    root = Minga.Test.TempDir.create!()
+    existing_tricky = Path.join(root, "will be created and Will create")
+    File.mkdir_p!(existing_tricky)
+    {:ok, canon_existing} = Minga.Project.Root.canonical_path(existing_tricky)
+
+    existing_approval =
+      ToolApproval.new(
+        tool_call_id: "move-existing-tricky",
+        name: "move_to_project",
+        args: %{"path" => existing_tricky}
+      )
+      |> ToolApproval.public(Target.new("session-1", "request-1", "move-existing-tricky"))
+
+    tasks_existing =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Open existing tricky folder")
+      |> Tasks.observe(pid, {:approval_pending, existing_approval}, 1)
+
+    [existing_row] = TasksDrawerBuilder.row_ids(tasks_existing)
+    selected_existing = Drawers.select(drawers, existing_row)
+    drawer_existing = TasksDrawerBuilder.build(tasks_existing, selected_existing, 1, true, nil)
+
+    assert [
+             %{
+               words: existing_words,
+               detail: [
+                 ^canon_existing,
+                 "Destination: " <> ^canon_existing,
+                 "Existing directory"
+               ]
+             }
+           ] = drawer_existing.rows
+
+    assert existing_words =~ "wants to move to a project"
+    refute existing_words =~ "create and move"
+
+    diff_existing =
+      TasksDrawerBuilder.build(
+        tasks_existing,
+        Drawers.show(selected_existing, {:diff, existing_row, drawer_existing.key_offer}),
+        1,
+        true,
+        nil
+      )
+
+    assert diff_existing.prompt == "Move chat to #{canon_existing}?"
+
+    # Refused target carries :move_refused structured status rather than falling back to :move_existing.
+    file_target = Path.join(root, "not-a-directory")
+    File.write!(file_target, "plain file")
+
+    refused_approval =
+      ToolApproval.new(
+        tool_call_id: "move-refused",
+        name: "move_to_project",
+        args: %{"path" => file_target}
+      )
+      |> ToolApproval.public(Target.new("session-1", "request-2", "move-refused"))
+
+    tasks_refused =
+      Tasks.new()
+      |> Tasks.follow(pid, 0, title: "Refused target")
+      |> Tasks.observe(pid, {:approval_pending, refused_approval}, 1)
+
+    [refused_row] = TasksDrawerBuilder.row_ids(tasks_refused)
+    selected_refused = Drawers.select(drawers, refused_row)
+    drawer_refused = TasksDrawerBuilder.build(tasks_refused, selected_refused, 1, true, nil)
+
+    assert [%{words: refused_words, detail: [^file_target, _, refused_detail]}] =
+             drawer_refused.rows
+
+    assert refused_words =~ "unavailable project"
+    assert refused_detail =~ "Refused:"
+
+    diff_refused =
+      TasksDrawerBuilder.build(
+        tasks_refused,
+        Drawers.show(selected_refused, {:diff, refused_row, drawer_refused.key_offer}),
+        1,
+        true,
+        nil
+      )
+
+    assert diff_refused.prompt == "Deny unavailable move to #{file_target}?"
+  end
 end
