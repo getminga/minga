@@ -495,7 +495,7 @@ fn exercise_surfaces() {
     ));
 
     // Metadata-only update (replace_rows = 0) advances current_id to 2 while retaining muted rows.
-    let mut timeline_meta = timeline_initial;
+    let mut timeline_meta = timeline_initial.clone();
     timeline_meta.current_id = 2;
     timeline_meta.replace_rows = 0;
     timeline_meta.rows.clear();
@@ -516,7 +516,7 @@ fn exercise_surfaces() {
         "minga-structured-list-tone-accent"
     ));
 
-    // End-to-end keyboard path starting from editor focus: F6 -> sidebar -> Tab -> activate -> F6 -> timeline -> Tab -> activate -> Escape.
+    // End-to-end keyboard path starting from editor focus: F6 -> sidebar -> Tab -> activate -> F6 -> timeline -> Tab -> activate -> reorder/meta keep focus -> Escape.
     sent.borrow_mut().clear();
     assert!(editor.grab_focus());
     flush();
@@ -609,12 +609,73 @@ fn exercise_surfaces() {
     assert!(window.child_focus(gtk::DirectionType::TabForward));
     flush();
     assert!(tl_buttons_after[1].has_focus());
-    tl_buttons_after[1].emit_clicked();
+
+    // Metadata-only current_id change retains focus on lib/a.ex.
+    let mut timeline_meta_keep = timeline_initial.clone();
+    timeline_meta_keep.current_id = 1;
+    timeline_meta_keep.replace_rows = 0;
+    timeline_meta_keep.rows.clear();
+    session.apply(timeline_meta_keep, &sidebar, &timeline);
+    flush();
+    assert!(
+        timeline.focus_inside(),
+        "metadata-only update keeps timeline focus"
+    );
+    let tl_after_meta = buttons_under(&timeline.widget());
+    assert!(
+        tl_after_meta[1].has_focus(),
+        "metadata-only update keeps focus on lib/a.ex pill"
+    );
+
+    // Inserting lib/new.ex ahead of lib/a.ex with a new offer keeps focus on lib/a.ex and activates its new row_id.
+    let mut timeline_reordered = timeline_initial;
+    timeline_reordered.offer = 21;
+    timeline_reordered.current_id = 2;
+    timeline_reordered.replace_rows = 1;
+    timeline_reordered.rows = vec![
+        StructuredListRow {
+            id: 1,
+            tone: StructuredListTone::Muted,
+            flags: ROW_ACTIONABLE,
+            title: b"lib/new.ex".to_vec(),
+            subtitle: b"Review".to_vec(),
+            ..Default::default()
+        },
+        StructuredListRow {
+            id: 2,
+            tone: StructuredListTone::Muted,
+            flags: ROW_ACTIONABLE,
+            title: b"lib/a.ex".to_vec(),
+            subtitle: b"Review".to_vec(),
+            ..Default::default()
+        },
+        StructuredListRow {
+            id: 3,
+            tone: StructuredListTone::Muted,
+            flags: ROW_ACTIONABLE,
+            title: b"lib/b.ex".to_vec(),
+            subtitle: b"Review".to_vec(),
+            ..Default::default()
+        },
+    ];
+    session.apply(timeline_reordered, &sidebar, &timeline);
+    flush();
+    assert!(timeline.focus_inside(), "row reorder keeps timeline focus");
+    let tl_after_reorder = buttons_under(&timeline.widget());
+    let a_pill = tl_after_reorder
+        .iter()
+        .find(|b| button_has_text(b, "lib/a.ex"))
+        .expect("rebuilt lib/a.ex pill");
+    assert!(
+        a_pill.has_focus(),
+        "reorder restores focus to lib/a.ex pill"
+    );
+    a_pill.emit_clicked();
     assert!(sent.borrow().contains(&(
         StructuredListSurface::EditTimeline as u8,
-        20,
+        21,
         b"review_file".to_vec(),
-        1
+        2
     )));
 
     assert_eq!(

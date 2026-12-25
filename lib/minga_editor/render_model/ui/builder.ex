@@ -147,15 +147,11 @@ defmodule MingaEditor.RenderModel.UI.Builder do
     active_left = MingaEditor.Extension.Sidebar.active_left(sidebar_table)
 
     observatory =
-      case active_left do
-        %MingaEditor.Extension.Sidebar.Entry{id: "observatory", focused?: focused?} ->
-          StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, focused?)
-
-        nil ->
-          StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, false)
-
-        %MingaEditor.Extension.Sidebar.Entry{} ->
-          Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
+      if StructuredListBuilder.observatory_displayed?(sidebar_table) do
+        focused? = match?(%MingaEditor.Extension.Sidebar.Entry{focused?: true}, active_left)
+        StructuredListBuilder.build_observatory(ctx.intent.frame.shell_state, focused?)
+      else
+        Minga.RenderModel.UI.StructuredList.hidden(:observatory, :sidebar)
       end
 
     edit_timeline = StructuredListBuilder.build_edit_timeline(ctx)

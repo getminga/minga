@@ -1047,6 +1047,40 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert_receive {:sidebar_action, "ext_winner", "refresh", %{row_id: 0}}
   end
 
+  test "ignores Edit Timeline surface actions when active window is not Agent Chat", %{
+    sidebar_registry: table
+  } do
+    alias MingaEditor.Agent.{EditTimeline, FileChange}
+
+    state = base_state(table)
+
+    timeline =
+      EditTimeline.new()
+      |> EditTimeline.record_edit(%FileChange{
+        path: "lib/a.ex",
+        before_content: "old",
+        after_content: "new",
+        tool_call_id: "1",
+        tool_name: :edit_file
+      })
+
+    offer = timeline.generation
+    agent_ui = %{state.workspace.agent_ui | edit_timeline: timeline}
+    state = %{state | workspace: %{state.workspace | agent_ui: agent_ui}}
+
+    # Base state's active window is a normal buffer window, not Agent Chat.
+    assert GuiActionHandler.dispatch(state, {:surface_action, 5, offer, "browse_files", 0}) ==
+             state
+
+    assert GuiActionHandler.dispatch(state, {:surface_action, 5, offer, "review_file", 1}) ==
+             state
+
+    assert GuiActionHandler.dispatch(
+             state,
+             {:surface_action_payload, 5, offer, "navigate", 0, 0, "1"}
+           ) == state
+  end
+
   test "observatory inspect is a no-op when the active shell has no observatory state", %{
     sidebar_registry: table
   } do

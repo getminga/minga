@@ -328,6 +328,65 @@ defmodule MingaEditor.Extension.SidebarTest do
     assert Sidebar.find_by_offer(table, high_offer) == nil
   end
 
+  test "reordering rows on SDK snapshots with default structural_fingerprint bumps offer and rejects stale actions",
+       %{table: table} do
+    test_pid = self()
+    state = base_state()
+    source = :config
+
+    assert :ok =
+             Sidebar.register(table, source, %{
+               id: "reorder_ext",
+               display_name: "Reorder",
+               visible?: true,
+               focused?: true,
+               action_handler: fn editor_state, action, context ->
+                 send(test_pid, {:reorder_action, action, context})
+                 editor_state
+               end
+             })
+
+    first = %Snapshot{
+      rows: [%{id: "a", text: "Alpha"}, %{id: "b", text: "Beta"}],
+      structural_fingerprint: 0,
+      selection_fingerprint: 0
+    }
+
+    reordered = %Snapshot{
+      rows: [%{id: "b", text: "Beta"}, %{id: "a", text: "Alpha"}],
+      structural_fingerprint: 0,
+      selection_fingerprint: 0
+    }
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "reorder_ext", first)
+    entry_before = Sidebar.get(table, "reorder_ext")
+
+    assert :ok = Sidebar.publish_snapshot(table, source, "reorder_ext", reordered)
+    entry_after = Sidebar.get(table, "reorder_ext")
+
+    assert entry_after.offer != entry_before.offer
+
+    assert entry_after.snapshot.structural_fingerprint !=
+             entry_before.snapshot.structural_fingerprint
+
+    # Delayed action with the old offer must not dispatch against row 1 ("b").
+    assert Sidebar.find_by_offer(table, entry_before.offer) == nil
+    refute_receive {:reorder_action, _, _}
+
+    # Verify the core action handler path also ignores the stale offer.
+    handler_state = %{
+      state
+      | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+    }
+
+    assert MingaEditor.Handlers.GuiActionHandler.dispatch(
+             handler_state,
+             {:surface_action, 7, entry_before.offer, "visit", 1}
+           ) == handler_state
+
+    refute_receive {:reorder_action, _, _}
+  end
+
   defp activate_source(module) do
     source = {:extension, unique_name(:sidebar_source)}
     :ok = CodeLease.activate_source(source, [module])

@@ -293,6 +293,11 @@ impl SidebarStructuredListView {
     }
 }
 
+enum TimelineFocus {
+    Toolbar(Vec<u8>),
+    FilePill(String),
+}
+
 struct EditTimelineStripView {
     sink: IntentSink,
     root: gtk::Box,
@@ -300,6 +305,8 @@ struct EditTimelineStripView {
     scroller: gtk::ScrolledWindow,
     pills_box: gtk::Box,
     empty_label: gtk::Label,
+    toolbar_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
+    pill_buttons: RefCell<Vec<(String, gtk::Button)>>,
     offer: Rc<Cell<u64>>,
     current: RefCell<Option<Arc<StructuredListChrome>>>,
 }
@@ -357,6 +364,8 @@ impl EditTimelineStripView {
             scroller,
             pills_box,
             empty_label,
+            toolbar_buttons: RefCell::new(Vec::new()),
+            pill_buttons: RefCell::new(Vec::new()),
             offer: Rc::new(Cell::new(0)),
             current: RefCell::new(None),
         }
@@ -380,6 +389,43 @@ impl EditTimelineStripView {
         }
     }
 
+    fn captured_focus(&self) -> Option<TimelineFocus> {
+        if !self.focus_inside() {
+            return None;
+        }
+        for (action_id, btn) in self.toolbar_buttons.borrow().iter() {
+            if btn.has_focus() {
+                return Some(TimelineFocus::Toolbar(action_id.clone()));
+            }
+        }
+        for (path, btn) in self.pill_buttons.borrow().iter() {
+            if btn.has_focus() {
+                return Some(TimelineFocus::FilePill(path.clone()));
+            }
+        }
+        None
+    }
+
+    fn restore_focus(&self, target: TimelineFocus) {
+        let restored = match target {
+            TimelineFocus::Toolbar(action_id) => self
+                .toolbar_buttons
+                .borrow()
+                .iter()
+                .find(|(id, btn)| *id == action_id && btn.is_sensitive())
+                .is_some_and(|(_, btn)| btn.grab_focus()),
+            TimelineFocus::FilePill(path) => self
+                .pill_buttons
+                .borrow()
+                .iter()
+                .find(|(p, btn)| *p == path && btn.is_sensitive())
+                .is_some_and(|(_, btn)| btn.grab_focus()),
+        };
+        if !restored && let Some(fallback) = find_first_focusable_control(self.root.upcast_ref()) {
+            let _ = fallback.grab_focus();
+        }
+    }
+
     fn present(&self, model: Presented<'_>) {
         let next = model
             .chrome
@@ -389,6 +435,8 @@ impl EditTimelineStripView {
         let Some(next) = next else {
             self.offer.set(0);
             *self.current.borrow_mut() = None;
+            self.toolbar_buttons.borrow_mut().clear();
+            self.pill_buttons.borrow_mut().clear();
             Self::clear_box(&self.toolbar_box);
             Self::clear_box(&self.pills_box);
             self.root.set_can_target(false);
@@ -405,10 +453,12 @@ impl EditTimelineStripView {
             return;
         }
 
+        let focused_target = self.captured_focus();
         let offer = next.drawer.offer;
         self.offer.set(offer);
         *self.current.borrow_mut() = Some(Arc::new(next.clone()));
 
+        self.toolbar_buttons.borrow_mut().clear();
         Self::clear_box(&self.toolbar_box);
         for control in &next.drawer.controls {
             if control.kind != StructuredListControlKind::Toolbar {
@@ -443,9 +493,13 @@ impl EditTimelineStripView {
                     });
                 }
             });
+            self.toolbar_buttons
+                .borrow_mut()
+                .push((control.action_id.clone(), btn.clone()));
             self.toolbar_box.append(&btn);
         }
 
+        self.pill_buttons.borrow_mut().clear();
         Self::clear_box(&self.pills_box);
         if next.rows.is_empty() || next.drawer.status == StructuredListStatus::Empty {
             let empty_text = if next.drawer.subtitle.is_empty() {
@@ -526,12 +580,18 @@ impl EditTimelineStripView {
                         });
                     }
                 });
+                self.pill_buttons
+                    .borrow_mut()
+                    .push((path.clone(), btn.clone()));
                 self.pills_box.append(&btn);
             }
         }
 
         self.root.set_can_target(true);
         self.root.set_visible(true);
+        if let Some(target) = focused_target {
+            self.restore_focus(target);
+        }
     }
 }
 

@@ -490,7 +490,7 @@ package final class EditorFocusPolicy: EditorFocusControlling {
         if event.type == .keyDown, shouldYieldShortcut(event) {
             return event
         }
-        if nativeTextEditingIsActive() {
+        if nativeTextEditingIsActive() || activeNativePanelHoldsFocus(in: window) {
             return event
         }
 

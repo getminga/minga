@@ -118,6 +118,43 @@ defmodule MingaEditor.Input.ObservatoryTest do
         Minga.SystemObserver.unsubscribe(observer)
       end
     end
+
+    test "ignores Observatory actions when another sidebar wins active_left" do
+      child_pid = spawn(fn -> Process.sleep(:infinity) end)
+      sup_pid = self()
+      on_exit(fn -> Process.exit(child_pid, :kill) end)
+
+      child = %TreeNode{pid: child_pid, snapshot: snapshot(:worker), children: [], depth: 1}
+      tree = %TreeNode{pid: sup_pid, snapshot: snapshot(:supervisor), children: [child], depth: 0}
+      table = :"observatory_hidden_#{System.unique_integer([:positive])}"
+      start_supervised!({MingaEditor.Extension.Sidebar, name: table, notify: false})
+
+      state =
+        %{
+          base_state()
+          | extension_surfaces: MingaEditor.State.ExtensionSurfaces.new(sidebar_registry: table)
+        }
+        |> SidebarWorkflow.open_observatory(nil)
+        |> SidebarWorkflow.replace_observatory_data(ObservatoryData.visible(tree, []))
+
+      assert :ok =
+               MingaEditor.Extension.Sidebar.register(table, {:extension, :winner}, %{
+                 id: "other_sidebar",
+                 display_name: "Other",
+                 priority: 10,
+                 visible?: true,
+                 focused?: true
+               })
+
+      assert :ok = MingaEditor.Extension.Sidebar.focus_left(table, "other_sidebar")
+      offer = ObservatoryState.offer_id(SidebarWorkflow.observatory(state))
+
+      assert Observatory.handle_surface_action(state, offer, "close", 0) == state
+      assert Observatory.handle_surface_action(state, offer, "inspect", 1) == state
+      assert Observatory.handle_surface_action(state, offer, "toggle", 1) == state
+      assert Observatory.handle_surface_action(state, offer, "visit", 1) == state
+      assert SidebarWorkflow.observatory_visible?(state)
+    end
   end
 
   defp base_state do

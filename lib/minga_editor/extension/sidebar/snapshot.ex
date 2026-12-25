@@ -54,7 +54,7 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
   @spec control(keyword() | map()) :: Control.t()
   def control(attrs), do: normalize_control(attrs, :toolbar)
 
-  @doc "Builds a snapshot and derives fingerprints when they are not provided."
+  @doc "Builds a snapshot and always derives structural and selection fingerprints from the normalized content."
   @spec new(keyword() | map()) :: t()
   def new(attrs \\ []) do
     attrs = Map.new(attrs)
@@ -65,15 +65,8 @@ defmodule MingaEditor.Extension.Sidebar.Snapshot do
     status = Map.get(attrs, :status, :ready)
     message = Map.get(attrs, :message)
 
-    structural_fp =
-      Map.get_lazy(attrs, :structural_fingerprint, fn ->
-        structural_fingerprint(rows, status, message, controls)
-      end)
-
-    selection_fp =
-      Map.get_lazy(attrs, :selection_fingerprint, fn ->
-        selection_fingerprint(rows, selected_id, active_id)
-      end)
+    structural_fp = structural_fingerprint(rows, status, message, controls)
+    selection_fp = selection_fingerprint(rows, selected_id, active_id)
 
     %__MODULE__{
       rows: rows,

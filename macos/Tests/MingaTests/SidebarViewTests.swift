@@ -373,6 +373,210 @@ struct SidebarContainerViewTests {
         ])
     }
 
+    @Test("Agent overlay event monitor yields Tab and Return when Edit Timeline holds focus")
+    @MainActor func agentOverlayYieldsKeysToFocusedTimeline() throws {
+        let spy = SpyEncoder()
+        let guiState = GUIState()
+        let fm = FontManager(name: "Menlo", size: 13.0, scale: 1.0)
+        let disp = CommandDispatcher(cols: 80, rows: 24, guiState: guiState)
+        let renderer = try #require(makeOffscreenRenderer(factories: offscreenNativeTestFactories(), fontManager: fm))
+        let editor = EditorNSView(encoder: spy, dispatcher: disp, coreTextRenderer: renderer, fontManager: fm)
+        editor.frame = NSRect(x: 240, y: 24, width: 560, height: 576)
+        let policy = editor.focusPolicy
+        policy.agentOverlayVisibilityDidChange(true)
+
+        let timelineState = StructuredListState(surface: .editTimeline)
+        timelineState.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 30,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [
+                Wire.StructuredListControl(kind: .toolbar, label: "All Changes", actionID: "browse_files", accessibilityLabel: "Search all Agent changed files", tone: .accent)
+            ],
+            empty: nil,
+            rows: [Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review")]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            _ = spy.send(FrontendActionComposition.outbound(action))
+        }
+        let hostView = NSHostingView(
+            rootView: StructuredListView(state: timelineState, sendAction: sendAction, availableHeight: 24)
+                .environment(\.themeColors, ThemeColors())
+                .environment(\.editorFocusPolicy, policy)
+        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        hostView.frame = NSRect(x: 0, y: 0, width: 800, height: 24)
+        container.addSubview(hostView)
+        container.addSubview(editor)
+
+        let window = NSWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = container
+        window.layoutIfNeeded()
+        policy.attach(to: window)
+        policy.focusOwnerDidChange(.init(responder: 0, surface: 0, windowID: 1, generation: 1))
+
+        #expect(policy.cycleNativePanelFocus(reverse: false))
+        let responder = try #require(window.firstResponder as? StructuredListKeyboardResponder)
+
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        let returnEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+
+        #expect(policy.routeAgentOverlayEvent(tabEvent) === tabEvent)
+        responder.keyDown(with: tabEvent)
+        #expect(policy.routeAgentOverlayEvent(returnEvent) === returnEvent)
+        responder.keyDown(with: returnEvent)
+
+        let surfaceActions = spy.actions.filter {
+            if case .surfaceAction = $0 { return true }
+            return false
+        }
+        let keyActions = spy.actions.filter {
+            if case .keyPress = $0 { return true }
+            return false
+        }
+        #expect(keyActions.isEmpty)
+        #expect(surfaceActions == [
+            .surfaceAction(surface: .structuredList(.editTimeline), offer: 30, actionID: "review_file", rowID: 1),
+        ])
+    }
+
+    @Test("StructuredListKeyboardResponder invalidates focus on list reorder or offer bump and preserves metadata-only updates")
+    @MainActor func keyboardFocusTracksIdentityAcrossUpdates() throws {
+        var received: [StructuredListView.Action] = []
+        let state = StructuredListState(surface: .editTimeline)
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 40,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+            ]
+        ))
+
+        let sendAction: ViewActionHandler<StructuredListView.Action> = { action in
+            received.append(action)
+        }
+        let responder = StructuredListKeyboardResponder()
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+
+        func key(_ keyCode: UInt16, chars: String = "") throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        responder.enterPanelFocus(fromEnd: false)
+
+        // Metadata-only update (same offer, currentID moves) preserves focus on lib/a.ex.
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 40,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 2,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil
+        ), rows: nil)
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 40, actionID: "review_file", rowID: 1),
+        ])
+
+        // Reorder rows with same offer shifts row content: focus must invalidate so Return emits nothing.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 40,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/a.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received.isEmpty)
+
+        // After invalidation, Tab cleanly focuses the first control on the updated list.
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(36, chars: "\r"))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 40, actionID: "review_file", rowID: 1),
+        ])
+
+        // Bumping offer also invalidates focus until Tab re-selects.
+        received.removeAll()
+        state.update(Wire.StructuredList(
+            surface: .editTimeline,
+            placement: Wire.StructuredListPlacement.strip.rawValue,
+            offer: 41,
+            focused: false,
+            flags: [],
+            status: .ready,
+            selectedID: 0,
+            currentID: 1,
+            title: "Edit Timeline",
+            hints: [],
+            controls: [],
+            empty: nil,
+            rows: [
+                Wire.StructuredListRow(id: 1, tone: .muted, flags: [.actionable], title: "lib/new.ex", subtitle: "Review"),
+                Wire.StructuredListRow(id: 2, tone: .muted, flags: [.actionable], title: "lib/b.ex", subtitle: "Review"),
+            ]
+        ))
+        responder.configure(state: state, kind: .editTimeline, focusPolicy: nil, sendAction: sendAction, onFocusedTargetChange: { _ in })
+        responder.keyDown(with: try key(49, chars: " "))
+        #expect(received.isEmpty)
+        responder.keyDown(with: try key(48, chars: "\t"))
+        responder.keyDown(with: try key(49, chars: " "))
+        #expect(received == [
+            .trigger(surface: .editTimeline, offer: 41, actionID: "review_file", rowID: 1),
+        ])
+    }
+
     @Test("Switching to an extension sidebar replaces the file tree body")
     @MainActor func extensionSidebarReplacesFileTreeBody() throws {
         let guiState = GUIState()

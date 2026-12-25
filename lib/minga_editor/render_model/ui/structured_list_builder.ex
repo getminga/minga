@@ -513,42 +513,48 @@ defmodule MingaEditor.RenderModel.UI.StructuredListBuilder do
   defp format_bytes(bytes) when bytes >= 1024, do: "#{Float.round(bytes / 1024.0, 1)} KB"
   defp format_bytes(bytes), do: "#{bytes} B"
 
-  @doc "Builds the Edit Timeline structured list (`surface_id = :edit_timeline`, `placement = :strip`)."
-  @spec build_edit_timeline(Context.t()) :: StructuredList.t()
-  def build_edit_timeline(%Context{} = ctx) do
-    case active_edit_timeline(ctx) do
-      %EditTimeline{} = timeline ->
-        if timeline_mounted?(ctx) do
-          build_visible_edit_timeline(ctx, timeline)
-        else
-          StructuredList.hidden(:edit_timeline, :strip)
-        end
-
-      nil ->
-        StructuredList.hidden(:edit_timeline, :strip)
+  @doc "Returns true when Observatory is eligible to be displayed given the sidebar registry winner."
+  @spec observatory_displayed?(Sidebar.table()) :: boolean()
+  def observatory_displayed?(sidebar_table) do
+    case Sidebar.active_left(sidebar_table) do
+      nil -> true
+      %Sidebar.Entry{id: "observatory"} -> true
+      %Sidebar.Entry{} -> false
     end
   end
 
-  @spec active_edit_timeline(Context.t()) :: EditTimeline.t() | nil
-  defp active_edit_timeline(%Context{
-         workspace: %{
-           agent_ui: %{
-             edit_timeline: %EditTimeline{entries: entries, recovered_files: recovered} = timeline
-           }
-         }
-       })
-       when map_size(entries) > 0 or map_size(recovered) > 0,
-       do: timeline
-
-  defp active_edit_timeline(_ctx), do: nil
-
-  @spec timeline_mounted?(Context.t()) :: boolean()
-  defp timeline_mounted?(%Context{windows: windows}) do
+  @doc "Returns true when Edit Timeline has entries and the active window mounts the Agent Chat strip."
+  @spec edit_timeline_visible?(map(), term()) :: boolean()
+  def edit_timeline_visible?(windows, %EditTimeline{
+        entries: entries,
+        recovered_files: recovered
+      })
+      when map_size(entries) > 0 or map_size(recovered) > 0 do
     case Map.get(windows.map, windows.active) do
       %{content: content} -> Content.agent_chat?(content)
       _ -> false
     end
   end
+
+  def edit_timeline_visible?(_windows, _timeline), do: false
+
+  @doc "Builds the Edit Timeline structured list (`surface_id = :edit_timeline`, `placement = :strip`)."
+  @spec build_edit_timeline(Context.t()) :: StructuredList.t()
+  def build_edit_timeline(%Context{windows: windows, workspace: workspace} = ctx) do
+    timeline = fetch_edit_timeline(workspace)
+
+    if edit_timeline_visible?(windows, timeline) do
+      build_visible_edit_timeline(ctx, timeline)
+    else
+      StructuredList.hidden(:edit_timeline, :strip)
+    end
+  end
+
+  @spec fetch_edit_timeline(term()) :: EditTimeline.t() | nil
+  defp fetch_edit_timeline(%{agent_ui: %{edit_timeline: %EditTimeline{} = timeline}}),
+    do: timeline
+
+  defp fetch_edit_timeline(_workspace), do: nil
 
   @spec build_visible_edit_timeline(Context.t(), EditTimeline.t()) :: StructuredList.t()
   defp build_visible_edit_timeline(ctx, timeline) do

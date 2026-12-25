@@ -1437,7 +1437,7 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
     private weak var focusPolicy: (any EditorFocusControlling)?
     private var sendAction: ViewActionHandler<StructuredListView.Action>?
     private var onFocusedTargetChange: (@MainActor (StructuredListKeyboardTarget?) -> Void)?
-    private var focusedIndex: Int?
+    private var focusedEntry: (offer: UInt64, target: StructuredListKeyboardTarget)?
 
     override package var acceptsFirstResponder: Bool { true }
 
@@ -1462,6 +1462,14 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         self.sendAction = sendAction
         self.onFocusedTargetChange = onFocusedTargetChange
         focusPolicy?.registerNativePanel(self, kind: kind)
+
+        if let current = focusedEntry {
+            let targets = StructuredListView.keyboardTargets(for: state.list, rows: state.rows)
+            if state.list.offer != current.offer || !targets.contains(current.target) {
+                focusedEntry = nil
+                onFocusedTargetChange(nil)
+            }
+        }
     }
 
     func unregisterFromPolicy() {
@@ -1476,12 +1484,13 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
             return
         }
         let index = fromEnd ? targets.count - 1 : 0
-        focusedIndex = index
-        onFocusedTargetChange?(targets[index])
+        let chosen = targets[index]
+        focusedEntry = (offer: state.list.offer, target: chosen)
+        onFocusedTargetChange?(chosen)
     }
 
     package func exitPanelFocus() {
-        focusedIndex = nil
+        focusedEntry = nil
         onFocusedTargetChange?(nil)
     }
 
@@ -1510,31 +1519,47 @@ package final class StructuredListKeyboardResponder: NSView, NativePanelFocusRes
         guard !targets.isEmpty else { return }
         switch event.keyCode {
         case 48: // Tab / Shift+Tab
-            moveFocus(by: mods.contains(.shift) ? -1 : 1, in: targets)
+            moveFocus(by: mods.contains(.shift) ? -1 : 1, in: targets, offer: state.list.offer)
         case 125, 124: // Down / Right
-            moveFocus(by: 1, in: targets)
+            moveFocus(by: 1, in: targets, offer: state.list.offer)
         case 126, 123: // Up / Left
-            moveFocus(by: -1, in: targets)
+            moveFocus(by: -1, in: targets, offer: state.list.offer)
         case 36, 76, 49: // Return / Enter / Space
-            let index = focusedIndex.map { min($0, targets.count - 1) } ?? 0
-            let target = targets[index]
-            let list = state.list
-            guard list.offer != 0 else { return }
+            guard let current = focusedEntry,
+                  current.offer == state.list.offer,
+                  state.list.offer != 0,
+                  targets.contains(current.target)
+            else {
+                focusedEntry = nil
+                onFocusedTargetChange?(nil)
+                return
+            }
             sendAction?(.trigger(
-                surface: list.surface,
-                offer: list.offer,
-                actionID: target.actionID,
-                rowID: target.rowID
+                surface: state.list.surface,
+                offer: current.offer,
+                actionID: current.target.actionID,
+                rowID: current.target.rowID
             ))
         default:
             break
         }
     }
 
-    private func moveFocus(by delta: Int, in targets: [StructuredListKeyboardTarget]) {
-        let current = focusedIndex.map { min($0, targets.count - 1) } ?? 0
-        let next = (current + delta + targets.count) % targets.count
-        focusedIndex = next
-        onFocusedTargetChange?(targets[next])
+    private func moveFocus(
+        by delta: Int,
+        in targets: [StructuredListKeyboardTarget],
+        offer: UInt64
+    ) {
+        let chosen: StructuredListKeyboardTarget
+        if let current = focusedEntry,
+           current.offer == offer,
+           let idx = targets.firstIndex(of: current.target) {
+            let next = (idx + delta + targets.count) % targets.count
+            chosen = targets[next]
+        } else {
+            chosen = delta >= 0 ? targets[0] : targets[targets.count - 1]
+        }
+        focusedEntry = (offer: offer, target: chosen)
+        onFocusedTargetChange?(chosen)
     }
 }

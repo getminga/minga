@@ -450,7 +450,10 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   defp dispatch_action(state, {:surface_action, 5, offer, action_id, row_id}) do
     timeline = state.workspace.agent_ui.edit_timeline
 
-    if timeline.generation == offer do
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) and timeline.generation == offer do
       handle_edit_timeline_surface_action(state, timeline, action_id, row_id)
     else
       state
@@ -461,9 +464,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
          state,
          {:surface_action_payload, 5, offer, "navigate", _row_id, _aux_id, entry_id}
        ) do
-    with_target(state, {:timeline_entry, offer, entry_id}, fn {:timeline_entry, path, entry} ->
-      Commands.EditTimeline.navigate_to_entry(state, path, entry)
-    end)
+    timeline = state.workspace.agent_ui.edit_timeline
+
+    if MingaEditor.RenderModel.UI.StructuredListBuilder.edit_timeline_visible?(
+         state.workspace.windows,
+         timeline
+       ) do
+      with_target(state, {:timeline_entry, offer, entry_id}, fn {:timeline_entry, path, entry} ->
+        Commands.EditTimeline.navigate_to_entry(state, path, entry)
+      end)
+    else
+      state
+    end
   end
 
   defp dispatch_action(
