@@ -626,7 +626,8 @@ defmodule MingaEditor.Agent.ProjectMoveLiveEditorTest do
           |> AgentLifecycle.sync_transcript()
           |> Map.update!(:workspace, &SessionState.set_keymap_scope(&1, :agent))
 
-        # The caller's timeout may arrive before or after the provider gate. Keep the Session deadline out of that race and reject its eventual commit explicitly.
+        # The caller's timeout may arrive before or after the provider reaches the gate.
+        # Keep the Session deadline out of that race and reject its eventual commit explicitly.
         ProjectMove.submit_target(configured, canon_target,
           session_call_opts: [
             timeout: 40,
