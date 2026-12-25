@@ -572,7 +572,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
              settled.shell_runtime.state.modal
   end
 
-  test "cold launch exposes loading state, opens model picker, preserves draft, and sends once discovery settles",
+  test "cold launch exposes loading state, preserves draft, and sends once discovery settles",
        ctx do
     test_pid = self()
     {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
@@ -593,7 +593,7 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     assert candidate != nil
     model_id = candidate.selection.route.model_id
     model_spec = MingaAgent.ModelSelection.id(candidate.selection)
-    {:ok, _} = Minga.Config.Options.set(:agent_model, model_spec)
+    {:ok, _} = Options.set(:agent_model, model_spec)
 
     {:ok, discovery_pid} =
       DynamicSupervisor.start_child(
@@ -606,63 +606,106 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       state
     end)
 
+    :sys.suspend(discovery_pid)
+
+    try do
+      editor =
+        open_home(ctx,
+          events_registry: Minga.Events.default_registry(),
+          agent_provider_module: MingaAgent.Providers.Native,
+          agent_provider_opts: [
+            config: %MingaAgent.Config{tool_approval: :none},
+            max_retries: 0,
+            llm_client: fn model, _messages, _opts ->
+              send(test_pid, {:cold_launch_llm_request, model.id})
+              stream_text_reply("Cold launch reply")
+            end
+          ]
+        )
+
+      cold_state = editor_state(editor)
+      cold_model = home_empty_state(cold_state)
+      assert cold_model.provider_status == :installing
+      assert cold_model.installing_label == "Checking models…"
+      assert Launchpad.discovery_loading?(cold_state)
+
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold launch prompt"}}}
+      )
+
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+      pending_state = editor_state(editor)
+      assert pending_state.workspace.launchpad.composer_text == "Cold launch prompt"
+      assert pending_state.workspace.launchpad.pending_submit?
+      assert pending_state.shell_runtime.state.modal == :none
+      assert pending_state.conversations == %{}
+
+      :sys.resume(discovery_pid)
+
+      Minga.Events.subscribe(:agent_shared_model_discovery_changed)
+      :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
+      assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
+
+      assert_receive {:cold_launch_llm_request, ^model_id}
+
+      sent_state = editor_state(editor)
+      id = MingaEditor.State.Conversations.focused_id(sent_state)
+      assert is_binary(id)
+      refute MingaEditor.Input.EmptyState.showing_home?(sent_state)
+      assert sent_state.workspace.launchpad.composer_text == ""
+      refute sent_state.workspace.launchpad.pending_submit?
+      assert {:ok, conv} = MingaEditor.State.Conversations.fetch(sent_state, id)
+      assert conv.ui.panel.model_name == candidate.selection.route.display_name
+    after
+      if Process.alive?(discovery_pid), do: :sys.resume(discovery_pid)
+    end
+  end
+
+  test "cold launch opens model picker instead of provider setup while discovery is loading",
+       ctx do
+    {_credentials_path, terminate_shared} = setup_clean_shared_discovery()
+    on_exit(terminate_shared)
+
+    assert {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    assert :ok = MingaAgent.Credentials.store("openai", "sk-cold-picker-test")
+
+    {:ok, discovery_pid} =
+      DynamicSupervisor.start_child(
+        MingaAgent.ModelDiscovery.Supervisor,
+        MingaAgent.ModelDiscovery
+      )
+
+    :sys.replace_state(discovery_pid, fn state ->
+      :ets.insert(MingaAgent.ModelDiscovery, {:shared_status, :loading})
+      state
+    end)
+
+    :sys.suspend(discovery_pid)
+
     editor =
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
         agent_provider_module: MingaAgent.Providers.Native,
-        agent_provider_opts: [
-          config: %MingaAgent.Config{tool_approval: :none},
-          max_retries: 0,
-          llm_client: fn model, _messages, _opts ->
-            send(test_pid, {:cold_launch_llm_request, model.id})
-            stream_text_reply("Cold launch reply")
-          end
-        ]
+        agent_provider_opts: []
       )
 
-    cold_state = editor_state(editor)
-    cold_model = home_empty_state(cold_state)
-    assert cold_model.provider_status == :installing
-    assert cold_model.installing_label == "Checking models…"
-    assert Launchpad.discovery_loading?(cold_state)
+    try do
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
 
-    # Clicking the model selector while discovery loads opens AgentModelSource, not AgentConnectionSource.
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               editor_state(editor).shell_runtime.state.modal
+    after
+      :sys.resume(discovery_pid)
+    end
 
-    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+    await_picker_fetch(editor)
+
+    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource} = pui}} =
              editor_state(editor).shell_runtime.state.modal
 
-    send_keys_sync(editor, "<Esc>")
-    assert editor_state(editor).shell_runtime.state.modal == :none
-
-    # Sending on cold launch preserves the draft without opening provider setup and continues when ready.
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Cold launch prompt"}}}
-    )
-
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
-
-    pending_state = editor_state(editor)
-    assert pending_state.workspace.launchpad.composer_text == "Cold launch prompt"
-    assert pending_state.workspace.launchpad.pending_submit?
-    assert pending_state.shell_runtime.state.modal == :none
-    assert pending_state.conversations == %{}
-
-    Minga.Events.subscribe(:agent_shared_model_discovery_changed)
-    :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
-    assert {:ok, _candidates, _notice, _token} = MingaAgent.ModelDiscovery.await_shared()
-
-    assert_receive {:cold_launch_llm_request, ^model_id}
-
-    sent_state = editor_state(editor)
-    id = MingaEditor.State.Conversations.focused_id(sent_state)
-    assert is_binary(id)
-    refute MingaEditor.Input.EmptyState.showing_home?(sent_state)
-    assert sent_state.workspace.launchpad.composer_text == ""
-    refute sent_state.workspace.launchpad.pending_submit?
-    assert {:ok, conv} = MingaEditor.State.Conversations.fetch(sent_state, id)
-    assert conv.ui.panel.model_name == candidate.selection.route.display_name
+    assert pui.activation_offer.items != []
   end
 
   test "ModelDiscovery.shared_loading?/0 returns false when shared :build fails with :error status" do
@@ -722,6 +765,8 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
       state
     end)
 
+    :sys.suspend(discovery_pid)
+
     editor =
       open_home(ctx,
         events_registry: Minga.Events.default_registry(),
@@ -736,39 +781,43 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
         ]
       )
 
-    send(
-      editor.editor,
-      {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft cancelled by picker"}}}
-    )
+    try do
+      send(
+        editor.editor,
+        {:minga_input, {:gui_action, {:empty_state_composer_change, "Draft cancelled by picker"}}}
+      )
 
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
-    assert editor_state(editor).workspace.launchpad.pending_submit?
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+      assert editor_state(editor).workspace.launchpad.pending_submit?
 
-    # Opening the model picker clears pending_submit? so settling discovery does not auto-send.
-    send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
+      # Opening the model picker clears pending_submit? so settling discovery does not auto-send.
+      send(editor.editor, {:minga_input, {:gui_action, :empty_state_pick_model}})
 
-    after_picker = editor_state(editor)
-    refute after_picker.workspace.launchpad.pending_submit?
+      after_picker = editor_state(editor)
+      refute after_picker.workspace.launchpad.pending_submit?
 
-    assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
-             after_picker.shell_runtime.state.modal
+      assert {:picker, %{picker_ui: %{source: MingaEditor.UI.Picker.AgentModelSource}}} =
+               after_picker.shell_runtime.state.modal
 
-    # Blurring and toggling focus from composer also clear pending_submit?.
-    blurred =
-      after_picker.workspace.launchpad
-      |> Launchpad.focus_composer()
-      |> Launchpad.mark_pending_submit()
-      |> Launchpad.blur_composer([])
+      # Blurring and toggling focus from composer also clear pending_submit?.
+      blurred =
+        after_picker.workspace.launchpad
+        |> Launchpad.focus_composer()
+        |> Launchpad.mark_pending_submit()
+        |> Launchpad.blur_composer([])
 
-    refute blurred.pending_submit?
+      refute blurred.pending_submit?
 
-    toggled =
-      after_picker.workspace.launchpad
-      |> Launchpad.focus_composer()
-      |> Launchpad.mark_pending_submit()
-      |> Launchpad.toggle_composer_focus([])
+      toggled =
+        after_picker.workspace.launchpad
+        |> Launchpad.focus_composer()
+        |> Launchpad.mark_pending_submit()
+        |> Launchpad.toggle_composer_focus([])
 
-    refute toggled.pending_submit?
+      refute toggled.pending_submit?
+    after
+      :sys.resume(discovery_pid)
+    end
 
     Minga.Events.subscribe(:agent_shared_model_discovery_changed)
     :ok = MingaAgent.ModelDiscovery.register(self(), nil, [])
