@@ -174,33 +174,41 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:ok, _ast} = Code.string_to_quoted(merged)
     end
 
-    test "preserves annotated legacy closers and rejects pairs that span another opener" do
-      annotated = """
-      # BEGIN minga onboarding (managed by :setup)
-      set :theme, :catppuccin_frappe
-      # END minga onboarding (do not edit)
+    test "preserves annotated legacy closers (parenthesized or colon-suffixed) and rejects pairs that span another opener" do
+      for closer_suffix <- [" (do not edit)", ": do not edit"] do
+        annotated = """
+        # BEGIN minga onboarding (managed by :setup)
+        set :theme, :catppuccin_frappe
+        # END minga onboarding#{closer_suffix}
 
-      Minga.Config.set(:tab_width, 4)
-      """
+        Minga.Config.set(:tab_width, 4)
+        """
 
-      first =
-        OnboardingWriter.merge_existing(annotated, %{editing_model: :cua, theme: :astrodark})
+        first =
+          OnboardingWriter.merge_existing(annotated, %{editing_model: :cua, theme: :astrodark})
 
-      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, first)
-      assert [_single_end] = Regex.scan(~r/# END minga onboarding \(do not edit\)/, first)
-      assert first =~ "Minga.Config.set(:tab_width, 4)"
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, first)
 
-      second =
-        OnboardingWriter.merge_existing(first, %{
-          editing_model: :vim,
-          theme: :catppuccin_latte
-        })
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, first)
 
-      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, second)
-      assert [_single_end] = Regex.scan(~r/# END minga onboarding \(do not edit\)/, second)
-      assert second =~ "Minga.Config.set(:tab_width, 4)"
-      assert second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
-      refute second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        assert first =~ "Minga.Config.set(:tab_width, 4)"
+
+        second =
+          OnboardingWriter.merge_existing(first, %{
+            editing_model: :vim,
+            theme: :catppuccin_latte
+          })
+
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, second)
+
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, second)
+
+        assert second =~ "Minga.Config.set(:tab_width, 4)"
+        assert second =~ "Elixir.Minga.Config.set(:theme, :catppuccin_latte)"
+        refute second =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+      end
 
       unclosed_then_closed = """
       # BEGIN minga onboarding (managed by :setup)
@@ -224,38 +232,7 @@ defmodule Minga.Config.OnboardingWriterTest do
       assert {:ok, _ast} = Code.string_to_quoted(replaced)
     end
 
-    test "replaces unparseable LF and CRLF blocks without spanning openers or matching # END minga onboarding_custom" do
-      for eol <- ["\n", "\r\n"] do
-        unparseable =
-          Enum.join(
-            [
-              "broken = (",
-              "# BEGIN minga onboarding (managed by :setup)  \t",
-              "# unclosed first opener",
-              "user_setting = :keep_me",
-              "# BEGIN minga onboarding (managed by :setup)\t",
-              "set :theme, :old_theme",
-              "# END minga onboarding_custom",
-              "# END minga onboarding  ",
-              "after_code = :also_keep_me"
-            ],
-            eol
-          ) <> eol
-
-        merged =
-          OnboardingWriter.merge_existing(unparseable, %{
-            editing_model: :cua,
-            theme: :astrodark
-          })
-
-        assert merged =~ "user_setting = :keep_me"
-        assert merged =~ "after_code = :also_keep_me"
-        refute merged =~ "set :theme, :old_theme"
-        refute merged =~ "# END minga onboarding_custom"
-        assert merged =~ "Elixir.Minga.Config.set(:editing_model, :cua)"
-        assert merged =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
-      end
-
+    test "ignores # END minga onboarding_custom and never overwrites heredocs when source has a syntax error" do
       for prefix <- ["", "broken = (\n"] do
         only_custom_closer =
           prefix <>
@@ -271,6 +248,28 @@ defmodule Minga.Config.OnboardingWriterTest do
         assert appended =~ "set :theme, :old"
         assert [_, _] = Regex.scan(~r/# BEGIN minga onboarding/, appended)
       end
+
+      unparseable_with_heredoc = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      merged =
+        OnboardingWriter.merge_existing(unparseable_with_heredoc, %{
+          editing_model: :cua,
+          theme: :astrodark
+        })
+
+      assert merged =~ "keep this heredoc line intact"
+      assert merged =~ "broken = ("
     end
   end
 
@@ -319,6 +318,31 @@ defmodule Minga.Config.OnboardingWriterTest do
       File.write!(path, original)
 
       assert {:error, :invalid_utf8} =
+               OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
+
+      assert File.read!(path) == original
+    end
+
+    test "returns an error and leaves existing bytes untouched when config.exs has a syntax error" do
+      path = tmp_path("invalid-syntax/config.exs")
+      File.mkdir_p!(Path.dirname(path))
+
+      original = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      File.write!(path, original)
+
+      assert {:error, :invalid_syntax} =
                OnboardingWriter.write(%{theme: :astrodark}, path: path, mode: :managed)
 
       assert File.read!(path) == original

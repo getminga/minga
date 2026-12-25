@@ -736,6 +736,43 @@ defmodule MingaEditor.OnboardingTest do
       assert onb.save_error =~ "not valid UTF-8"
       assert File.read!(config_path) == original
     end
+
+    test "Finish reports an inline error and preserves heredoc bytes when config.exs has a syntax error" do
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+
+      original = """
+      doc = \"\"\"
+      # BEGIN minga onboarding (managed by :setup)  
+      keep this heredoc line intact
+      \"\"\"
+
+      broken = (
+
+      # BEGIN minga onboarding (managed by :setup)
+      set :theme, :old
+      # END minga onboarding
+      """
+
+      File.write!(config_path, original)
+
+      writer = start_supervised!({Writer, name: nil, path: gui_path, debounce_ms: 10_000})
+      ctx = start_editor("")
+
+      st =
+        OnboardingCommands.open(state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_path
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: writer)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "syntax error"
+      assert File.read!(config_path) == original
+    end
   end
 
   describe "text-input focus isolation" do

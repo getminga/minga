@@ -15,7 +15,7 @@ defmodule Minga.Config.OnboardingWriter do
   @begin_marker "# BEGIN minga onboarding (managed by :setup)"
   @begin_marker_regex ~r/^# BEGIN minga onboarding(?: \([^\n]*\))?$/
   @end_marker "# END minga onboarding"
-  @end_marker_regex ~r/^# END minga onboarding(?:[ \t]+.*)?$/
+  @end_marker_regex ~r/^# END minga onboarding(?:(?![A-Za-z0-9_]).*)?$/
 
   @type managed_key :: :editing_model | :theme | :font_family | :font_size | :font_ligatures
   @type options_map :: %{optional(managed_key()) => term()}
@@ -59,11 +59,9 @@ defmodule Minga.Config.OnboardingWriter do
   """
   @spec merge_existing(String.t(), options_map()) :: String.t()
   def merge_existing(existing, options) when is_binary(existing) and is_map(options) do
-    block = managed_block(options)
-
-    case replace_bounded_block(existing, block) do
+    case merge_existing_source(existing, options) do
       {:ok, updated} -> updated
-      :not_found -> append_block(existing, block)
+      {:error, _reason} -> append_block(existing, managed_block(options))
     end
   end
 
@@ -108,7 +106,7 @@ defmodule Minga.Config.OnboardingWriter do
         {:minimal, {:error, :enoent}} -> {:ok, generate_minimal_default()}
         {:minimal, {:ok, existing}} -> {:ok, existing}
         {:managed, {:error, :enoent}} -> {:ok, generate_fresh(options)}
-        {:managed, {:ok, existing}} -> merge_existing_utf8(existing, options)
+        {:managed, {:ok, existing}} -> merge_existing_source(existing, options)
         {_mode, {:error, reason}} -> {:error, reason}
       end
 
@@ -164,6 +162,7 @@ defmodule Minga.Config.OnboardingWriter do
   defp error_detail(:eisdir), do: "path is a directory"
   defp error_detail(:enotdir), do: "parent path is not a directory"
   defp error_detail(:invalid_utf8), do: "file is not valid UTF-8"
+  defp error_detail(:invalid_syntax), do: "existing file has a syntax error"
 
   defp error_detail(reason) when is_atom(reason),
     do: reason |> :file.format_error() |> List.to_string()
@@ -182,39 +181,28 @@ defmodule Minga.Config.OnboardingWriter do
     Enum.join([@begin_marker | lines] ++ [@end_marker], "\n")
   end
 
-  @spec merge_existing_utf8(binary(), options_map()) ::
-          {:ok, String.t()} | {:error, :invalid_utf8}
-  defp merge_existing_utf8(existing, options) do
+  @spec merge_existing_source(binary(), options_map()) ::
+          {:ok, String.t()} | {:error, :invalid_utf8 | :invalid_syntax}
+  defp merge_existing_source(existing, options) do
     if String.valid?(existing) do
-      {:ok, merge_existing(existing, options)}
+      case Code.string_to_quoted_with_comments(existing, []) do
+        {:ok, _ast, comments} ->
+          {:ok, merge_parsed_existing(existing, comments, managed_block(options))}
+
+        {:error, _reason} ->
+          {:error, :invalid_syntax}
+      end
     else
       {:error, :invalid_utf8}
     end
   end
 
-  @spec replace_bounded_block(String.t(), String.t()) :: {:ok, String.t()} | :not_found
-  defp replace_bounded_block(existing, block) do
-    if String.valid?(existing) do
-      case Code.string_to_quoted_with_comments(existing, []) do
-        {:ok, _ast, comments} ->
-          replace_delimited_lines(existing, comments, block)
-
-        {:error, _reason} ->
-          replace_delimited_lines(existing, fallback_line_comments(existing), block)
-      end
-    else
-      :not_found
+  @spec merge_parsed_existing(String.t(), [map()], String.t()) :: String.t()
+  defp merge_parsed_existing(existing, comments, block) do
+    case replace_delimited_lines(existing, comments, block) do
+      {:ok, updated} -> updated
+      :not_found -> append_block(existing, block)
     end
-  end
-
-  @spec fallback_line_comments(String.t()) :: [map()]
-  defp fallback_line_comments(existing) do
-    existing
-    |> String.split("\n")
-    |> Enum.with_index(1)
-    |> Enum.map(fn {line, line_number} ->
-      %{line: line_number, column: 1, text: String.trim_trailing(line, "\r")}
-    end)
   end
 
   @spec replace_delimited_lines(String.t(), [map()], String.t()) ::

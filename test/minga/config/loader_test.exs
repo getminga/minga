@@ -3520,47 +3520,60 @@ defmodule Minga.Config.LoaderTest do
     end
 
     test "preserves annotated legacy closer and custom code across two consecutive setup repeats" do
-      initial = """
-      # BEGIN minga onboarding (managed by :setup)
-      set :editing_model, :vim
-      set :theme, :catppuccin_frappe
-      # END minga onboarding (do not edit)
+      for closer_suffix <- [" (do not edit)", ": do not edit"] do
+        initial = """
+        # BEGIN minga onboarding (managed by :setup)
+        set :editing_model, :vim
+        set :theme, :catppuccin_frappe
+        # END minga onboarding#{closer_suffix}
 
-      Minga.Config.set(:tab_width, 6)
-      """
+        Minga.Config.set(:tab_width, 6)
+        """
 
-      {minga_dir, config_home, cleanup} = make_config_dir(initial)
-      on_exit(cleanup)
-      config_path = Path.join(minga_dir, "config.exs")
+        {minga_dir, config_home, cleanup} = make_config_dir(initial)
+        on_exit(cleanup)
+        config_path = Path.join(minga_dir, "config.exs")
 
-      assert :ok =
-               OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark},
-                 path: config_path,
-                 mode: :managed
-               )
+        assert :ok =
+                 OnboardingWriter.write(%{editing_model: :cua, theme: :astrodark},
+                   path: config_path,
+                   mode: :managed
+                 )
 
-      assert :ok =
-               OnboardingWriter.write(
-                 %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
-                 path: config_path,
-                 mode: :managed
-               )
+        assert :ok =
+                 OnboardingWriter.write(
+                   %{editing_model: :vim, theme: :catppuccin_latte, font_size: 15},
+                   path: config_path,
+                   mode: :managed
+                 )
 
-      written = File.read!(config_path)
-      assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
-      assert [_single_end] = Regex.scan(~r/# END minga onboarding \(do not edit\)/, written)
-      assert written =~ "Minga.Config.set(:tab_width, 6)"
-      refute written =~ "set :theme, :catppuccin_frappe"
-      refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+        written = File.read!(config_path)
+        assert [_single_begin] = Regex.scan(~r/# BEGIN minga onboarding/, written)
 
-      loader = start_supervised_loader(name: nil, config_home: config_home)
+        assert [_single_end] =
+                 Regex.scan(~r/# END minga onboarding#{Regex.escape(closer_suffix)}/, written)
 
-      assert Loader.load_error(loader) == nil
-      assert Loader.config_eval_failure(loader) == nil
-      assert Options.get(test_options_server(), :tab_width) == 6
-      assert Options.get(test_options_server(), :editing_model) == :vim
-      assert Options.get(test_options_server(), :theme) == :catppuccin_latte
-      assert Options.get(test_options_server(), :font_size) == 15
+        assert written =~ "Minga.Config.set(:tab_width, 6)"
+        refute written =~ "set :theme, :catppuccin_frappe"
+        refute written =~ "Elixir.Minga.Config.set(:theme, :astrodark)"
+
+        options = start_supervised!({Options, name: nil}, id: {:options, closer_suffix})
+        keymap = start_supervised!({KeymapActive, name: nil}, id: {:keymap, closer_suffix})
+
+        loader =
+          start_supervised!(
+            {Loader,
+             name: nil, config_home: config_home, options_server: options, keymap_server: keymap},
+            id: {:loader, closer_suffix}
+          )
+
+        assert Loader.load_error(loader) == nil
+        assert Loader.config_eval_failure(loader) == nil
+        assert Options.get(options, :tab_width) == 6
+        assert Options.get(options, :editing_model) == :vim
+        assert Options.get(options, :theme) == :catppuccin_latte
+        assert Options.get(options, :font_size) == 15
+      end
     end
   end
 
