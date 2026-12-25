@@ -5,7 +5,7 @@
 #
 # Generators write into a temporary folder; export_boards.py then themes them and writes the standalone copies to design/boards/ (or to BOARDS_DIR when set). Generators read templates from the committed boards, so V41Talk and the hand-made boards below must already be there.
 #
-# Hand-made boards with no generator: V41Review, V41Open, V41Talk, V41Terminal, V3Diagnostics, V3NeedsYou, Fold_Capsule, Composer_Image, Output_Drawer, MCP_Control, LSP_Modeline, Chrome_Type, Chrome_Chat, Chrome_Chat_States, Chrome_Chat_Complete, Chrome_Skills, Chrome_Home, Chrome_Home_Dialog, Chrome_Onboarding_Core, Chrome_Onboarding_Full. Edit those files directly.
+# Hand-made boards with no generator: V41Review, V41Open, V41Talk, V41Terminal, V3Diagnostics, V3NeedsYou, Fold_Capsule, Composer_Image, Output_Drawer, MCP_Control, LSP_Modeline, Chrome_Type, Chrome_Chat, Chrome_Chat_States, Chrome_Chat_Complete, Chrome_Skills, Chrome_Home, Chrome_Home_Dialog, Chrome_Onboarding_Core, Chrome_Onboarding_Full, Chrome_Sessions_Sidebar. Edit those files directly.
 set -eu
 
 TOOLS=$(CDPATH= cd -- "$(dirname -- "$0")" >/dev/null && pwd -P)

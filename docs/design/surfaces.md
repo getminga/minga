@@ -144,7 +144,17 @@ Every screen can be reached and left by mouse, and every click teaches its key. 
 
 Mockups and storyboards draw at the app's real default metrics, so they never promise more air than the editor has: code at about 1.3 times the font size on macOS (13 px text on 17 to 18 px lines; the app uses the font's ascent plus descent with `line_spacing` 1.0), and terminal rows at about 1.25 times. `line_spacing` stays a user preference. The storyboard factory removes this problem by construction, since its frames come from the real renderers.
 
-## Agents
+## Sessions
+
+`SPC a l` toggles and focuses the left **Sessions** sidebar (board: `Chrome_Sessions_Sidebar`; measurements: [anatomy.md](anatomy.md#sidebar)). It replaces the bottom `*minga-tasks*` drawer on GUI frontends while `SPC a a` / `SPC '` stays the quick fuzzy **Sessions** switcher. Both use the canonical noun `Sessions`, and every untitled session takes its name from the user's first prompt rather than an assistant greeting.
+
+- **Rendered generically:** the Sessions sidebar emits `gui_structured_list` (`0xBB`) with `surface_id: :extension_sidebar` and `placement: :sidebar`, registered in `gui_sidebars` (`0x9F`) as `semantic_kind: "structured_list"` with `preferred_width: 36` (`288 pt`) and the existing `8 pt` draggable resize sash (`180` to `560 pt`). No new protocol opcode or bespoke Sessions view is added.
+- **Project scope:** defaults to the active project; `F` toggles `All projects`. Selecting or peeking (`Space`) a session that belongs to another project opens it read-only in the Chat pane (preserving `WorkingFolder.read_only?/1`) without switching the window's project, and offers an explicit `Switch to <project>` action.
+- **Ordering and disclosure:** attention items (`Needs you`, `Working`, `Failed`) sit above `Today`, `Yesterday`, and `Earlier` time buckets (or collapsible project groups in `All projects` mode). Unselected `Needs you` rows stay compact two-line cards with no approval buttons; selecting a `Needs you` row (`j`/`k`) expands the unwrapped command and inline `Allow once y`, `Diff =`, and `Deny n` actions using plain inline monospaced key glyphs (`#6082` / `#6104`).
+- **Act menu:** `g.` or right-click opens the shared neutral Act Menu (`gui_act_menu`, `0xB1`) with no coloured outer left edge strip, a `tree.bg` two-line header matching the sidebar hierarchy, one honest key on the left per row, and `"Removes saved transcript"` on `Delete…` (confirmation happens in a follow-up dialog).
+- **Quick switcher (`SPC a a` / `SPC '`):** displays clean model names and relative timestamps without head-truncation dropping them, strips raw model slugs, `$0.0`, `"lossless continuation"`, and raw markdown `file:///` links, marks the active live session via `Item.active`, sorts live rows by urgency then recency, and splices no inline `"Archive agent"` command row into the list.
+
+## Agents (legacy drawer reference)
 
 `SPC a l` opens `*minga-tasks*` ("Agents"). Rows are ordered needs-you first.
 

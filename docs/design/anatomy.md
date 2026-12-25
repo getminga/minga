@@ -114,14 +114,21 @@ The title uses `emphasis` semibold without repeating raw buffer prefixes such as
 
 ## Sidebar
 
-The leading sidebar column (File Tree, Git Status, BEAM Observatory). All three share one column header (`SidebarSizing`) and aligned row insets.
+The leading sidebar column (File Tree, Git Status, BEAM Observatory, and generic `StructuredList` sidebars including Sessions). All sidebars share one column header (`SidebarSizing`) and aligned row insets. Board for the Sessions sidebar: `Chrome_Sessions_Sidebar`.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Header height | `SidebarSizing.headerHeight` | 30 pt | top border row |
+| Header height | `SidebarSizing.headerHeight` | 32 pt (aligned with `PaneHeaderMetrics.height`) | top border row |
+| Header focus underline | `Spacing.hairline` | 2 pt bottom bar (`minga` on working/waiting/agent sidebars, `focus` on others) with 60/40 `surfaceBar`/`surface` focused blend | bold title |
 | Header leading inset | `SidebarSizing.headerLeadingInset` (`lg`) | 12 pt | 1 column |
-| Header trailing inset | `md` | 8 pt | 1 column |
-| Header text and action icons | `body` | 12 pt (`body` semibold project name, `body` branch, counts, and buttons) | normal / bold in top border |
+| Header trailing inset | `md` / `sm` | 8 pt (6 pt with `SidebarHeaderButton` strip) | 1 column |
+| Header text and action icons | `body` | 12 pt (`body` semibold title, `body` muted subtitle/branch, 28 pt wide `SidebarHeaderButton` controls) | normal / bold in top border |
+| Default width (Sessions) | `preferredWidth = 36` | 288 pt, draggable 180 to 560 pt via existing 8 pt overlay sash | split width |
+| `StructuredList` sidebar row rail | `xs` outer + `md` inner | single 12 pt leading rail, `Radius.md` (6 pt) corners, `sm` (6 pt) vertical padding, flush clipped 2.5 pt state bar (`2 pt` `focus` open tick when unfocused) | `▌` in column 0 |
+| `StructuredList` icon slot | frame | fixed 18 × 19 pt centred slot | 1 or 2 columns |
+| `StructuredList` row title | `emphasis` | 13 pt (19 pt leading), wraps up to 2 lines | normal |
+| `StructuredList` row metadata | `small` | 11 pt full-opacity `text_muted` with tabular timestamps; uppercase tracked section labels with 1 pt hairline | normal / faint |
+| `StructuredList` inline row actions | `Radius.md` | 24 pt tall buttons with plain inline 11 pt monospaced key glyphs (`#6082` / `#6104`), hover-only 24 × 24 pt row icon actions | inline key hints |
 | File tree and Git file row height | `FileTreeView.rowHeight` / frame | 26 pt | 1 row |
 | Git section header height | frame | 28 pt | 1 row |
 | Row leading and trailing inset | `lg` | 12 pt (plus 14 pt per nested tree level, 55% past depth 4) | 1 column |
