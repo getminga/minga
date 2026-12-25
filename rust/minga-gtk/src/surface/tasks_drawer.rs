@@ -663,7 +663,7 @@ impl ViewportFitProbe {
             frame: ctx.frame.downgrade(),
             body_scroll: ctx.body_scroll.downgrade(),
             body_box: ctx.body_box.downgrade(),
-            target: target.map(glib::object::ObjectExt::downgrade),
+            target: target.map(ObjectExt::downgrade),
             prompt: None,
             is_diff,
         }

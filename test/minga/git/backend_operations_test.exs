@@ -742,32 +742,16 @@ defmodule Minga.Git.BackendOperationsTest do
       File.mkdir_p!(ambient)
       File.mkdir_p!(target)
 
-      vars = [
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+      ambient_env = [
+        {"GIT_DIR", Path.join(ambient, ".git")},
+        {"GIT_COMMON_DIR", Path.join(ambient, ".git")},
+        {"GIT_WORK_TREE", ambient},
+        {"GIT_INDEX_FILE", Path.join(ambient, "index")},
+        {"GIT_OBJECT_DIRECTORY", Path.join(ambient, "objects")},
+        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(ambient, "alt")}
       ]
 
-      previous = Enum.map(vars, fn var -> {var, System.get_env(var)} end)
-
-      on_exit(fn ->
-        Enum.each(previous, fn
-          {var, nil} -> System.delete_env(var)
-          {var, val} -> System.put_env(var, val)
-        end)
-      end)
-
-      System.put_env("GIT_DIR", Path.join(ambient, ".git"))
-      System.put_env("GIT_COMMON_DIR", Path.join(ambient, ".git"))
-      System.put_env("GIT_WORK_TREE", ambient)
-      System.put_env("GIT_INDEX_FILE", Path.join(ambient, "index"))
-      System.put_env("GIT_OBJECT_DIRECTORY", Path.join(ambient, "objects"))
-      System.put_env("GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(ambient, "alt"))
-
-      assert :ok = Minga.Git.System.init_repo(target)
+      assert :ok = Minga.Git.System.init_repo(target, env: ambient_env)
       assert File.dir?(Path.join(target, ".git"))
       refute File.exists?(Path.join(ambient, ".git"))
       refute File.exists?(Path.join(ambient, "index"))

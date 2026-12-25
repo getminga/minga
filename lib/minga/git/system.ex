@@ -35,9 +35,9 @@ defmodule Minga.Git.System do
   ]
 
   @doc "Initializes a Git repository at `path` using a timeout-bounded `git init` call."
-  @spec init_repo(String.t()) :: :ok | {:error, String.t()}
-  def init_repo(path) when is_binary(path) do
-    with {:ok, args, cmd_opts} <- init_repo_invocation(path) do
+  @spec init_repo(String.t(), keyword()) :: :ok | {:error, String.t()}
+  def init_repo(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    with {:ok, args, cmd_opts} <- init_repo_invocation(path, opts) do
       case git_cmd(args, cmd_opts) do
         {_output, 0} -> :ok
         {output, _status} -> {:error, String.trim(output)}
@@ -45,12 +45,14 @@ defmodule Minga.Git.System do
     end
   end
 
-  @spec init_repo_invocation(String.t()) ::
+  @spec init_repo_invocation(String.t(), keyword()) ::
           {:ok, [String.t()], keyword()} | {:error, String.t()}
-  defp init_repo_invocation(path) do
+  defp init_repo_invocation(path, opts) do
+    env = Keyword.get(opts, :env, []) ++ @init_git_env
+
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory}} ->
-        {:ok, ["init"], [cd: path, env: @init_git_env, stderr_to_stdout: true]}
+        {:ok, ["init"], [cd: path, env: env, stderr_to_stdout: true]}
 
       {:ok, %File.Stat{type: :symlink}} ->
         {:error, "refusing to initialize git repository through symlink #{path}"}
@@ -59,7 +61,7 @@ defmodule Minga.Git.System do
         {:error, "not a directory: #{path}"}
 
       {:error, :enoent} ->
-        {:ok, ["init", "--", path], [env: @init_git_env, stderr_to_stdout: true]}
+        {:ok, ["init", "--", path], [env: env, stderr_to_stdout: true]}
 
       {:error, reason} ->
         {:error, "could not inspect #{path}: #{inspect(reason)}"}
