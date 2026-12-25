@@ -12906,9 +12906,11 @@ defmodule MingaAgent.Session do
          %{model_selection: nil, provider: %ProviderLifecycle{id: id} = provider} = state
        )
        when id != "native" do
-    with {:ok, %ProviderRegistry.Entry{} = entry} <-
+    with explicit_model when is_binary(explicit_model) and explicit_model != "" <-
+           Keyword.get(provider.opts, :model),
+         {:ok, %ProviderRegistry.Entry{} = entry} <-
            ProviderRegistry.lookup(state.provider_registry, id),
-         {%{} = reported, model_id, suffix_level} <- resolve_reported(entry, provider.model_name),
+         {%{} = reported, model_id, suffix_level} <- resolve_reported(entry, explicit_model),
          {label, levels, level} =
            external_model(reported, suffix_level || ProviderLifecycle.thinking_level(provider)),
          false <-

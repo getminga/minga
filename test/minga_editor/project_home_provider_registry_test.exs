@@ -3945,6 +3945,125 @@ defmodule MingaEditor.ProjectHomeProviderRegistryTest do
     end)
   end
 
+  test "extension configured as default :agent_provider uses matching reported :agent_model on Home Send",
+       ctx do
+    ext_id = "ext-default-matching-model-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ExplicitModelScriptedProvider,
+        display_name: "Default Extension"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "ext-model-1", name: "Ext Model 1"}
+      ])
+
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    {:ok, _} = Minga.Config.Options.set(options, :agent_provider, ext_id)
+    {:ok, _} = Minga.Config.Options.set(options, :agent_model, "ext-model-1")
+
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    editor =
+      open_home(ctx,
+        options_server: options,
+        events_registry: Minga.Events.default_registry(),
+        agent_provider_module: MingaAgent.Providers.Native,
+        agent_session_manager: self(),
+        agent_provider_opts: [owner: self()]
+      )
+
+    state = editor_state(editor)
+
+    assert {:connected, "Ext Model 1", ""} =
+             Launchpad.home_summary(state, state.workspace.launchpad)
+
+    assert [provider_id: ^ext_id, model_name: "ext-model-1"] =
+             MingaEditor.Commands.Launchpad.selected_model_opts(state)
+
+    send(
+      editor.editor,
+      {:minga_input, {:gui_action, {:empty_state_composer_change, "Send matching model"}}}
+    )
+
+    send(editor.editor, {:minga_input, {:gui_action, :empty_state_composer_submit}})
+
+    assert_receive {:"$gen_call", _from, {:start_session, started_opts}}
+    assert Keyword.get(started_opts, :provider_id) == ext_id
+    assert Keyword.get(started_opts, :model_name) == "ext-model-1"
+    assert get_in(started_opts, [:provider_opts, :model]) == "ext-model-1"
+  end
+
+  test "provider-default chat keeps provider-default intent when a catalog report includes a model matching display_name" do
+    ext_id = "ext-mirror-display-#{System.unique_integer([:positive])}"
+    ext_source = {:extension, String.to_atom(ext_id)}
+    store_dir = Path.join(Minga.Test.TempDir.create!(), "session-store")
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(
+        id: ext_id,
+        source: ext_source,
+        module: ProviderOnlyRejectsModel,
+        display_name: "MirrorDisplay"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(reporter, {:ready, "signed in"})
+    on_exit(fn -> MingaAgent.ProviderRegistry.unregister_source(ext_source) end)
+
+    session =
+      start_supervised!(
+        {MingaAgent.Session,
+         provider_id: ext_id,
+         model_name: nil,
+         persist?: true,
+         session_store_dir: store_dir,
+         hooks_enabled?: false,
+         provider_opts: [
+           owner: self(),
+           script: [
+             {:event, %MingaAgent.Event.AgentStart{}},
+             {:event, %MingaAgent.Event.TextDelta{delta: "Mirror reply"}},
+             {:event, %MingaAgent.Event.AgentEnd{}}
+           ]
+         ]},
+        id: :provider_default_mirror_session
+      )
+
+    assert_receive {:provider_only_started_with_opts, initial_opts}
+    refute Keyword.has_key?(initial_opts, :model)
+
+    # Catalog report arrives containing a model ID matching spec.display_name.
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(reporter, [
+        %{id: "MirrorDisplay", name: "Mirror Model", thinking_levels: ["low", "high"]}
+      ])
+
+    # Synchronize Session mailbox after :agent_provider_status_changed broadcast.
+    _state = :sys.get_state(session)
+
+    :ok = MingaAgent.Session.subscribe(session)
+    assert :ok = MingaAgent.Session.send_prompt(session, "Keep provider default")
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    session_state = :sys.get_state(session)
+    refute Keyword.has_key?(session_state.provider.opts, :model)
+
+    saved_id = MingaAgent.Session.editor_snapshot(session).connection.target.session_id
+    assert {:ok, loaded_data} = MingaAgent.SessionStore.load(saved_id, store_dir)
+
+    assert loaded_data.selection_intent == %{
+             "provider" => ext_id,
+             "provider_default" => true
+           }
+  end
+
   defp drain_shared_discovery_events do
     receive do
       {:minga_event, :agent_shared_model_discovery_changed, %{}} ->

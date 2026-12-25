@@ -1908,8 +1908,11 @@ defmodule MingaEditor.State.Launchpad do
       )
     else
       case default_extension_provider_id(state, options_server) do
-        nil -> nil
-        provider_id -> default_extension_choice(provider_id, state, home, provider_opts)
+        nil ->
+          nil
+
+        provider_id ->
+          default_extension_choice(provider_id, configured_model, state, home, provider_opts)
       end
     end
   end
@@ -1934,23 +1937,51 @@ defmodule MingaEditor.State.Launchpad do
     end
   end
 
-  @spec default_extension_choice(String.t(), map(), t() | nil, keyword()) :: model_choice() | nil
-  defp default_extension_choice(provider_id, state, home, provider_opts) do
+  @spec default_extension_choice(String.t(), String.t() | nil, map(), t() | nil, keyword()) ::
+          model_choice() | nil
+  defp default_extension_choice(provider_id, configured_model, state, home, provider_opts) do
     case ProviderRegistry.cached_lookup(provider_id) do
-      {:ok, %ProviderRegistry.Entry{spec: spec}} ->
+      {:ok, %ProviderRegistry.Entry{spec: spec} = entry} ->
         if compute_extension_choice_ready?(
              home_model_choice(home),
              provider_id,
              state,
              provider_opts
-           ),
-           do: {:provider, provider_id, spec.display_name},
-           else: nil
+           ) do
+          configured_extension_choice(provider_id, spec.display_name, entry, configured_model)
+        else
+          nil
+        end
 
       _unavailable ->
         nil
     end
   end
+
+  @spec configured_extension_choice(
+          String.t(),
+          String.t(),
+          ProviderRegistry.Entry.t(),
+          String.t() | nil
+        ) :: model_choice()
+  defp configured_extension_choice(
+         provider_id,
+         display_name,
+         %ProviderRegistry.Entry{models_reported?: true, models: models},
+         configured_model
+       )
+       when is_binary(configured_model) and configured_model != "" do
+    case Enum.find(models, &(&1.id == configured_model)) do
+      %{id: model_id, name: model_label} ->
+        {:provider_model, provider_id, model_id, model_label || model_id}
+
+      nil ->
+        {:provider, provider_id, display_name}
+    end
+  end
+
+  defp configured_extension_choice(provider_id, display_name, _entry, _configured_model),
+    do: {:provider, provider_id, display_name}
 
   @spec native_resolved_choice(
           String.t() | nil,
