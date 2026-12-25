@@ -734,7 +734,9 @@ defmodule MingaEditor.State.LaunchpadTest do
       updated = Launchpad.accept_git(outside, scoped_event)
 
       assert updated.project_git == %{
-               "/mono/apps/a" => %{branch: "main", changed: 1}
+               "/mono" => %{branch: "main", changed: nil},
+               "/mono/apps/a" => %{branch: "main", changed: 1},
+               "/mono/apps/b" => %{branch: "main", changed: nil}
              }
     end
 
@@ -840,7 +842,9 @@ defmodule MingaEditor.State.LaunchpadTest do
       outside = Launchpad.new(project_root: nil, place: :outside, projects: [mono, app_a, app_b])
 
       assert outside.project_git == %{
-               app_a => %{branch: "feat/sub", changed: 1}
+               mono => %{branch: "feat/sub", changed: nil},
+               app_a => %{branch: "feat/sub", changed: 1},
+               app_b => %{branch: "feat/sub", changed: nil}
              }
     end
 
@@ -904,6 +908,62 @@ defmodule MingaEditor.State.LaunchpadTest do
           projects: [],
           events_registry: registry
         )
+
+      assert home_b.git == %{branch: "feat/mono", changed: nil}
+
+      base = MingaEditor.RenderPipeline.TestHelpers.base_state()
+
+      base = %{
+        base
+        | workspace: MingaEditor.Session.State.set_launchpad(base.workspace, home_b)
+      }
+
+      input = MingaEditor.RenderPipeline.Input.from_editor_state(base)
+
+      build_ctx = %MingaEditor.Frontend.Emit.Context{
+        intent: input.intent,
+        workspace: input.workspace,
+        windows: %MingaEditor.State.Windows{
+          active: 1,
+          map: %{1 => MingaEditor.Window.new_empty_state(1, 24, 80)},
+          tree: {:leaf, 1}
+        },
+        layout: input.layout,
+        font_registry: input.font_registry,
+        title: "Minga"
+      }
+
+      initial_b_model = MingaEditor.RenderModel.UI.EmptyStateBuilder.build(build_ctx)
+      assert initial_b_model.git_branch == ""
+      assert initial_b_model.git_changed_count == 0
+      assert initial_b_model.status == "feat/mono"
+      refute initial_b_model.status =~ "clean"
+
+      failed_widen_event = %Minga.Events.GitStatusEvent{
+        git_root: mono,
+        entry_base_path: app_a,
+        branch: "feat/mono",
+        ahead: 0,
+        behind: 0,
+        entries: [
+          %Minga.Git.StatusEntry{path: "one.ex", status: :modified, staged: false}
+        ],
+        entries_complete?: false
+      }
+
+      after_failed_widen_b = Launchpad.accept_git(home_b, failed_widen_event)
+      assert after_failed_widen_b.git == %{branch: "feat/mono", changed: nil}
+
+      failed_widen_ctx = %{
+        build_ctx
+        | workspace: MingaEditor.Session.State.set_launchpad(base.workspace, after_failed_widen_b)
+      }
+
+      failed_b_model = MingaEditor.RenderModel.UI.EmptyStateBuilder.build(failed_widen_ctx)
+      assert failed_b_model.git_branch == ""
+      assert failed_b_model.git_changed_count == 0
+      assert failed_b_model.status == "feat/mono"
+      refute failed_b_model.status =~ "clean"
 
       assert_receive {:minga_event, :git_status_changed,
                       %Minga.Events.GitStatusEvent{

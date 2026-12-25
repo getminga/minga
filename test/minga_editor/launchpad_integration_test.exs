@@ -24,6 +24,39 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
   alias MingaEditor.Startup
   alias MingaEditor.State.Launchpad
 
+  defmodule StaleOnResolveProxy do
+    @moduledoc false
+    use GenServer
+
+    @spec start_link({pid(), pid()}) :: GenServer.on_start()
+    def start_link({target, notify}) do
+      GenServer.start_link(__MODULE__, {target, notify})
+    end
+
+    @impl true
+    @spec init({pid(), pid()}) :: {:ok, %{target: pid(), notify: pid(), edited?: boolean()}}
+    def init({target, notify}) do
+      {:ok, %{target: target, notify: notify, edited?: false}}
+    end
+
+    @impl true
+    @spec handle_call(term(), GenServer.from(), map()) :: {:reply, term(), map()}
+    def handle_call(
+          {:resolve_utf16_position_if_snapshot, _identity, _line, _col} = call,
+          _from,
+          %{target: target, notify: notify, edited?: false} = state
+        ) do
+      reply = GenServer.call(target, call)
+      :ok = Minga.Buffer.insert_text(target, "!")
+      send(notify, {:stale_on_resolve, self()})
+      {:reply, reply, %{state | edited?: true}}
+    end
+
+    def handle_call(call, _from, %{target: target} = state) do
+      {:reply, GenServer.call(target, call), state}
+    end
+  end
+
   test "killing the last buffer enters the launchpad with zero buffers", %{tmp_dir: tmp} do
     {:ok, buffer} = BufferProcess.start_link(content: "only buffer")
     state = initial_state(buffer, tmp)
@@ -975,7 +1008,27 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     :ok = MingaEditor.open_file(ctx.editor, canonical_outside)
     assert_receive {:DOWN, ^init_ref, :process, ^init_repo, _reason}
 
-    Call.replace_state(ctx.editor, &MingaEditor.TabWorkflow.leave_to_home/1)
+    outside_buf = editor_state(ctx).workspace.buffers.active
+    assert is_pid(outside_buf)
+    proxy_buf = start_supervised!({StaleOnResolveProxy, {outside_buf, self()}})
+
+    Call.replace_state(ctx.editor, fn s ->
+      {id, window} = MingaEditor.State.Windows.find_by_buffer(s.workspace.windows, outside_buf)
+      replaced_window = MingaEditor.Window.show_buffer(window, proxy_buf)
+
+      buffers =
+        s.workspace.buffers
+        |> MingaEditor.State.Buffers.add_background(proxy_buf)
+        |> MingaEditor.State.Buffers.switch_to_pid(proxy_buf)
+
+      workspace =
+        s.workspace
+        |> MingaEditor.Session.State.replace_window(id, replaced_window)
+        |> MingaEditor.Session.State.set_buffers(buffers)
+
+      MingaEditor.TabWorkflow.leave_to_home(%{s | workspace: workspace})
+    end)
+
     state = editor_state(ctx)
     assert %Launchpad{snapshot_ref: home_ref} = state.workspace.launchpad
 
@@ -997,23 +1050,34 @@ defmodule MingaEditor.LaunchpadIntegrationTest do
     [tab1 | _] = snapshot["authoritative"]["tabs"]
     [pane1 | _] = tab1["panes"]
 
-    # Force :stale_revision so Navigate.apply stages TabWorkflow.stage_switch and rejects it.
-    stale_goto = %MingaEditor.Control.Command{
+    valid_goto = %MingaEditor.Control.Command{
       kind: :goto_location,
       tab_id: tab1["id"],
       pane_id: pane1["id"],
       target_token: String.to_integer(pane1["target_token"]),
       buffer_id: String.to_integer(pane1["buffer"]["id"]),
-      buffer_revision: pane1["buffer"]["revision"] + 99,
-      buffer_sequence: pane1["buffer"]["sequence"] + 99,
+      buffer_revision: pane1["buffer"]["revision"],
+      buffer_sequence: pane1["buffer"]["sequence"],
       line: 1,
       column: 0
     }
 
-    assert {:error, :stale_revision} =
-             MingaEditor.Control.Navigate.apply(state, scope_id, stale_goto)
+    test_pid = self()
 
-    _ = :sys.get_state(tracker)
+    # Run inside ctx.editor with a valid snapshot so Navigate.apply executes TabWorkflow.stage_switch
+    # before conditional move fails on the interleaved buffer edit.
+    Call.replace_state(ctx.editor, fn s ->
+      result = MingaEditor.Control.Navigate.apply(s, scope_id, valid_goto)
+      send(test_pid, {:navigate_result, result})
+      s
+    end)
+
+    assert_receive {:stale_on_resolve, ^proxy_buf}
+    assert_receive {:navigate_result, {:error, :stale_revision}}
+
+    assert %{ref: ^home_ref, repos: %{^canonical_root => _}} =
+             :sys.get_state(tracker).home_watches[{ctx.editor, :home}]
+
     assert is_pid(Minga.Git.Repo.lookup(canonical_root))
 
     # Splitting Home materializes the pane and clears Launchpad, so it must release Home's watch.

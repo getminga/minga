@@ -1743,24 +1743,20 @@ defmodule MingaEditor.State.Launchpad do
          scope_canonical
        )
        when is_binary(branch) and is_binary(scope_root) do
-    cond do
-      not path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) ->
-        :ignore
+    if path_in_git_root?(proj_root, proj_canonical, scope_root, scope_canonical) and
+         Map.get(snapshot, :entries_complete?, true) do
+      changed =
+        scoped_changed_count(
+          snapshot.entries,
+          proj_root,
+          proj_canonical,
+          scope_root,
+          scope_canonical
+        )
 
-      not Map.get(snapshot, :entries_complete?, true) ->
-        {:incomplete, build_git_facts(branch, nil, Map.get(snapshot, :last_commit_at))}
-
-      true ->
-        changed =
-          scoped_changed_count(
-            snapshot.entries,
-            proj_root,
-            proj_canonical,
-            scope_root,
-            scope_canonical
-          )
-
-        {:ok, build_git_facts(branch, changed, Map.get(snapshot, :last_commit_at))}
+      {:ok, build_git_facts(branch, changed, Map.get(snapshot, :last_commit_at))}
+    else
+      {:incomplete, build_git_facts(branch, nil, Map.get(snapshot, :last_commit_at))}
     end
   end
 
