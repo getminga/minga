@@ -3495,7 +3495,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
 
       {:noreply, watch_resolved_a2} = MingaEditor.handle_info(down_a2, restarted_a2)
 
-      assert %{^ref_a2 => {^id_a2, nil, ^scratch_a2, ^target_a2, {:resolved, _}}} =
+      assert %{^ref_a2 => {^id_a2, nil, ^scratch_a2, ^target_a2, {:resolved, _, false}}} =
                watch_resolved_a2.agent_connection.scratch_transfer_watches
 
       # Now reconcile arrives and surfaces the resolved worker/scratch failure alongside the commit.
@@ -4152,8 +4152,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.exists?(Path.join(dir_w, "proto.ex"))
       assert done.shell_runtime.state.notice.message =~ "Moved chat to"
 
-      err_card = NotificationCenter.newest_error(done.feedback.notifications)
-      assert err_card != nil
+      assert [err_card] = done.feedback.notifications.items
+      assert err_card.repeat_count == 1
       assert err_card.title =~ "Moved chat to"
       assert err_card.title =~ "could not move scratch files"
       assert err_card.body =~ "already exists"
@@ -4249,8 +4249,8 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, %{project_root: ^canon_2}} = Conversations.fetch(done, id_n)
       assert File.exists?(Path.join(dir_n, "proto.ex"))
 
-      err_card = NotificationCenter.newest_error(done.feedback.notifications)
-      assert err_card != nil
+      assert [err_card] = done.feedback.notifications.items
+      assert err_card.repeat_count == 1
       assert err_card.title =~ "could not move scratch files"
       assert err_card.body =~ "already exists"
     end

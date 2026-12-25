@@ -71,7 +71,7 @@ defmodule MingaEditor.State.AgentConnection do
           scratch_transfer_watches: %{
             optional(reference()) =>
               {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
-               :pending | {:resolved, term()}}
+               :pending | {:resolved, term(), boolean()}}
           },
           conversation_event_generations: %{
             optional(String.t()) => {non_neg_integer(), non_neg_integer()}
@@ -541,7 +541,7 @@ defmodule MingaEditor.State.AgentConnection do
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
            {String.t(), reference() | nil, WorkingFolder.t(), String.t(),
-            :pending | {:resolved, term()}}}
+            :pending | {:resolved, term(), boolean()}}}
           | :error
   def fetch_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref),
     do: Map.fetch(connection.scratch_transfer_watches, ref)
@@ -549,7 +549,7 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Pops a scratch-transfer watch entry by `ref`."
   @spec pop_scratch_transfer_watch(t(), reference()) ::
           {{String.t(), reference() | nil, WorkingFolder.t(), String.t(),
-            :pending | {:resolved, term()}}
+            :pending | {:resolved, term(), boolean()}}
            | nil, t()}
   def pop_scratch_transfer_watch(%__MODULE__{} = connection, ref) when is_reference(ref) do
     {entry, remaining} = Map.pop(connection.scratch_transfer_watches, ref)
@@ -576,9 +576,14 @@ defmodule MingaEditor.State.AgentConnection do
   end
 
   @doc "Records a resolved scratch-transfer outcome when restart reconciliation has not run yet."
-  @spec resolve_scratch_transfer_watch(t(), reference(), term()) :: t()
-  def resolve_scratch_transfer_watch(%__MODULE__{} = connection, ref, result)
-      when is_reference(ref) do
+  @spec resolve_scratch_transfer_watch(t(), reference(), term(), boolean()) :: t()
+  def resolve_scratch_transfer_watch(
+        %__MODULE__{} = connection,
+        ref,
+        result,
+        published? \\ false
+      )
+      when is_reference(ref) and is_boolean(published?) do
     case Map.get(connection.scratch_transfer_watches, ref) do
       {session_id, _mon, source, target_path, _state} ->
         %{
@@ -587,7 +592,7 @@ defmodule MingaEditor.State.AgentConnection do
               Map.put(
                 connection.scratch_transfer_watches,
                 ref,
-                {session_id, nil, source, target_path, {:resolved, result}}
+                {session_id, nil, source, target_path, {:resolved, result, published?}}
               )
         }
 
@@ -599,20 +604,23 @@ defmodule MingaEditor.State.AgentConnection do
   @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
-             {reference(), reference() | nil, WorkingFolder.t(), String.t(), term()}
+             {reference(), reference() | nil, WorkingFolder.t(), String.t(), term(), boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do
     {matching, remaining} =
       Enum.split_with(connection.scratch_transfer_watches, fn
-        {_ref, {^session_id, _mon, _src, _t, {:resolved, _result}}} -> true
+        {_ref, {^session_id, _mon, _src, _t, {:resolved, _result, _published?}}} -> true
         _other -> false
       end)
 
     entries =
-      Enum.map(matching, fn {ref, {_id, mon, source, target_path, {:resolved, result}}} ->
-        {ref, mon, source, target_path, result}
-      end)
+      Enum.map(
+        matching,
+        fn {ref, {_id, mon, source, target_path, {:resolved, result, published?}}} ->
+          {ref, mon, source, target_path, result, published?}
+        end
+      )
 
     {entries, %{connection | scratch_transfer_watches: Map.new(remaining)}}
   end
@@ -683,7 +691,7 @@ defmodule MingaEditor.State.AgentConnection do
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, WorkingFolder.t(), String.t(),
-              :pending | {:resolved, term()}}
+              :pending | {:resolved, term(), boolean()}}
            ], t()}
   def clear_scratch_transfer_watches(%__MODULE__{} = connection, session_id)
       when is_binary(session_id) do

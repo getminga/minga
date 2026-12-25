@@ -645,7 +645,7 @@ defmodule MingaEditor.State do
   @spec fetch_scratch_transfer_watch(t(), reference()) ::
           {:ok,
            {String.t(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
-            :pending | {:resolved, term()}}}
+            :pending | {:resolved, term(), boolean()}}}
           | :error
   def fetch_scratch_transfer_watch(%__MODULE__{} = state, ref),
     do: AgentConnection.fetch_scratch_transfer_watch(state.agent_connection, ref)
@@ -653,7 +653,7 @@ defmodule MingaEditor.State do
   @doc "Pops a scratch-transfer watch entry by `ref`."
   @spec pop_scratch_transfer_watch(t(), reference()) ::
           {{String.t(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
-            :pending | {:resolved, term()}}
+            :pending | {:resolved, term(), boolean()}}
            | nil, t()}
   def pop_scratch_transfer_watch(%__MODULE__{} = state, ref) do
     {entry, connection} = AgentConnection.pop_scratch_transfer_watch(state.agent_connection, ref)
@@ -671,10 +671,15 @@ defmodule MingaEditor.State do
   end
 
   @doc "Records a resolved scratch-transfer outcome when restart reconciliation has not run yet."
-  @spec resolve_scratch_transfer_watch(t(), reference(), term()) :: t()
-  def resolve_scratch_transfer_watch(%__MODULE__{} = state, ref, result) do
+  @spec resolve_scratch_transfer_watch(t(), reference(), term(), boolean()) :: t()
+  def resolve_scratch_transfer_watch(%__MODULE__{} = state, ref, result, published? \\ false) do
     connection =
-      AgentConnection.resolve_scratch_transfer_watch(state.agent_connection, ref, result)
+      AgentConnection.resolve_scratch_transfer_watch(
+        state.agent_connection,
+        ref,
+        result,
+        published?
+      )
 
     %{state | agent_connection: connection}
   end
@@ -682,7 +687,8 @@ defmodule MingaEditor.State do
   @doc "Removes and returns all resolved scratch-transfer watches for `session_id`, keeping pending watches active."
   @spec pop_resolved_scratch_transfer_watches(t(), String.t()) ::
           {[
-             {reference(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(), term()}
+             {reference(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(), term(),
+              boolean()}
            ], t()}
   def pop_resolved_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
     {entries, connection} =
@@ -735,7 +741,7 @@ defmodule MingaEditor.State do
   @spec clear_scratch_transfer_watches(t(), String.t()) ::
           {[
              {reference(), reference() | nil, MingaAgent.WorkingFolder.t(), String.t(),
-              :pending | {:resolved, term()}}
+              :pending | {:resolved, term(), boolean()}}
            ], t()}
   def clear_scratch_transfer_watches(%__MODULE__{} = state, session_id) do
     {entries, connection} =

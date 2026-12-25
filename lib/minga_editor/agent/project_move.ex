@@ -1017,9 +1017,8 @@ defmodule MingaEditor.Agent.ProjectMove do
         ) :: EditorState.t()
   defp handle_watched_scratch_result(state, session_id, ref, target_path, result) do
     if EditorState.has_restart_pending_project_move?(state, session_id) do
-      state
-      |> maybe_publish_watched_failure_early(target_path, result)
-      |> EditorState.resolve_scratch_transfer_watch(ref, result)
+      {published?, state} = maybe_publish_watched_failure_early(state, target_path, result)
+      EditorState.resolve_scratch_transfer_watch(state, ref, result, published?)
     else
       {entry, state} = EditorState.pop_scratch_transfer_watch(state, ref)
       entry_source = watch_entry_source(entry)
@@ -1034,10 +1033,12 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp flush_resolved_scratch_watches(state, session_id) do
     {entries, state} = EditorState.pop_resolved_scratch_transfer_watches(state, session_id)
 
-    Enum.reduce(entries, state, fn {_ref, _mon, source, target_path, result}, acc ->
-      acc
-      |> reconcile_stopped_watch_commit(session_id, result)
-      |> publish_watched_scratch_outcome(target_path, source, result)
+    Enum.reduce(entries, state, fn {_ref, _mon, source, target_path, result, published?}, acc ->
+      acc = reconcile_stopped_watch_commit(acc, session_id, result)
+
+      if published?,
+        do: acc,
+        else: publish_watched_scratch_outcome(acc, target_path, source, result)
     end)
   end
 
@@ -1052,18 +1053,21 @@ defmodule MingaEditor.Agent.ProjectMove do
           EditorState.t(),
           String.t(),
           safe_execute_result()
-        ) :: EditorState.t()
-  defp maybe_publish_watched_failure_early(state, target_path, result) do
-    case watched_failure_message(target_path, {:scratch, target_path}, result) do
-      nil ->
-        state
+        ) :: {boolean(), EditorState.t()}
+  defp maybe_publish_watched_failure_early(
+         state,
+         _target_path,
+         {:committed_with_error, canonical, reason}
+       ) do
+    message = format_post_commit_error(canonical, reason)
 
-      message ->
-        state
-        |> NoticeWorkflow.publish(message)
-        |> NoticeWorkflow.publish_failure(message)
-    end
+    {true,
+     state
+     |> NoticeWorkflow.publish(message)
+     |> NoticeWorkflow.publish_failure(message)}
   end
+
+  defp maybe_publish_watched_failure_early(state, _target_path, _result), do: {false, state}
 
   @spec reconcile_stopped_watch_commit(EditorState.t(), String.t(), safe_execute_result()) ::
           EditorState.t()
@@ -1132,23 +1136,21 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   defp publish_watched_scratch_outcome(state, target_path, source, result) do
-    case watched_failure_message(target_path, source, result) do
-      nil ->
-        state
+    message = watched_failure_message(target_path, source, result)
 
-      message ->
-        state
-        |> NoticeWorkflow.publish(message)
-        |> NoticeWorkflow.publish_failure(message)
-        |> MingaEditor.schedule_render(16)
-    end
+    state
+    |> NoticeWorkflow.publish(message)
+    |> NoticeWorkflow.publish_failure(message)
+    |> MingaEditor.schedule_render(16)
   end
 
   @spec watched_failure_message(
           String.t(),
           WorkingFolder.t() | nil,
-          safe_execute_result()
-        ) :: String.t() | nil
+          {:committed_with_error, String.t(), move_error()}
+          | {:error_with_folder, WorkingFolder.t(), move_error()}
+          | {:error, move_error()}
+        ) :: String.t()
   defp watched_failure_message(_target_path, _source, {:committed_with_error, canonical, reason}),
     do: format_post_commit_error(canonical, reason)
 
@@ -1157,8 +1159,6 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   defp watched_failure_message(target_path, source, {:error, reason}),
     do: format_scratch_watch_error(target_path, source, reason)
-
-  defp watched_failure_message(_target_path, _source, _other), do: nil
 
   @spec format_scratch_watch_error(String.t(), WorkingFolder.t() | nil, move_error()) ::
           String.t()
@@ -1524,15 +1524,15 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @spec pop_resolved_watch(EditorState.t(), reference()) ::
-          {:none | :pending | {:resolved, safe_execute_result()}, EditorState.t()}
+          {:none | :pending | {:resolved, safe_execute_result(), boolean()}, EditorState.t()}
   defp pop_resolved_watch(state, ref) do
     case EditorState.fetch_scratch_transfer_watch(state, ref) do
       {:ok, {_id, _mon, _src, _target, :pending}} ->
         {:pending, state}
 
-      {:ok, {_id, _mon, _src, _target, {:resolved, result}}} ->
+      {:ok, {_id, _mon, _src, _target, {:resolved, result, published?}}} ->
         {_popped, state} = EditorState.pop_scratch_transfer_watch(state, ref)
-        {{:resolved, result}, state}
+        {{:resolved, result, published?}, state}
 
       :error ->
         {:none, state}
@@ -1545,7 +1545,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           pid(),
           {String.t(), String.t() | nil, boolean()},
           {boolean(), boolean()},
-          :none | :pending | {:resolved, safe_execute_result()}
+          :none | :pending | {:resolved, safe_execute_result(), boolean()}
         ) :: EditorState.t()
   defp apply_retired_restart_outcome(
          state,
@@ -1553,10 +1553,16 @@ defmodule MingaEditor.Agent.ProjectMove do
          live_session,
          {target_path, committed_target, _move_files?},
          {true, folder_fresh?},
-         {:resolved, watch_result}
+         {:resolved, watch_result, published?}
        ) do
     state
-    |> maybe_publish_resolved_watch(target_path, committed_target, folder_fresh?, watch_result)
+    |> maybe_publish_resolved_watch(
+      target_path,
+      committed_target,
+      folder_fresh?,
+      watch_result,
+      published?
+    )
     |> run_pending_for_session(session_id, live_session)
   end
 
@@ -1575,9 +1581,20 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _session_id,
          _live_session,
+         _targets,
+         {false, false},
+         {:resolved, _watch_result, true}
+       ) do
+    state
+  end
+
+  defp apply_retired_restart_outcome(
+         state,
+         _session_id,
+         _live_session,
          {target_path, _committed_target, _move_files?},
          {false, false},
-         {:resolved, watch_result}
+         {:resolved, watch_result, false}
        ) do
     publish_watched_scratch_outcome(state, target_path, nil, watch_result)
   end
@@ -1597,9 +1614,20 @@ defmodule MingaEditor.Agent.ProjectMove do
          state,
          _session_id,
          _live_session,
+         _targets,
+         {false, true},
+         {:resolved, _watch_result, true}
+       ) do
+    state
+  end
+
+  defp apply_retired_restart_outcome(
+         state,
+         _session_id,
+         _live_session,
          {target_path, committed_target, _move_files?},
          {false, true},
-         {:resolved, watch_result}
+         {:resolved, watch_result, false}
        ) do
     publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
   end
@@ -1724,13 +1752,32 @@ defmodule MingaEditor.Agent.ProjectMove do
           String.t(),
           String.t() | nil,
           boolean(),
-          safe_execute_result()
+          safe_execute_result(),
+          boolean()
         ) :: EditorState.t()
-  defp maybe_publish_resolved_watch(state, target_path, committed_target, true, watch_result),
-    do: publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
+  defp maybe_publish_resolved_watch(state, _target, _committed, _fresh?, _watch_result, true),
+    do: state
 
-  defp maybe_publish_resolved_watch(state, target_path, _committed_target, false, watch_result),
-    do: publish_watched_scratch_outcome(state, target_path, nil, watch_result)
+  defp maybe_publish_resolved_watch(
+         state,
+         target_path,
+         committed_target,
+         true,
+         watch_result,
+         false
+       ),
+       do:
+         publish_reconciled_with_watch_result(state, target_path, committed_target, watch_result)
+
+  defp maybe_publish_resolved_watch(
+         state,
+         target_path,
+         _committed_target,
+         false,
+         watch_result,
+         false
+       ),
+       do: publish_watched_scratch_outcome(state, target_path, nil, watch_result)
 
   @spec reconcile_restarted_interrupted_prepare(
           EditorState.t(),
