@@ -42,6 +42,8 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.GuiActionHandler
   alias MingaEditor.Handlers.SessionRestore
+  alias MingaEditor.Input
+  alias MingaEditor.Input.ActMenu, as: ActMenuInput
   alias MingaEditor.Input.Router
   alias MingaEditor.PickerUI
   alias MingaEditor.RenderModel.UI.{AgentChatBuilder, AgentChatResident}
@@ -74,6 +76,7 @@ defmodule MingaEditor.FilesystemFindFileTest do
   alias MingaEditor.UI.Picker.FilesystemQuery
   alias MingaEditor.UI.Picker.FindFileSession
   alias MingaEditor.UI.Picker.Item
+  alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.UI.Picker.ProjectFileCandidate
   alias MingaEditor.UI.Picker.Source
   alias MingaEditor.Window
@@ -1371,6 +1374,345 @@ defmodule MingaEditor.FilesystemFindFileTest do
       assert Buffer.content(draft) == "Picker draft"
     end
 
+    test "Find a File from a conversation without an active directory browses the filesystem and opens beside it",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      browse_dir = Path.join(dir, "browse")
+      File.mkdir_p!(browse_dir)
+      note_path = project_file!(browse_dir, "note.txt", "from filesystem")
+      File.cd!(browse_dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      empty =
+        TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+        |> EditorState.enter_empty_state()
+
+      {conversation, b, draft} = add_conversation(empty, "Keep my chat draft")
+
+      loading = keys(conversation, " pf")
+      assert picker_state(loading).source == DirectorySource
+
+      ready = complete_directory_fetch(loading, scheduler)
+
+      note_item =
+        Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "note.txt"))
+
+      assert note_item != nil
+
+      selected =
+        ready
+        |> picker_state()
+        |> select_item(note_item)
+        |> then(&replace_picker_state(ready, &1))
+
+      opened = keys(selected, "\r")
+      on_exit(fn -> stop_added_buffers(opened, empty) end)
+
+      buffer = opened.workspace.buffers.active
+      assert Buffer.file_path(buffer) == note_path
+      assert Buffer.content(buffer) == "from filesystem"
+      assert %Window{content: {:buffer, ^buffer}} = active_window(opened)
+
+      returned = keys(opened, " av")
+      assert Conversations.focused_id(returned) == b
+      assert returned.workspace.agent_ui.panel.prompt_buffer == draft
+      assert Buffer.content(draft) == "Keep my chat draft"
+    end
+
+    test "closing or toggling away from the originating conversation while DirectorySource is open rejects file confirmation",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      subdir = Path.join(dir, "nested")
+      File.mkdir_p!(subdir)
+      existing_path = project_file!(dir, "existing.txt", "keep existing pane")
+      target_path = project_file!(subdir, "target.txt", "should not open")
+      File.cd!(dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+
+      assert {:ok, base, existing_buffer, _status} =
+               BufferRegistry.open_or_activate_path(base0, existing_path)
+
+      on_exit(fn -> stop_added_buffers(base, base0) end)
+
+      {conversation, b, _draft} = add_conversation(base, "Chat before toggle")
+
+      loading = keys(conversation, " pf")
+      assert picker_state(loading).source == DirectorySource
+      assert picker_state(loading).context.query.session.conversation_origin == b
+
+      ready = complete_directory_fetch(loading, scheduler)
+
+      # Navigate into the nested folder and confirm origin survives directory navigation.
+      dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
+      assert dir_item != nil
+
+      navigating =
+        ready
+        |> picker_state()
+        |> select_item(dir_item)
+        |> then(&replace_picker_state(ready, &1))
+        |> keys("\r")
+
+      assert picker_state(navigating).source == DirectorySource
+      assert picker_state(navigating).context.query.session.conversation_origin == b
+      nested_ready = complete_directory_fetch(navigating, scheduler)
+
+      # Toggle Agent dismisses the stale picker immediately and preserves the user's file pane.
+      toggled = AgentCommands.toggle_agent_split(nested_ready)
+      assert Conversations.focused_id(toggled) == nil
+      assert %Window{content: {:buffer, ^existing_buffer}} = active_window(toggled)
+      assert toggled.shell_runtime.state.modal == :none
+      assert toggled.workspace.buffers.active == existing_buffer
+
+      # Even if focus changes without WindowFocus (leaving the picker open), every confirmation,
+      # split, match action, and query edit rejects/dismisses without opening target.txt or raising.
+      target_item =
+        Enum.find(
+          picker_state(nested_ready).picker.filtered,
+          &(&1.search_text == "target.txt")
+        )
+
+      assert target_item != nil
+
+      selected_ready =
+        nested_ready
+        |> picker_state()
+        |> select_item(target_item)
+        |> then(&replace_picker_state(nested_ready, &1))
+
+      {existing_win_id, _} =
+        Windows.find_by_buffer(selected_ready.workspace.windows, existing_buffer)
+
+      stale_open = %{
+        selected_ready
+        | workspace: SessionState.focus_window(selected_ready.workspace, existing_win_id, nil)
+      }
+
+      assert Conversations.focused_id(stale_open) == nil
+
+      rejected = keys(stale_open, "\r")
+      assert NoticeWorkflow.message(rejected) == "Conversation is no longer available"
+      assert rejected.shell_runtime.state.modal == :none
+      assert rejected.workspace.buffers.active == existing_buffer
+      assert Buffer.file_path(rejected.workspace.buffers.active) == existing_path
+      refute Enum.any?(rejected.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
+      assert %Window{content: {:buffer, ^existing_buffer}} = active_window(rejected)
+
+      # Ctrl+V (:picker_open_split) is unbound on DirectorySource by default and, even when
+      # explicitly bound via user config, rejects stale origin and closes the picker without splitting.
+      assert PickerUI.handle_key(stale_open, ?v, Input.mod_ctrl()) == stale_open
+
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      assert :ok =
+               Minga.Keymap.Active.bind(
+                 keymap,
+                 {:picker, :insert},
+                 "C-v",
+                 :picker_open_split,
+                 "Open in a split"
+               )
+
+      with_split_binding = %{
+        stale_open
+        | interaction: %{stale_open.interaction | keymap_server: keymap}
+      }
+
+      split_rejected = PickerUI.handle_key(with_split_binding, ?v, Input.mod_ctrl())
+      assert NoticeWorkflow.message(split_rejected) == "Conversation is no longer available"
+      assert split_rejected.shell_runtime.state.modal == :none
+      assert WindowTree.leaves(split_rejected.workspace.windows.tree) == [1, 2]
+
+      refute Enum.any?(
+               split_rejected.workspace.buffers.list,
+               &(Buffer.file_path(&1) == target_path)
+             )
+
+      # Ctrl+Q (Quickfix) and Act Menu A ({:matches, :open}) are also rejected when stale.
+      qf_rejected = PickerUI.handle_key(stale_open, ?q, Input.mod_ctrl())
+      assert NoticeWorkflow.message(qf_rejected) == "Picker choice changed; select it again"
+      assert qf_rejected.interaction.quickfix == stale_open.interaction.quickfix
+
+      menu = PickerUI.handle_key(stale_open, ?., Input.mod_ctrl())
+      {:handled, act_rejected} = ActMenuInput.handle_key(menu, ?A, 0)
+
+      assert NoticeWorkflow.message(act_rejected) ==
+               "The target changed. Open the act menu again."
+
+      refute Enum.any?(
+               act_rejected.workspace.buffers.list,
+               &(Buffer.file_path(&1) == target_path)
+             )
+
+      # Typing a query or hitting an unschedulable fetch after stale focus dismisses without raising.
+      typed_stale = PickerUI.handle_key(%{stale_open | effect_scheduler: nil}, ?/, 0)
+      assert typed_stale.shell_runtime.state.modal == :none
+
+      navigated_stale =
+        PickerUI.replace_query(
+          %{stale_open | effect_scheduler: nil},
+          picker_state(stale_open).query_generation,
+          1,
+          "/"
+        )
+
+      assert navigated_stale.shell_runtime.state.modal == :none
+
+      refreshed_stale = PickerUI.refresh_items(%{stale_open | effect_scheduler: nil})
+      assert refreshed_stale.shell_runtime.state.modal == :none
+      assert refreshed_stale.workspace.buffers.active == existing_buffer
+    end
+
+    test "toggling away while a DirectorySource MatchEffect or FetchEffect is in flight rejects the result",
+         %{tmp_dir: dir} do
+      original_workspace = Project.snapshot()
+      previous_cwd = File.cwd!()
+      Project.close()
+      _ = Call.state(Project)
+
+      subdir = Path.join(dir, "nested")
+      File.mkdir_p!(subdir)
+      existing_path = project_file!(dir, "existing.txt", "keep existing pane")
+      target_path = project_file!(subdir, "target.txt", "should not open")
+      File.cd!(dir)
+
+      on_exit(fn ->
+        File.cd!(previous_cwd)
+        restore_project(original_workspace)
+      end)
+
+      tasks = start_supervised!(Task.Supervisor)
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: tasks})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      base0 = TestHelpers.gui_state(effect_scheduler: scheduler, port_manager: nil)
+
+      assert {:ok, base, existing_buffer, _status} =
+               BufferRegistry.open_or_activate_path(base0, existing_path)
+
+      on_exit(fn -> stop_added_buffers(base, base0) end)
+
+      {conversation, b, _draft} = add_conversation(base, "Chat before async toggle")
+
+      # Receive the fetch result without applying it so cancellation and stale claim rejection
+      # are deterministic regardless of task scheduling.
+      loading = keys(conversation, " pf")
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                        fetch_outcome}
+
+      toggled_during_fetch = AgentCommands.toggle_agent_split(loading)
+      assert Conversations.focused_id(toggled_during_fetch) == nil
+      assert toggled_during_fetch.shell_runtime.state.modal == :none
+      assert toggled_during_fetch.workspace.buffers.active == existing_buffer
+
+      assert_receive {:effect_lifecycle,
+                      %Outcome{
+                        request: %{effect: %FetchEffect{source: DirectorySource}},
+                        value: {:canceled, _reason}
+                      }}
+
+      # Closing the picker retired the request on the scheduler, so the captured result
+      # cannot be claimed and FetchEffect.apply rejects it as stale.
+      assert {:error, :not_pending} = EffectScheduler.claim(scheduler, fetch_outcome)
+      {after_fetch, applied_fetch} = FetchEffect.apply(toggled_during_fetch, fetch_outcome)
+      assert %Outcome{value: {:stale, :picker_closed_or_replaced}} = applied_fetch
+      assert after_fetch.shell_runtime.state.modal == :none
+      assert after_fetch.workspace.buffers.active == existing_buffer
+
+      # Even if a DirectorySource fetch completes while still open on a stale focus,
+      # FetchEffect.apply rejects it and dismisses the loading picker.
+      loading_stale = keys(conversation, " pf")
+
+      {existing_win_id, _} =
+        Windows.find_by_buffer(loading_stale.workspace.windows, existing_buffer)
+
+      stale_loading = %{
+        loading_stale
+        | workspace: SessionState.focus_window(loading_stale.workspace, existing_win_id, nil)
+      }
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} =
+                        stale_fetch_outcome}
+
+      assert :ok = EffectScheduler.claim(scheduler, stale_fetch_outcome)
+
+      {after_stale_fetch, applied_stale_fetch} =
+        FetchEffect.apply(stale_loading, stale_fetch_outcome)
+
+      assert :ok = EffectScheduler.finalize(scheduler, applied_stale_fetch)
+      assert %Outcome{value: {:stale, :picker_closed_or_replaced}} = applied_stale_fetch
+      assert after_stale_fetch.shell_runtime.state.modal == :none
+      assert after_stale_fetch.workspace.buffers.active == existing_buffer
+
+      # In-flight MatchEffect is rejected as stale if conversation closes before apply.
+      ready = conversation |> keys(" pf") |> complete_directory_fetch(scheduler)
+      dir_item = Enum.find(picker_state(ready).picker.filtered, &(&1.search_text == "nested"))
+      assert dir_item != nil
+
+      nested_ready =
+        ready
+        |> picker_state()
+        |> select_item(dir_item)
+        |> then(&replace_picker_state(ready, &1))
+        |> keys("\r")
+        |> complete_directory_fetch(scheduler)
+
+      assert picker_state(nested_ready).context.query.session.conversation_origin == b
+
+      target_item =
+        Enum.find(picker_state(nested_ready).picker.filtered, &(&1.search_text == "target.txt"))
+
+      selected =
+        nested_ready
+        |> picker_state()
+        |> select_item(target_item)
+        |> then(&replace_picker_state(nested_ready, &1))
+
+      menu = PickerUI.handle_key(selected, ?., Input.mod_ctrl())
+      {:handled, pending} = ActMenuInput.handle_key(menu, ?A, 0)
+      toggled_during_match = AgentCommands.toggle_agent_split(pending)
+      assert Conversations.focused_id(toggled_during_match) == nil
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %MatchEffect{}}} = match_outcome}
+
+      assert :ok = EffectScheduler.claim(scheduler, match_outcome)
+      {after_match, applied_match} = MatchEffect.apply(toggled_during_match, match_outcome)
+      assert :ok = EffectScheduler.finalize(scheduler, applied_match)
+      assert %Outcome{value: {:stale, _reason}} = applied_match
+      assert after_match.workspace.buffers.active == existing_buffer
+      refute Enum.any?(after_match.workspace.buffers.list, &(Buffer.file_path(&1) == target_path))
+    end
+
     test "a conversation whose session stopped keeps its receipt and never returns to another one",
          %{tmp_dir: dir} do
       path = project_file!(dir, "stopped.txt", "stopped")
@@ -2462,6 +2804,17 @@ defmodule MingaEditor.FilesystemFindFileTest do
     {ready, applied} = FetchEffect.apply(state, outcome)
     assert :ok = EffectScheduler.finalize(scheduler, applied)
     {ready, applied}
+  end
+
+  defp complete_directory_fetch(state, scheduler) do
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{request: %{effect: %FetchEffect{source: DirectorySource}}} = outcome}
+
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    {ready, applied} = FetchEffect.apply(state, outcome)
+    assert :ok = EffectScheduler.finalize(scheduler, applied)
+    assert picker_state(ready).load_status == :ready
+    ready
   end
 
   defp change_target(:close, target, _dir), do: assert(:ok = GenServer.stop(target))

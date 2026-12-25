@@ -489,7 +489,14 @@ defmodule MingaEditor.FileTree.Freshness do
   @spec open(state(), FileTree.t(), keyword()) :: state()
   def open(state, %FileTree{} = tree, opts \\ []) do
     buffer = BufferSync.start_buffer(tree, state.interaction.options_server)
-    file_tree = FileTreeState.open(file_tree_state(state), tree, buffer)
+
+    file_tree =
+      FileTreeState.open(
+        file_tree_state(state),
+        tree,
+        buffer,
+        Keyword.take(opts, [:browsing_only?, :workspace_activated?])
+      )
 
     state
     |> set_file_tree(file_tree)

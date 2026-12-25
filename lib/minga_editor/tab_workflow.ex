@@ -119,6 +119,7 @@ defmodule MingaEditor.TabWorkflow do
     |> AgentChecklistSource.dismiss_if_stale()
     |> AgentDraftAttachmentSource.dismiss_if_stale()
     |> AgentRetainedOutputSource.dismiss_if_stale()
+    |> MingaEditor.UI.Picker.DirectorySource.dismiss_if_stale()
     |> maybe_restart_incoming_spinner()
   end
 
