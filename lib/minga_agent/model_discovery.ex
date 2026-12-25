@@ -1505,7 +1505,7 @@ defmodule MingaAgent.ModelDiscovery do
         else
           {:error,
            {:route_unavailable,
-            "This Codex account does not offer #{selection.route.display_name || selection.route.model_id}. Choose another model in /model."}}
+            "This Codex account does not offer #{selection.route.display_name}. Choose another model in /model."}}
         end
 
       {:error, :not_loaded} ->

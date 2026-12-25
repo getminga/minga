@@ -14589,10 +14589,8 @@ defmodule MingaAgent.Session do
   defp initial_resolution_problem?(_module, _selection, _problem, _raw_model_name), do: false
 
   @spec explicit_initial_model_name?(String.t()) :: boolean()
-  defp explicit_initial_model_name?(raw_model_name) when is_binary(raw_model_name),
+  defp explicit_initial_model_name?(raw_model_name),
     do: raw_model_name not in ["", AgentConfig.unconfigured_model()]
-
-  defp explicit_initial_model_name?(_raw_model_name), do: false
 
   @spec lookup_route_for_home_prompt(GenServer.server(), String.t()) ::
           {:ok, InferenceRouteRegistry.Entry.t()} | {:error, :not_found} | :unavailable
@@ -15429,10 +15427,10 @@ defmodule MingaAgent.Session do
 
   defp session_provider_configuration(_provider_module, model, provider_opts) do
     provider_opts =
-      if is_binary(model) and model != "" and model != AgentConfig.unconfigured_model() do
-        Keyword.put(provider_opts, :model, model)
-      else
+      if model in ["", AgentConfig.unconfigured_model()] do
         Keyword.delete(provider_opts, :model)
+      else
+        Keyword.put(provider_opts, :model, model)
       end
 
     {session_provider_name(nil, provider_opts), provider_opts}

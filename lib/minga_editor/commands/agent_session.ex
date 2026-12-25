@@ -727,7 +727,7 @@ defmodule MingaEditor.Commands.AgentSession do
 
     model_name =
       if explicit_extension_provider_id?(effective_provider_id) and
-           panel.model_name in [nil, "", MingaAgent.Config.unconfigured_model()],
+           panel.model_name in ["", MingaAgent.Config.unconfigured_model()],
          do: nil,
          else: panel.model_name
 
@@ -1147,11 +1147,10 @@ defmodule MingaEditor.Commands.AgentSession do
         session_project_root(project_view, WorkingFolder.root(working_folder))
       )
 
-    if is_binary(panel.model_name) and panel.model_name != "" and
-         panel.model_name != MingaAgent.Config.unconfigured_model() do
-      Keyword.put(opts, :model, panel.model_name)
-    else
+    if panel.model_name in ["", MingaAgent.Config.unconfigured_model()] do
       Keyword.delete(opts, :model)
+    else
+      Keyword.put(opts, :model, panel.model_name)
     end
   end
 
