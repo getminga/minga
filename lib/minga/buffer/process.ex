@@ -162,6 +162,7 @@ defmodule Minga.Buffer.Process do
           | :read_only
           | :review_in_progress
           | :review_capture_failed
+          | :stopped
           | {:checkpoint_failed, term()}
   @type edit_delta_update :: {:ok, [EditDelta.t()]} | :reset_required
   @type motion_fun :: (Document.t(), Document.position() -> Document.position() | :no_motion)
@@ -5053,13 +5054,17 @@ defmodule Minga.Buffer.Process do
     do: {:reply, {:error, :stale_review}, state}
 
   def handle_call({:restore_review, receipt}, _from, state) do
-    case run_review(state, :restore, receipt) do
-      {:ok, restore, history} ->
-        finish_review_restore(state, restore, history, :ok)
+    task_id = UndoHistory.rejected_task_id(state.undo_history, receipt)
 
-      refusal ->
-        {:reply, refusal, state}
-    end
+    with_restore_fence(state, task_id, fn ->
+      case run_review(state, :restore, receipt) do
+        {:ok, restore, history} ->
+          finish_review_restore(state, restore, history, :ok, task_id)
+
+        refusal ->
+          {:reply, refusal, state}
+      end
+    end)
   end
 
   def handle_call({:author_at, position}, _from, state) do
@@ -10222,10 +10227,40 @@ defmodule Minga.Buffer.Process do
 
   defp projected_checkpoint(_state, _target, _observation), do: {:ok, nil, nil}
 
-  @spec finish_review_restore(state(), Restore.t(), UndoHistory.t(), result) ::
+  @spec with_restore_fence(state(), Author.id() | nil, (-> {:reply, reply, state()})) ::
+          {:reply, reply | {:error, :stopped}, state()}
+        when reply: var
+  defp with_restore_fence(state, task_id, fun) when is_binary(task_id) do
+    commit = CancellationGate.begin_file_commit(Author.key(Author.minga(task_id), "restore"), nil)
+
+    try do
+      if CancellationGate.task_halt_reserved?(task_id) do
+        {:reply, {:error, :stopped}, state}
+      else
+        fun.()
+      end
+    after
+      CancellationGate.end_file_commit(commit)
+    end
+  end
+
+  defp with_restore_fence(_state, _task_id, fun), do: fun.()
+
+  @spec finish_review_restore(state(), Restore.t(), UndoHistory.t(), result, Author.id() | nil) ::
           {:reply, result | {:error, review_error()}, state()}
         when result: :ok | {:ok, nonempty_list(UndoHistory.rejected_unit())}
-  defp finish_review_restore(state, restore, history, reply) do
+  defp finish_review_restore(state, restore, history, reply, task_id \\ nil) do
+    if is_binary(task_id) and CancellationGate.task_halt_reserved?(task_id) do
+      {:reply, {:error, :stopped}, state}
+    else
+      do_finish_review_restore(state, restore, history, reply)
+    end
+  end
+
+  @spec do_finish_review_restore(state(), Restore.t(), UndoHistory.t(), result) ::
+          {:reply, result | {:error, review_error()}, state()}
+        when result: :ok | {:ok, nonempty_list(UndoHistory.rejected_unit())}
+  defp do_finish_review_restore(state, restore, history, reply) do
     next = restore_candidate(state, restore, history)
 
     case commit_review_swap(state, next, state.swap.saved) do

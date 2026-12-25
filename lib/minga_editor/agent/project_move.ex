@@ -157,13 +157,13 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @doc "Starts creating a new project directory asynchronously from `:project_new`."
-  @spec start_create_project(EditorState.t(), String.t()) :: EditorState.t()
-  def start_create_project(state, input) when is_binary(input) do
+  @spec start_create_project(EditorState.t(), String.t(), keyword()) :: EditorState.t()
+  def start_create_project(state, input, opts \\ []) when is_binary(input) do
     editor = self()
     attempt = create_attempt(state)
 
     work = fn ->
-      result = create_project_io(input)
+      result = create_project_io(input, opts)
       send(editor, {:project_move_event, {:project_created, attempt, result}})
     end
 
@@ -520,10 +520,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   end
 
   @doc "Validates `input` and creates the target directory (`mkdir_p` + `git init`) when missing."
-  @spec create_project_io(String.t()) :: create_result()
-  def create_project_io(input) when is_binary(input) do
+  @spec create_project_io(String.t(), keyword()) :: create_result()
+  def create_project_io(input, opts \\ []) when is_binary(input) do
     with {:ok, target} <- WorkingFolder.validate_move_target(input) do
-      ensure_project_dir(target)
+      ensure_project_dir(target, opts)
     end
   end
 
@@ -581,25 +581,38 @@ defmodule MingaEditor.Agent.ProjectMove do
   @doc """
   Creates the target directory with `git init` when `target` is `{:create, path}`, or returns `{:ok, path, false}` when it already exists.
   """
-  @spec ensure_project_dir(WorkingFolder.move_target()) :: create_result()
-  def ensure_project_dir({:existing, canonical}) do
-    MoveCoordinator.mark_adopted(resolve_canonical_dir(canonical))
+  @spec ensure_project_dir(WorkingFolder.move_target(), keyword()) :: create_result()
+  def ensure_project_dir(target, opts \\ [])
+
+  def ensure_project_dir({:existing, canonical}, opts) do
+    MoveCoordinator.mark_adopted(resolve_canonical_dir(canonical), nil, move_coordinator(opts))
     {:ok, canonical, false}
   end
 
-  def ensure_project_dir({:create, path}) do
-    MoveCoordinator.with_lock(canonical_target_key(path), fn ->
-      create_locked_project_dir(path)
-    end)
+  def ensure_project_dir({:create, path}, opts) do
+    coord = move_coordinator(opts)
+    timeout = Keyword.get(opts, :lock_timeout, 30_000)
+
+    try do
+      MoveCoordinator.with_lock(
+        canonical_target_key(path),
+        fn -> create_locked_project_dir(path, coord) end,
+        coord,
+        timeout
+      )
+    catch
+      :exit, _reason ->
+        {:error, {:coordinator_unavailable, path}}
+    end
   end
 
-  @spec create_locked_project_dir(String.t()) :: create_result()
-  defp create_locked_project_dir(path) do
+  @spec create_locked_project_dir(String.t(), GenServer.server()) :: create_result()
+  defp create_locked_project_dir(path, coord) do
     with {:ok, created_dirs} <- create_missing_dirs(path) do
       case git_init(path) do
         :ok ->
           canonical = resolve_canonical_dir(path)
-          MoveCoordinator.record_adopted(canonical)
+          MoveCoordinator.record_adopted(canonical, nil, coord)
           {:ok, canonical, created_dirs != []}
 
         {:error, _reason} = error ->
@@ -695,7 +708,7 @@ defmodule MingaEditor.Agent.ProjectMove do
       "Could not check pending changes in #{label} because persisted review state is unreadable."
 
   def format_error({:coordinator_unavailable, path}),
-    do: "Could not coordinate moving chat to #{Project.collapse_home(path)}. Try again."
+    do: "Could not coordinate project at #{Project.collapse_home(path)}. Try again."
 
   def format_error({:before_commit_failed, reason}),
     do: "Could not validate pending changes before moving chat (#{inspect(reason)})."

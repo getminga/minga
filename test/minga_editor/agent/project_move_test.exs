@@ -590,6 +590,120 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:error, :invalid_path} = ProjectMove.create_project(state, "relative/app")
       assert {:error, {:not_a_directory, _}} = ProjectMove.create_project(state, file)
     end
+
+    test "returns New project modal to editable state when MoveCoordinator fails or times out waiting for its lock",
+         %{tmp_dir: dir} do
+      new_path = Path.join(dir, "coord-fail-modal-app")
+      {:ok, canon_dir} = Minga.Project.Root.canonical_path(dir)
+      lock_key = Path.join(canon_dir, "coord-fail-modal-app")
+      {:ok, coord} = Minga.Project.MoveCoordinator.start_link(name: nil)
+      test_pid = self()
+
+      # 1. Lock timeout while another holder holds the lock returns the modal to editing.
+      holder =
+        Task.async(fn ->
+          Minga.Project.MoveCoordinator.with_lock(
+            lock_key,
+            fn ->
+              send(test_pid, {:modal_lock_held, self()})
+
+              receive do
+                :release_modal_lock -> :ok
+              end
+            end,
+            coord
+          )
+        end)
+
+      assert_receive {:modal_lock_held, holder_pid}
+
+      opened = enter_submitting(make_state(dir), new_path)
+
+      {:new_project, %NewProjectPayload{submitting?: true}} = opened.shell_runtime.state.modal
+
+      submitting =
+        ProjectMove.start_create_project(opened, new_path,
+          move_coordinator: coord,
+          lock_timeout: 50
+        )
+
+      failed = await_event(submitting)
+
+      assert {:new_project,
+              %NewProjectPayload{
+                attempt: nil,
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^new_path,
+                error: error
+              }} = failed.shell_runtime.state.modal
+
+      assert error =~ "Could not coordinate project"
+
+      send(holder_pid, :release_modal_lock)
+      assert :ok = Task.await(holder)
+
+      # 2. Coordinator exit while waiting for its lock also surfaces the error and returns to editing.
+      {:ok, dying_coord} = GenServer.start(Minga.Project.MoveCoordinator, :ok)
+
+      holder_2 =
+        Task.async(fn ->
+          Minga.Project.MoveCoordinator.with_lock(
+            lock_key,
+            fn ->
+              send(test_pid, {:dying_lock_held, self()})
+
+              receive do
+                :never -> :ok
+              end
+            end,
+            dying_coord
+          )
+        end)
+
+      assert_receive {:dying_lock_held, _holder_2_pid}
+
+      {:new_project, %NewProjectPayload{} = failed_payload} = failed.shell_runtime.state.modal
+
+      reopened =
+        ModalWorkflow.transition(
+          failed,
+          {:new_project, NewProjectPayload.submitting(failed_payload)}
+        )
+
+      :erlang.trace(dying_coord, true, [:receive])
+
+      submitting_2 =
+        try do
+          state_2 =
+            ProjectMove.start_create_project(reopened, new_path,
+              move_coordinator: dying_coord,
+              lock_timeout: 5_000
+            )
+
+          assert_receive {:trace, ^dying_coord, :receive,
+                          {:"$gen_call", _, {:acquire_lock, ^lock_key, _, _}}}
+
+          state_2
+        after
+          :erlang.trace(dying_coord, false, [:receive])
+        end
+
+      GenServer.stop(dying_coord, :normal)
+      _ = catch_exit(Task.await(holder_2))
+
+      failed_2 = await_event(submitting_2)
+
+      assert {:new_project,
+              %NewProjectPayload{
+                submitting?: false,
+                can_submit?: false,
+                path_text: ^new_path,
+                error: error_2
+              }} = failed_2.shell_runtime.state.modal
+
+      assert error_2 =~ "Could not coordinate project"
+    end
   end
 
   describe "Session.change_working_folder/2 and scratch cleanup" do
@@ -1451,6 +1565,135 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
       assert Session.working_folder(session) == {:project, canon_target}
       assert ProjectMove.pending_tool_moves(final_state) == %{}
+    end
+
+    test "resumes a queued approved tool move when manual compaction settles without a turn status change",
+         %{tmp_dir: dir} do
+      options = start_supervised!({Minga.Config.Options, name: nil})
+      {:ok, 150} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 150)
+
+      session_id = "session-compact-move-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "compact-move-source")
+      target = Path.join(dir, "compact-move-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      padding = String.duplicate("context ", 45)
+
+      session =
+        Minga.Test.SessionCase.start_test_session(
+          session_id: session_id,
+          provider: Minga.Test.SessionContinuationProvider,
+          provider_opts: [
+            test_pid: self(),
+            summary: :hold,
+            working_folder: {:project, canon_source},
+            project_root: canon_source
+          ],
+          persist?: true,
+          session_store_dir: Path.join(dir, "compact-store"),
+          options_server: options
+        )
+
+      :ok = Session.subscribe(session)
+
+      for n <- 1..3 do
+        assert :ok = Session.send_prompt(session, "task #{n} #{padding}")
+        assert_receive {:continuation_request, request}
+        Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+        outcome =
+          MingaAgent.Session.Outcome.new(
+            request,
+            List.insert_at(request.messages, -1, ReqLLM.Context.assistant("done #{n} #{padding}"))
+          )
+
+        Minga.Test.SessionCase.send_provider_event(
+          session,
+          %MingaAgent.Event.AgentEnd{outcome: outcome}
+        )
+
+        assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      end
+
+      assert :ok = Session.compact(session, await: false)
+      assert_receive {:summary_held, worker}
+
+      # Conversation status is already :idle during manual compaction, so prepare passes and
+      # execute hits :session_busy and queues the approved tool move.
+      state_during_compaction =
+        make_state(dir)
+        |> attach_session(session_id, session)
+        |> Conversations.update(session_id, &Conversation.set_status(&1, :idle))
+        |> ProjectMove.handle_tool_request(session_id, target, true)
+        |> await_event()
+        |> await_event()
+
+      assert ProjectMove.pending_tool_moves(state_during_compaction) == %{session_id => target}
+      assert Session.working_folder(session) == {:project, canon_source}
+
+      # Finish manual compaction: no turn status change is emitted, but :compaction_settled drains it.
+      send(worker, {:release_summary, "held summary"})
+      assert_receive {:agent_event, ^session, :compaction_settled}
+      refute_received {:agent_event, ^session, {:status_changed, :idle}}
+
+      final_state =
+        state_during_compaction
+        |> MingaEditor.Agent.Events.dispatch(session, :compaction_settled)
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert ProjectMove.pending_tool_moves(final_state) == %{}
+
+      # Also verify background EventDispatcher routes :compaction_settled to drain pending moves.
+      for n <- 4..6 do
+        assert :ok = Session.send_prompt(session, "task #{n} #{padding}")
+        assert_receive {:continuation_request, request}
+        Minga.Test.SessionCase.send_provider_event(session, %MingaAgent.Event.AgentStart{})
+
+        outcome =
+          MingaAgent.Session.Outcome.new(
+            request,
+            List.insert_at(request.messages, -1, ReqLLM.Context.assistant("done #{n} #{padding}"))
+          )
+
+        Minga.Test.SessionCase.send_provider_event(
+          session,
+          %MingaAgent.Event.AgentEnd{outcome: outcome}
+        )
+
+        assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+      end
+
+      bg_target = Path.join(dir, "compact-bg-target")
+      assert :ok = Session.compact(session, await: false)
+      assert_receive {:summary_held, bg_worker}
+
+      bg_queued =
+        final_state
+        |> Map.put(:last_conversation, "other-conversation")
+        |> ProjectMove.handle_tool_request(session_id, bg_target, true)
+        |> await_event()
+        |> await_event()
+
+      assert ProjectMove.pending_tool_moves(bg_queued) == %{session_id => bg_target}
+
+      send(bg_worker, {:release_summary, "bg summary"})
+      assert_receive {:agent_event, ^session, :compaction_settled}
+
+      bg_drained =
+        bg_queued
+        |> MingaEditor.Handlers.EventDispatcher.background_conversation_event(
+          session_id,
+          :compaction_settled
+        )
+        |> await_event()
+        |> await_event()
+
+      {:ok, canon_bg} = Minga.Project.Root.canonical_path(bg_target)
+      assert Session.working_folder(session) == {:project, canon_bg}
+      assert ProjectMove.pending_tool_moves(bg_drained) == %{}
     end
   end
 
@@ -4129,6 +4372,122 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert {:ok, ^canon_target, false, false} = Task.await(task)
       assert Session.working_folder(session) == {:project, canon_target}
       assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
+    end
+
+    test "blocks Buffer.restore_review for the moving task during the final before_rename scan while waiting on another buffer",
+         %{tmp_dir: dir} do
+      session_id = "session-restore-fence-#{System.unique_integer([:positive])}"
+      source = Path.join(dir, "restore-fence-source")
+      target = Path.join(dir, "restore-fence-target")
+      File.mkdir_p!(Path.join(source, ".git"))
+      File.mkdir_p!(Path.join(target, ".git"))
+      {:ok, canon_source} = Minga.Project.Root.canonical_path(source)
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target)
+      store_dir = Path.join(dir, "restore-fence-store")
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: true,
+           session_store_dir: store_dir,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [working_folder: {:project, canon_source}, project_root: canon_source]},
+          id: {:restore_fence_session, System.unique_integer([:positive])}
+        )
+
+      first_path = Path.join(canon_source, "restorable.ex")
+      second_path = Path.join(canon_source, "second_restore.ex")
+      File.write!(first_path, "defmodule Restorable do end\n")
+
+      {:ok, buf_1} =
+        start_supervised(
+          {BufferProcess, file_path: first_path, swap_dir: Path.join(dir, "restore-swap")}
+        )
+
+      # Apply and reject a unit for session_id so buf_1 is clean but holds a restorable receipt.
+      assert :ok =
+               BufferProcess.apply_edit(
+                 buf_1,
+                 0,
+                 0,
+                 0,
+                 0,
+                 "# pending edit\n",
+                 EditSource.minga(session_id, "step-1")
+               )
+
+      assert {:ok, review_target, _task, 1} = Buffer.prepare_review(buf_1, :latest)
+      assert {:ok, [receipt]} = Buffer.decide_review(buf_1, review_target, :reject)
+      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
+
+      test_pid = self()
+      armed = :atomics.new(1, [])
+
+      buf_2 =
+        start_supervised!(
+          {Task,
+           fn ->
+             {:ok, _} = Registry.register(Minga.Buffer.Registry, second_path, nil)
+             send(test_pid, {:restore_buf2_ready, self()})
+             mid_scan_shim_loop(armed, test_pid)
+           end},
+          id: {:restore_buf2, System.unique_integer([:positive])}
+        )
+
+      assert_receive {:restore_buf2_ready, ^buf_2}
+
+      final_context = %{
+        displayed_pending?: false,
+        buffers: [buf_1, buf_2],
+        events_registry: Minga.Events.default_registry(),
+        acquire_opts: [swap_dir: nil]
+      }
+
+      task =
+        Task.async(fn ->
+          ProjectMove.execute_move_io(
+            session,
+            {:project, canon_source},
+            {:existing, canon_target},
+            false,
+            session_id: session_id,
+            refresh_review_context: fn ->
+              tmp_written? =
+                case File.ls(SessionStore.sessions_dir(store_dir)) do
+                  {:ok, entries} -> Enum.any?(entries, &String.ends_with?(&1, ".tmp"))
+                  _ -> false
+                end
+
+              if tmp_written?, do: :atomics.put(armed, 1, 1)
+              {:ok, final_context}
+            end,
+            review_context: final_context,
+            session_call_opts: [
+              before_commit_timeout: 5_000,
+              timeout: 5_000
+            ]
+          )
+        end)
+
+      assert_receive {:scanning_second_buffer, ^buf_2}
+
+      # While before_rename already scanned buf_1 as clean and waits on buf_2, restoring the
+      # rejected unit for session_id is blocked by the move halt before publishing anything.
+      assert {:error, :stopped} = Buffer.restore_review(buf_1, receipt)
+      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
+
+      send(buf_2, :proceed_second_buffer)
+
+      assert {:ok, ^canon_target, false, false} = Task.await(task)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 0
+
+      # Once the move halt releases, restore_review works again.
+      assert :ok = Buffer.restore_review(buf_1, receipt)
+      assert Minga.Buffer.TaskReject.scope({:minga, session_id}, [buf_1], []).changes == 1
     end
   end
 

@@ -19422,7 +19422,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> finish_branch_switch(run, target, result)
     |> wake_for_job_notices()
-    |> replay_deferred_calls(Enum.reverse(run.deferred))
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   defp finish_compaction(%{compaction: run} = state, result) do
@@ -19447,7 +19447,9 @@ defmodule MingaAgent.Session do
           state
       end
 
-    state |> wake_for_job_notices() |> replay_deferred_calls(Enum.reverse(run.deferred))
+    state
+    |> wake_for_job_notices()
+    |> replay_compaction_deferred(Enum.reverse(run.deferred))
   end
 
   @spec install_compaction(state(), compaction_run(), term()) ::
@@ -19619,6 +19621,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> fail_branch_switch(run, "The move to another branch was cancelled.")
     |> notify_messages_changed()
+    |> maybe_notify_compaction_settled()
   end
 
   defp cancel_compaction(%{compaction: run} = state) do
@@ -19635,6 +19638,7 @@ defmodule MingaAgent.Session do
     %{state | compaction: nil}
     |> settle_compaction(%{run | then: :none}, {:error, "Compaction was cancelled."})
     |> stop_held_turn(run.then)
+    |> maybe_notify_compaction_settled()
   end
 
   # A turn that stopped between tool rounds for this compaction does not resume, so whoever
@@ -19648,6 +19652,24 @@ defmodule MingaAgent.Session do
   end
 
   defp stop_held_turn(state, _then), do: state
+
+  @spec replay_compaction_deferred(state(), [{term(), GenServer.from()}]) ::
+          {:noreply, state()} | {:stop, term(), state()}
+  defp replay_compaction_deferred(state, calls) do
+    case replay_deferred_calls(state, calls) do
+      {:noreply, next} -> {:noreply, maybe_notify_compaction_settled(next)}
+      {:stop, reason, next} -> {:stop, reason, next}
+    end
+  end
+
+  @spec maybe_notify_compaction_settled(state()) :: state()
+  defp maybe_notify_compaction_settled(state) do
+    if ensure_session_idle_for_move(state) == :ok do
+      broadcast(state, :compaction_settled)
+    else
+      state
+    end
+  end
 
   # Calls deferred behind a compaction run in arrival order, as if they had just arrived.
   @spec replay_deferred_calls(state(), [{term(), GenServer.from()}]) ::
