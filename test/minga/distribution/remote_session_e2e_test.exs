@@ -2141,20 +2141,23 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:queued, :follow_up} = Session.queue_follow_up(session, "prompt B")
     assert {:ok, token} = SessionClient.session_token(server, id)
 
-    assert {:ok, second_driver, _result} =
-             SessionClient.attach_editor(editor.editor, id, session, token, 0)
-
-    Attachment.commit(second_driver)
-    second_endpoint = second_driver.pid
-
     :erlang.trace(editor.editor, true, [:receive])
 
-    try do
-      assert_receive {:trace, _, :receive,
-                      {:remote_agent_authority_ready, ^second_endpoint, ^session}}
-    after
-      :erlang.trace(editor.editor, false, [:receive])
-    end
+    second_driver =
+      try do
+        assert {:ok, second_driver, _result} =
+                 SessionClient.attach_editor(editor.editor, id, session, token, 0)
+
+        Attachment.commit(second_driver)
+        second_endpoint = second_driver.pid
+
+        assert_receive {:trace, _, :receive,
+                        {:remote_agent_authority_ready, ^second_endpoint, ^session}}
+
+        second_driver
+      after
+        :erlang.trace(editor.editor, false, [:receive])
+      end
 
     Call.replace_state(editor.editor, fn editor_state ->
       editor_state
