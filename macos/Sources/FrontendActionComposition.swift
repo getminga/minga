@@ -152,23 +152,41 @@ nonisolated public enum FrontendActionComposition {
     }
 
     public static func outbound(_ action: OnboardingView.Action) -> OutboundAction {
-        switch action {
-        case .selectStep(let stepID): .onboardingSelectStep(stepID: stepID)
-        case .next: .onboardingNext
-        case .back: .onboardingBack
-        case .finish: .onboardingFinish
-        case .skip: .onboardingSkip
-        case .cancel: .onboardingCancel
-        case .setEditingModel(let model): .onboardingSetEditingModel(editingModel: model)
-        case .setTheme(let themeID): .onboardingSetTheme(themeID: themeID)
-        case .setFontFamily(let family): .onboardingSetFontFamily(fontFamily: family)
-        case .customFontFocus(let focused): .onboardingCustomFontFocus(focused: focused)
-        case .customFontChange(let text): .onboardingCustomFontChange(text: text)
-        case .setFontSize(let size): .onboardingSetFontSize(fontSize: size)
-        case .adjustFontSize(let direction): .fontSizeAdjust(direction: direction)
-        case .setFontLigatures(let enabled): .onboardingSetFontLigatures(enabled: enabled)
-        case .copyConfigPreview: .onboardingCopyConfigPreview
-        case .setAvailableFonts(let families): .onboardingSetAvailableFonts(families: families)
+        let surface: Wire.SurfaceID = .singleton(.onboarding)
+        let offer = Wire.SurfaceID.singletonOffer
+        return switch action {
+        case .selectStep(let stepID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "select_step", rowID: 0, auxID: 0, payload: stepID)
+        case .next:
+            .surfaceAction(surface: surface, offer: offer, actionID: "next", rowID: 0)
+        case .back:
+            .surfaceAction(surface: surface, offer: offer, actionID: "back", rowID: 0)
+        case .finish:
+            .surfaceAction(surface: surface, offer: offer, actionID: "finish", rowID: 0)
+        case .skip:
+            .surfaceAction(surface: surface, offer: offer, actionID: "skip", rowID: 0)
+        case .cancel:
+            .surfaceAction(surface: surface, offer: offer, actionID: "cancel", rowID: 0)
+        case .setEditingModel(let model):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_editing_model", rowID: UInt64(model))
+        case .setTheme(let themeID):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_theme", rowID: 0, auxID: 0, payload: themeID)
+        case .setFontFamily(let family):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_font_family", rowID: 0, auxID: 0, payload: family)
+        case .customFontFocus(let focused):
+            .surfaceAction(surface: surface, offer: offer, actionID: "custom_font_focus", rowID: focused ? 1 : 0)
+        case .customFontChange(let text):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "custom_font_change", rowID: 0, auxID: 0, payload: text)
+        case .setFontSize(let size):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_font_size", rowID: UInt64(size))
+        case .adjustFontSize(let direction):
+            .fontSizeAdjust(direction: direction)
+        case .setFontLigatures(let enabled):
+            .surfaceAction(surface: surface, offer: offer, actionID: "set_font_ligatures", rowID: enabled ? 1 : 0)
+        case .copyConfigPreview:
+            .surfaceAction(surface: surface, offer: offer, actionID: "copy_config_preview", rowID: 0)
+        case .setAvailableFonts(let families):
+            .surfaceActionPayload(surface: surface, offer: offer, actionID: "set_available_fonts", rowID: 0, auxID: 0, payload: families)
         }
     }
 

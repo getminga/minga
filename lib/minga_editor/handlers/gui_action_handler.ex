@@ -101,6 +101,17 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
                         (elem(action, 0) == :task_review_action and tuple_size(action) == 5 and
                            is_tuple(elem(action, 4)) and elem(elem(action, 4), 0) == :fit)))
 
+  defguardp is_new_project_modal_surface_action(action)
+            when is_tuple(action) and
+                   ((tuple_size(action) == 5 and elem(action, 0) == :surface_action and
+                       elem(action, 1) == 193 and is_integer(elem(action, 2)) and
+                       elem(action, 2) > 0 and elem(action, 3) in ["submit", "cancel"] and
+                       elem(action, 4) == 0) or
+                      (tuple_size(action) == 7 and elem(action, 0) == :surface_action_payload and
+                         elem(action, 1) == 193 and is_integer(elem(action, 2)) and
+                         elem(action, 2) > 0 and elem(action, 3) == "change" and
+                         elem(action, 4) == 0 and elem(action, 5) == 0))
+
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
 
@@ -147,7 +158,8 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
         _opts
       )
       when not is_service_action(action) and
-             not (action in [:new_project_modal_submit, :new_project_modal_cancel] or
+             not (is_new_project_modal_surface_action(action) or
+                    action in [:new_project_modal_submit, :new_project_modal_cancel] or
                     (is_tuple(action) and
                        elem(action, 0) in [
                          :config_update,

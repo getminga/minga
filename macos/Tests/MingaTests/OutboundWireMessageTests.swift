@@ -478,15 +478,15 @@ struct OutboundWireMessageTests {
                 == .surfaceAction(surface: .singleton(.emptyState), offer: 1, actionID: "review", rowID: 0)
         )
         #expect(
-            FrontendActionComposition.outbound(.changePath("~/code/app"))
+            FrontendActionComposition.outbound(NewProjectModalView.Action.changePath("~/code/app"))
                 == .surfaceActionPayload(surface: .singleton(.newProjectModal), offer: 1, actionID: "change", rowID: 0, auxID: 0, payload: "~/code/app")
         )
         #expect(
-            FrontendActionComposition.outbound(.submit)
+            FrontendActionComposition.outbound(NewProjectModalView.Action.submit)
                 == .surfaceAction(surface: .singleton(.newProjectModal), offer: 1, actionID: "submit", rowID: 0)
         )
         #expect(
-            FrontendActionComposition.outbound(.cancel)
+            FrontendActionComposition.outbound(NewProjectModalView.Action.cancel)
                 == .surfaceAction(surface: .singleton(.newProjectModal), offer: 1, actionID: "cancel", rowID: 0)
         )
     }
