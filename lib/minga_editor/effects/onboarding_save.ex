@@ -964,16 +964,25 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
     case {config_status, gui_status} do
       {:ok, :ok} ->
-        if Process.get(:minga_onboarding_save_digest) == :pending do
-          digest = if is_map(receipt), do: Map.get(receipt, :content_hash), else: nil
-          Process.put(:minga_onboarding_save_digest, {:committed, digest, resolved_clear_receipt})
-        end
-
+        maybe_record_save_digest(receipt, resolved_clear_receipt)
         {:ok, :committed}
 
       _diverged ->
         compensate_diverged_pair(ctx, receipt, resolved_clear_receipt, config_status, gui_status)
     end
+  end
+
+  @spec maybe_record_save_digest(
+          OnboardingWriter.write_receipt() | nil,
+          Writer.clear_receipt() | nil
+        ) :: :ok
+  defp maybe_record_save_digest(receipt, resolved_clear_receipt) do
+    if Process.get(:minga_onboarding_save_digest) == :pending do
+      digest = if is_map(receipt), do: Map.get(receipt, :content_hash), else: nil
+      Process.put(:minga_onboarding_save_digest, {:committed, digest, resolved_clear_receipt})
+    end
+
+    :ok
   end
 
   @spec resolve_pair_gui_status(

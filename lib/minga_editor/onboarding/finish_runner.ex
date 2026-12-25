@@ -267,7 +267,6 @@ defmodule MingaEditor.Onboarding.FinishRunner do
     existing =
       case config_snap do
         {:existing, %{bytes: bytes}} -> bytes
-        {:existing, bytes} when is_binary(bytes) -> bytes
         _missing -> :missing
       end
 
