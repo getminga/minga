@@ -82,6 +82,7 @@ const TONE_CLASSES: [&str; 6] = [
 type BeforeFollowLatest = Option<Box<dyn Fn(u64)>>;
 type RowWidgetEntry = (RowWidgets, Rc<RefCell<Option<ListRow>>>);
 type RowWidgetMap = Rc<RefCell<HashMap<usize, RowWidgetEntry>>>;
+type PendingFocus = Rc<RefCell<Option<(u64, bool, DrawerFocus)>>>;
 
 struct Actions {
     sink: IntentSink,
@@ -340,7 +341,7 @@ fn try_restore_pending_focus(
     surface: StructuredListSurface,
     key: usize,
     matched_offer: u64,
-    pending: &Rc<RefCell<Option<(u64, bool, DrawerFocus)>>>,
+    pending: &PendingFocus,
 ) -> bool {
     let Some((offer, match_by_id, pending_target)) = pending.borrow().clone() else {
         return true;
@@ -1096,7 +1097,7 @@ pub struct StructuredListDrawer {
     last_controls: RefCell<Option<(bool, u64, Vec<StructuredListControl>)>>,
     hint_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
     control_buttons: RefCell<Vec<(Vec<u8>, gtk::Button)>>,
-    pending_focus: Rc<RefCell<Option<(u64, bool, DrawerFocus)>>>,
+    pending_focus: PendingFocus,
     viewport: Option<Rc<Viewport>>,
     revealed: Cell<u64>,
     revealed_row_key: RefCell<Option<String>>,
@@ -1199,8 +1200,7 @@ impl StructuredListDrawer {
         let realized: Rc<RefCell<HashMap<u64, usize>>> = Rc::new(RefCell::new(HashMap::new()));
         let realized_widgets = RealizedWidgets::default();
         let view_state = Rc::new(Cell::new(RowViewState::default()));
-        let pending_focus: Rc<RefCell<Option<(u64, bool, DrawerFocus)>>> =
-            Rc::new(RefCell::new(None));
+        let pending_focus: PendingFocus = Rc::new(RefCell::new(None));
         let frame_weak: Rc<RefCell<Option<glib::WeakRef<gtk::Widget>>>> =
             Rc::new(RefCell::new(None));
 
