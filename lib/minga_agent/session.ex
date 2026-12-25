@@ -18598,23 +18598,78 @@ defmodule MingaAgent.Session do
     candidate = append_system_message(restarted, notice, :info)
 
     with :ok <- validate_move_binding_for_change(new_folder, opts),
-         {:ok, persisted} <- persist_session_transition(candidate) do
-      case run_before_commit(opts) do
-        :ok ->
-          final =
-            persisted
-            |> notify_messages_changed()
-            |> broadcast({:working_folder_changed, persisted.session_id, new_folder})
-
-          {:reply, :ok, final}
-
-        {:error, reason} ->
-          rollback_persisted_folder_change(restarted, previous, previous_running?, reason)
-      end
+         {:ok, transfer_rollback} <- run_before_commit(opts) do
+      finalize_folder_commit(%{
+        previous: previous,
+        restarted: restarted,
+        candidate: candidate,
+        previous_running?: previous_running?,
+        new_folder: new_folder,
+        transfer_rollback: transfer_rollback,
+        opts: opts
+      })
     else
       {:error, reason} ->
         restored = rollback_working_folder_change(restarted, previous, previous_running?)
         reply_folder_change_failure(restored, reason)
+    end
+  end
+
+  @spec finalize_folder_commit(%{
+          previous: state(),
+          restarted: state(),
+          candidate: state(),
+          previous_running?: boolean(),
+          new_folder: MingaAgent.WorkingFolder.t(),
+          transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+          opts: keyword()
+        }) :: {:reply, :ok | {:error, term()}, state()}
+  defp finalize_folder_commit(ctx) do
+    with :ok <- validate_move_binding_for_change(ctx.new_folder, ctx.opts),
+         {:ok, persisted} <- persist_session_transition(ctx.candidate) do
+      verify_persisted_folder_commit(ctx, persisted)
+    else
+      {:error, reason} ->
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        restored =
+          rollback_working_folder_change(ctx.restarted, ctx.previous, ctx.previous_running?)
+
+        reply_folder_change_failure(restored, rollback_reason)
+    end
+  end
+
+  @spec verify_persisted_folder_commit(
+          %{
+            previous: state(),
+            restarted: state(),
+            candidate: state(),
+            previous_running?: boolean(),
+            new_folder: MingaAgent.WorkingFolder.t(),
+            transfer_rollback: (-> :ok | :retain_target | {:error, term()}) | nil,
+            opts: keyword()
+          },
+          state()
+        ) :: {:reply, :ok | {:error, term()}, state()}
+  defp verify_persisted_folder_commit(ctx, persisted) do
+    case validate_move_binding_for_change(ctx.new_folder, ctx.opts) do
+      :ok ->
+        final =
+          persisted
+          |> notify_messages_changed()
+          |> broadcast({:working_folder_changed, persisted.session_id, ctx.new_folder})
+
+        {:reply, :ok, final}
+
+      {:error, reason} ->
+        rollback_reason = rollback_with_transfer(ctx.transfer_rollback, reason)
+
+        rollback_persisted_folder_change(
+          ctx.restarted,
+          ctx.previous,
+          ctx.previous_running?,
+          rollback_reason
+        )
     end
   end
 
@@ -18628,28 +18683,27 @@ defmodule MingaAgent.Session do
         reply_folder_change_failure(saved, reason)
 
       {:error, persist_reason} ->
-        Minga.Log.error(
-          :agent,
-          "[Agent.Session] failed to roll back persisted working folder after #{inspect(reason)}: #{inspect(persist_reason)}"
-        )
-
-        reply_folder_change_failure(restored, reason)
+        reported = report_session_transition_failure(restored, persist_reason)
+        {:reply, {:error, {:rollback_persist_failed, reason, persist_reason}}, reported}
     end
   end
 
-  @spec run_before_commit(keyword()) :: :ok | {:error, term()}
+  @spec run_before_commit(keyword()) ::
+          {:ok, (-> :ok | :retain_target | {:error, term()}) | nil} | {:error, term()}
   defp run_before_commit(opts) do
     case Keyword.get(opts, :before_commit) do
-      nil -> :ok
+      nil -> {:ok, nil}
       fun when is_function(fun, 0) -> invoke_before_commit(fun)
       other -> {:error, {:invalid_before_commit, other}}
     end
   end
 
-  @spec invoke_before_commit((-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  @spec invoke_before_commit((-> :ok | {:ok, (-> term())} | {:error, term()})) ::
+          {:ok, (-> :ok | :retain_target | {:error, term()}) | nil} | {:error, term()}
   defp invoke_before_commit(fun) do
     case fun.() do
-      :ok -> :ok
+      :ok -> {:ok, nil}
+      {:ok, rollback_fn} when is_function(rollback_fn, 0) -> {:ok, rollback_fn}
       {:error, _reason} = error -> error
       unexpected -> {:error, {:before_commit_failed, {:unexpected_result, unexpected}}}
     end
@@ -18657,6 +18711,33 @@ defmodule MingaAgent.Session do
     exception -> {:error, {:before_commit_failed, exception}}
   catch
     kind, reason -> {:error, {:before_commit_failed, {kind, reason}}}
+  end
+
+  @spec rollback_with_transfer((-> :ok | :retain_target | {:error, term()}) | nil, term()) ::
+          term()
+  defp rollback_with_transfer(nil, reason), do: reason
+
+  defp rollback_with_transfer(rollback_fn, reason) when is_function(rollback_fn, 0) do
+    case invoke_transfer_rollback(rollback_fn) do
+      :ok -> reason
+      :retain_target -> {:retain_target_failure, reason}
+      {:error, _rollback_error} -> {:retain_target_failure, reason}
+    end
+  end
+
+  @spec invoke_transfer_rollback((-> :ok | :retain_target | {:error, term()})) ::
+          :ok | :retain_target | {:error, term()}
+  defp invoke_transfer_rollback(fun) do
+    case fun.() do
+      :ok -> :ok
+      :retain_target -> :retain_target
+      {:error, _reason} = error -> error
+      unexpected -> {:error, {:unexpected_rollback_result, unexpected}}
+    end
+  rescue
+    exception -> {:error, {:transfer_rollback_failed, exception}}
+  catch
+    kind, reason -> {:error, {:transfer_rollback_failed, {kind, reason}}}
   end
 
   @spec reply_folder_change_failure(state(), term()) :: {:reply, {:error, term()}, state()}

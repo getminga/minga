@@ -1937,8 +1937,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert :sys.get_state(provider_after)[:project_root] == scratch_dir
       assert :sys.get_state(session).provider.opts[:working_folder] == scratch
       assert :sys.get_state(session).provider.opts[:project_root] == scratch_dir
-      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
-      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      assert {:error, :enoent} = SessionStore.load(session_id, store_dir)
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
 
       refute Enum.any?(Session.messages(session), fn
@@ -2000,8 +1999,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       col_provider_after = Session.get_provider(session_col)
       assert is_pid(col_provider_after) and Process.alive?(col_provider_after)
       assert :sys.get_state(col_provider_after)[:project_root] == scratch_col
-      assert {:ok, stored_col} = SessionStore.load(session_id_col, store_dir)
-      assert stored_col.stored_working_folder == WorkingFolder.stored(scratch_col_folder)
+      assert {:error, :enoent} = SessionStore.load(session_id_col, store_dir)
       refute_receive {:agent_event, ^session_col, {:working_folder_changed, _, _}}
       assert File.read!(Path.join(scratch_col, "README.md")) == "scratch readme"
       assert File.read!(colliding_file) == "dest readme"
@@ -2068,8 +2066,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       provider_after = Session.get_provider(session)
       assert is_pid(provider_after) and Process.alive?(provider_after)
       assert :sys.get_state(provider_after)[:project_root] == scratch_dir
-      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
-      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      assert {:error, :enoent} = SessionStore.load(session_id, store_dir)
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
     end
 
@@ -2089,20 +2086,14 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       canon_target = binding.canonical_path
 
       session =
-        start_session(
+        start_native_scratch_session(dir, store_dir,
           session_id: session_id,
-          provider: TransferFailHookProvider,
-          provider_id: "test",
-          persist?: true,
-          session_store_dir: store_dir,
-          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
-          credentials_snapshot_fn: fn ->
-            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
-          end,
           provider_opts: [working_folder: scratch, project_root: scratch_dir]
         )
 
       Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before partial failure")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
 
       # First entry moves onto disk, second entry fails on a concurrent non-empty directory at dst.
       move_fn = fn src, dst ->
@@ -2134,7 +2125,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert Session.working_folder(session) == scratch
       provider_after = Session.get_provider(session)
       assert is_pid(provider_after) and Process.alive?(provider_after)
-      assert :sys.get_state(provider_after)[:project_root] == scratch_dir
+      assert :sys.get_state(session).provider.opts[:project_root] == scratch_dir
       assert {:ok, stored} = SessionStore.load(session_id, store_dir)
       assert stored.stored_working_folder == WorkingFolder.stored(scratch)
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
@@ -2143,15 +2134,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       stop_and_wait(session)
 
       reopened =
-        start_session(
-          provider: TransferFailHookProvider,
-          provider_id: "test",
-          persist?: true,
-          session_store_dir: store_dir,
-          artifact_runtime: MingaAgent.ArtifactRuntimeCase.start_temporary_artifact_runtime(),
-          credentials_snapshot_fn: fn ->
-            MingaAgent.Credentials.snapshot(fixture_credential_opts(dir))
-          end,
+        start_native_scratch_session(dir, store_dir,
           provider_opts: [working_folder: {:project, dir}, project_root: dir]
         )
 
@@ -2222,8 +2205,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(canon_target)
       assert Session.working_folder(session) == scratch
       assert :sys.get_state(Session.get_provider(session))[:project_root] == scratch_dir
-      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
-      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      assert {:error, :enoent} = SessionStore.load(session_id, store_dir)
       refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
 
       # Case 2: Both entries stage via :exdev into an existing target, then rm_rf fails with a 3-tuple on entry 1.
@@ -2391,6 +2373,155 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(Path.join(canon_target, "payload.txt")) == "important"
       assert File.dir?(Path.join(canon_target, ".git"))
       assert Session.working_folder(session) == {:project, canon_target}
+    end
+
+    test "late destination swap after scratch transfer rolls back moved files without persisting or broadcasting move",
+         %{tmp_dir: dir} do
+      session_id = "session-late-swap-after-transfer-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-late-swap-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      File.write!(Path.join(scratch_dir, "draft.txt"), "stay in scratch")
+
+      proj_a = Path.join(dir, "late-proj-a")
+      proj_b = Path.join(dir, "late-proj-b")
+      File.mkdir_p!(Path.join(proj_a, ".git"))
+      File.mkdir_p!(Path.join(proj_b, ".git"))
+      link = Path.join(dir, "late-alias")
+      File.ln_s!(proj_a, link)
+      {:ok, canon_a} = Minga.Project.Root.canonical_path(proj_a)
+      {:ok, binding} = MoveBinding.pin(link)
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before late swap")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      # File moves cleanly into canon_a, then the alias retargets to proj_b right before persist/commit.
+      swap_after_transfer = fn src, dst ->
+        result = File.rename(src, dst)
+        File.rm!(link)
+        File.ln_s!(proj_b, link)
+        result
+      end
+
+      assert {:error, :move_target_changed} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: swap_after_transfer
+               )
+
+      assert File.read!(Path.join(scratch_dir, "draft.txt")) == "stay in scratch"
+      refute File.exists?(Path.join(canon_a, "draft.txt"))
+      assert Session.working_folder(session) == scratch
+      assert :sys.get_state(session).provider.opts[:project_root] == scratch_dir
+      assert {:ok, stored} = SessionStore.load(session_id, store_dir)
+      assert stored.stored_working_folder == WorkingFolder.stored(scratch)
+      refute_receive {:agent_event, ^session, {:working_folder_changed, _, _}}
+    end
+
+    test "failed transfer and post-transfer persist failure keep original durable SessionStore record authoritative",
+         %{tmp_dir: dir} do
+      # Case 1: transfer fails while store_dir is unwritable (rollback save would also fail);
+      # original scratch record on disk was never overwritten.
+      session_id = "session-durable-transfer-fail-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      store_dir = Path.join(dir, "store-blocked-#{System.unique_integer([:positive])}")
+      store_aside = Path.join(dir, "store-aside-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(store_dir)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+      on_exit(fn -> File.rm_rf(store_aside) end)
+      File.write!(Path.join(scratch_dir, "notes.txt"), "keep durable")
+
+      session =
+        start_native_scratch_session(dir, store_dir,
+          session_id: session_id,
+          provider_opts: [working_folder: scratch, project_root: scratch_dir]
+        )
+
+      Session.subscribe(session)
+      assert :ok = Session.send_prompt(session, "Initial turn before blocked store")
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+      assert {:ok, initial_stored} = SessionStore.load(session_id, store_dir)
+      assert initial_stored.stored_working_folder == WorkingFolder.stored(scratch)
+
+      target = Path.join(dir, "durable-fail-target")
+      {:ok, binding} = MoveBinding.pin(target)
+
+      block_store = fn ->
+        File.rename!(store_dir, store_aside)
+        File.write!(store_dir, "not a directory")
+      end
+
+      restore_store = fn ->
+        if File.dir?(store_aside) do
+          File.rm_rf!(store_dir)
+          File.rename!(store_aside, store_dir)
+        end
+      end
+
+      failing_after_blocked_store = fn _src, _dst ->
+        block_store.()
+        {:error, :eacces}
+      end
+
+      assert {:error, {:file_move_failed, _, :eacces}} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: failing_after_blocked_store
+               )
+
+      restore_store.()
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "notes.txt")) == "keep durable"
+      refute File.exists?(binding.canonical_path)
+      assert {:ok, reloaded_stored} = SessionStore.load(session_id, store_dir)
+      assert reloaded_stored.stored_working_folder == WorkingFolder.stored(scratch)
+
+      # Case 2: transfer succeeds, then SessionStore write fails; transferred file rolls back
+      # to scratch_dir and original durable record remains intact.
+      canon_target = binding.canonical_path
+
+      move_then_block_store = fn src, dst ->
+        res = File.rename(src, dst)
+        block_store.()
+        res
+      end
+
+      assert {:error, _persist_reason} =
+               ProjectMove.execute_move_io(
+                 session,
+                 scratch,
+                 binding.target,
+                 true,
+                 move_binding: binding,
+                 session_id: session_id,
+                 move_fn: move_then_block_store
+               )
+
+      restore_store.()
+      assert Session.working_folder(session) == scratch
+      assert File.read!(Path.join(scratch_dir, "notes.txt")) == "keep durable"
+      refute File.exists?(canon_target)
+      assert {:ok, final_stored} = SessionStore.load(session_id, store_dir)
+      assert final_stored.stored_working_folder == WorkingFolder.stored(scratch)
     end
   end
 end

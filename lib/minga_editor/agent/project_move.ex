@@ -515,6 +515,7 @@ defmodule MingaEditor.Agent.ProjectMove do
                finalize_scratch_after_move(source, canonical, move_files?, ops)
              end)
            ) do
+      _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
       {:error, {:retain_target_failure, reason}} -> {:error, reason}
@@ -629,10 +630,22 @@ defmodule MingaEditor.Agent.ProjectMove do
                end
              )
            ) do
+      _ = cleanup_scratch_after_commit(source)
       {:ok, canonical, created?, move_files?}
     else
+      {:error, {:retain_target_failure, :move_target_changed}} ->
+        notify_stale_move(session, session_id, canonical)
+        {:error, :move_target_changed}
+
       {:error, {:retain_target_failure, reason}} ->
         {:error, reason}
+
+      {:error, {:rollback_persist_failed, :move_target_changed, _} = err} ->
+        if created?,
+          do: rollback_created_project(canonical, created_identity, created_parents)
+
+        notify_stale_move(session, session_id, canonical)
+        err
 
       {:error, :move_target_changed} = err ->
         if created?,
@@ -704,6 +717,15 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   @spec move_scratch_files(String.t(), String.t(), transfer_ops()) :: :ok | {:error, move_error()}
   defp move_scratch_files(scratch_dir, target_dir, ops) do
+    with {:ok, _rollback} <- move_scratch_entries(scratch_dir, target_dir, ops) do
+      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
+      :ok
+    end
+  end
+
+  @spec move_scratch_entries(String.t(), String.t(), transfer_ops()) ::
+          {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
+  defp move_scratch_entries(scratch_dir, target_dir, ops) do
     ctx = %{
       scratch_dir: scratch_dir,
       source_identity: nil,
@@ -714,9 +736,8 @@ defmodule MingaEditor.Agent.ProjectMove do
 
     with {:ok, entries} <- File.ls(scratch_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
-         :ok <- transfer_entries(entries, ctx) do
-      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
-      :ok
+         {:ok, moved} <- transfer_entries(entries, ctx) do
+      {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
       {:error, {:collision, _} = collision} -> {:error, collision}
       {:error, {:file_move_failed, _, _} = failure} -> {:error, failure}
@@ -754,6 +775,10 @@ defmodule MingaEditor.Agent.ProjectMove do
 
   def format_error({:file_move_failed, path, reason}),
     do: "Could not move files from #{Project.collapse_home(path)}: #{inspect(reason)}"
+
+  def format_error({:rollback_persist_failed, reason, persist_reason}),
+    do:
+      "#{format_error(reason)} Could not restore the saved conversation folder (#{inspect(persist_reason)})."
 
   def format_error(other), do: MoveTool.format_error(other)
 
@@ -986,16 +1011,21 @@ defmodule MingaEditor.Agent.ProjectMove do
           boolean(),
           transfer_ops()
         ) ::
-          :ok | {:error, move_error()}
+          :ok | {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
   defp finalize_scratch_after_move({:scratch, dir}, canonical, true, ops),
-    do: move_scratch_files(dir, canonical, ops)
+    do: move_scratch_entries(dir, canonical, ops)
 
-  defp finalize_scratch_after_move({:scratch, _dir} = scratch, _canonical, false, _ops) do
+  defp finalize_scratch_after_move({:scratch, _dir}, _canonical, false, _ops), do: :ok
+
+  defp finalize_scratch_after_move(_other, _canonical, _move_files?, _ops), do: :ok
+
+  @spec cleanup_scratch_after_commit(WorkingFolder.t()) :: :ok
+  defp cleanup_scratch_after_commit({:scratch, _dir} = scratch) do
     _ = WorkingFolder.cleanup_if_empty(scratch)
     :ok
   end
 
-  defp finalize_scratch_after_move(_other, _canonical, _move_files?, _ops), do: :ok
+  defp cleanup_scratch_after_commit(_other), do: :ok
 
   @spec ensure_session_idle_before_create(pid()) :: :ok | {:error, move_error()}
   defp ensure_session_idle_before_create(session) do
@@ -1027,7 +1057,7 @@ defmodule MingaEditor.Agent.ProjectMove do
           FileIdentity.t() | nil,
           boolean(),
           transfer_ops()
-        ) :: :ok | {:error, move_error()}
+        ) :: :ok | {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
   defp finalize_bound_scratch_after_move(
          {:scratch, dir},
          source_identity,
@@ -1037,7 +1067,7 @@ defmodule MingaEditor.Agent.ProjectMove do
          ops
        )
        when is_tuple(source_identity) and is_tuple(target_identity) do
-    move_bound_scratch_files(dir, source_identity, canonical, target_identity, ops)
+    move_bound_scratch_entries(dir, source_identity, canonical, target_identity, ops)
   end
 
   defp finalize_bound_scratch_after_move(
@@ -1050,14 +1080,14 @@ defmodule MingaEditor.Agent.ProjectMove do
        ),
        do: finalize_scratch_after_move(source, canonical, move_files?, ops)
 
-  @spec move_bound_scratch_files(
+  @spec move_bound_scratch_entries(
           String.t(),
           FileIdentity.t(),
           String.t(),
           FileIdentity.t(),
           transfer_ops()
-        ) :: :ok | {:error, move_error()}
-  defp move_bound_scratch_files(
+        ) :: {:ok, (-> :ok | :retain_target)} | {:error, move_error()}
+  defp move_bound_scratch_entries(
          scratch_dir,
          source_identity,
          target_dir,
@@ -1077,9 +1107,8 @@ defmodule MingaEditor.Agent.ProjectMove do
          :ok <- verify_directory_identity(target_dir, target_identity),
          {:ok, entries} <- File.ls(scratch_dir),
          :ok <- check_scratch_collisions(scratch_dir, target_dir),
-         :ok <- transfer_entries(entries, ctx) do
-      _ = WorkingFolder.cleanup_if_empty({:scratch, scratch_dir})
-      :ok
+         {:ok, moved} <- transfer_entries(entries, ctx) do
+      {:ok, fn -> rollback_transfer(moved, ctx) end}
     else
       {:error, :move_target_changed} -> {:error, :move_target_changed}
       {:error, {:collision, _} = collision} -> {:error, collision}
@@ -1098,7 +1127,8 @@ defmodule MingaEditor.Agent.ProjectMove do
     }
   end
 
-  @spec transfer_entries([String.t()], transfer_ctx()) :: :ok | {:error, move_error()}
+  @spec transfer_entries([String.t()], transfer_ctx()) ::
+          {:ok, [moved_entry()]} | {:error, move_error()}
   defp transfer_entries(entries, ctx) do
     entries
     |> Enum.sort()
@@ -1191,8 +1221,8 @@ defmodule MingaEditor.Agent.ProjectMove do
   defp delete_exdev_sources(entries, ctx), do: do_delete_exdev_sources(entries, [], ctx)
 
   @spec do_delete_exdev_sources([moved_entry()], [moved_entry()], transfer_ctx()) ::
-          :ok | {:error, move_error()}
-  defp do_delete_exdev_sources([], _done, _ctx), do: :ok
+          {:ok, [moved_entry()]} | {:error, move_error()}
+  defp do_delete_exdev_sources([], done, _ctx), do: {:ok, Enum.reverse(done)}
 
   defp do_delete_exdev_sources([{:renamed, _src, _dst} = entry | rest], done, ctx),
     do: do_delete_exdev_sources(rest, [entry | done], ctx)
@@ -1233,13 +1263,11 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec rollback_single_entry(moved_entry(), transfer_ctx()) :: :ok | :retain_target
   defp rollback_single_entry({:renamed, src, dst}, ctx) do
     with :ok <- verify_optional_identity(ctx.scratch_dir, ctx.source_identity),
-         :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity),
-         {:error, :enoent} <- File.lstat(src),
-         {:ok, _stat} <- File.lstat(dst) do
-      _ = restore_renamed_entry(dst, src, ctx.ops)
+         :ok <- verify_optional_identity(ctx.target_dir, ctx.target_identity) do
+      restore_existing_dst(src, dst, ctx.ops)
+    else
+      _other -> :retain_target
     end
-
-    :ok
   end
 
   defp rollback_single_entry({:copied, src, dst}, ctx) do
@@ -1259,6 +1287,19 @@ defmodule MingaEditor.Agent.ProjectMove do
       restore_or_prune_delete_failed(src, dst, ctx.ops)
     else
       _other -> :ok
+    end
+  end
+
+  @spec restore_existing_dst(String.t(), String.t(), transfer_ops()) :: :ok | :retain_target
+  defp restore_existing_dst(src, dst, ops) do
+    with {:error, :enoent} <- File.lstat(src),
+         {:ok, _stat} <- File.lstat(dst),
+         :ok <- restore_renamed_entry(dst, src, ops) do
+      :ok
+    else
+      {:ok, _stat} -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _reason} -> :retain_target
     end
   end
 
