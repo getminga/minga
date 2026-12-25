@@ -143,7 +143,9 @@ defmodule MingaEditor.Onboarding.FinishRunner do
           %{
             required(:config_path) => String.t(),
             optional(:expected_digest) => binary() | nil,
-            optional(:changed_extensions) => [OnboardingExtensions.extension_id()]
+            optional(:changed_extensions) => [OnboardingExtensions.extension_id()],
+            optional(:added_extensions) => [OnboardingExtensions.extension_id()],
+            optional(:removed_extensions) => [OnboardingExtensions.extension_id()]
           },
           keyword()
         ) :: outcome()

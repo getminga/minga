@@ -15,16 +15,34 @@ defmodule Minga.FileLock do
   def with_lock(target_path, fun, opts \\ [])
       when is_binary(target_path) and is_function(fun, 0) do
     timeout = Keyword.get(opts, :timeout, @default_timeout_ms)
-    resolved_target = Path.expand(target_path)
-    lock_path = resolved_target <> ".lock"
+    lock_target = absolute_target(target_path)
+    lock_path = lock_target <> ".lock"
+    lock_key = global_lock_key(lock_target)
 
     :global.trans(
-      {{__MODULE__, resolved_target}, self()},
+      {{__MODULE__, lock_key}, self()},
       fn -> with_os_lock(lock_path, fun, timeout) end,
       [node()],
       :infinity
     )
     |> normalize_trans_result()
+  end
+
+  # Preserve symlinked parent + `..` traversal verbatim (never call Path.expand/1)
+  # so the OS resolves the same directory entry as the caller's mutation.
+  @spec absolute_target(String.t()) :: String.t()
+  defp absolute_target("/" <> _rest = path), do: path
+  defp absolute_target(relative), do: Path.join(File.cwd!(), relative)
+
+  @spec global_lock_key(String.t()) :: term()
+  defp global_lock_key(target_path) do
+    case File.stat(Path.dirname(target_path)) do
+      {:ok, %File.Stat{major_device: dev, inode: ino}} ->
+        {:inode, dev, ino, Path.basename(target_path)}
+
+      {:error, _reason} ->
+        target_path
+    end
   end
 
   @spec normalize_trans_result(term()) :: term()
@@ -118,12 +136,21 @@ defmodule Minga.FileLock do
         await_release(port, owner_ref)
 
       {:ok, <<"E", reason::binary>>} ->
-        send(owner, {self(), {:error, {:file_lock_failed, reason}}})
+        send(owner, {self(), {:error, map_helper_error(reason)}})
 
       {:error, reason} ->
         send(owner, {self(), {:error, reason}})
     end
   end
+
+  @spec map_helper_error(binary()) :: atom() | {:file_lock_failed, binary()}
+  defp map_helper_error("eacces"), do: :eacces
+  defp map_helper_error("eperm"), do: :eperm
+  defp map_helper_error("enoent"), do: :enoent
+  defp map_helper_error("enospc"), do: :enospc
+  defp map_helper_error("eexist"), do: :eexist
+  defp map_helper_error("eloop"), do: :eloop
+  defp map_helper_error(reason), do: {:file_lock_failed, reason}
 
   @spec await_release(port(), reference()) :: :ok
   defp await_release(port, owner_ref) do

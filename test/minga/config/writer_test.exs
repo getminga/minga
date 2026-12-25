@@ -217,6 +217,56 @@ defmodule Minga.Config.WriterTest do
       assert final_contents =~ "set :font_size, 21"
       assert final_contents =~ "set :tab_width, 6"
     end
+
+    test "clear_options_with_compensation preserves pending unflushed value over older disk value" do
+      path = tmp_path("pending_comp_gui_settings.exs")
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :theme, :one_dark_pro)
+      assert :ok = Writer.flush(writer)
+      assert File.read!(path) =~ "set :theme, :one_dark_pro"
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert {:ok, comp} = Writer.clear_options_with_compensation(writer, [:theme])
+      refute File.read!(path) =~ "set :theme"
+
+      assert :ok = Writer.compensate_overlay(writer, comp)
+      assert File.read!(path) =~ "set :theme, :astrodark"
+    end
+
+    test "clear_options_with_compensation waits past 5s when FileLock is held instead of timing out" do
+      path = tmp_path("slow_lock_gui_settings.exs")
+      File.mkdir_p!(Path.dirname(path))
+      {:ok, writer} = start_supervised({Writer, name: nil, path: path, debounce_ms: 10_000})
+
+      assert :ok = Writer.persist(writer, :theme, :astrodark)
+      assert :ok = Writer.flush(writer)
+
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Minga.FileLock.with_lock(path, fn ->
+            send(parent, :lock_held)
+
+            receive do
+              :release -> :released
+            end
+          end)
+        end)
+
+      assert_receive :lock_held
+
+      clear_task =
+        Task.async(fn ->
+          Writer.clear_options_with_compensation(writer, [:theme])
+        end)
+
+      Process.send_after(holder.pid, :release, 5_200)
+      assert :released = Task.await(holder, 10_000)
+      assert {:ok, _comp} = Task.await(clear_task, 10_000)
+      refute File.read!(path) =~ "set :theme"
+    end
   end
 
   defp tmp_path(name) do

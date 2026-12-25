@@ -43,7 +43,8 @@ defmodule MingaAgent.Credentials.SymlinkStoreTest do
     assert Enum.sort(File.ls!(context.tmp_dir)) == [
              "credential-link.json",
              "minga",
-             "private-target.json"
+             "private-target.json",
+             "private-target.json.lock"
            ]
   end
 

@@ -2491,6 +2491,114 @@ defmodule MingaEditor.OnboardingStep3Test do
 
       assert File.read!(config_path) =~ "set :tab_width, 8"
     end
+
+    test "first-run Cancel and Skip preserve Loader-applied settings after Save" do
+      for {mode, action} <- [
+            {:applied, :cancel},
+            {:partially_applied, :cancel},
+            {:partially_applied, :skip}
+          ] do
+        dir = tmp_dir()
+        minga_dir = Path.join(dir, "minga")
+        File.mkdir_p!(minga_dir)
+        config_path = Path.join(minga_dir, "config.exs")
+        gui_path = Path.join(minga_dir, "gui_settings.exs")
+        after_path = Path.join(minga_dir, "after.exs")
+        File.write!(config_path, "use Minga.Config\nset :font_size, 22\n")
+
+        opts = start_supervised!({Options, name: nil}, id: {:fr_opts, mode, action})
+        keymap = start_supervised!({Minga.Keymap.Active, name: nil}, id: {:fr_km, mode, action})
+
+        writer =
+          start_supervised!({Writer, name: nil, path: gui_path}, id: {:fr_wr, mode, action})
+
+        loader =
+          start_supervised!(
+            {Minga.Config.Loader,
+             name: nil, config_home: dir, options_server: opts, keymap_server: keymap},
+            id: {:fr_ld, mode, action}
+          )
+
+        if mode == :partially_applied do
+          File.write!(after_path, "raise \"boom in after.exs\"\n")
+        end
+
+        ctx = start_editor("")
+        st = %{state(ctx) | interaction: %{state(ctx).interaction | options_server: opts}}
+
+        st_saved =
+          open_step3(st,
+            origin: :first_run,
+            config_path: config_path,
+            gui_settings_path: gui_path
+          )
+          |> OnboardingCommands.set_font_size(18)
+          |> OnboardingCommands.finish(
+            writer_server: writer,
+            loader_server: loader,
+            async?: false
+          )
+
+        assert current_onboarding(st_saved).finish.apply_outcome == mode
+        assert Options.get(opts, :font_size) == 18
+
+        st_after =
+          case action do
+            :cancel -> OnboardingCommands.cancel(st_saved)
+            :skip -> OnboardingCommands.skip(st_saved)
+          end
+
+        assert current_onboarding(st_after) == nil
+        assert Options.get(opts, :font_size) == 18
+        assert st_after.appearance.font_size_override == nil
+        assert File.read!(config_path) =~ "font_size, 18"
+      end
+    end
+
+    test "early Finish while verifying does not stick gateway_validation_error after Verify succeeds" do
+      ctx = start_editor("")
+      dir = tmp_dir()
+      config_path = Path.join(dir, "config.exs")
+      gui_path = Path.join(dir, "gui_settings.exs")
+      writer = start_supervised!({Writer, name: nil, path: gui_path})
+      ref = make_ref()
+
+      st = open_step3(state(ctx), config_path: config_path, gui_settings_path: gui_path)
+
+      onb_verifying =
+        current_onboarding(st)
+        |> Onboarding.set_gateway_name("acme")
+        |> Onboarding.set_gateway_base_url("https://gw.example.com/v1")
+        |> Onboarding.set_gateway_token("gw-secret")
+        |> Onboarding.start_gateway_verify(ref)
+
+      fp = Onboarding.gateway_draft_fingerprint(onb_verifying)
+
+      st_blocked =
+        put_onboarding(st, onb_verifying)
+        |> OnboardingCommands.finish(writer_server: writer, loader_server: nil, async?: false)
+
+      assert current_onboarding(st_blocked).finish.phase == :failed
+      assert current_onboarding(st_blocked).gateway_validation_error == ""
+
+      st_verified =
+        OnboardingCommands.handle_gateway_verify_result(st_blocked, ref, fp, {:ok, ["m1"]})
+
+      assert current_onboarding(st_verified).gateway_verify_status == :verified
+      assert current_onboarding(st_verified).gateway_validation_error == ""
+
+      st_done =
+        OnboardingCommands.finish(st_verified,
+          writer_server: writer,
+          loader_server: nil,
+          credential_opts: [config_dir: dir],
+          route_registry: nil,
+          async?: false
+        )
+
+      assert current_onboarding(st_done).finish.phase == :completed
+      assert File.read!(config_path) =~ "model_gateway"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)

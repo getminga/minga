@@ -80,6 +80,45 @@ defmodule Minga.FileLockTest do
     File.write!(real_lock, "")
     File.ln_s!(real_lock, target <> ".lock")
 
-    assert {:error, {:file_lock_failed, "eloop"}} = FileLock.with_lock(target, fn -> :nope end)
+    assert {:error, :eloop} = FileLock.with_lock(target, fn -> :nope end)
+  end
+
+  test "symlinked parent followed by .. serializes against the real destination", %{dir: dir} do
+    real_dir = Path.join(dir, "real")
+    nested = Path.join(real_dir, "nested")
+    File.mkdir_p!(nested)
+    real_target = Path.join(real_dir, "keys.json")
+    link_dir = Path.join(dir, "link_nested")
+    File.ln_s!(nested, link_dir)
+    via_link = Path.join(link_dir, "../keys.json")
+
+    parent = self()
+
+    holder =
+      Task.async(fn ->
+        FileLock.with_lock(via_link, fn ->
+          send(parent, :holding_via_link)
+
+          receive do
+            :release_link -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :holding_via_link
+
+    waiter =
+      Task.async(fn ->
+        FileLock.with_lock(real_target, fn ->
+          send(parent, :entered_real)
+          :done
+        end)
+      end)
+
+    refute_receive :entered_real, 100
+    send(holder.pid, :release_link)
+    assert :ok = Task.await(holder)
+    assert_receive :entered_real
+    assert :done = Task.await(waiter)
   end
 end

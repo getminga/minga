@@ -734,7 +734,8 @@ defmodule MingaEditor.Commands.Onboarding do
         Onboarding.finish_running?(onboarding) ->
           state
 
-        onboarding.origin == :setup ->
+        onboarding.origin == :setup or onboarding.config_saved? or
+            onboarding.finish.apply_outcome in [:applied, :partially_applied] ->
           teardown_oauth(onboarding)
 
           state
@@ -1111,7 +1112,7 @@ defmodule MingaEditor.Commands.Onboarding do
 
         put_onboarding(
           state,
-          %{onboarding | gateway_validation_error: error_message}
+          onboarding
           |> Onboarding.set_finish_result(result)
           |> Onboarding.set_save_error(error_message)
         )

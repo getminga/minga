@@ -920,10 +920,16 @@ defmodule MingaAgent.Credentials do
   @spec with_credentials_lock(String.t(), (String.t() -> :ok | {:error, term()})) ::
           :ok | {:error, term()}
   defp with_credentials_lock(configured_path, write) do
-    with {:ok, target} <- credential_write_target(configured_path, 0),
-         :ok <- ensure_directory(Path.dirname(target)) do
+    with :ok <- ensure_directory(Path.dirname(configured_path)),
+         {:ok, target} <- credential_write_target(configured_path, 0),
+         :ok <- check_existing_target_dir(target) do
       Minga.FileLock.with_lock(target, fn -> write.(target) end)
     end
+  end
+
+  @spec check_existing_target_dir(String.t()) :: :ok | {:error, :enoent}
+  defp check_existing_target_dir(target) do
+    if File.dir?(Path.dirname(target)), do: :ok, else: {:error, :enoent}
   end
 
   @spec merge_credentials(String.t(), (map() -> map())) :: :ok | {:error, term()}
