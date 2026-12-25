@@ -12,6 +12,7 @@ defmodule Minga.Config.Writer do
   alias Minga.Buffer.Persistence.NativeAtomicSave
   alias Minga.Config.Loader
   alias Minga.Config.Options
+  alias Minga.Config.WriterHistory
   alias Minga.Core.FileIdentity
   alias Minga.Project.WriteTarget
 
@@ -51,7 +52,9 @@ defmodule Minga.Config.Writer do
           pre_dirty_values: %{option_name() => term()},
           pre_pending_options: %{Options.server() => %{option_name() => term()}},
           clear_seq: non_neg_integer() | nil,
-          writer_instance: pos_integer() | nil
+          writer_instance: pos_integer() | nil,
+          history_epoch: pos_integer() | nil,
+          history_scope: WriterHistory.scope() | nil
         }
   @type unconfirmed_outcome :: :noproc | :helper_terminated | :worker_lost
   @type loaded_revision ::
@@ -65,6 +68,8 @@ defmodule Minga.Config.Writer do
           pending_options: %{Options.server() => %{option_name() => term()}},
           writer_instance: pos_integer(),
           key_versions: %{option_name() => pos_integer()},
+          history_ledger: WriterHistory.ledger(),
+          history_scope: WriterHistory.scope(),
           timer: reference() | nil,
           debounce_ms: pos_integer(),
           reloading?: boolean(),
@@ -166,12 +171,36 @@ defmodule Minga.Config.Writer do
   end
 
   @doc "Syncs live `Writer` state after a reconciled overlay restore."
-  @spec sync_restored_overlay(GenServer.server(), clear_receipt()) :: :ok
-  def sync_restored_overlay(server, clear_receipt) when is_map(clear_receipt) do
-    GenServer.call(server, {:sync_restored_overlay, clear_receipt}, :infinity)
+  @spec sync_restored_overlay(GenServer.server(), clear_receipt(), keyword()) ::
+          :ok | {:error, term()}
+  def sync_restored_overlay(server, clear_receipt, opts \\ [])
+      when is_map(clear_receipt) and is_list(opts) do
+    request =
+      if opts == [],
+        do: {:sync_restored_overlay, clear_receipt},
+        else: {:sync_restored_overlay, clear_receipt, opts}
+
+    GenServer.call(server, request, :infinity)
   catch
-    :exit, _reason -> :ok
+    :exit, {:noproc, _call} -> {:error, :noproc}
+    :exit, {reason, _call} -> {:error, {:writer_exited, reason}}
+    :exit, reason -> {:error, {:writer_exited, reason}}
   end
+
+  @doc "Returns sorted option keys captured in `clear_receipt`'s pre-clear queued edits."
+  @spec queued_edit_keys(clear_receipt() | nil) :: [option_name()]
+  def queued_edit_keys(clear_receipt) when is_map(clear_receipt) do
+    dirty_keys = clear_receipt |> Map.get(:pre_dirty_values, %{}) |> Map.keys()
+
+    pending_keys =
+      clear_receipt
+      |> Map.get(:pre_pending_options, %{})
+      |> Enum.flat_map(fn {_server, vals} -> Map.keys(vals) end)
+
+    (dirty_keys ++ pending_keys) |> Enum.uniq() |> Enum.sort()
+  end
+
+  def queued_edit_keys(_other), do: []
 
   @doc "Marks whether config reload is in progress so pending GUI writes cannot race reload."
   @spec set_reloading(boolean()) :: :ok
@@ -208,12 +237,32 @@ defmodule Minga.Config.Writer do
     Process.flag(:trap_exit, true)
     path = Keyword.get_lazy(opts, :path, &Loader.gui_settings_path/0)
     debounce_ms = Keyword.get(opts, :debounce_ms, @debounce_ms)
+    history_ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+    history_scope = Keyword.get(opts, :history_scope, abs_without_collapse(path))
 
     {values, load_error, loaded_revision} =
       case load_existing_values(path) do
         {:ok, loaded, revision} -> {loaded, nil, revision}
         {:error, reason} -> {%{}, reason, nil}
       end
+
+    if load_error == nil do
+      target_path =
+        case inspect_target(path) do
+          {:ok, %{target_path: resolved}} -> resolved
+          _other -> abs_without_collapse(path)
+        end
+
+      init_seq = System.unique_integer([:monotonic, :positive])
+
+      WriterHistory.reconcile_startup_snapshot(
+        history_ledger,
+        history_scope,
+        target_path,
+        values,
+        init_seq
+      )
+    end
 
     {:ok,
      %{
@@ -225,6 +274,8 @@ defmodule Minga.Config.Writer do
        pending_options: %{},
        writer_instance: System.unique_integer([:monotonic, :positive]),
        key_versions: %{},
+       history_ledger: history_ledger,
+       history_scope: history_scope,
        timer: nil,
        debounce_ms: debounce_ms,
        reloading?: false,
@@ -238,6 +289,7 @@ defmodule Minga.Config.Writer do
     values = Map.put(state.values, name, value)
     dirty_values = Map.put(state.dirty_values, name, value)
     key_versions = Map.put(state.key_versions, name, next_seq)
+    WriterHistory.record_versions(state.history_ledger, state.history_scope, [name], next_seq)
 
     state = %{
       state
@@ -253,6 +305,13 @@ defmodule Minga.Config.Writer do
   def handle_call({:persist_options, options_server, values}, _from, state) do
     apply_options(options_server, values)
     next_seq = System.unique_integer([:monotonic, :positive])
+
+    WriterHistory.record_versions(
+      state.history_ledger,
+      state.history_scope,
+      Map.keys(values),
+      next_seq
+    )
 
     key_versions =
       Enum.reduce(values, state.key_versions, fn {name, _value}, acc ->
@@ -323,7 +382,9 @@ defmodule Minga.Config.Writer do
       pending_options: drop_pending_options(state.pending_options, names),
       pre_pending_options: state.pending_options,
       clear_seq: System.unique_integer([:monotonic, :positive]),
-      writer_instance: state.writer_instance
+      writer_instance: state.writer_instance,
+      history_epoch: WriterHistory.epoch_or_nil(state.history_ledger),
+      history_scope: state.history_scope
     }
 
     expected_target = Keyword.get(opts, :expected_target)
@@ -386,7 +447,13 @@ defmodule Minga.Config.Writer do
   end
 
   def handle_call({:sync_restored_overlay, clear_receipt}, _from, state) do
-    {:reply, :ok, reconcile_synced_overlay(state, clear_receipt)}
+    {reply, next_state} = reconcile_synced_overlay(state, clear_receipt, [])
+    {:reply, reply, next_state}
+  end
+
+  def handle_call({:sync_restored_overlay, clear_receipt, opts}, _from, state) do
+    {reply, next_state} = reconcile_synced_overlay(state, clear_receipt, opts)
+    {:reply, reply, next_state}
   end
 
   def handle_call({:set_reloading, reloading?}, _from, state) do
@@ -484,8 +551,15 @@ defmodule Minga.Config.Writer do
          } = state
        ) do
     with :ok <- verify_loaded_overlay(load_error),
-         {:ok, next_revision, next_values} <-
+         {:ok, next_revision, next_values, target_path} <-
            write_or_rebase_values(path, values, dirty_values, loaded_revision) do
+      WriterHistory.record_snapshot(
+        state.history_ledger,
+        state.history_scope,
+        target_path,
+        next_values
+      )
+
       %{
         state
         | values: next_values,
@@ -509,18 +583,20 @@ defmodule Minga.Config.Writer do
           %{option_name() => term()},
           %{option_name() => term()},
           loaded_revision()
-        ) :: {:ok, loaded_revision(), %{option_name() => term()}} | {:error, term()}
+        ) :: {:ok, loaded_revision(), %{option_name() => term()}, String.t()} | {:error, term()}
   defp write_or_rebase_values(path, values, dirty_values, loaded_revision) do
     with {:ok, target_info} <- inspect_target(path),
-         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info) do
-      dispatch_write_or_rebase(
-        target_info,
-        current_stamp,
-        current_hash,
-        values,
-        dirty_values,
-        loaded_revision
-      )
+         {:ok, current_stamp, current_hash} <- capture_target_revision(target_info),
+         {:ok, next_revision, next_values} <-
+           dispatch_write_or_rebase(
+             target_info,
+             current_stamp,
+             current_hash,
+             values,
+             dirty_values,
+             loaded_revision
+           ) do
+      {:ok, next_revision, next_values, target_info.target_path}
     end
   end
 
@@ -976,7 +1052,9 @@ defmodule Minga.Config.Writer do
          pre_dirty_values: %{},
          pre_pending_options: %{},
          clear_seq: nil,
-         writer_instance: nil
+         writer_instance: nil,
+         history_epoch: nil,
+         history_scope: nil
        }}
     else
       :ambiguous
@@ -1171,7 +1249,9 @@ defmodule Minga.Config.Writer do
       pre_dirty_values: %{},
       pre_pending_options: %{},
       clear_seq: nil,
-      writer_instance: nil
+      writer_instance: nil,
+      history_epoch: nil,
+      history_scope: nil
     }
   end
 
@@ -1301,7 +1381,9 @@ defmodule Minga.Config.Writer do
             pending_options: %{Options.server() => %{option_name() => term()}},
             pre_pending_options: %{Options.server() => %{option_name() => term()}},
             clear_seq: pos_integer(),
-            writer_instance: pos_integer()
+            writer_instance: pos_integer(),
+            history_epoch: pos_integer() | nil,
+            history_scope: WriterHistory.scope()
           },
           keyword(),
           state()
@@ -1316,7 +1398,9 @@ defmodule Minga.Config.Writer do
            remaining: remaining,
            pending_options: pending_options,
            clear_seq: clear_seq,
-           writer_instance: writer_instance
+           writer_instance: writer_instance,
+           history_epoch: history_epoch,
+           history_scope: history_scope
          },
          native_opts,
          state
@@ -1325,6 +1409,15 @@ defmodule Minga.Config.Writer do
     case run_before_commit(native_opts) do
       :ok ->
         if parent_dir_or_missing?(target_path) do
+          WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+
+          WriterHistory.record_snapshot(
+            state.history_ledger,
+            history_scope,
+            target_path,
+            remaining
+          )
+
           notify_clear_receipt(native_opts, %{
             requested_path: state.path,
             target_path: target_path,
@@ -1341,7 +1434,9 @@ defmodule Minga.Config.Writer do
             pre_dirty_values: %{},
             pre_pending_options: %{},
             clear_seq: clear_seq,
-            writer_instance: writer_instance
+            writer_instance: writer_instance,
+            history_epoch: history_epoch,
+            history_scope: history_scope
           })
 
           next_state =
@@ -1372,7 +1467,9 @@ defmodule Minga.Config.Writer do
            remaining: remaining,
            pending_options: pending_options,
            clear_seq: clear_seq,
-           writer_instance: writer_instance
+           writer_instance: writer_instance,
+           history_epoch: history_epoch,
+           history_scope: history_scope
          },
          native_opts,
          state
@@ -1380,6 +1477,15 @@ defmodule Minga.Config.Writer do
        when remaining == state.values and not state.dirty? do
     case run_before_commit(native_opts) do
       :ok ->
+        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          history_scope,
+          target_info.target_path,
+          remaining
+        )
+
         notify_clear_receipt(native_opts, %{
           requested_path: state.path,
           target_path: target_info.target_path,
@@ -1396,7 +1502,9 @@ defmodule Minga.Config.Writer do
           pre_dirty_values: %{},
           pre_pending_options: %{},
           clear_seq: clear_seq,
-          writer_instance: writer_instance
+          writer_instance: writer_instance,
+          history_epoch: history_epoch,
+          history_scope: history_scope
         })
 
         next_state =
@@ -1426,7 +1534,9 @@ defmodule Minga.Config.Writer do
            pending_options: pending_options,
            pre_pending_options: pre_pending_options,
            clear_seq: clear_seq,
-           writer_instance: writer_instance
+           writer_instance: writer_instance,
+           history_epoch: history_epoch,
+           history_scope: history_scope
          },
          native_opts,
          state
@@ -1439,6 +1549,14 @@ defmodule Minga.Config.Writer do
     case result do
       {:ok, {new_stamp, new_hash, new_mode} = loaded_revision} ->
         written_bytes = render_values(remaining)
+        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          history_scope,
+          target_info.target_path,
+          remaining
+        )
 
         notify_clear_receipt(native_opts, %{
           requested_path: state.path,
@@ -1456,7 +1574,9 @@ defmodule Minga.Config.Writer do
           pre_dirty_values: pre_dirty_values,
           pre_pending_options: pre_pending_options,
           clear_seq: clear_seq,
-          writer_instance: writer_instance
+          writer_instance: writer_instance,
+          history_epoch: history_epoch,
+          history_scope: history_scope
         })
 
         next_state =
@@ -1474,6 +1594,15 @@ defmodule Minga.Config.Writer do
         {:reply, :ok, next_state}
 
       {:ok, nil} ->
+        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          history_scope,
+          target_info.target_path,
+          remaining
+        )
+
         cleared_state =
           state
           |> cancel_timer()
@@ -1497,6 +1626,8 @@ defmodule Minga.Config.Writer do
             pre_pending_options: pre_pending_options,
             clear_seq: clear_seq,
             writer_instance: writer_instance,
+            history_epoch: history_epoch,
+            history_scope: history_scope,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1516,6 +1647,8 @@ defmodule Minga.Config.Writer do
             pre_pending_options: pre_pending_options,
             clear_seq: clear_seq,
             writer_instance: writer_instance,
+            history_epoch: history_epoch,
+            history_scope: history_scope,
             native_opts: native_opts,
             previous_revision: state.loaded_revision,
             staged_identity: staged_identity
@@ -1544,6 +1677,8 @@ defmodule Minga.Config.Writer do
             pre_pending_options: %{Options.server() => %{option_name() => term()}},
             clear_seq: pos_integer(),
             writer_instance: pos_integer(),
+            history_epoch: pos_integer() | nil,
+            history_scope: WriterHistory.scope(),
             native_opts: keyword(),
             previous_revision: loaded_revision(),
             staged_identity: FileIdentity.t() | nil
@@ -1561,6 +1696,8 @@ defmodule Minga.Config.Writer do
            pre_pending_options: pre_pending_options,
            clear_seq: clear_seq,
            writer_instance: writer_instance,
+           history_epoch: history_epoch,
+           history_scope: history_scope,
            native_opts: native_opts,
            previous_revision: previous_revision,
            staged_identity: staged_identity
@@ -1583,6 +1720,15 @@ defmodule Minga.Config.Writer do
            staged_check
          ) do
       {:ok, {new_stamp, new_hash, new_mode} = new_revision} ->
+        WriterHistory.record_versions(state.history_ledger, history_scope, names, clear_seq)
+
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          history_scope,
+          target_info.target_path,
+          remaining
+        )
+
         notify_clear_receipt(native_opts, %{
           requested_path: state.path,
           target_path: target_info.target_path,
@@ -1599,7 +1745,9 @@ defmodule Minga.Config.Writer do
           pre_dirty_values: pre_dirty_values,
           pre_pending_options: pre_pending_options,
           clear_seq: clear_seq,
-          writer_instance: writer_instance
+          writer_instance: writer_instance,
+          history_epoch: history_epoch,
+          history_scope: history_scope
         })
 
         next_state =
@@ -1669,6 +1817,20 @@ defmodule Minga.Config.Writer do
         values = Map.merge(disk_values, remaining_dirty)
         pending_options = drop_pending_options(state.pending_options, names)
         reconcile_seq = System.unique_integer([:monotonic, :positive])
+
+        WriterHistory.record_versions(
+          state.history_ledger,
+          state.history_scope,
+          names,
+          reconcile_seq
+        )
+
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          state.history_scope,
+          preflight.target_info.target_path,
+          disk_values
+        )
 
         base = %{
           state
@@ -1811,78 +1973,122 @@ defmodule Minga.Config.Writer do
   @spec handle_overlay_restore_call(clear_receipt(), keyword(), boolean(), state()) ::
           {:reply, :ok | {:error, term()}, state()}
   defp handle_overlay_restore_call(clear_receipt, opts, same_target?, state) do
-    case restore_cleared_overlay_on_disk(clear_receipt, opts) do
+    disk_opts = Keyword.put_new(opts, :history_ledger, state.history_ledger)
+
+    case restore_cleared_overlay_on_disk(clear_receipt, disk_opts) do
       :ok ->
-        next_state =
+        {reply, next_state} =
           if same_target?,
             do: sync_restored_overlay_state(state, clear_receipt),
             else: requeue_retargeted_pending_edits(state, clear_receipt)
 
-        {:reply, :ok, next_state}
+        {:reply, reply, next_state}
 
       {:error, _reason} = error ->
         {:reply, error, state}
     end
   end
 
-  @spec requeue_retargeted_pending_edits(state(), clear_receipt()) :: state()
+  @spec requeue_retargeted_pending_edits(state(), clear_receipt()) ::
+          {:ok | {:error, term()}, state()}
   defp requeue_retargeted_pending_edits(state, clear_receipt) do
-    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+    case merge_restored_pending_edits(state, clear_receipt) do
+      {:ok, combined_dirty, combined_pending} ->
+        next_state = %{
+          state
+          | values: Map.merge(state.values, combined_dirty),
+            dirty_values: combined_dirty,
+            pending_options: combined_pending
+        }
 
-    next_state = %{
-      state
-      | values: Map.merge(state.values, combined_dirty),
-        dirty_values: combined_dirty,
-        pending_options: combined_pending
-    }
+        {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
 
-    finish_reconciled_timer(next_state, combined_dirty != %{})
+      {:error, _reason} = error ->
+        {error, state}
+    end
   end
 
-  @spec reconcile_synced_overlay(state(), clear_receipt()) :: state()
-  defp reconcile_synced_overlay(state, %{noop?: true}), do: state
+  @spec reconcile_synced_overlay(state(), clear_receipt(), keyword()) ::
+          {:ok | {:error, term()}, state()}
+  defp reconcile_synced_overlay(state, %{noop?: true}, _opts), do: {:ok, state}
 
-  defp reconcile_synced_overlay(state, %{target_path: target_path} = clear_receipt) do
+  defp reconcile_synced_overlay(state, %{target_path: target_path} = clear_receipt, opts) do
     same_target? = writer_targets_path?(state.path, target_path)
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
+    verified_restored? = Keyword.get(opts, :verified_restored?, false)
 
     if same_target? do
-      reconcile_same_target_sync(state, clear_receipt, direct_receipt)
+      reconcile_same_target_sync(state, clear_receipt, direct_receipt, verified_restored?)
     else
-      reconcile_retargeted_sync(state, clear_receipt, direct_receipt)
+      reconcile_retargeted_sync(state, clear_receipt, direct_receipt, verified_restored?)
     end
   end
 
-  @spec reconcile_retargeted_sync(state(), clear_receipt(), clear_receipt()) :: state()
-  defp reconcile_retargeted_sync(state, clear_receipt, direct_receipt) do
-    if verify_restored_overlay(clear_receipt.target_path, direct_receipt, :committed) == :restored do
+  @spec reconcile_retargeted_sync(state(), clear_receipt(), clear_receipt(), boolean()) ::
+          {:ok | {:error, term()}, state()}
+  defp reconcile_retargeted_sync(state, clear_receipt, direct_receipt, verified_restored?) do
+    restored? =
+      verified_restored? or
+        verify_restored_overlay(clear_receipt.target_path, direct_receipt, :committed) ==
+          :restored
+
+    if restored? do
       requeue_retargeted_pending_edits(state, clear_receipt)
     else
-      state
+      unverified_sync_result(state, clear_receipt)
     end
   end
 
-  @spec reconcile_same_target_sync(state(), clear_receipt(), clear_receipt()) :: state()
-  defp reconcile_same_target_sync(state, clear_receipt, direct_receipt) do
+  @spec reconcile_same_target_sync(state(), clear_receipt(), clear_receipt(), boolean()) ::
+          {:ok | {:error, term()}, state()}
+  defp reconcile_same_target_sync(state, clear_receipt, direct_receipt, verified_restored?) do
     if verify_restored_overlay(clear_receipt.target_path, direct_receipt, :committed) == :restored do
       sync_restored_overlay_state(state, clear_receipt)
     else
-      reconcile_diverged_same_target_sync(state, clear_receipt, direct_receipt)
+      reconcile_diverged_same_target_sync(
+        state,
+        clear_receipt,
+        direct_receipt,
+        verified_restored?
+      )
     end
   end
 
-  @spec reconcile_diverged_same_target_sync(state(), clear_receipt(), clear_receipt()) :: state()
-  defp reconcile_diverged_same_target_sync(state, clear_receipt, direct_receipt) do
+  @spec reconcile_diverged_same_target_sync(
+          state(),
+          clear_receipt(),
+          clear_receipt(),
+          boolean()
+        ) :: {:ok | {:error, term()}, state()}
+  defp reconcile_diverged_same_target_sync(
+         state,
+         clear_receipt,
+         direct_receipt,
+         verified_restored?
+       ) do
     case inspect_target(state.path) do
       {:ok, target_info} ->
-        if matches_clear_receipt_on_disk?(target_info, direct_receipt) do
-          state
+        if not verified_restored? and matches_clear_receipt_on_disk?(target_info, direct_receipt) do
+          unverified_sync_result(state, clear_receipt)
         else
           requeue_retargeted_pending_edits(state, clear_receipt)
         end
 
       {:error, _reason} ->
-        state
+        if verified_restored? do
+          requeue_retargeted_pending_edits(state, clear_receipt)
+        else
+          unverified_sync_result(state, clear_receipt)
+        end
+    end
+  end
+
+  @spec unverified_sync_result(state(), clear_receipt()) ::
+          {:ok | {:error, term()}, state()}
+  defp unverified_sync_result(state, clear_receipt) do
+    case queued_edit_keys(clear_receipt) do
+      [] -> {:ok, state}
+      keys -> {{:error, {:sync_failed, :unverified_restore, keys}}, state}
     end
   end
 
@@ -1901,7 +2107,7 @@ defmodule Minga.Config.Writer do
            pre_exists?: false,
            created?: true
          } = clear_receipt,
-         _opts
+         opts
        ) do
     direct_receipt = %{clear_receipt | requested_path: target_path, symlink?: false}
 
@@ -1909,9 +2115,16 @@ defmodule Minga.Config.Writer do
          :ok <- check_clear_receipt_on_disk(current, direct_receipt),
          :ok <- ensure_writable_parent(current) do
       case File.rm(current.target_path) do
-        :ok -> :ok
-        {:error, :enoent} -> :ok
-        {:error, reason} -> {:error, reason}
+        :ok ->
+          record_restored_snapshot(clear_receipt, %{}, opts)
+          :ok
+
+        {:error, :enoent} ->
+          record_restored_snapshot(clear_receipt, %{}, opts)
+          :ok
+
+        {:error, reason} ->
+          {:error, reason}
       end
     else
       {:ok, _other} -> {:error, :write_target_changed}
@@ -1945,7 +2158,10 @@ defmodule Minga.Config.Writer do
           expected_mode: clear_mode
         )
 
-      write_target_preserving(current, original_bytes, nil, restore_opts)
+      with :ok <- write_target_preserving(current, original_bytes, nil, restore_opts) do
+        record_restored_snapshot(clear_receipt, parse_existing_values(original_bytes), opts)
+        :ok
+      end
     else
       {:ok, _other} -> {:error, :write_target_changed}
       {:error, reason} -> {:error, reason}
@@ -1953,6 +2169,18 @@ defmodule Minga.Config.Writer do
   end
 
   defp restore_cleared_overlay_on_disk(_clear_receipt, _opts), do: {:error, :write_target_changed}
+
+  @spec record_restored_snapshot(clear_receipt(), %{option_name() => term()}, keyword()) :: :ok
+  defp record_restored_snapshot(%{target_path: target_path} = clear_receipt, values, opts) do
+    case Map.get(clear_receipt, :history_scope) do
+      nil ->
+        :ok
+
+      scope ->
+        ledger = Keyword.get(opts, :history_ledger, WriterHistory.default_ledger())
+        WriterHistory.record_snapshot(ledger, scope, target_path, values)
+    end
+  end
 
   @spec check_clear_receipt_on_disk(target_info(), clear_receipt()) ::
           :ok | {:error, :write_target_changed}
@@ -1995,19 +2223,30 @@ defmodule Minga.Config.Writer do
 
   defp matches_clear_receipt_on_disk?(_current, _clear_receipt), do: false
 
-  @spec sync_restored_overlay_state(state(), clear_receipt()) :: state()
-  defp sync_restored_overlay_state(state, %{pre_exists?: false, created?: true} = clear_receipt) do
-    {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+  @spec sync_restored_overlay_state(state(), clear_receipt()) ::
+          {:ok | {:error, term()}, state()}
+  defp sync_restored_overlay_state(
+         state,
+         %{target_path: target_path, pre_exists?: false, created?: true} = clear_receipt
+       ) do
+    WriterHistory.record_snapshot(state.history_ledger, state.history_scope, target_path, %{})
 
-    next_state = %{
-      state
-      | values: combined_dirty,
-        dirty_values: combined_dirty,
-        pending_options: combined_pending,
-        loaded_revision: :missing
-    }
+    case merge_restored_pending_edits(state, clear_receipt) do
+      {:ok, combined_dirty, combined_pending} ->
+        next_state = %{
+          state
+          | values: combined_dirty,
+            dirty_values: combined_dirty,
+            pending_options: combined_pending,
+            loaded_revision: :missing
+        }
 
-    finish_reconciled_timer(next_state, combined_dirty != %{})
+        {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
+
+      {:error, _reason} = error ->
+        next_state = %{state | values: state.dirty_values, loaded_revision: :missing}
+        {error, finish_reconciled_timer(next_state, state.dirty_values != %{})}
+    end
   end
 
   defp sync_restored_overlay_state(
@@ -2018,98 +2257,147 @@ defmodule Minga.Config.Writer do
        when is_binary(original_bytes) do
     case parse_strict_overlay_values(original_bytes) do
       {:ok, disk_values} ->
-        {combined_dirty, combined_pending} = merge_restored_pending_edits(state, clear_receipt)
+        WriterHistory.record_snapshot(
+          state.history_ledger,
+          state.history_scope,
+          target_path,
+          disk_values
+        )
 
-        next_state = %{
-          state
-          | values: Map.merge(disk_values, combined_dirty),
-            dirty_values: combined_dirty,
-            pending_options: combined_pending,
-            loaded_revision: capture_written_revision(target_path, original_bytes)
-        }
+        revision = capture_written_revision(target_path, original_bytes)
 
-        finish_reconciled_timer(next_state, combined_dirty != %{})
+        case merge_restored_pending_edits(state, clear_receipt) do
+          {:ok, combined_dirty, combined_pending} ->
+            next_state = %{
+              state
+              | values: Map.merge(disk_values, combined_dirty),
+                dirty_values: combined_dirty,
+                pending_options: combined_pending,
+                loaded_revision: revision
+            }
+
+            {:ok, finish_reconciled_timer(next_state, combined_dirty != %{})}
+
+          {:error, _reason} = error ->
+            next_state = %{
+              state
+              | values: Map.merge(disk_values, state.dirty_values),
+                loaded_revision: revision
+            }
+
+            {error, finish_reconciled_timer(next_state, state.dirty_values != %{})}
+        end
 
       {:error, _reason} ->
-        state
+        unverified_sync_result(state, clear_receipt)
     end
   end
 
-  defp sync_restored_overlay_state(state, _clear_receipt), do: state
+  defp sync_restored_overlay_state(state, clear_receipt),
+    do: unverified_sync_result(state, clear_receipt)
 
   @spec merge_restored_pending_edits(state(), clear_receipt()) ::
-          {%{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
+          {:ok, %{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
+          | {:error, term()}
   defp merge_restored_pending_edits(state, clear_receipt) do
-    clear_seq = Map.get(clear_receipt, :clear_seq)
-    clear_writer_instance = Map.get(clear_receipt, :writer_instance)
+    queued_keys = queued_edit_keys(clear_receipt)
 
-    pre_dirty =
-      clear_receipt
-      |> Map.get(:pre_dirty_values, %{})
-      |> filter_unreplaced_entries(clear_seq, clear_writer_instance, state)
-
-    pre_pending =
-      clear_receipt
-      |> Map.get(:pre_pending_options, %{})
-      |> filter_unreplaced_pending_options(clear_seq, clear_writer_instance, state)
-
-    combined_dirty = Map.merge(pre_dirty, state.dirty_values)
-
-    combined_pending =
-      Map.merge(pre_pending, state.pending_options, fn _server, pre_vals, cur_vals ->
-        Map.merge(pre_vals, cur_vals)
-      end)
-
-    {combined_dirty, combined_pending}
+    if queued_keys == [] do
+      {:ok, state.dirty_values, state.pending_options}
+    else
+      merge_non_empty_pending_edits(state, clear_receipt, queued_keys)
+    end
   end
+
+  @spec merge_non_empty_pending_edits(state(), clear_receipt(), [option_name()]) ::
+          {:ok, %{option_name() => term()}, %{Options.server() => %{option_name() => term()}}}
+          | {:error, term()}
+  defp merge_non_empty_pending_edits(state, clear_receipt, queued_keys) do
+    clear_seq = Map.get(clear_receipt, :clear_seq)
+
+    case resolve_history_mode(state, clear_receipt, clear_seq) do
+      {:ok, mode} ->
+        pre_dirty =
+          clear_receipt
+          |> Map.get(:pre_dirty_values, %{})
+          |> filter_unreplaced_entries(clear_seq, mode, state)
+
+        pre_pending =
+          clear_receipt
+          |> Map.get(:pre_pending_options, %{})
+          |> filter_unreplaced_pending_options(clear_seq, mode, state)
+
+        combined_dirty = Map.merge(pre_dirty, state.dirty_values)
+
+        combined_pending =
+          Map.merge(pre_pending, state.pending_options, fn _server, pre_vals, cur_vals ->
+            Map.merge(pre_vals, cur_vals)
+          end)
+
+        {:ok, combined_dirty, combined_pending}
+
+      :unavailable ->
+        {:error, {:sync_failed, :history_unavailable, queued_keys}}
+    end
+  end
+
+  @spec resolve_history_mode(state(), clear_receipt(), non_neg_integer() | nil) ::
+          {:ok, :ledger | :local} | :unavailable
+  defp resolve_history_mode(state, clear_receipt, clear_seq) when is_integer(clear_seq) do
+    clear_epoch = Map.get(clear_receipt, :history_epoch)
+    clear_scope = Map.get(clear_receipt, :history_scope)
+    clear_writer = Map.get(clear_receipt, :writer_instance)
+    ledger_epoch = WriterHistory.current_epoch(state.history_ledger)
+
+    cond do
+      clear_epoch != nil and ledger_epoch == {:ok, clear_epoch} and
+          clear_scope == state.history_scope ->
+        {:ok, :ledger}
+
+      clear_epoch == nil and ledger_epoch == :unavailable and clear_writer != nil and
+          clear_writer == state.writer_instance ->
+        {:ok, :local}
+
+      true ->
+        :unavailable
+    end
+  end
+
+  defp resolve_history_mode(_state, _clear_receipt, _clear_seq), do: :unavailable
 
   @spec filter_unreplaced_entries(
           %{option_name() => term()},
-          non_neg_integer() | nil,
-          pos_integer() | nil,
+          pos_integer(),
+          :ledger | :local,
           state()
         ) :: %{option_name() => term()}
-  defp filter_unreplaced_entries(entries, clear_seq, clear_writer_instance, state) do
+  defp filter_unreplaced_entries(entries, clear_seq, mode, state) do
     Map.reject(entries, fn {key, _value} ->
-      key_superseded_or_fenced?(key, clear_seq, clear_writer_instance, state)
+      effective_key_version(key, mode, state) > clear_seq
     end)
   end
 
   @spec filter_unreplaced_pending_options(
           %{Options.server() => %{option_name() => term()}},
-          non_neg_integer() | nil,
-          pos_integer() | nil,
+          pos_integer(),
+          :ledger | :local,
           state()
         ) :: %{Options.server() => %{option_name() => term()}}
-  defp filter_unreplaced_pending_options(
-         pending_options,
-         clear_seq,
-         clear_writer_instance,
-         state
-       ) do
+  defp filter_unreplaced_pending_options(pending_options, clear_seq, mode, state) do
     Enum.reduce(pending_options, %{}, fn {server, vals}, acc ->
-      kept = filter_unreplaced_entries(vals, clear_seq, clear_writer_instance, state)
+      kept = filter_unreplaced_entries(vals, clear_seq, mode, state)
       if kept == %{}, do: acc, else: Map.put(acc, server, kept)
     end)
   end
 
-  @spec key_superseded_or_fenced?(
-          option_name(),
-          non_neg_integer() | nil,
-          pos_integer() | nil,
-          state()
-        ) :: boolean()
-  defp key_superseded_or_fenced?(key, clear_seq, clear_writer_instance, state) do
-    cond do
-      clear_writer_instance == nil or clear_writer_instance != state.writer_instance ->
-        true
+  @spec effective_key_version(option_name(), :ledger | :local, state()) :: non_neg_integer()
+  defp effective_key_version(key, :local, state), do: Map.get(state.key_versions, key, 0)
 
-      not is_integer(clear_seq) ->
-        true
-
-      true ->
-        Map.get(state.key_versions, key, 0) > clear_seq
-    end
+  defp effective_key_version(key, :ledger, state) do
+    max(
+      Map.get(state.key_versions, key, 0),
+      WriterHistory.key_version(state.history_ledger, state.history_scope, key)
+    )
   end
 
   @spec verify_expected_clear_target(target_info(), target_info() | nil, keyword()) ::

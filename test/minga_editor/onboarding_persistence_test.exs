@@ -2991,6 +2991,167 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       assert onb.save_error =~ "syntax error"
       assert File.read!(config_path) == original
     end
+
+    test "Finish pair compensation hands off queued edits across Writer restart and surfaces lost edits when Writer stays unavailable" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+
+      # Subcase A: Writer exits during restore_cleared_overlay and stays unavailable ->
+      # disk gui_a is restored and save_error explicitly identifies the lost queued edit keys.
+      config_a = Path.join(dir, "config_a.exs")
+      gui_a = Path.join(dir, "gui_a.exs")
+      File.write!(config_a, original_config)
+      File.write!(gui_a, original_gui)
+      File.chmod!(config_a, 0o600)
+      File.chmod!(gui_a, 0o600)
+
+      writer_a =
+        start_supervised!({Writer, name: nil, path: gui_a, debounce_ms: 10_000}, id: :w_unavail_a)
+
+      assert :ok = Writer.persist(writer_a, :wrap, true)
+      assert :ok = Writer.persist(writer_a, :font_size, 15)
+
+      proxy_a =
+        spawn(fn ->
+          proxy_crash_on_restore_loop(writer_a, fn ->
+            File.write!(config_a, "use Minga.Config\n# external change\n")
+          end)
+        end)
+
+      st_a =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_a,
+          gui_settings_path: gui_a
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy_a)
+
+      assert %Onboarding{} = onb_a = current_onboarding(st_a)
+      assert onb_a.save_error =~ "restored"
+      assert onb_a.save_error =~ ":font_size"
+      assert onb_a.save_error =~ ":wrap"
+      assert onb_a.save_error =~ "could not be re-queued"
+      assert File.read!(gui_a) == original_gui
+
+      # Subcase B: Named Writer crashes during restore_cleared_overlay while a replacement
+      # registers under the same name -> handoff via sync_restored_overlay preserves :font_size.
+      config_b = Path.join(dir, "config_b.exs")
+      gui_b = Path.join(dir, "gui_b.exs")
+      File.write!(config_b, original_config)
+      File.write!(gui_b, original_gui)
+      File.chmod!(config_b, 0o600)
+      File.chmod!(gui_b, 0o600)
+
+      reg_name = :"onboarding_handoff_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :unique, name: reg_name})
+      via_writer = {:via, Registry, {reg_name, :writer}}
+
+      writer_b1 =
+        start_supervised!({Writer, name: nil, path: gui_b, debounce_ms: 10_000}, id: :w_handoff_1)
+
+      assert :ok = Writer.persist(writer_b1, :font_size, 15)
+
+      proxy_b =
+        spawn(fn ->
+          {:ok, _} = Registry.register(reg_name, :writer, :ok)
+
+          proxy_restart_on_restore_loop(
+            reg_name,
+            via_writer,
+            writer_b1,
+            gui_b,
+            fn -> File.write!(config_b, "use Minga.Config\n# external change\n") end
+          )
+        end)
+
+      on_exit(fn ->
+        if Process.whereis(reg_name) do
+          case Registry.lookup(reg_name, :writer) do
+            [{pid, _val}] ->
+              if Process.alive?(pid) and pid != proxy_b, do: GenServer.stop(pid, :normal, 1_000)
+
+            [] ->
+              :ok
+          end
+        end
+      end)
+
+      st_b =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_b,
+          gui_settings_path: gui_b
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: via_writer)
+
+      assert %Onboarding{} = onb_b = current_onboarding(st_b)
+      assert onb_b.save_error =~ "Setup restored"
+      refute onb_b.save_error =~ "could not be re-queued"
+      assert File.read!(gui_b) == original_gui
+      assert :ok = Writer.flush(via_writer)
+      assert File.read!(gui_b) =~ "set :font_size, 15"
+    end
+
+    test "Finish pair compensation carries verified_restored? across harmless post-restore edits on former retargeted file" do
+      dir = tmp_dir()
+      ctx = start_editor("")
+      config_path = Path.join(dir, "config.exs")
+      gui_a = Path.join(dir, "gui_a.exs")
+      gui_b = Path.join(dir, "gui_b.exs")
+      gui_link = Path.join(dir, "gui_settings.exs")
+
+      original_config = "use Minga.Config\nset :theme, :catppuccin_latte\n"
+      original_gui_a = "use Minga.Config\n\nset :theme, :catppuccin_latte\n"
+      original_gui_b = "use Minga.Config\n\nset :tab_width, 4\n"
+
+      File.write!(config_path, original_config)
+      File.write!(gui_a, original_gui_a)
+      File.write!(gui_b, original_gui_b)
+      File.chmod!(config_path, 0o600)
+      File.chmod!(gui_a, 0o600)
+      File.chmod!(gui_b, 0o600)
+      File.ln_s!(gui_a, gui_link)
+
+      real_writer =
+        start_supervised!({Writer, name: nil, path: gui_link, debounce_ms: 10_000}, id: :w_vrest)
+
+      assert :ok = Writer.persist(real_writer, :wrap, true)
+
+      proxy =
+        spawn_link(fn ->
+          proxy_unconfirmed_restore_harmless_edit_loop(
+            real_writer,
+            fn ->
+              File.rm!(gui_link)
+              File.ln_s!(gui_b, gui_link)
+              File.write!(config_path, "use Minga.Config\n# external edit\n")
+            end,
+            gui_a,
+            original_gui_a
+          )
+        end)
+
+      st =
+        OnboardingCommands.open(sync_state(ctx),
+          origin: :setup,
+          config_path: config_path,
+          gui_settings_path: gui_link
+        )
+        |> OnboardingCommands.set_theme(:astrodark)
+        |> OnboardingCommands.finish(writer_server: proxy)
+
+      assert %Onboarding{} = onb = current_onboarding(st)
+      assert onb.save_error =~ "Setup restored"
+      refute onb.save_error =~ "could not be re-queued"
+      assert Writer.pending?(real_writer)
+      assert :ok = Writer.flush(real_writer)
+      assert File.read!(gui_b) =~ "set :wrap, true"
+      assert File.read!(gui_b) =~ "set :tab_width, 4"
+    end
   end
 
   defp state(ctx), do: Minga.Test.Call.state(ctx.editor)
@@ -3167,6 +3328,79 @@ defmodule MingaEditor.OnboardingPersistenceTest do
       {:"$gen_call", from, {:sync_restored_overlay, clear_receipt}} ->
         GenServer.reply(from, Writer.sync_restored_overlay(real_writer, clear_receipt))
         proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+
+      {:"$gen_call", from, {:sync_restored_overlay, clear_receipt, opts}} ->
+        GenServer.reply(from, Writer.sync_restored_overlay(real_writer, clear_receipt, opts))
+        proxy_real_writer_clear_loop(real_writer, before_clear, after_clear)
+    end
+  end
+
+  defp proxy_crash_on_restore_loop(real_writer, on_clear) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_crash_on_restore_loop(real_writer, on_clear)
+
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        result = Writer.clear_options(real_writer, names, opts)
+        on_clear.()
+        GenServer.reply(from, result)
+        proxy_crash_on_restore_loop(real_writer, on_clear)
+
+      {:"$gen_call", _from, {:restore_cleared_overlay, _clear_receipt, _opts}} ->
+        Process.exit(self(), :kill)
+    end
+  end
+
+  defp proxy_restart_on_restore_loop(reg_name, via_writer, real_writer1, gui_path, on_clear) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer1, names, expected_path))
+        proxy_restart_on_restore_loop(reg_name, via_writer, real_writer1, gui_path, on_clear)
+
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        result = Writer.clear_options(real_writer1, names, opts)
+        on_clear.()
+        GenServer.reply(from, result)
+        proxy_restart_on_restore_loop(reg_name, via_writer, real_writer1, gui_path, on_clear)
+
+      {:"$gen_call", _from, {:restore_cleared_overlay, _clear_receipt, _opts}} ->
+        :ok = Registry.unregister(reg_name, :writer)
+
+        {:ok, _replacement} =
+          GenServer.start(Writer, [path: gui_path, debounce_ms: 10_000], name: via_writer)
+
+        Process.exit(self(), :kill)
+    end
+  end
+
+  defp proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a) do
+    receive do
+      {:"$gen_call", from, {:preflight_clear, names, expected_path}} ->
+        GenServer.reply(from, Writer.preflight_clear(real_writer, names, expected_path))
+        proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
+
+      {:"$gen_call", from, {:clear_options, names, opts}} ->
+        result = Writer.clear_options(real_writer, names, opts)
+        on_clear.()
+        GenServer.reply(from, result)
+        proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
+
+      {:"$gen_call", from, {:restore_cleared_overlay, clear_receipt, opts}} ->
+        :ok = Writer.restore_cleared_overlay_target(clear_receipt)
+
+        spawn_simulated_participant(
+          Keyword.get(opts, :commit_observer),
+          fn -> :committed end
+        )
+
+        GenServer.reply(from, {:error, :write_outcome_unconfirmed})
+        proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
+
+      {:"$gen_call", from, {:sync_restored_overlay, clear_receipt, opts}} ->
+        File.write!(gui_a, "# harmless post-restore edit\n" <> original_gui_a)
+        GenServer.reply(from, Writer.sync_restored_overlay(real_writer, clear_receipt, opts))
+        proxy_unconfirmed_restore_harmless_edit_loop(real_writer, on_clear, gui_a, original_gui_a)
     end
   end
 

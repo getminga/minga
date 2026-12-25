@@ -68,6 +68,7 @@ defmodule Minga.Config.OnboardingWriter do
           | :unconfirmed_commit
           | {:committed_unverified, String.t()}
           | {:restored, String.t()}
+          | {:restored_edits_lost, String.t(), term(), [Writer.option_name()]}
           | {:not_restored, String.t(), term()}
           | {:ambiguous, String.t(), term()}
 
@@ -1603,6 +1604,7 @@ defmodule Minga.Config.OnboardingWriter do
 
   @spec comp_restored_path(pair_config_comp() | pair_gui_comp()) :: String.t() | nil
   defp comp_restored_path({:restored, target_path}), do: target_path
+  defp comp_restored_path({:restored_edits_lost, target_path, _reason, _keys}), do: target_path
   defp comp_restored_path(_other), do: nil
 
   @spec describe_unrestored_comp(pair_config_comp() | pair_gui_comp(), String.t()) ::
@@ -1635,6 +1637,15 @@ defmodule Minga.Config.OnboardingWriter do
 
   defp describe_unrestored_comp({:committed_unverified, target}, _gui_display) do
     "#{bounded_display_path(target)} clear committed before verification failed."
+  end
+
+  defp describe_unrestored_comp(
+         {:restored_edits_lost, _target, reason, keys},
+         gui_display
+       ) do
+    keys_text = keys |> Enum.sort() |> Enum.map_join(", ", &":#{&1}")
+
+    "Pending changes to #{keys_text} in #{gui_display} could not be re-queued (#{error_detail(reason)})."
   end
 
   defp describe_unrestored_comp(:unconfirmed_commit, gui_display) do
@@ -1698,6 +1709,7 @@ defmodule Minga.Config.OnboardingWriter do
   defp comp_unrestored_target({:not_restored, target, _snap, _reason}), do: target
   defp comp_unrestored_target({:ambiguous, target, _snap, _reason}), do: target
   defp comp_unrestored_target({:committed_unverified, target}), do: target
+  defp comp_unrestored_target({:restored_edits_lost, target, _reason, _keys}), do: target
   defp comp_unrestored_target({:not_restored, target, _reason}), do: target
   defp comp_unrestored_target({:ambiguous, target, _reason}), do: target
   defp comp_unrestored_target(_other), do: nil
@@ -1935,6 +1947,9 @@ defmodule Minga.Config.OnboardingWriter do
     do: "target directory permissions do not allow safe atomic staging"
 
   defp error_detail(:write_outcome_unconfirmed), do: "write outcome could not be confirmed"
+  defp error_detail(:history_unavailable), do: "edit history across writer restart is unavailable"
+  defp error_detail(:unverified_restore), do: "restored settings file could not be verified"
+  defp error_detail({:sync_failed, reason, _keys}), do: error_detail(reason)
   defp error_detail(:clear_not_committed), do: "clear did not commit"
 
   defp error_detail({:retargeted_not_committed, original_gui_target})

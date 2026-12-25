@@ -7,6 +7,7 @@ defmodule Minga.Config.WriterTest do
   @moduletag timeout: 30_000
 
   alias Minga.Config.Writer
+  alias Minga.Config.WriterHistory
   alias Minga.Test.Call
 
   describe "GUI settings overlay" do
@@ -1443,8 +1444,8 @@ defmodule Minga.Config.WriterTest do
       assert flushed9c =~ "set :tab_width, 8"
       assert flushed9c =~ "set :wrap, true"
 
-      # Subcase H: Restarting Writer after retargeting strictly fences dead-instance pre-clear
-      # edits so the replacement Writer keeps its flushed values (and does not replay stale state).
+      # Subcase H: Restarting Writer keeps transaction-scoped ledger versions so unreplaced
+      # edits (font_size: 15) survive across restarts while newer wrap: false is preserved.
       gui10_a = Path.join(root, "gui10_a.exs")
       gui10_b = Path.join(root, "gui10_b.exs")
       gui10_link = Path.join(root, "gui10.exs")
@@ -1476,17 +1477,44 @@ defmodule Minga.Config.WriterTest do
 
       assert :ok = Writer.restore_cleared_overlay(writer10_b, receipt10)
       assert File.read!(gui10_a) == original7_a
-      refute Writer.pending?(writer10_b)
+      assert Writer.pending?(writer10_b)
       assert :ok = Writer.flush(writer10_b)
 
       flushed10_b = File.read!(gui10_b)
       assert flushed10_b =~ "set :tab_width, 4"
       assert flushed10_b =~ "set :wrap, false"
+      assert flushed10_b =~ "set :font_size, 15"
       refute flushed10_b =~ "set :wrap, true"
-      refute flushed10_b =~ "set :font_size"
 
-      # Subcase I: Even after a second Writer restart clears all in-memory edit history, a fenced
-      # receipt from the earlier Writer instance must not overwrite wrap: false or resurrect a cleared key.
+      # Same-target Writer restart without intervening edit preserves queued font_size: 15.
+      gui10s = Path.join(root, "gui10s.exs")
+      File.write!(gui10s, original7_a)
+      File.chmod!(gui10s, 0o600)
+
+      writer10s_a =
+        start_supervised!({Writer, name: nil, path: gui10s, debounce_ms: 10_000}, id: :w_p10sa)
+
+      assert :ok = Writer.persist(writer10s_a, :font_size, 15)
+      token10s = make_ref()
+
+      assert :ok =
+               Writer.clear_options(writer10s_a, [:theme], commit_observer: {self(), token10s})
+
+      assert_receive {:clear_receipt, ^token10s, receipt10s}
+      :ok = stop_supervised(:w_p10sa)
+
+      writer10s_b =
+        start_supervised!({Writer, name: nil, path: gui10s, debounce_ms: 10_000}, id: :w_p10sb)
+
+      assert :ok = Writer.restore_cleared_overlay(writer10s_b, receipt10s)
+      assert Writer.pending?(writer10s_b)
+      assert :ok = Writer.flush(writer10s_b)
+      flushed10s = File.read!(gui10s)
+      assert flushed10s =~ "set :theme, :catppuccin_latte"
+      assert flushed10s =~ "set :font_size, 15"
+
+      # Subcase I: Across writer_a -> writer_b -> writer_c restarts, a clear or external delete
+      # of :wrap never resurrects :wrap while preserving unreplaced font_size: 15.
       gui11_a = Path.join(root, "gui11_a.exs")
       gui11_b = Path.join(root, "gui11_b.exs")
       gui11_link = Path.join(root, "gui11.exs")
@@ -1528,8 +1556,8 @@ defmodule Minga.Config.WriterTest do
       assert flushed11_b =~ "set :wrap, false"
       refute flushed11_b =~ "set :wrap, true"
 
-      # Post-restart clear/delete of :wrap in writer_b followed by restart into writer_c
-      # must not let receipt12 resurrect wrap: true onto gui12_b.
+      # Post-restart clear_options([:wrap]) in writer_b followed by restart into writer_c
+      # must not resurrect :wrap, while still keeping unreplaced font_size: 15.
       gui12_a = Path.join(root, "gui12_a.exs")
       gui12_b = Path.join(root, "gui12_b.exs")
       gui12_link = Path.join(root, "gui12.exs")
@@ -1544,6 +1572,7 @@ defmodule Minga.Config.WriterTest do
         start_supervised!({Writer, name: nil, path: gui12_link, debounce_ms: 10_000}, id: :w_p12a)
 
       assert :ok = Writer.persist(writer12_a, :wrap, true)
+      assert :ok = Writer.persist(writer12_a, :font_size, 15)
       token12 = make_ref()
       assert :ok = Writer.clear_options(writer12_a, [:theme], commit_observer: {self(), token12})
       assert_receive {:clear_receipt, ^token12, receipt12}
@@ -1563,12 +1592,62 @@ defmodule Minga.Config.WriterTest do
 
       assert :ok = Writer.restore_cleared_overlay(writer12_c, receipt12)
       assert File.read!(gui12_a) == original7_a
-      refute Writer.pending?(writer12_c)
+      assert Writer.pending?(writer12_c)
       assert :ok = Writer.flush(writer12_c)
 
       flushed12_b = File.read!(gui12_b)
       assert flushed12_b =~ "set :tab_width, 4"
+      assert flushed12_b =~ "set :font_size, 15"
       refute flushed12_b =~ "set :wrap"
+
+      # External deletion of :wrap from gui_b while writer_b is down also bumps :wrap on writer_c startup.
+      gui12e_a = Path.join(root, "gui12e_a.exs")
+      gui12e_b = Path.join(root, "gui12e_b.exs")
+      gui12e_link = Path.join(root, "gui12e.exs")
+
+      File.write!(gui12e_a, original7_a)
+      File.write!(gui12e_b, "use Minga.Config\n\nset :tab_width, 4\nset :wrap, true\n")
+      File.chmod!(gui12e_a, 0o600)
+      File.chmod!(gui12e_b, 0o600)
+      File.ln_s!(gui12e_a, gui12e_link)
+
+      writer12e_a =
+        start_supervised!({Writer, name: nil, path: gui12e_link, debounce_ms: 10_000},
+          id: :w_12ea
+        )
+
+      assert :ok = Writer.persist(writer12e_a, :wrap, true)
+      assert :ok = Writer.persist(writer12e_a, :font_size, 15)
+      token12e = make_ref()
+
+      assert :ok =
+               Writer.clear_options(writer12e_a, [:theme], commit_observer: {self(), token12e})
+
+      assert_receive {:clear_receipt, ^token12e, receipt12e}
+
+      File.rm!(gui12e_link)
+      File.ln_s!(gui12e_b, gui12e_link)
+      :ok = stop_supervised(:w_12ea)
+
+      _writer12e_b =
+        start_supervised!({Writer, name: nil, path: gui12e_link, debounce_ms: 10_000},
+          id: :w_12eb
+        )
+
+      :ok = stop_supervised(:w_12eb)
+      # Externally remove :wrap from gui12e_b before writer12e_c starts.
+      File.write!(gui12e_b, "use Minga.Config\n\nset :tab_width, 4\n")
+
+      writer12e_c =
+        start_supervised!({Writer, name: nil, path: gui12e_link, debounce_ms: 10_000},
+          id: :w_12ec
+        )
+
+      assert :ok = Writer.restore_cleared_overlay(writer12e_c, receipt12e)
+      assert :ok = Writer.flush(writer12e_c)
+      flushed12e_b = File.read!(gui12e_b)
+      assert flushed12e_b =~ "set :font_size, 15"
+      refute flushed12e_b =~ "set :wrap"
 
       # Subcase J: Same-instance later clear_options([:wrap]) or reconcile_cleared_options([:wrap])
       # bumps key_versions[:wrap] so rolling back an earlier receipt does not resurrect wrap: true.
@@ -1643,6 +1722,89 @@ defmodule Minga.Config.WriterTest do
       flushed14_b = File.read!(gui14_b)
       assert flushed14_b =~ "set :tab_width, 8"
       refute flushed14_b =~ "set :wrap"
+
+      # Subcase K: Missing or mismatched history_epoch with queued pre-clear edits fails closed
+      # and returns {:sync_failed, :history_unavailable, lost_keys} after restoring disk bytes.
+      gui15_a = Path.join(root, "gui15_a.exs")
+      gui15_b = Path.join(root, "gui15_b.exs")
+      gui15_link = Path.join(root, "gui15.exs")
+
+      File.write!(gui15_a, original7_a)
+      File.write!(gui15_b, original7_b)
+      File.chmod!(gui15_a, 0o600)
+      File.chmod!(gui15_b, 0o600)
+      File.ln_s!(gui15_a, gui15_link)
+
+      ledger15_a = WriterHistory.create_ledger()
+      ledger15_b = WriterHistory.create_ledger()
+
+      on_exit(fn ->
+        WriterHistory.delete_ledger(ledger15_a)
+        WriterHistory.delete_ledger(ledger15_b)
+      end)
+
+      writer15_a =
+        start_supervised!(
+          {Writer, name: nil, path: gui15_link, debounce_ms: 10_000, history_ledger: ledger15_a},
+          id: :w_p15a
+        )
+
+      assert :ok = Writer.persist(writer15_a, :wrap, true)
+      assert :ok = Writer.persist(writer15_a, :font_size, 15)
+      token15 = make_ref()
+      assert :ok = Writer.clear_options(writer15_a, [:theme], commit_observer: {self(), token15})
+      assert_receive {:clear_receipt, ^token15, receipt15}
+
+      File.rm!(gui15_link)
+      File.ln_s!(gui15_b, gui15_link)
+      :ok = stop_supervised(:w_p15a)
+
+      writer15_b =
+        start_supervised!(
+          {Writer, name: nil, path: gui15_link, debounce_ms: 10_000, history_ledger: ledger15_b},
+          id: :w_p15b
+        )
+
+      assert {:error, {:sync_failed, :history_unavailable, [:font_size, :wrap]}} =
+               Writer.restore_cleared_overlay(writer15_b, receipt15)
+
+      assert File.read!(gui15_a) == original7_a
+      refute Writer.pending?(writer15_b)
+      assert File.read!(gui15_b) == original7_b
+
+      # Subcase L: Retargeted sync with verified_restored?: true still requeues unreplaced edits
+      # even when the former target received a harmless later edit after restore succeeded.
+      gui16_a = Path.join(root, "gui16_a.exs")
+      gui16_b = Path.join(root, "gui16_b.exs")
+      gui16_link = Path.join(root, "gui16.exs")
+
+      File.write!(gui16_a, original7_a)
+      File.write!(gui16_b, original7_b)
+      File.chmod!(gui16_a, 0o600)
+      File.chmod!(gui16_b, 0o600)
+      File.ln_s!(gui16_a, gui16_link)
+
+      writer16 =
+        start_supervised!({Writer, name: nil, path: gui16_link, debounce_ms: 10_000}, id: :w_p16)
+
+      assert :ok = Writer.persist(writer16, :wrap, true)
+      token16 = make_ref()
+      assert :ok = Writer.clear_options(writer16, [:theme], commit_observer: {self(), token16})
+      assert_receive {:clear_receipt, ^token16, receipt16}
+
+      File.rm!(gui16_link)
+      File.ln_s!(gui16_b, gui16_link)
+
+      assert :ok = Writer.restore_cleared_overlay_target(receipt16)
+      assert File.read!(gui16_a) == original7_a
+
+      # Harmless edit lands on former target gui16_a AFTER restore succeeded.
+      File.write!(gui16_a, "# harmless later comment\n" <> original7_a)
+
+      assert :ok = Writer.sync_restored_overlay(writer16, receipt16, verified_restored?: true)
+      assert Writer.pending?(writer16)
+      assert :ok = Writer.flush(writer16)
+      assert File.read!(gui16_b) =~ "set :wrap, true"
     end
   end
 

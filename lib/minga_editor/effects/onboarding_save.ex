@@ -914,6 +914,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
 
   defp summarize_gui_comp({:restored, target_path}), do: "restored(#{target_path})"
 
+  defp summarize_gui_comp({:restored_edits_lost, target_path, reason, keys}) do
+    "restored_edits_lost(#{target_path}, #{length(keys)}, #{summarize_reason(reason)})"
+  end
+
   defp summarize_gui_comp({status_tag, target_path, reason}) do
     "#{status_tag}(#{target_path}, #{summarize_reason(reason)})"
   end
@@ -967,8 +971,13 @@ defmodule MingaEditor.Effects.OnboardingSave do
       )
 
     case restore_result do
+      {:error, {:sync_failed, sync_reason, lost_keys}} ->
+        drain_commit_observer(restore_token)
+        {:restored_edits_lost, target_path, sync_reason, lost_keys}
+
       {:error, reason} when reason in [:noproc, :writer_exited] ->
         handle_writer_unavailable_overlay_restore(
+          ctx.writer_server,
           restore_token,
           reason,
           clear_receipt,
@@ -982,18 +991,20 @@ defmodule MingaEditor.Effects.OnboardingSave do
           ctx.writer_server,
           clear_receipt,
           direct_receipt,
-          true
+          false
         )
     end
   end
 
   @spec handle_writer_unavailable_overlay_restore(
+          GenServer.server() | nil,
           reference(),
           term(),
           Writer.clear_receipt(),
           Writer.clear_receipt()
         ) :: OnboardingWriter.pair_gui_comp()
   defp handle_writer_unavailable_overlay_restore(
+         writer_server,
          restore_token,
          reason,
          %{target_path: target_path} = clear_receipt,
@@ -1013,10 +1024,10 @@ defmodule MingaEditor.Effects.OnboardingSave do
         reconcile_overlay_target_restore_result(
           direct_result,
           direct_token,
-          nil,
+          writer_server,
           clear_receipt,
           direct_receipt,
-          false
+          true
         )
 
       worker ->
@@ -1024,7 +1035,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
         drain_commit_observer(restore_token)
 
         case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
-          :restored -> {:restored, target_path}
+          :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
           :not_restored -> {:not_restored, target_path, reason}
           :ambiguous -> {:ambiguous, target_path, reason}
         end
@@ -1042,13 +1053,16 @@ defmodule MingaEditor.Effects.OnboardingSave do
   defp reconcile_overlay_target_restore_result(
          :ok,
          restore_token,
-         _writer_server,
-         %{target_path: target_path},
+         writer_server,
+         %{target_path: target_path} = clear_receipt,
          _direct_receipt,
-         _sync_writer?
+         handoff_writer?
        ) do
     drain_commit_observer(restore_token)
-    {:restored, target_path}
+
+    if handoff_writer?,
+      do: finalize_verified_overlay_restore(writer_server, clear_receipt),
+      else: {:restored, target_path}
   end
 
   defp reconcile_overlay_target_restore_result(
@@ -1057,7 +1071,7 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          %{target_path: target_path} = clear_receipt,
          direct_receipt,
-         sync_writer?
+         _handoff_writer?
        ) do
     status =
       case take_commit_participant(restore_token) do
@@ -1068,18 +1082,9 @@ defmodule MingaEditor.Effects.OnboardingSave do
     drain_commit_observer(restore_token)
 
     case resolve_overlay_restore_participant(status, target_path, direct_receipt) do
-      :restored ->
-        if sync_writer? and writer_server != nil do
-          Writer.sync_restored_overlay(writer_server, clear_receipt)
-        end
-
-        {:restored, target_path}
-
-      :not_restored ->
-        {:not_restored, target_path, :write_outcome_unconfirmed}
-
-      :ambiguous ->
-        {:ambiguous, target_path, :write_outcome_unconfirmed}
+      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
+      :not_restored -> {:not_restored, target_path, :write_outcome_unconfirmed}
+      :ambiguous -> {:ambiguous, target_path, :write_outcome_unconfirmed}
     end
   end
 
@@ -1089,25 +1094,47 @@ defmodule MingaEditor.Effects.OnboardingSave do
          writer_server,
          %{target_path: target_path} = clear_receipt,
          direct_receipt,
-         sync_writer?
+         _handoff_writer?
        ) do
     drain_commit_observer(restore_token)
 
     case Writer.verify_restored_overlay(target_path, direct_receipt, :noproc) do
-      :restored ->
-        if sync_writer? and writer_server != nil do
-          Writer.sync_restored_overlay(writer_server, clear_receipt)
-        end
-
-        {:restored, target_path}
-
-      :not_restored ->
-        {:not_restored, target_path, reason}
-
-      :ambiguous ->
-        {:ambiguous, target_path, reason}
+      :restored -> finalize_verified_overlay_restore(writer_server, clear_receipt)
+      :not_restored -> {:not_restored, target_path, reason}
+      :ambiguous -> {:ambiguous, target_path, reason}
     end
   end
+
+  @spec finalize_verified_overlay_restore(GenServer.server() | nil, Writer.clear_receipt()) ::
+          OnboardingWriter.pair_gui_comp()
+  defp finalize_verified_overlay_restore(nil, %{target_path: target_path} = clear_receipt) do
+    sync_failure_result(target_path, :noproc, Writer.queued_edit_keys(clear_receipt))
+  end
+
+  defp finalize_verified_overlay_restore(
+         writer_server,
+         %{target_path: target_path} = clear_receipt
+       ) do
+    lost_keys = Writer.queued_edit_keys(clear_receipt)
+
+    case Writer.sync_restored_overlay(writer_server, clear_receipt, verified_restored?: true) do
+      :ok ->
+        {:restored, target_path}
+
+      {:error, {:sync_failed, reason, failed_keys}} ->
+        {:restored_edits_lost, target_path, reason, failed_keys}
+
+      {:error, reason} ->
+        sync_failure_result(target_path, reason, lost_keys)
+    end
+  end
+
+  @spec sync_failure_result(String.t(), term(), [Writer.option_name()]) ::
+          OnboardingWriter.pair_gui_comp()
+  defp sync_failure_result(target_path, _reason, []), do: {:restored, target_path}
+
+  defp sync_failure_result(target_path, reason, lost_keys),
+    do: {:restored_edits_lost, target_path, reason, lost_keys}
 
   @spec resolve_overlay_restore_participant(
           :committed
