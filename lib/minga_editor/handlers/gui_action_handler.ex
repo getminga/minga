@@ -53,6 +53,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   alias MingaEditor.Mouse.BufferScroll
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
   alias MingaEditor.PickerUI
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Session.State
   alias MingaEditor.Target
   alias MingaEditor.VimState
@@ -510,22 +511,31 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:surface_action, 192, 1, action_id, row_id}) do
-    case {action_id, row_id} do
-      {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
-      {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
-      {"composer_submit", 0} -> Commands.Launchpad.submit_composer(state)
-      {"composer_insert_newline", 0} -> Commands.Launchpad.insert_composer_newline(state)
-      {"pick_model", 0} -> Commands.Launchpad.pick_model(state)
-      {"review", 0} -> Commands.Launchpad.review(state)
-      _unknown -> state
+    if EmptyStateBuilder.home_displayed?(state) do
+      case {action_id, row_id} do
+        {"composer_focus", 1} -> Commands.Launchpad.focus_composer(state)
+        {"composer_focus", 0} -> Commands.Launchpad.blur_composer(state)
+        {"composer_submit", 0} -> Commands.Launchpad.submit_composer(state)
+        {"composer_insert_newline", 0} -> Commands.Launchpad.insert_composer_newline(state)
+        {"pick_model", 0} -> Commands.Launchpad.pick_model(state)
+        {"review", 0} -> Commands.Launchpad.review(state)
+        _unknown -> state
+      end
+    else
+      state
     end
   end
 
   defp dispatch_action(
          state,
          {:surface_action_payload, 192, 1, "composer_change", 0, 0, text}
-       ),
-       do: Commands.Launchpad.change_composer(state, text)
+       ) do
+    if EmptyStateBuilder.home_displayed?(state) do
+      Commands.Launchpad.change_composer(state, text)
+    else
+      state
+    end
+  end
 
   defp dispatch_action(state, {:surface_action, 193, 1, action_id, row_id}) do
     case {action_id, row_id} do

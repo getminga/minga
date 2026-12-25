@@ -609,6 +609,37 @@ defmodule MingaEditor.ProjectHomeTest do
     assert editor_state(editor).shell_runtime.state.modal == {:new_project, initial_modal}
   end
 
+  test "delayed surface 192 actions are ignored once Home is no longer displayed", ctx do
+    editor = open_home(ctx)
+    assert MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(editor_state(editor))
+
+    # Open the first recent file so the active window switches away from {:empty, :semantic}.
+    send_keys_sync(editor, "1")
+    refute showing_home?(editor)
+
+    # Keep a %Launchpad{} struct on state (as happens when a delayed Home event arrives after leaving Home).
+    before =
+      case editor_state(editor) do
+        %{workspace: %{launchpad: %MingaEditor.State.Launchpad{}}} = st ->
+          st
+
+        st ->
+          %{st | workspace: %{st.workspace | launchpad: MingaEditor.State.Launchpad.new()}}
+      end
+
+    refute MingaEditor.RenderModel.UI.EmptyStateBuilder.home_displayed?(before)
+
+    for action <- [
+          {:surface_action, 192, 1, "pick_model", 0},
+          {:surface_action, 192, 1, "review", 0},
+          {:surface_action, 192, 1, "composer_submit", 0},
+          {:surface_action, 192, 1, "composer_focus", 1},
+          {:surface_action_payload, 192, 1, "composer_change", 0, 0, "Stale draft"}
+        ] do
+      assert MingaEditor.Handlers.GuiActionHandler.dispatch(before, action) == before
+    end
+  end
+
   test "1 opens the first recent file in place of the home", ctx do
     editor = open_home(ctx)
 

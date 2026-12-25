@@ -65,17 +65,33 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
        when is_atom(command) and is_binary(label) and is_binary(key),
        do: %EmptyList.Action{id: Atom.to_string(command), key: key, label: label}
 
+  @doc """
+  Returns true when the Home surface is currently displayed as the active window.
+
+  Supports both render `Context.t()` and `EditorState.t()` so outbound action gates match the exact condition used to render Home.
+  """
+  @spec home_displayed?(Context.t() | EditorState.t()) :: boolean()
+  def home_displayed?(%Context{workspace: %{launchpad: %Launchpad{}}, windows: %Windows{} = ws}),
+    do: active_home_window?(ws)
+
+  def home_displayed?(%{workspace: %{launchpad: %Launchpad{}, windows: %Windows{} = ws}}),
+    do: active_home_window?(ws)
+
+  def home_displayed?(_other), do: false
+
+  @spec active_home_window?(Windows.t()) :: boolean()
+  defp active_home_window?(windows),
+    do: match?(%{content: {:empty, :semantic}}, Windows.active_struct(windows))
+
   @spec build(Context.t()) :: EmptyState.t()
   def build(
         %Context{workspace: %{launchpad: %Launchpad{} = home}, windows: %Windows{} = windows} =
           ctx
       ) do
-    case Windows.active_struct(windows) do
-      %{content: {:empty, :semantic}} ->
-        build_visible(ctx, home)
-
-      _other ->
-        %EmptyState{visible?: false}
+    if active_home_window?(windows) do
+      build_visible(ctx, home)
+    else
+      %EmptyState{visible?: false}
     end
   end
 
