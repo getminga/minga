@@ -3500,6 +3500,207 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       refute File.exists?(Path.join(canon_target, "keep_in_scratch.ex"))
     end
 
+    test "preserves superseded commit outcome and reports where scratch files remain when Move 2 moves the chat before Move 1 settles",
+         %{tmp_dir: dir} do
+      session_id = "session-superseded-settle-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "notes.ex")
+      File.write!(scratch_file, "from scratch\n")
+
+      proj_1 = Path.join(dir, "superseded-settle-proj-1")
+      proj_2 = Path.join(dir, "superseded-settle-proj-2")
+      File.mkdir_p!(Path.join(proj_1, ".git"))
+      File.mkdir_p!(Path.join(proj_2, ".git"))
+      {:ok, canon_1} = Minga.Project.Root.canonical_path(proj_1)
+      {:ok, canon_2} = Minga.Project.Root.canonical_path(proj_2)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:superseded_move_1_blocked, self()})
+
+          receive do
+            :proceed_superseded_move_1 -> :ok
+          end
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:superseded_settle_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_1) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_1 =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + 10_000
+          ]
+        )
+
+      assert_receive {:superseded_move_1_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_1, :prompt, {:error, :move_timed_out}} =
+                        timed_out_1}
+
+      # Release Move 1 so it commits canon_1 (seq 1), then move the chat to canon_2 (seq 2)
+      # before Move 1's settle probe queries Session.
+      send(gate_pid, :proceed_superseded_move_1)
+
+      after_move_2 =
+        state_0
+        |> ProjectMove.handle_tool_request(session_id, canon_2, false)
+        |> await_event()
+        |> await_event()
+
+      assert Session.working_folder(session) == {:project, canon_2}
+      assert Session.move_commit_seq(session) == 2
+      assert after_move_2.workspace.file_tree.project_root == canon_2
+
+      _during_probe = ProjectMove.receive_event(moving_1, timed_out_1)
+
+      assert_receive {:project_move_event,
+                      {:settled, %{commit_receipt: {:committed, 1}}, ^session_id,
+                       {:committed, {:error, {:superseded_scratch_transfer, ^scratch, _}}}} =
+                        settled_1}
+
+      final_state = ProjectMove.receive_event(after_move_2, settled_1)
+
+      refute ProjectMove.moving_session?(final_state, session)
+      assert Session.working_folder(session) == {:project, canon_2}
+      assert final_state.workspace.file_tree.project_root == canon_2
+      assert File.read!(scratch_file) == "from scratch\n"
+      refute File.exists?(Path.join(canon_1, "notes.ex"))
+      refute File.exists?(Path.join(canon_2, "notes.ex"))
+
+      assert [%{level: :error, title: title, body: body}] =
+               final_state.feedback.notifications.items
+
+      assert title =~ "Could not finish scratch transfer"
+      assert body =~ Project.collapse_home(canon_2)
+      assert body =~ Project.collapse_home(scratch_dir)
+    end
+
+    test "refuses scratch transfer with :destination_changed while preserving committed move when destination directory is replaced before settlement",
+         %{tmp_dir: dir} do
+      session_id = "session-dest-replaced-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+      on_exit(fn -> File.rm_rf(scratch_dir) end)
+
+      scratch_file = Path.join(scratch_dir, "notes.ex")
+      File.write!(scratch_file, "keep safe\n")
+
+      target_dir = Path.join(dir, "dest-replaced-target")
+      moved_away = Path.join(dir, "dest-replaced-original")
+      File.mkdir_p!(Path.join(target_dir, ".git"))
+      {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+      test_pid = self()
+      starts = :atomics.new(1, [])
+
+      on_start = fn _opts ->
+        if :atomics.add_get(starts, 1, 1) == 2 do
+          send(test_pid, {:dest_replace_blocked, self()})
+
+          receive do
+            :proceed_dest_replace -> :ok
+          end
+        end
+      end
+
+      session =
+        start_supervised!(
+          {Session,
+           session_id: session_id,
+           provider: PostCommitHookProvider,
+           persist?: false,
+           model_name: "anthropic/claude-sonnet-4",
+           credentials_snapshot_fn: fn -> MingaAgent.Credentials.Snapshot.new(%{}, nil) end,
+           provider_opts: [
+             working_folder: scratch,
+             project_root: scratch_dir,
+             on_start: on_start
+           ]},
+          id: {:dest_replace_session, System.unique_integer([:positive])}
+        )
+
+      state_0 = attach_session(make_state(dir), session_id, session)
+      prompted = state_0 |> ProjectMove.submit_target(canon_target) |> await_event()
+
+      assert {:prompt,
+              %{prompt_ui: %{handler: MoveToProjectConfirm, context: %{pending: pending}}}} =
+               prompted.shell_runtime.state.modal
+
+      moving_state =
+        ProjectMove.confirm_scratch_move(prompted, pending, true,
+          session_call_opts: [
+            timeout: 40,
+            probe_timeout: 40,
+            deadline_ms: System.monotonic_time(:millisecond) + 10_000
+          ]
+        )
+
+      assert_receive {:dest_replace_blocked, gate_pid}
+
+      assert_receive {:project_move_event,
+                      {:moved, _, ^session_id, ^canon_target, :prompt, {:error, :move_timed_out}} =
+                        timed_out_evt}
+
+      # Release Session so it commits canon_target, then replace canon_target on disk
+      # before the settle probe runs scratch transfer.
+      send(gate_pid, :proceed_dest_replace)
+      assert {:project, ^canon_target} = Session.working_folder(session)
+
+      File.rename!(canon_target, moved_away)
+      File.mkdir_p!(Path.join(canon_target, ".git"))
+
+      during_probe = ProjectMove.receive_event(moving_state, timed_out_evt)
+
+      assert_receive {:project_move_event,
+                      {:settled, %{commit_receipt: {:committed, 1}}, ^session_id,
+                       {:committed, {:error, {:destination_changed, ^canon_target}}}} =
+                        settled_evt}
+
+      final_state = ProjectMove.receive_event(during_probe, settled_evt)
+
+      refute ProjectMove.moving_session?(final_state, session)
+      assert Session.working_folder(session) == {:project, canon_target}
+      assert final_state.workspace.file_tree.project_root == canon_target
+      assert File.read!(scratch_file) == "keep safe\n"
+      refute File.exists?(Path.join(canon_target, "notes.ex"))
+
+      assert [%{level: :error, title: title, body: body}] =
+               final_state.feedback.notifications.items
+
+      assert title =~ "Moved chat to"
+      assert title =~ "scratch transfer failed"
+      assert body =~ "changed or disappeared"
+    end
+
     test "unreviewed_edits?/3 short-circuits when no review is pending and uses worker-captured prefixes for mounted reviews",
          %{tmp_dir: dir} do
       session_id = "session-editor-prefixes-#{System.unique_integer([:positive])}"
