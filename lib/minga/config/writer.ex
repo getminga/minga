@@ -649,27 +649,41 @@ defmodule Minga.Config.Writer do
 
   defp set_reloading_state(state, true), do: %{state | reloading?: true}
 
-  defp set_reloading_state(%{dirty?: true, timer: nil} = state, false) do
+  defp set_reloading_state(state, false) do
+    next_state =
+      state
+      |> apply_and_retire_pending_options()
+      |> Map.put(:reloading?, false)
+
+    if next_state.dirty? and next_state.timer == nil,
+      do: schedule_flush(next_state),
+      else: next_state
+  end
+
+  @spec apply_and_retire_pending_options(state()) :: state()
+  defp apply_and_retire_pending_options(%{pending_options: pending} = state)
+       when map_size(pending) == 0,
+       do: state
+
+  defp apply_and_retire_pending_options(state) do
     Enum.each(state.pending_options, fn {server, values} -> apply_options(server, values) end)
     retire_seq = System.unique_integer([:monotonic, :positive])
 
-    pending_keys =
-      Enum.flat_map(state.pending_options, fn {_srv, vals} -> Map.keys(vals) end)
+    state.pending_options
+    |> pending_option_keys()
+    |> Enum.each(fn key ->
+      seq = Map.get(state.persist_versions, key, retire_seq)
 
-    WriterHistory.retire_queued_pending_options(
-      state.history_ledger,
-      state.history_scope,
-      pending_keys,
-      retire_seq
-    )
+      WriterHistory.retire_queued_pending_options(
+        state.history_ledger,
+        state.history_scope,
+        [key],
+        seq
+      )
+    end)
 
-    state
-    |> Map.put(:reloading?, false)
-    |> Map.put(:pending_options, %{})
-    |> schedule_flush()
+    %{state | pending_options: %{}}
   end
-
-  defp set_reloading_state(state, false), do: %{state | reloading?: false}
 
   @spec apply_options(Options.server(), %{option_name() => term()}) :: :ok
   defp apply_options(options_server, values) do

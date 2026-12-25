@@ -126,6 +126,110 @@ defmodule Minga.Config.WriterTest do
       assert File.read!(path) =~ ~s(set :agent_thinking_level, "high")
     end
 
+    test "model defaults accepted during reload survive Writer restart and reapply when reload completes" do
+      alias Minga.Config.Options
+
+      ledger = WriterHistory.create_ledger()
+      on_exit(fn -> WriterHistory.delete_ledger(ledger) end)
+
+      # Subcase A: replacement Writer has dirty?: true and timer != nil when set_reloading(false) runs.
+      path_a = tmp_path("gui_settings_model_reload_restart_a.exs")
+      options_a = start_supervised!({Options, name: nil}, id: :opts_reload_a)
+
+      {:ok, writer_a1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path_a,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path_a
+        )
+
+      assert :ok = Writer.set_reloading(writer_a1, true)
+
+      assert :ok =
+               Writer.persist_options(writer_a1, options_a, %{
+                 agent_model: "ms2_selected",
+                 agent_thinking_level: "high"
+               })
+
+      assert {:ok, _} = Options.set(options_a, :agent_model, "openai:old")
+      assert {:ok, _} = Options.set(options_a, :agent_thinking_level, "low")
+
+      ref_a1 = Process.monitor(writer_a1)
+      Process.exit(writer_a1, :kill)
+      assert_receive {:DOWN, ^ref_a1, :process, ^writer_a1, :killed}
+
+      {:ok, writer_a2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path_a,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path_a
+        )
+
+      on_exit(fn ->
+        if Process.alive?(writer_a2), do: GenServer.stop(writer_a2, :normal, 1_000)
+      end)
+
+      assert Writer.pending?(writer_a2)
+
+      assert %{^options_a => %{agent_model: {"ms2_selected", _}}} =
+               WriterHistory.queued_pending_options(ledger, path_a)
+
+      assert :ok = Writer.set_reloading(writer_a2, false)
+      assert Options.get(options_a, :agent_model) == "ms2_selected"
+      assert Options.get(options_a, :agent_thinking_level) == "high"
+      assert WriterHistory.queued_pending_options(ledger, path_a) == %{}
+
+      assert :ok = Writer.flush(writer_a2)
+      content_a = File.read!(path_a)
+      assert content_a =~ ~s(set :agent_model, "ms2_selected")
+      assert content_a =~ ~s(set :agent_thinking_level, "high")
+      assert WriterHistory.queued_edits(ledger, path_a) == %{}
+
+      # Subcase B: replacement Writer flushed (dirty?: false, timer == nil) before set_reloading(false).
+      path_b = tmp_path("gui_settings_model_reload_restart_b.exs")
+      options_b = start_supervised!({Options, name: nil}, id: :opts_reload_b)
+
+      {:ok, writer_b1} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path_b,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path_b
+        )
+
+      assert :ok = Writer.set_reloading(writer_b1, true)
+      assert :ok = Writer.persist_options(writer_b1, options_b, %{agent_model: "ms2_selected"})
+      assert {:ok, _} = Options.set(options_b, :agent_model, "openai:old")
+
+      ref_b1 = Process.monitor(writer_b1)
+      Process.exit(writer_b1, :kill)
+      assert_receive {:DOWN, ^ref_b1, :process, ^writer_b1, :killed}
+
+      {:ok, writer_b2} =
+        GenServer.start(Writer,
+          name: nil,
+          path: path_b,
+          debounce_ms: 10_000,
+          history_ledger: ledger,
+          history_scope: path_b
+        )
+
+      on_exit(fn ->
+        if Process.alive?(writer_b2), do: GenServer.stop(writer_b2, :normal, 1_000)
+      end)
+
+      assert :ok = Writer.flush(writer_b2)
+      refute Writer.pending?(writer_b2)
+      assert :ok = Writer.set_reloading(writer_b2, false)
+      assert Options.get(options_b, :agent_model) == "ms2_selected"
+      assert WriterHistory.queued_pending_options(ledger, path_b) == %{}
+    end
+
     test "write errors do not crash the writer" do
       file_parent = tmp_path("not_a_directory")
       File.mkdir_p!(Path.dirname(file_parent))
