@@ -1551,7 +1551,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
       assert File.read!(src_a) == "v1-a"
       assert File.read!(src_z) == "v1-z"
 
-      # 2. Atomic save replaces src a_file.txt during staging; commit cleanup retains newer src a_file.txt and reports incomplete_transfer.
+      # 2. Atomic save replaces src a_file.txt during staging; commit boundary rejects move and rolls back staged copies while keeping newer src a_file.txt.
       dst_exdev = Path.join(dir, "replace-src-exdev")
       File.mkdir_p!(dst_exdev)
       {:ok, canon_exdev} = Minga.Project.Root.canonical_path(dst_exdev)
@@ -1571,7 +1571,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
         File.ln(tmp, dst)
       end
 
-      assert {:error, {:incomplete_transfer, ^canon_exdev, [^src_a]}} =
+      assert {:error, {:file_move_failed, ^src_a, :source_changed}} =
                ProjectMove.execute_move_io(
                  session,
                  scratch,
@@ -1580,11 +1580,12 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  link_fn: replace_src_on_z
                )
 
-      assert File.read!(Path.join(canon_exdev, "a_file.txt")) == "v1-a"
-      assert File.read!(Path.join(canon_exdev, "z_file.txt")) == "v1-z"
+      assert Session.working_folder(session) == scratch
+      refute File.exists?(Path.join(canon_exdev, "a_file.txt"))
+      refute File.exists?(Path.join(canon_exdev, "z_file.txt"))
       assert File.read!(src_a) == "newer-source-never-copied"
-      refute File.exists?(src_z)
-      refute File.exists?(ro_dir)
+      assert File.exists?(src_z)
+      assert File.dir?(ro_dir)
     end
 
     test "preserves replacement file when hard-link destination is swapped before fingerprinting",
@@ -1911,7 +1912,7 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
           provider_opts: [working_folder: folder_unlink, project_root: scratch_unlink]
         )
 
-      assert {:error, {:incomplete_transfer, ^canon_unlink, [^src_locked]}} =
+      assert {:error, {:file_move_failed, ^src_locked, {:cleanup_failed, :eacces}}} =
                ProjectMove.execute_move_io(
                  session_unlink,
                  folder_unlink,
@@ -1919,8 +1920,157 @@ defmodule MingaEditor.Agent.ProjectMoveTest do
                  true
                )
 
+      assert Session.working_folder(session_unlink) == folder_unlink
       assert File.read!(src_locked) == "still-here"
-      assert File.read!(Path.join(canon_unlink, "locked.txt")) == "still-here"
+      refute File.exists?(Path.join(canon_unlink, "locked.txt"))
+    end
+
+    test "commit boundary rejects source edits and children added to empty staged dirs during provider startup",
+         %{tmp_dir: dir} do
+      defmodule StartupHookProvider do
+        @behaviour MingaAgent.Provider
+
+        @impl true
+        def start_link(opts) do
+          if is_function(opts[:on_startup], 1), do: opts[:on_startup].(opts[:working_folder])
+          Minga.Test.StubProvider.start_link(opts)
+        end
+
+        @impl true
+        defdelegate send_prompt(pid, content), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate abort(pid), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate get_state(pid), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate get_messages(pid), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate set_model(pid, model), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate respond_to_approval(pid, id, decision), to: Minga.Test.StubProvider
+
+        @impl true
+        defdelegate new_session(pid), to: Minga.Test.StubProvider
+      end
+
+      # Case 1: same-name source file edited during provider startup.
+      id_edit = "session-startup-edit-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_edit} = folder_edit = WorkingFolder.scratch(id_edit)
+      on_exit(fn -> File.rm_rf(scratch_edit) end)
+      src_edit = Path.join(scratch_edit, "notes.txt")
+      File.write!(src_edit, "v1")
+
+      target_edit = Path.join(dir, "startup-edit-target")
+      File.mkdir_p!(Path.join(target_edit, ".git"))
+      {:ok, canon_edit} = Minga.Project.Root.canonical_path(target_edit)
+
+      session_edit =
+        start_session(
+          session_id: id_edit,
+          provider: StartupHookProvider,
+          provider_opts: [
+            working_folder: folder_edit,
+            project_root: scratch_edit,
+            on_startup: fn
+              {:project, ^canon_edit} -> File.write!(src_edit, "v2-during-startup")
+              _ -> :ok
+            end
+          ]
+        )
+
+      assert {:error, {:file_move_failed, ^src_edit, :source_changed}} =
+               ProjectMove.execute_move_io(
+                 session_edit,
+                 folder_edit,
+                 {:existing, canon_edit},
+                 true
+               )
+
+      assert Session.working_folder(session_edit) == folder_edit
+      assert File.read!(src_edit) == "v2-during-startup"
+      refute File.exists?(Path.join(canon_edit, "notes.txt"))
+
+      # Case 2: child added inside an empty staged directory during provider startup.
+      id_empty = "session-startup-empty-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_empty} = folder_empty = WorkingFolder.scratch(id_empty)
+      on_exit(fn -> File.rm_rf(scratch_empty) end)
+      empty_sub = Path.join(scratch_empty, "empty_sub")
+      File.mkdir_p!(empty_sub)
+      late_nested = Path.join(empty_sub, "late.txt")
+
+      target_empty = Path.join(dir, "startup-empty-target")
+      File.mkdir_p!(Path.join(target_empty, ".git"))
+      {:ok, canon_empty} = Minga.Project.Root.canonical_path(target_empty)
+
+      session_empty =
+        start_session(
+          session_id: id_empty,
+          provider: StartupHookProvider,
+          provider_opts: [
+            working_folder: folder_empty,
+            project_root: scratch_empty,
+            on_startup: fn
+              {:project, ^canon_empty} -> File.write!(late_nested, "added-in-empty-dir")
+              _ -> :ok
+            end
+          ]
+        )
+
+      assert {:error, {:file_move_failed, ^late_nested, :source_changed}} =
+               ProjectMove.execute_move_io(
+                 session_empty,
+                 folder_empty,
+                 {:existing, canon_empty},
+                 true
+               )
+
+      assert Session.working_folder(session_empty) == folder_empty
+      assert File.read!(late_nested) == "added-in-empty-dir"
+      refute File.exists?(Path.join(canon_empty, "empty_sub"))
+    end
+
+    test "refuses move before committing when scratch root is readable but not writable",
+         %{tmp_dir: dir} do
+      session_id = "session-ro-scratch-#{System.unique_integer([:positive])}"
+      {:scratch, scratch_dir} = scratch = WorkingFolder.scratch(session_id)
+
+      on_exit(fn ->
+        if File.exists?(scratch_dir), do: File.chmod(scratch_dir, 0o700)
+        File.rm_rf(scratch_dir)
+      end)
+
+      src_file = Path.join(scratch_dir, "keep.txt")
+      File.write!(src_file, "stay-in-scratch")
+      File.chmod!(scratch_dir, 0o500)
+
+      case File.stat(scratch_dir) do
+        {:ok, %File.Stat{access: :read_write}} ->
+          # Running as root bypasses POSIX directory write checks.
+          assert true
+
+        {:ok, %File.Stat{}} ->
+          target_dir = Path.join(dir, "ro-scratch-target")
+          File.mkdir_p!(Path.join(target_dir, ".git"))
+          {:ok, canon_target} = Minga.Project.Root.canonical_path(target_dir)
+
+          session =
+            start_session(
+              session_id: session_id,
+              provider_opts: [working_folder: scratch, project_root: scratch_dir]
+            )
+
+          assert {:error, {:file_move_failed, ^scratch_dir, :eacces}} =
+                   ProjectMove.execute_move_io(session, scratch, {:existing, canon_target}, true)
+
+          assert Session.working_folder(session) == scratch
+          assert File.read!(src_file) == "stay-in-scratch"
+          refute File.exists?(Path.join(canon_target, "keep.txt"))
+      end
     end
 
     test "same-volume staging creates independent copies so editing destination does not mutate scratch",

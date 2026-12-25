@@ -532,7 +532,8 @@ defmodule MingaEditor.Agent.ProjectMove do
       :ok ->
         :ok
 
-      {:error, {:destination_changed, _src, _dst}} ->
+      {:error, {kind, _src, _reason}}
+      when kind in [:destination_changed, :cleanup_failed_before_unlink] ->
         all_sources = staged |> Enum.map(&staged_src/1) |> Enum.sort()
         {:error, {:incomplete_transfer, target_dir, all_sources}}
 
@@ -805,8 +806,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec verify_commit_boundary(WorkingFolder.t(), [staged_item()], boolean()) ::
           :ok | {:error, move_error()}
   defp verify_commit_boundary({:scratch, scratch_dir}, staged, true) do
-    with :ok <- map_destination_changed(verify_all_staged_destinations(staged)) do
-      verify_no_unlisted_source_entries(scratch_dir, staged)
+    with :ok <- map_destination_changed(verify_all_staged_destinations(staged)),
+         :ok <- verify_all_staged_sources(staged),
+         :ok <- verify_no_unlisted_source_entries(scratch_dir, staged) do
+      verify_source_dirs_removable(scratch_dir, staged)
     end
   end
 
@@ -863,7 +866,12 @@ defmodule MingaEditor.Agent.ProjectMove do
         {:ok, target_info.canonical, target_info.created?, move_files?}
 
       {:error, {:destination_changed, src, dst}} ->
-        restore_or_keep_both(session, ref, source, target_info, staged, src, dst, opts)
+        error = {:file_move_failed, src, {:destination_changed, dst}}
+        restore_or_keep_both(session, ref, source, target_info, staged, error, opts)
+
+      {:error, {:cleanup_failed_before_unlink, src, reason}} ->
+        error = {:file_move_failed, src, {:cleanup_failed, reason}}
+        restore_or_keep_both(session, ref, source, target_info, staged, error, opts)
 
       {:error, reason} ->
         {:error, reason}
@@ -876,18 +884,17 @@ defmodule MingaEditor.Agent.ProjectMove do
           WorkingFolder.t(),
           target_info(),
           [staged_item()],
-          String.t(),
-          String.t(),
+          move_error(),
           keyword()
         ) :: execute_result()
-  defp restore_or_keep_both(session, ref, source, target_info, staged, src, dst, opts) do
+  defp restore_or_keep_both(session, ref, source, target_info, staged, error, opts) do
     timeout = Keyword.get(opts, :resolve_timeout, 30_000)
 
     case call_rollback_if_current(session, ref, source, timeout) do
       :ok ->
         rollback_staged(staged)
         rollback_created_dirs(target_info)
-        {:error, {:file_move_failed, src, {:destination_changed, dst}}}
+        {:error, error}
 
       {:error, _not_restored} ->
         all_sources = staged |> Enum.map(&staged_src/1) |> Enum.sort()
@@ -2593,22 +2600,97 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
+  @spec verify_all_staged_sources([staged_item()]) :: :ok | {:error, move_error()}
+  defp verify_all_staged_sources(staged) do
+    staged
+    |> Enum.reverse()
+    |> Enum.reduce_while(:ok, fn item, :ok ->
+      src = staged_src(item)
+
+      if matches_fingerprint?(src, staged_src_fp(item)),
+        do: {:cont, :ok},
+        else: {:halt, {:error, {:file_move_failed, src, :source_changed}}}
+    end)
+  end
+
   @spec verify_no_unlisted_source_entries(String.t(), [staged_item()]) ::
           :ok | {:error, move_error()}
   defp verify_no_unlisted_source_entries(scratch_dir, staged) do
     expected_by_dir =
-      Enum.reduce(staged, %{scratch_dir => MapSet.new()}, fn item, acc ->
-        src = staged_src(item)
-        dir = Path.dirname(src)
-        name = Path.basename(src)
-        Map.update(acc, dir, MapSet.new([name]), &MapSet.put(&1, name))
-      end)
+      Enum.reduce(staged, %{scratch_dir => MapSet.new()}, &record_expected_source_entry/2)
 
     Enum.reduce_while(expected_by_dir, :ok, fn {dir, expected_names}, :ok ->
       case File.ls(dir) do
         {:ok, names} -> check_listed_source_names(dir, names, expected_names)
         {:error, reason} -> {:halt, {:error, {:file_move_failed, dir, reason}}}
       end
+    end)
+  end
+
+  @spec record_expected_source_entry(
+          staged_item(),
+          %{optional(String.t()) => MapSet.t(String.t())}
+        ) :: %{optional(String.t()) => MapSet.t(String.t())}
+  defp record_expected_source_entry({:dir, src, _dst, _src_fp, _dst_fp, _mode}, acc) do
+    acc
+    |> Map.put_new(src, MapSet.new())
+    |> Map.update(
+      Path.dirname(src),
+      MapSet.new([Path.basename(src)]),
+      &MapSet.put(&1, Path.basename(src))
+    )
+  end
+
+  defp record_expected_source_entry({:entry, src, _dst, _src_fp, _dst_fp}, acc) do
+    Map.update(
+      acc,
+      Path.dirname(src),
+      MapSet.new([Path.basename(src)]),
+      &MapSet.put(&1, Path.basename(src))
+    )
+  end
+
+  @spec verify_source_dirs_removable(String.t(), [staged_item()]) :: :ok | {:error, move_error()}
+  defp verify_source_dirs_removable(scratch_dir, staged) do
+    case File.lstat(scratch_dir) do
+      {:ok, %File.Stat{type: :directory, access: :read_write, uid: scratch_uid}} ->
+        verify_staged_source_dirs_removable(staged, scratch_uid)
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:error, {:file_move_failed, scratch_dir, :eacces}}
+
+      {:ok, _other} ->
+        {:error, {:file_move_failed, scratch_dir, :enotdir}}
+
+      {:error, reason} ->
+        {:error, {:file_move_failed, scratch_dir, reason}}
+    end
+  end
+
+  @spec verify_staged_source_dirs_removable([staged_item()], non_neg_integer() | :undefined) ::
+          :ok | {:error, move_error()}
+  defp verify_staged_source_dirs_removable(staged, scratch_uid) do
+    Enum.reduce_while(staged, :ok, fn
+      {:dir, src, _dst, _src_fp, _dst_fp, _mode}, :ok ->
+        case File.lstat(src) do
+          {:ok, %File.Stat{type: :directory, access: :read_write}} ->
+            {:cont, :ok}
+
+          {:ok, %File.Stat{type: :directory, uid: ^scratch_uid}} ->
+            {:cont, :ok}
+
+          {:ok, %File.Stat{type: :directory}} ->
+            {:halt, {:error, {:file_move_failed, src, :eacces}}}
+
+          {:ok, _other} ->
+            {:halt, {:error, {:file_move_failed, src, :source_changed}}}
+
+          {:error, reason} ->
+            {:halt, {:error, {:file_move_failed, src, reason}}}
+        end
+
+      _entry, :ok ->
+        {:cont, :ok}
     end)
   end
 
@@ -2627,17 +2709,31 @@ defmodule MingaEditor.Agent.ProjectMove do
     case verify_all_staged_destinations(staged) do
       :ok ->
         chmodded_dirs = unlock_matching_source_dirs(staged)
-        retained = unlink_verified_sources(staged, chmodded_dirs)
+        {unlinked_count, retained, first_failure} = unlink_verified_sources(staged, chmodded_dirs)
         all_retained = add_remaining_scratch_entries(scratch_dir, retained)
-
-        case all_retained do
-          [] -> :ok
-          paths -> {:error, {:incomplete_transfer, target_dir, Enum.uniq(paths) |> Enum.sort()}}
-        end
+        classify_cleanup_result(unlinked_count, all_retained, first_failure, target_dir)
 
       {:error, {:destination_changed, src, dst}} ->
         {:error, {:destination_changed, src, dst}}
     end
+  end
+
+  @spec classify_cleanup_result(
+          non_neg_integer(),
+          [String.t()],
+          term() | nil,
+          String.t()
+        ) :: :ok | {:error, move_error()}
+  defp classify_cleanup_result(_unlinked, [], _first_failure, _target_dir), do: :ok
+
+  defp classify_cleanup_result(0, retained, nil, target_dir),
+    do: {:error, {:incomplete_transfer, target_dir, retained |> Enum.uniq() |> Enum.sort()}}
+
+  defp classify_cleanup_result(0, _retained, first_failure, _target_dir),
+    do: {:error, first_failure}
+
+  defp classify_cleanup_result(_unlinked, retained, _first_failure, target_dir) do
+    {:error, {:incomplete_transfer, target_dir, retained |> Enum.uniq() |> Enum.sort()}}
   end
 
   @spec add_remaining_scratch_entries(String.t(), [String.t()]) :: [String.t()]
@@ -2653,6 +2749,10 @@ defmodule MingaEditor.Agent.ProjectMove do
   @spec staged_src(staged_item()) :: String.t()
   defp staged_src({:entry, src, _dst, _src_fp, _dst_fp}), do: src
   defp staged_src({:dir, src, _dst, _src_fp, _dst_fp, _mode}), do: src
+
+  @spec staged_src_fp(staged_item()) :: entry_fingerprint()
+  defp staged_src_fp({:entry, _src, _dst, src_fp, _dst_fp}), do: src_fp
+  defp staged_src_fp({:dir, _src, _dst, src_fp, _dst_fp, _mode}), do: src_fp
 
   @spec unlock_rollback_dirs([staged_item()]) :: {MapSet.t(String.t()), MapSet.t(String.t())}
   defp unlock_rollback_dirs(staged) do
@@ -2695,8 +2795,7 @@ defmodule MingaEditor.Agent.ProjectMove do
     |> Enum.reverse()
     |> Enum.reduce(MapSet.new(), fn
       {:dir, src, _dst, src_fp, _dst_fp, _mode}, chmodded ->
-        if matches_fingerprint?(src, src_fp) do
-          _ = File.chmod(src, 0o700)
+        if matches_fingerprint?(src, src_fp) and File.chmod(src, 0o700) == :ok do
           MapSet.put(chmodded, src)
         else
           chmodded
@@ -2707,41 +2806,66 @@ defmodule MingaEditor.Agent.ProjectMove do
     end)
   end
 
-  @spec unlink_verified_sources([staged_item()], MapSet.t(String.t())) :: [String.t()]
+  @spec unlink_verified_sources([staged_item()], MapSet.t(String.t())) ::
+          {non_neg_integer(), [String.t()], term() | nil}
   defp unlink_verified_sources(staged, chmodded_dirs) do
-    Enum.reduce(staged, [], &unlink_one_verified_source(&1, &2, chmodded_dirs))
+    Enum.reduce(staged, {0, [], nil}, &unlink_one_verified_source(&1, &2, chmodded_dirs))
   end
 
-  @spec unlink_one_verified_source(staged_item(), [String.t()], MapSet.t(String.t())) ::
-          [String.t()]
-  defp unlink_one_verified_source({:entry, src, dst, src_fp, dst_fp}, retained, _chmodded_dirs) do
-    if matches_fingerprint?(dst, dst_fp) and matches_fingerprint?(src, src_fp) do
-      case File.rm(src) do
-        :ok -> retained
-        {:error, _reason} -> [src | retained]
-      end
-    else
-      [src | retained]
+  @spec unlink_one_verified_source(
+          staged_item(),
+          {non_neg_integer(), [String.t()], term() | nil},
+          MapSet.t(String.t())
+        ) :: {non_neg_integer(), [String.t()], term() | nil}
+  defp unlink_one_verified_source(
+         {:entry, src, dst, src_fp, dst_fp},
+         {count, retained, first_failure},
+         _chmodded_dirs
+       ) do
+    cond do
+      not matches_fingerprint?(dst, dst_fp) ->
+        {count, [src | retained], first_failure || {:destination_changed, src, dst}}
+
+      not matches_fingerprint?(src, src_fp) ->
+        {count, [src | retained],
+         first_failure || {:cleanup_failed_before_unlink, src, :source_changed}}
+
+      true ->
+        case File.rm(src) do
+          :ok ->
+            {count + 1, retained, first_failure}
+
+          {:error, reason} ->
+            {count, [src | retained],
+             first_failure || {:cleanup_failed_before_unlink, src, reason}}
+        end
     end
   end
 
   defp unlink_one_verified_source(
          {:dir, src, dst, src_fp, dst_fp, mode},
-         retained,
+         {count, retained, first_failure},
          chmodded_dirs
        ) do
-    if MapSet.member?(chmodded_dirs, src) and matches_fingerprint?(dst, dst_fp) and
-         matches_fingerprint?(src, src_fp) do
-      case File.rmdir(src) do
-        :ok ->
-          retained
+    cond do
+      not matches_fingerprint?(dst, dst_fp) ->
+        {count, [src | retained], first_failure || {:destination_changed, src, dst}}
 
-        {:error, _reason} ->
-          _ = apply_mode(src, mode)
-          [src | retained]
-      end
-    else
-      [src | retained]
+      not MapSet.member?(chmodded_dirs, src) or not matches_fingerprint?(src, src_fp) ->
+        {count, [src | retained],
+         first_failure || {:cleanup_failed_before_unlink, src, :source_changed}}
+
+      true ->
+        case File.rmdir(src) do
+          :ok ->
+            {count + 1, retained, first_failure}
+
+          {:error, reason} ->
+            _ = apply_mode(src, mode)
+
+            {count, [src | retained],
+             first_failure || {:cleanup_failed_before_unlink, src, reason}}
+        end
     end
   end
 
