@@ -14,6 +14,7 @@ defmodule MingaEditor.Commands.Launchpad do
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.SessionRestore
+  alias MingaEditor.RenderModel.UI.EmptyStateBuilder
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -76,16 +77,25 @@ defmodule MingaEditor.Commands.Launchpad do
   """
   @spec activate(state(), String.t()) :: state()
   def activate(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, item_id) do
-    run_activation(state, Launchpad.activation(lp, item_id))
+    if chat_row_id?(item_id) and item_id not in EmptyStateBuilder.retained_chat_ids(state) do
+      state
+    else
+      run_activation(state, Launchpad.activation(lp, item_id))
+    end
   end
 
   def activate(state, _item_id), do: state
 
+  @spec chat_row_id?(String.t()) :: boolean()
+  defp chat_row_id?("task-" <> id), do: byte_size(id) > 0
+  defp chat_row_id?("chat-" <> id), do: byte_size(id) > 0
+  defp chat_row_id?(_id), do: false
+
   @doc "Activates a numbered recent file, project, or chat without constructing a wire item ID."
   @spec activate_number(state(), pos_integer()) :: state()
   def activate_number(%{workspace: %{launchpad: %Launchpad{} = lp}} = state, number) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, lp)
-    run_activation(state, Launchpad.numbered_activation(lp, number, tasks))
+    chat_ids = EmptyStateBuilder.retained_chat_ids(state)
+    run_activation(state, Launchpad.numbered_activation_for_chat_ids(lp, number, chat_ids))
   end
 
   def activate_number(state, _number), do: state
@@ -101,8 +111,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Blurs the `*home*` prompt composer back to list navigation."
   @spec blur_composer(state()) :: state()
   def blur_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
-    ids = Launchpad.ordered_chat_ids(home, tasks)
+    ids = EmptyStateBuilder.retained_chat_ids(state)
     put_home(state, Launchpad.blur_composer(home, ids))
   end
 
@@ -111,8 +120,7 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Toggles focus between the `*home*` prompt composer and list navigation."
   @spec toggle_composer_focus(state()) :: state()
   def toggle_composer_focus(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    tasks = Launchpad.tasks(state.agent_connection.tasks, state.conversations, home)
-    ids = Launchpad.ordered_chat_ids(home, tasks)
+    ids = EmptyStateBuilder.retained_chat_ids(state)
     put_home(state, Launchpad.toggle_composer_focus(home, ids))
   end
 
@@ -122,7 +130,15 @@ defmodule MingaEditor.Commands.Launchpad do
   @spec change_composer(state(), String.t()) :: state()
   def change_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state, text)
       when is_binary(text) do
-    put_home(state, Launchpad.set_composer_text(home, text))
+    case Launchpad.set_composer_text_checked(home, text) do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        state
+        |> NoticeWorkflow.publish(Launchpad.composer_limit_notice())
+        |> EditorState.reset_frontend_render_state()
+    end
   end
 
   def change_composer(state, _text), do: state
@@ -130,7 +146,13 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc "Appends a newline to the `*home*` prompt composer draft text."
   @spec insert_composer_newline(state()) :: state()
   def insert_composer_newline(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    put_home(state, Launchpad.append_composer_text(home, "\n"))
+    case Launchpad.append_composer_text_checked(home, "\n") do
+      {:ok, updated} ->
+        put_home(state, updated)
+
+      {:error, :composer_limit_exceeded} ->
+        NoticeWorkflow.publish(state, Launchpad.composer_limit_notice())
+    end
   end
 
   def insert_composer_newline(state), do: state
@@ -138,40 +160,154 @@ defmodule MingaEditor.Commands.Launchpad do
   @doc """
   Submits the BEAM-owned `*home*` prompt composer draft.
 
-  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise starts a new conversation with `AgentSession.start_conversation/2` seeded with the draft text and enters the live chat.
+  Empty or whitespace-only text is a no-op. When no provider is connected (`:none`), preserves `composer_text` and opens provider setup/auth. Otherwise clears Home's draft, starts a new conversation with the chosen Home model, and submits the prompt once the started session binds.
   """
   @spec submit_composer(state()) :: state()
-  def submit_composer(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+  def submit_composer(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    state = Launchpad.refresh_readiness(state)
+    home = state.workspace.launchpad
     trimmed = String.trim(home.composer_text)
 
     cond do
       trimmed == "" ->
         state
 
-      provider_status(state, home) == :none ->
-        open_provider_setup(state, home.composer_text)
+      Launchpad.discovery_loading?(state, home) ->
+        state
+        |> put_home(Launchpad.mark_pending_submit(home))
+        |> NoticeWorkflow.publish("Checking available models…")
+
+      Launchpad.shared_discovery_unstarted?(state, home) and
+          not Launchpad.send_ready?(state, home) ->
+        :ok = MingaAgent.ModelDiscovery.request_shared()
+
+        state
+        |> put_home(Launchpad.mark_pending_submit(home))
+        |> NoticeWorkflow.publish("Checking available models…")
+
+      not Launchpad.send_ready?(state, home) ->
+        reason = Launchpad.unavailable_reason(state)
+
+        state
+        |> NoticeWorkflow.publish(reason)
+        |> open_unavailable_picker(home, reason)
 
       true ->
         draft = home.composer_text
+        model_opts = selected_model_opts(state)
 
-        state
-        |> put_home(Launchpad.clear_composer(home))
-        |> AgentSession.start_conversation(draft: draft)
+        if model_opts == [] and Launchpad.requires_resolved_choice?(state) do
+          reason = "Choose a model in /model before sending."
+
+          state
+          |> NoticeWorkflow.publish(reason)
+          |> open_unavailable_picker(home, reason)
+        else
+          start_opts = [{:follow_up, {:home_prompt, draft}} | model_opts]
+
+          state
+          |> put_home(Launchpad.clear_composer(home))
+          |> AgentSession.start_conversation(start_opts)
+        end
     end
   end
 
   def submit_composer(state), do: state
 
-  @doc "Handles the Home model selector click (`:agent_pick_model`, or provider setup when `:none`)."
+  @doc "Resumes a Home submit that waited for initial shared model discovery to settle."
+  @spec resume_pending_submit(state()) :: state()
+  def resume_pending_submit(
+        %{
+          shell_runtime: %Runtime{state: %{modal: :none}},
+          workspace: %{launchpad: %Launchpad{pending_submit?: true} = home}
+        } = state
+      ) do
+    if MingaEditor.Input.EmptyState.showing_home?(state) and
+         not Launchpad.discovery_loading?(state, home) do
+      state
+      |> put_home(Launchpad.clear_pending_submit(home))
+      |> submit_composer()
+    else
+      state
+    end
+  end
+
+  def resume_pending_submit(state), do: state
+
+  @doc "Records the explicit model or provider choice selected on `*home*`."
+  @spec select_model(state(), Launchpad.model_choice() | nil) :: state()
+  def select_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state, choice) do
+    state
+    |> put_home(Launchpad.select_model(home, choice))
+    |> Launchpad.refresh_readiness()
+  end
+
+  def select_model(state, _choice), do: state
+
+  @doc "Resolves session start options for `New Chat` from Home, or returns why Home's explicit choice is unavailable."
+  @spec new_chat_start_opts(state()) :: {:ok, keyword()} | {:error, String.t()}
+  def new_chat_start_opts(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    state = Launchpad.refresh_readiness(state)
+    home = state.workspace.launchpad
+
+    cond do
+      Launchpad.send_ready?(state, home) ->
+        {:ok, selected_model_opts(state)}
+
+      Launchpad.discovery_loading?(state, home) and not is_nil(home.model_choice) ->
+        {:error, "Checking available models…"}
+
+      not is_nil(home.model_choice) ->
+        {:error, Launchpad.unavailable_reason(state)}
+
+      true ->
+        {:ok, []}
+    end
+  end
+
+  def new_chat_start_opts(_state), do: {:ok, []}
+
+  @doc "Returns `AgentSession.start_conversation/2` options for the model chosen on `*home*`."
+  @spec selected_model_opts(state()) :: keyword()
+  def selected_model_opts(%{workspace: %{launchpad: %Launchpad{}}} = state) do
+    case Launchpad.resolved_model_choice(state) do
+      %MingaAgent.ModelSelection{} = selection ->
+        [model: selection, provider_id: "native"]
+
+      {:provider, provider_id, label} ->
+        [provider_id: provider_id, provider_label: label]
+
+      {:provider_model, provider_id, model_id, _label} ->
+        [provider_id: provider_id, model_name: model_id]
+
+      nil ->
+        []
+    end
+  end
+
+  def selected_model_opts(_state), do: []
+
+  @doc "Handles the Home model selector click (`AgentModelSource`, or provider setup when `:none`)."
   @spec pick_model(state()) :: state()
   def pick_model(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
-    if provider_status(state, home) == :none do
-      open_provider_setup(state, home.composer_text)
-    else
-      case MingaEditor.Agent.ConnectionAction.origin(state) do
-        {:ok, _id, _snapshot} -> Commands.execute(state, :agent_pick_model)
-        {:error, :connection_unavailable} -> open_provider_setup(state, home.composer_text)
-      end
+    state =
+      state
+      |> put_home(Launchpad.clear_pending_submit(home))
+      |> Launchpad.refresh_readiness()
+
+    home = state.workspace.launchpad
+
+    cond do
+      Launchpad.any_provider_ready?(state) or Launchpad.discovery_loading?(state, home) or
+          Launchpad.send_ready?(state, home) ->
+        MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+
+      Launchpad.shared_discovery_unstarted?(state, home) ->
+        :ok = MingaAgent.ModelDiscovery.request_shared()
+        MingaEditor.UI.Picker.AgentModelSource.open_home(state)
+
+      true ->
+        open_provider_setup(state, home.composer_text)
     end
   end
 
@@ -186,7 +322,7 @@ defmodule MingaEditor.Commands.Launchpad do
   def new_project_modal_change(
         %{
           shell_runtime: %Runtime{
-            state: %{modal: {:new_project, %NewProjectPayload{} = payload}}
+            state: %{modal: {:new_project, %NewProjectPayload{submitting?: false} = payload}}
           }
         } = state,
         path_text
@@ -254,23 +390,23 @@ defmodule MingaEditor.Commands.Launchpad do
 
   # ── Private helpers ──────────────────────────────────────────────────
 
-  @spec provider_status(state(), Launchpad.t()) :: :none | :connected | :installing
-  defp provider_status(state, %Launchpad{overrides: overrides}) do
-    case Map.get(overrides, :provider_status) do
-      status when status in [:none, :connected, :installing] ->
-        status
+  @spec open_unavailable_picker(state(), Launchpad.t(), String.t()) :: state()
+  defp open_unavailable_picker(state, home, reason) do
+    if Launchpad.any_provider_ready?(state) do
+      picker_opts =
+        if preserve_unavailable_reason?(reason),
+          do: [status: reason],
+          else: []
 
-      _other ->
-        installing_count =
-          state.feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
-
-        Launchpad.provider_status(
-          installing_count,
-          state.agent_connection.agent_provider_module,
-          map_size(state.conversations)
-        )
+      MingaEditor.UI.Picker.AgentModelSource.open_home(state, picker_opts)
+    else
+      open_provider_setup(state, home.composer_text)
     end
   end
+
+  @spec preserve_unavailable_reason?(String.t()) :: boolean()
+  defp preserve_unavailable_reason?("Choose a model in /model before sending."), do: false
+  defp preserve_unavailable_reason?(_reason), do: true
 
   @spec open_provider_setup(state(), String.t()) :: state()
   defp open_provider_setup(state, draft) do

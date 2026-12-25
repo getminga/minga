@@ -14,7 +14,7 @@ defmodule MingaEditor.State.Onboarding do
   @steps [:keys, :appearance]
   @min_font_size 6
   @max_font_size 72
-  @bundled_fonts ["JetBrains Mono"]
+  @bundled_fonts []
   @fallback_font "monospace"
   @bundled_themes [:catppuccin_frappe, :catppuccin_latte, :astrodark]
 
@@ -57,6 +57,7 @@ defmodule MingaEditor.State.Onboarding do
           theme: atom(),
           font_family: String.t(),
           available_fonts: [String.t()],
+          fonts_reported?: boolean(),
           custom_font_selected?: boolean(),
           custom_font_text: String.t(),
           custom_font_focused?: boolean(),
@@ -79,6 +80,7 @@ defmodule MingaEditor.State.Onboarding do
             theme: :catppuccin_frappe,
             font_family: "Menlo",
             available_fonts: [],
+            fonts_reported?: false,
             custom_font_selected?: false,
             custom_font_text: "",
             custom_font_focused?: false,
@@ -94,6 +96,10 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Returns the bundled theme IDs rendered as cards on Step 2."
   @spec bundled_themes() :: [atom()]
   def bundled_themes, do: @bundled_themes
+
+  @doc "Returns the coding font families bundled in the Minga distribution."
+  @spec bundled_fonts() :: [String.t()]
+  def bundled_fonts, do: @bundled_fonts
 
   @doc "Returns the minimum allowed onboarding font size in points."
   @spec min_font_size() :: pos_integer()
@@ -134,11 +140,18 @@ defmodule MingaEditor.State.Onboarding do
     gui_settings_path = Keyword.fetch!(opts, :gui_settings_path)
     origin = Keyword.get(opts, :origin, :setup)
     available_fonts = normalize_fonts(Keyword.get(opts, :available_fonts, []))
-    font_family = snapshot.font_family
+    fonts_reported? = Keyword.get(opts, :fonts_reported?, available_fonts != [])
     clamped_size = clamp_font_size(snapshot.font_size)
 
-    {custom_selected?, custom_text} =
-      initial_custom_font(origin, font_family, available_fonts)
+    {font_family, custom_selected?, custom_text} =
+      reconcile_font_choice(
+        origin,
+        snapshot.font_family,
+        "",
+        false,
+        available_fonts,
+        fonts_reported?
+      )
 
     %__MODULE__{
       steps: @steps,
@@ -153,6 +166,7 @@ defmodule MingaEditor.State.Onboarding do
       theme: snapshot.theme,
       font_family: font_family,
       available_fonts: available_fonts,
+      fonts_reported?: fonts_reported?,
       custom_font_selected?: custom_selected?,
       custom_font_text: custom_text,
       custom_font_focused?: false,
@@ -344,12 +358,21 @@ defmodule MingaEditor.State.Onboarding do
   def set_available_fonts(%__MODULE__{} = state, families) do
     normalized = normalize_fonts(families)
 
-    {custom_selected?, custom_text} =
-      reconcile_custom_font_selection(state, normalized)
+    {font_family, custom_selected?, custom_text} =
+      reconcile_font_choice(
+        state.origin,
+        state.font_family,
+        state.custom_font_text,
+        state.custom_font_selected?,
+        normalized,
+        true
+      )
 
     %{
       state
       | available_fonts: normalized,
+        fonts_reported?: true,
+        font_family: font_family,
         custom_font_selected?: custom_selected?,
         custom_font_text: custom_text,
         custom_font_status: compute_font_status(custom_text, normalized)
@@ -394,16 +417,28 @@ defmodule MingaEditor.State.Onboarding do
   @doc "Returns semantic `FontOption` entries combining bundled and frontend-reported monospace families."
   @spec font_options(t()) :: [FontOption.t()]
   def font_options(%__MODULE__{} = state) do
+    bundled = bundled_fonts()
     available_lower = MapSet.new(state.available_fonts, &String.downcase/1)
-    all_names = Enum.uniq_by(@bundled_fonts ++ state.available_fonts, &String.downcase/1)
-    selected_lower = String.downcase(state.font_family)
+    bundled_lower = MapSet.new(bundled, &String.downcase/1)
+    base_names = bundled ++ state.available_fonts
+
+    all_names =
+      if fallback_option_needed?(state) do
+        base_names
+        |> Enum.concat([@fallback_font])
+        |> Enum.uniq_by(&String.downcase/1)
+      else
+        Enum.uniq_by(base_names, &String.downcase/1)
+      end
+
+    selected_lower = String.downcase(String.trim(state.font_family))
 
     Enum.map(all_names, fn name ->
       lower = String.downcase(name)
 
       %FontOption{
         name: name,
-        bundled?: lower in Enum.map(@bundled_fonts, &String.downcase/1),
+        bundled?: MapSet.member?(bundled_lower, lower),
         installed?: MapSet.member?(available_lower, lower),
         selected?: not state.custom_font_selected? and lower == selected_lower
       }
@@ -421,7 +456,12 @@ defmodule MingaEditor.State.Onboarding do
         tokens: [
           %Token{text: "def ", tone: :syntax_keyword},
           %Token{text: "classify", tone: :syntax_function},
-          %Token{text: "(status, headers)", tone: :syntax_variable}
+          %Token{text: "(status, headers) ", tone: :syntax_variable},
+          %Token{text: "when ", tone: :syntax_keyword},
+          %Token{text: "status ", tone: :syntax_variable},
+          %Token{text: ">= ", tone: :syntax_operator},
+          %Token{text: "429 ", tone: :syntax_number},
+          %Token{text: "do", tone: :syntax_keyword}
         ]
       },
       %ConfigPreviewLine{
@@ -429,7 +469,12 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :head,
         tokens: [
-          %Token{text: "  headers |> retry_after_ms()", tone: :syntax_operator}
+          %Token{text: "  headers ", tone: :syntax_variable},
+          %Token{text: "|> ", tone: :syntax_operator},
+          %Token{text: "retry_after_ms()", tone: :syntax_function},
+          %Token{text: " |> ", tone: :syntax_operator},
+          %Token{text: "case ", tone: :syntax_keyword},
+          %Token{text: "do", tone: :syntax_keyword}
         ]
       },
       %ConfigPreviewLine{
@@ -437,7 +482,13 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :body,
         tokens: [
-          %Token{text: "  {:ok, ms} when ms != 0 -> {:retry_in, ms}", tone: :syntax_string}
+          %Token{text: "    {:ok, ms} ", tone: :syntax_variable},
+          %Token{text: "when ", tone: :syntax_keyword},
+          %Token{text: "ms ", tone: :syntax_variable},
+          %Token{text: "!= ", tone: :syntax_operator},
+          %Token{text: "0 ", tone: :syntax_number},
+          %Token{text: "-> ", tone: :syntax_operator},
+          %Token{text: "{:retry_in, ms}", tone: :syntax_string}
         ]
       },
       %ConfigPreviewLine{
@@ -445,7 +496,25 @@ defmodule MingaEditor.State.Onboarding do
         is_active_step?: true,
         twist_kind: :last,
         tokens: [
-          %Token{text: "  :none -> {:backoff, jitter()}", tone: :syntax_constant}
+          %Token{text: "    :none ", tone: :syntax_constant},
+          %Token{text: "-> ", tone: :syntax_operator},
+          %Token{text: "{:backoff, jitter()}", tone: :syntax_string}
+        ]
+      },
+      %ConfigPreviewLine{
+        line_number: 45,
+        is_active_step?: true,
+        twist_kind: :none,
+        tokens: [
+          %Token{text: "  end", tone: :syntax_keyword}
+        ]
+      },
+      %ConfigPreviewLine{
+        line_number: 46,
+        is_active_step?: true,
+        twist_kind: :none,
+        tokens: [
+          %Token{text: "end", tone: :syntax_keyword}
         ]
       }
     ]
@@ -497,37 +566,61 @@ defmodule MingaEditor.State.Onboarding do
     end
   end
 
-  @spec initial_custom_font(origin(), String.t(), [String.t()]) :: {boolean(), String.t()}
-  defp initial_custom_font(:setup, font_family, available_fonts) do
-    if available_fonts != [] and not font_listed?(font_family, available_fonts) do
-      {true, font_family}
+  @spec reconcile_font_choice(
+          origin(),
+          String.t(),
+          String.t(),
+          boolean(),
+          [String.t()],
+          boolean()
+        ) :: {String.t(), boolean(), String.t()}
+  defp reconcile_font_choice(
+         _origin,
+         font_family,
+         custom_text,
+         true,
+         _available_fonts,
+         _reported?
+       ),
+       do: {font_family, true, custom_text}
+
+  defp reconcile_font_choice(_origin, font_family, custom_text, false, _available_fonts, false),
+    do: {font_family, false, custom_text}
+
+  defp reconcile_font_choice(origin, font_family, custom_text, false, available_fonts, true) do
+    if font_listed?(font_family, available_fonts) do
+      {font_family, false, custom_text}
     else
-      {false, ""}
+      reconcile_missing_font(origin, font_family, available_fonts)
     end
   end
 
-  defp initial_custom_font(:first_run, _font_family, _available_fonts), do: {false, ""}
+  @spec reconcile_missing_font(origin(), String.t(), [String.t()]) ::
+          {String.t(), boolean(), String.t()}
+  defp reconcile_missing_font(:first_run, _font_family, [first_available | _rest]),
+    do: {first_available, false, ""}
 
-  @spec reconcile_custom_font_selection(t(), [String.t()]) :: {boolean(), String.t()}
-  defp reconcile_custom_font_selection(%__MODULE__{custom_font_selected?: true} = state, _fonts),
-    do: {true, state.custom_font_text}
+  defp reconcile_missing_font(:first_run, _font_family, []),
+    do: {@fallback_font, false, ""}
 
-  defp reconcile_custom_font_selection(%__MODULE__{origin: :setup} = state, fonts) do
-    if fonts != [] and not font_listed?(state.font_family, fonts) do
-      {true, state.font_family}
-    else
-      {false, state.custom_font_text}
-    end
+  defp reconcile_missing_font(:setup, font_family, _available_fonts),
+    do: {font_family, true, font_family}
+
+  @spec fallback_option_needed?(t()) :: boolean()
+  defp fallback_option_needed?(%__MODULE__{fonts_reported?: true, available_fonts: []}),
+    do: true
+
+  defp fallback_option_needed?(%__MODULE__{font_family: font_family}) do
+    String.downcase(String.trim(font_family)) == String.downcase(@fallback_font)
   end
-
-  defp reconcile_custom_font_selection(%__MODULE__{} = state, _fonts),
-    do: {false, state.custom_font_text}
 
   @spec font_listed?(String.t(), [String.t()]) :: boolean()
   defp font_listed?(font_family, available_fonts) do
     target = String.downcase(String.trim(font_family))
-    known = @bundled_fonts ++ available_fonts
-    Enum.any?(known, &(String.downcase(String.trim(&1)) == target))
+    known = bundled_fonts() ++ available_fonts
+
+    target == String.downcase(@fallback_font) or
+      Enum.any?(known, &(String.downcase(String.trim(&1)) == target))
   end
 
   @spec compute_font_status(String.t(), [String.t()]) :: custom_font_status()

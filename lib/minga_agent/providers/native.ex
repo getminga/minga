@@ -956,6 +956,24 @@ defmodule MingaAgent.Providers.Native do
   def handle_call({:commit_prefix_preview, token}, {owner, _}, state),
     do: commit_prefix_preview(state, token, owner)
 
+  def handle_call(
+        {:bind_initial_contributed_selection, %ModelSelection{} = bound},
+        {owner, _},
+        %{subscriber: owner, selection: %ModelSelection{credential: %{account_ref: nil}}} = state
+      ) do
+    {:reply, :ok,
+     %{
+       state
+       | selection: bound,
+         authentication: nil,
+         prefix_candidate: nil,
+         prefix_fit: nil
+     }}
+  end
+
+  def handle_call({:bind_initial_contributed_selection, _bound}, _from, state),
+    do: {:reply, :ok, state}
+
   def handle_call({:dispatch_auth, %Prefix{identity: identity}, _retained?}, _from, state) do
     with {:ok, authentication} <-
            Credentials.bind_request(
@@ -2021,6 +2039,7 @@ defmodule MingaAgent.Providers.Native do
     |> Keyword.put(:minga_conversation, conversation)
     |> Keyword.put(:minga_reasoning, lctx.selection.policy.reasoning.effort)
     |> Keyword.put(:inference_routes, lctx.inference_routes)
+    |> Keyword.put(:minga_model_selection, lctx.selection)
     |> Keyword.put(:contributed_admission, admission)
   end
 
@@ -4555,6 +4574,13 @@ defmodule MingaAgent.Providers.Native do
           {Event.Error.kind(), String.t()}
   defp contributed_error(_registry, route_id, {:inference_route_unavailable, route_id}),
     do: {:unreachable, InferenceRouteRegistry.unregistered_message(route_id)}
+
+  defp contributed_error(
+         _registry,
+         _route_id,
+         {:inference_route_selection_invalid, _id, message}
+       ),
+       do: {:invalid_model, message}
 
   defp contributed_error(_registry, route_id, {kind, _detail})
        when kind in [:inference_route_invalid_event, :inference_route_invalid_response],

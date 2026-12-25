@@ -119,6 +119,15 @@ defmodule MingaEditor.PromptUI do
   def close(state), do: ModalWorkflow.dismiss(state)
 
   @doc """
+  Cancels the open prompt, invoking its handler's `on_cancel` callback.
+  """
+  @spec cancel(state()) :: state()
+  def cancel(%{shell_runtime: %{state: %{modal: {:prompt, %PromptPayload{} = payload}}}} = state),
+    do: do_cancel(state, payload)
+
+  def cancel(state), do: state
+
+  @doc """
   Returns true if a prompt is currently open.
   """
   @spec open?(state()) :: boolean()
@@ -357,9 +366,12 @@ defmodule MingaEditor.PromptUI do
        }) do
     state = ModalWorkflow.close(state)
 
-    if function_exported?(handler, :on_submit, 3),
-      do: handler.on_submit(text, state, context),
-      else: handler.on_submit(text, state)
+    state =
+      if function_exported?(handler, :on_submit, 3),
+        do: handler.on_submit(text, state, context),
+        else: handler.on_submit(text, state)
+
+    MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
   end
 
   @spec do_cancel(state(), PromptPayload.t()) :: state()
@@ -384,11 +396,14 @@ defmodule MingaEditor.PromptUI do
   defp do_cancel(state, %PromptPayload{prompt_ui: %{handler: handler, context: context}}) do
     state = ModalWorkflow.dismiss(state)
 
-    cond do
-      function_exported?(handler, :on_cancel, 2) -> handler.on_cancel(state, context)
-      function_exported?(handler, :on_cancel, 1) -> handler.on_cancel(state)
-      true -> state
-    end
+    state =
+      cond do
+        function_exported?(handler, :on_cancel, 2) -> handler.on_cancel(state, context)
+        function_exported?(handler, :on_cancel, 1) -> handler.on_cancel(state)
+        true -> state
+      end
+
+    MingaEditor.Agent.ProjectMove.resume_pending_confirm(state, notify_if_blocked?: false)
   end
 
   @spec invoke(state(), CallbackInvoker.source(), module(), atom(), [term()]) :: state()

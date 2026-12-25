@@ -3676,6 +3676,121 @@ extension CoreCommittedStateTests {
         #expect(menu.path == "f s" && menu.command == "save" && menu.platformKey == "\u{2318}S")
         #expect(menu.label == shown && menu.section == shown)
     }
+
+    @Test("Suite 3i-budget: largest supported v3 Home snapshot within 65,535 bytes decodes with 32,768-byte draft and bounded chats keeping All sessions")
+    func largestSupportedV3HomeSnapshot() throws {
+        func appendV3Item(
+            _ body: inout Data,
+            kind: UInt8,
+            id: String,
+            label: String,
+            detail: String,
+            snippet: String,
+            iconKind: UInt8
+        ) {
+            body.append(kind)
+            Self.appendString8(&body, id)
+            Self.appendString16(&body, label)
+            Self.appendString16(&body, detail)
+            Self.appendString16(&body, "now") // meta
+            Self.appendString8(&body, "") // jump_key
+            Self.appendString8(&body, "") // chord
+            Self.appendString8(&body, "") // icon
+            Self.appendU32(&body, 0) // icon_color
+            body.append(iconKind)
+            body.append(0) // state_code
+            body.append(2) // group: earlier
+            body.append(0) // flags
+            Self.appendU16(&body, 0) // needs_you_count
+            Self.appendU16(&body, 0) // working_count
+            Self.appendString8(&body, "") // branch
+            Self.appendU32(&body, 0) // changed_count
+            Self.appendU16(&body, 0) // open_files_count
+            Self.appendString8(&body, "") // git_status
+            Self.appendString8(&body, "") // line_hint
+            Self.appendString16(&body, detail) // dir_path
+            Self.appendString16(&body, label) // filename
+            Self.appendU16(&body, 0) // error_count
+            Self.appendString8(&body, "now") // recency_label
+            Self.appendString8(&body, "minga") // target_label
+            Self.appendString16(&body, snippet) // snippet
+        }
+
+        let maxDraft = String(repeating: "a", count: 32_768)
+        var body = Data([3, 1]) // version 3, place project
+        Self.appendString16(&body, "minga")
+        Self.appendString16(&body, "~/code/minga")
+        Self.appendString8(&body, "minga")
+        Self.appendString16(&body, "main")
+        Self.appendU32(&body, 2)
+        Self.appendString8(&body, "2 h ago")
+        Self.appendString16(&body, "")
+        Self.appendU16(&body, 1)
+        Self.appendU16(&body, 1)
+        Self.appendString16(&body, "Review 2 files")
+        Self.appendString8(&body, "SPC a r")
+        Self.appendString16(&body, "main")
+        Self.appendString16(&body, "")
+        Self.appendString8(&body, "recent-1")
+        body.append(1) // composer_focused
+        Self.appendString16(&body, maxDraft)
+        Self.appendString8(&body, "minga")
+        body.append(0) // composer_is_scratch
+        Self.appendString16(&body, "Ask Minga anything")
+        Self.appendString8(&body, "")
+        Self.appendString16(&body, "Sonnet 5")
+        Self.appendString8(&body, "Low")
+        body.append(1) // provider_status
+        Self.appendString16(&body, "")
+        body.append(3) // 3 sections
+
+        // Next (4)
+        body.append(6)
+        Self.appendString8(&body, "Next")
+        Self.appendString16(&body, "")
+        Self.appendU16(&body, 0)
+        body.append(4)
+        for i in 1...4 {
+            appendV3Item(&body, kind: 2, id: "action-\(i)", label: "Action \(i)", detail: "", snippet: "", iconKind: 5)
+        }
+
+        // Recent files (9)
+        body.append(1)
+        Self.appendString8(&body, "Recent files")
+        Self.appendString16(&body, "None.")
+        Self.appendU16(&body, 0)
+        body.append(9)
+        for i in 1...9 {
+            appendV3Item(&body, kind: 1, id: "recent-\(i)", label: "file_\(i).ex", detail: "lib/minga", snippet: "", iconKind: 1)
+        }
+
+        // Recent chats (50 + All sessions = 51)
+        body.append(7)
+        Self.appendString8(&body, "Recent chats")
+        Self.appendString16(&body, "No conversations yet.")
+        Self.appendU16(&body, 1)
+        body.append(51)
+        for i in 1...50 {
+            appendV3Item(&body, kind: 6, id: "task-session-\(i)", label: "Chat \(i)", detail: "Done", snippet: "Completed task", iconKind: 4)
+        }
+        appendV3Item(&body, kind: 2, id: "action-agent_session_history", label: "All sessions", detail: "", snippet: "", iconKind: 11)
+
+        #expect(body.count <= Int(UInt16.max))
+        let cmd = Self.len16Command(OP_GUI_EMPTY_STATE, body)
+
+        var rust = MingaCoreSession()
+        let status = rust.feedData(Self.packet4(Self.overlayKeyframe([cmd])))
+        #expect(status.ok && status.framesCommitted == 1)
+
+        let home = try #require(rust.chromeSnapshot().emptyState)
+        #expect(home.composerFocused)
+        #expect(home.composerText == maxDraft)
+        #expect(home.sections.count == 3)
+        #expect(home.sections[1].items.count == 9)
+        #expect(home.sections[2].items.count == 51)
+        #expect(home.sections[2].items.last?.id == "action-agent_session_history")
+        #expect(home.sections[2].items.last?.label == "All sessions")
+    }
 }
 
 // MARK: - Suite 3j: Extension overlays and runtime messages from the core

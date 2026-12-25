@@ -87,7 +87,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0xBB` | gui_structured_list | variable | Commit a shared resident structured list surface (Diagnostics, Quickfix, Output, Install Output, Observatory, Edit Timeline, Git Status, Extension Sidebars) with controls, banner, hints, optional empty state, retention/append deltas and hierarchical rows; see [GUI protocol](GUI_PROTOCOL.md#0xbb-gui_structured_list) |
 | `0xBC` | gui_popover_card | variable | Commit a shared popover card surface (hover, signature help, float popup, extension panel) with placement, actions and rich content blocks; see [GUI protocol](GUI_PROTOCOL.md#0xbc-gui_popover_card) |
 | `0xBD` | gui_new_project_modal | variable | Commit the window-level New project modal (`ModalOverlay`) with path preview, existing-git notice, submitting state, inline error guardrail, and creation steps; see [GUI protocol](GUI_PROTOCOL.md#0xbd-gui_new_project_modal) |
-| `0xBE` | gui_onboarding | variable | Commit the `Servus.` onboarding wizard with ordered step list, draft options, live workflow preview, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`; see [GUI protocol](GUI_PROTOCOL.md#0xbe-gui_onboarding) |
+| `0xBE` | gui_onboarding | variable | Commit the `Servus.` onboarding wizard with ordered step list, draft options, live workflow preview, Step 3 AI and models state, shared Finish result, `ConfigPreviewLine`, macOS-only `font_zoom_hint`, and inline `save_error`; see [GUI protocol](GUI_PROTOCOL.md#0xbe-gui_onboarding) |
 
 ### BEAM → Frontend (Config Commands)
 
@@ -1170,6 +1170,8 @@ Total size: 4 + msg_len bytes.
 The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
 
 Version 127 (#6093) specifies Home Hub v3 on `gui_empty_state` (`0xA5`, payload version `3`, keeping `len16` framing and deprecated version `2` transition compatibility), adds the window-level `gui_new_project_modal` (`0xBD`, `len32`) opcode, and adds outbound Home composer, review, model-pick, and New project modal `gui_action` kinds (`0x8B`–`0x93`).
+
+Version 129 (#6181) extends `gui_onboarding` (`0xBE`) with the Step 3 `onboarding_ai_section` (official AI plugins, Apple Intelligence default selection, ChatGPT OAuth status, Direct API key providers and BEAM-masked saved keys, company gateway expansion/existing guidance/draft state, and truthful `credentials.json` + `oauth.json` footnotes) and the shared top-level `onboarding_finish_result` (`phase`, `apply_outcome`, BEAM-owned status/recovery/restart text, and `can_retry` / `can_open_home` / `can_continue_to_home`), and adds outbound onboarding `gui_action` kinds (`0xA3`–`0xB0`). Zero raw secret fields appear anywhere in `gui_onboarding`.
 
 Version 128 (#6085) adds `gui_onboarding` (`0xBE`, `len32`) with flat Aeneas-translatable structures (including `ConfigPreviewLine`, extensible ordered step list, editing model and theme/font drafts, `custom_font_status`, `save_error`, macOS-only `font_zoom_hint`, and live workflow preview rows) and adds outbound onboarding `gui_action` kinds (`0x94`–`0xA2`).
 

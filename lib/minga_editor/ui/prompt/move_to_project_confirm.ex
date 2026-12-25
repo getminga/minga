@@ -26,6 +26,15 @@ defmodule MingaEditor.UI.Prompt.MoveToProjectConfirm do
   @spec on_cancel(EditorState.t()) :: EditorState.t()
   def on_cancel(state), do: NoticeWorkflow.publish(state, "Move to project cancelled.")
 
+  @impl true
+  @spec on_cancel(EditorState.t(), map() | nil) :: EditorState.t()
+  def on_cancel(state, context) do
+    case pending_from(context, state) do
+      nil -> on_cancel(state)
+      pending -> ProjectMove.cancel_scratch_confirm(state, pending)
+    end
+  end
+
   @spec confirm(String.t(), EditorState.t(), ProjectMove.pending_target() | nil) ::
           EditorState.t()
   defp confirm(_text, state, nil),
@@ -43,7 +52,7 @@ defmodule MingaEditor.UI.Prompt.MoveToProjectConfirm do
 
       true ->
         target = Project.collapse_home(elem(pending.target, 1))
-        NoticeWorkflow.publish(state, "Move to #{target} cancelled.")
+        ProjectMove.cancel_scratch_confirm(state, pending, "Move to #{target} cancelled.")
     end
   end
 

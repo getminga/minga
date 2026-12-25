@@ -5,6 +5,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   Pure over the `MingaEditor.State.Launchpad` snapshot and frame intent: project, git and recent data were captured when the home was entered, so no filesystem or process calls happen per frame except cheap ETS keymap reads. Every displayed shortcut is resolved exclusively through `Minga.Keymap.ShortcutDisplay` with the live leader trie.
   """
 
+  alias Minga.Frontend.Adapter.GUI.EmptyStateEncoder
   alias Minga.Keymap.Active
   alias Minga.Keymap.Bindings
   alias Minga.Keymap.ShortcutDisplay
@@ -16,10 +17,22 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   alias Minga.RenderModel.UI.EmptyState.Section
   alias MingaEditor.Agent.Tasks.Entry
   alias MingaEditor.Frontend.Emit.Context
+  alias MingaEditor.RenderPipeline.FrameIntent
+  alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Launchpad
   alias MingaEditor.State.Windows
 
   @folder_note "Not a project folder · no .git or mix.exs marker found"
+  @max_title_bytes 128
+  @max_path_bytes 512
+  @max_label_bytes 128
+  @max_detail_bytes 256
+  @max_meta_bytes 64
+  @max_snippet_bytes 160
+  @max_string8_bytes 255
+  @max_u16 65_535
+  @max_u32 4_294_967_295
+  @focused_id_budget_placeholder String.duplicate("x", @max_string8_bytes)
 
   @typedoc """
   One next step of an empty list: the command it runs and its label, with the key that runs it when the surface's own scope binds a bare key. Without a key, the key is the command's leader sequence from the live keymap.
@@ -70,63 +83,148 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
   def build(%Context{}), do: %EmptyState{visible?: false}
 
+  @doc "Returns the ordered recent-chat item IDs retained inside the Home wire frame budget."
+  @spec retained_chat_ids(EditorState.t()) :: [String.t()]
+  def retained_chat_ids(%{workspace: %{launchpad: %Launchpad{} = home}} = state) do
+    model = build_visible_model(home, FrameIntent.home_facts(state))
+
+    for %Section{id: :recent_chats, items: items} <- model.sections,
+        %Item{kind: :recent_chat, id: id} <- items,
+        do: id
+  end
+
+  def retained_chat_ids(_state), do: []
+
   @spec build_visible(Context.t(), Launchpad.t()) :: EmptyState.t()
   defp build_visible(ctx, home) do
-    editing_model = editing_model(ctx)
-    platform = platform(ctx)
-    trie = leader_trie(keymap_server(ctx))
-    tasks = tasks(ctx, home)
+    installing_count = Map.get(ctx.intent.frame, :home_installing_count, 0)
+    default_status = if installing_count > 0, do: :installing, else: :connected
+
+    facts = %{
+      editing_model: editing_model(ctx),
+      platform: platform(ctx),
+      keymap_server: keymap_server(ctx),
+      tasks: tasks(ctx, home),
+      installing_count: installing_count,
+      provider_status: frame_provider_status(ctx, default_status),
+      model_label: Map.get(ctx.intent.frame, :home_model_label, ""),
+      thinking_label: Map.get(ctx.intent.frame, :home_thinking_label, ""),
+      review_count: Map.get(ctx.intent.frame, :home_review_count, 0),
+      pinned_paths: Map.get(ctx.intent.frame, :home_pinned_paths, MapSet.new()),
+      edited_paths: Map.get(ctx.intent.frame, :home_edited_paths, MapSet.new()),
+      recent_locations: Map.get(ctx.intent.frame, :home_recent_locations, %{}),
+      file_errors: Map.get(ctx.intent.frame, :home_file_errors, %{}),
+      open_files: Map.get(ctx.intent.frame, :home_open_files, %{})
+    }
+
+    build_visible_model(home, facts)
+  end
+
+  @spec build_visible_model(Launchpad.t(), FrameIntent.home_facts()) :: EmptyState.t()
+  defp build_visible_model(home, facts) do
+    editing_model = facts.editing_model
+    platform = facts.platform
+    trie = leader_trie(facts.keymap_server || Active)
+    tasks = facts.tasks
     {status, note, folder_note} = header_lines(home)
     {git_branch, git_changed_count, last_commit_age} = git_header(home)
-    {provider_status, model_label, thinking_label, installing_label} = provider_summary(ctx, home)
-    review_count = review_count(ctx, home)
+
+    {provider_status, model_label, thinking_label, installing_label} =
+      provider_summary(facts, home)
+
+    review_count = review_count(facts, home)
     review_label = format_review_label(review_count)
 
     review_shortcut =
       if review_count > 0 do
-        ShortcutDisplay.format(trie, :task_review, editing_model, platform)
+        format_shortcut(trie, :task_review, editing_model, platform)
       else
         ""
       end
 
-    home_title = title(home)
+    home_title = truncate_utf8(title(home), @max_title_bytes)
     composer_is_scratch? = home.place == :outside
-    composer_target_label = if composer_is_scratch?, do: "Scratch", else: home_title
+
+    composer_target_label =
+      if composer_is_scratch?,
+        do: "Scratch",
+        else: truncate_utf8(home_title, @max_string8_bytes)
 
     composer_focus_hint =
       if editing_model == :vim and not home.composer_focused?, do: "i", else: ""
 
-    sections = sections(home, tasks, trie, editing_model, platform)
-    {needs_you_count, working_count} = summary_counts(sections)
+    {next_sec, primary_sec} = base_sections(home, facts, tasks, trie, editing_model, platform)
+    all_sessions = all_sessions_item(trie, editing_model, platform)
 
-    %EmptyState{
+    base_model = %EmptyState{
       visible?: true,
       place: home.place,
-      focused_id: home.focused_id,
+      focused_id: bounded_id(home.focused_id),
       title: home_title,
-      path: display_path(home.root || home.launch_directory),
+      path: truncate_utf8(display_path(home.root || home.launch_directory), @max_path_bytes),
       project_icon: if(home.place == :project, do: "minga", else: ""),
-      git_branch: git_branch,
-      git_changed_count: git_changed_count,
-      last_commit_age: last_commit_age,
-      folder_note: folder_note,
-      needs_you_count: needs_you_count,
-      working_count: working_count,
-      review_label: review_label,
+      git_branch: truncate_utf8(git_branch, @max_title_bytes),
+      git_changed_count: clamp_u32(git_changed_count),
+      last_commit_age: truncate_utf8(last_commit_age, 32),
+      folder_note: truncate_utf8(folder_note, @max_string8_bytes),
+      needs_you_count: 0,
+      working_count: 0,
+      review_label: truncate_utf8(review_label, @max_meta_bytes),
       review_shortcut: review_shortcut,
-      status: status,
-      note: note,
+      status: truncate_utf8(status, @max_detail_bytes),
+      note: truncate_utf8(note, @max_detail_bytes),
       composer_focused?: home.composer_focused?,
-      composer_text: home.composer_text,
+      composer_text: "",
       composer_target_label: composer_target_label,
       composer_is_scratch?: composer_is_scratch?,
-      composer_placeholder: composer_placeholder(home.place, home_title, provider_status),
+      composer_placeholder:
+        truncate_utf8(
+          composer_placeholder(home.place, home_title, provider_status),
+          @max_detail_bytes
+        ),
       composer_focus_hint: composer_focus_hint,
-      model_label: model_label,
-      thinking_label: thinking_label,
+      model_label: truncate_utf8(model_label, @max_title_bytes),
+      thinking_label: truncate_utf8(thinking_label, 32),
       provider_status: provider_status,
-      installing_label: installing_label,
-      sections: sections
+      installing_label: truncate_utf8(installing_label, @max_title_bytes),
+      sections: [next_sec, primary_sec, empty_chats_section(home, all_sessions)]
+    }
+
+    # Reserve max focused_id (and Vim's focus hint) so focus changes never evict rows.
+    budget_model = %{
+      base_model
+      | focused_id: @focused_id_budget_placeholder,
+        composer_focus_hint: if(editing_model == :vim, do: "i", else: "")
+    }
+
+    chat_budget =
+      max(EmptyState.max_non_composer_bytes() - EmptyStateEncoder.payload_bytes(budget_model), 0)
+
+    next_jump = length(primary_sec.items) + 1
+    chats_section = recent_chats_section(home, tasks, next_jump, all_sessions, chat_budget)
+    sections = [next_sec, primary_sec, chats_section]
+    {needs_you_count, working_count} = summary_counts(sections)
+
+    retained_chat_ids =
+      for %Item{kind: :recent_chat, id: id} <- chats_section.items,
+          do: id
+
+    visible_ids = Launchpad.item_ids(home, retained_chat_ids)
+
+    focused_id =
+      if is_binary(home.focused_id) and home.focused_id in visible_ids do
+        bounded_id(home.focused_id)
+      else
+        nil
+      end
+
+    %{
+      base_model
+      | focused_id: focused_id,
+        composer_text: clamp_utf8(home.composer_text, EmptyState.max_composer_bytes()),
+        needs_you_count: clamp_u16(needs_you_count),
+        working_count: clamp_u16(working_count),
+        sections: sections
     }
   end
 
@@ -174,14 +272,15 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp header_lines(%Launchpad{place: :project, git: nil}), do: {"", "", ""}
 
   defp header_lines(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
-    change = if changed > 0, do: "#{changed} changed", else: ""
+    change = if is_integer(changed) and changed > 0, do: "#{changed} changed", else: ""
     age = visit_age(Map.get(git, :last_commit_at))
     commit = if age != "", do: "last commit " <> age, else: ""
     {join_meta([branch, change, commit]), "", ""}
   end
 
   @spec git_header(Launchpad.t()) :: {String.t(), non_neg_integer(), String.t()}
-  defp git_header(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git}) do
+  defp git_header(%Launchpad{place: :project, git: %{branch: branch, changed: changed} = git})
+       when is_integer(changed) do
     {branch, changed, visit_age(Map.get(git, :last_commit_at))}
   end
 
@@ -198,21 +297,21 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
   defp composer_placeholder(_place, home_title, _status),
     do: "Ask Minga about #{home_title}, plan a refactor, or fix a bug…"
 
-  @spec provider_summary(Context.t(), Launchpad.t()) ::
+  @spec provider_summary(FrameIntent.home_facts(), Launchpad.t()) ::
           {EmptyState.provider_status(), String.t(), String.t(), String.t()}
-  defp provider_summary(ctx, %Launchpad{overrides: overrides}) do
-    installing_count = Map.get(ctx.intent.frame, :home_installing_count, 0)
-    default_status = if installing_count > 0, do: :installing, else: :connected
-
-    status = Map.get(overrides, :provider_status, frame_provider_status(ctx, default_status))
+  defp provider_summary(facts, %Launchpad{overrides: overrides}) do
+    status = Map.get(overrides, :provider_status, facts.provider_status)
 
     installing_label =
       cond do
         is_binary(overrides[:installing_label]) ->
           overrides[:installing_label]
 
+        status == :installing and facts.installing_count > 0 ->
+          format_installing_label(facts.installing_count)
+
         status == :installing ->
-          format_installing_label(installing_count)
+          "Checking models…"
 
         true ->
           ""
@@ -220,14 +319,14 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
     model_label =
       if status == :connected do
-        Map.get(overrides, :model_label, Map.get(ctx.intent.frame, :home_model_label, ""))
+        Map.get(overrides, :model_label, facts.model_label)
       else
         ""
       end
 
     thinking_label =
       if status == :connected do
-        Map.get(overrides, :thinking_label, Map.get(ctx.intent.frame, :home_thinking_label, ""))
+        Map.get(overrides, :thinking_label, facts.thinking_label)
       else
         ""
       end
@@ -244,90 +343,107 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     end
   end
 
-  @spec review_count(Context.t(), Launchpad.t()) :: non_neg_integer()
-  defp review_count(ctx, %Launchpad{overrides: overrides}) do
+  @spec review_count(FrameIntent.home_facts(), Launchpad.t()) :: non_neg_integer()
+  defp review_count(facts, %Launchpad{overrides: overrides}) do
     case Map.get(overrides, :review_count) do
       count when is_integer(count) and count >= 0 ->
         count
 
       _other ->
-        Map.get(ctx.intent.frame, :home_review_count, 0)
+        facts.review_count
     end
   end
 
-  @spec sections(
+  @spec base_sections(
           Launchpad.t(),
+          FrameIntent.home_facts(),
           [Launchpad.task()],
           Bindings.node_t() | nil,
           ShortcutDisplay.editing_model(),
           ShortcutDisplay.platform()
-        ) :: [Section.t()]
-  defp sections(%Launchpad{place: :outside} = home, tasks, trie, editing_model, platform) do
-    primary = project_section(home, tasks)
-    next_jump = length(primary.items) + 1
-
-    [
+        ) :: {Section.t(), Section.t()}
+  defp base_sections(
+         %Launchpad{place: :outside} = home,
+         facts,
+         tasks,
+         trie,
+         editing_model,
+         platform
+       ) do
+    {
       next_section(home, trie, editing_model, platform),
-      primary,
-      recent_chats_section(home, tasks, next_jump, trie, editing_model, platform)
-    ]
+      project_section(home, tasks, facts)
+    }
   end
 
-  defp sections(%Launchpad{} = home, tasks, trie, editing_model, platform) do
-    primary = recent_section(home)
-    next_jump = length(primary.items) + 1
-
-    [
+  defp base_sections(%Launchpad{} = home, facts, _tasks, trie, editing_model, platform) do
+    {
       next_section(home, trie, editing_model, platform),
-      primary,
-      recent_chats_section(home, tasks, next_jump, trie, editing_model, platform)
-    ]
+      recent_section(home, facts)
+    }
   end
 
-  @spec recent_section(Launchpad.t()) :: Section.t()
-  defp recent_section(%Launchpad{recents: recents, recent_visits: visits, overrides: overrides}) do
+  @spec recent_section(Launchpad.t(), FrameIntent.home_facts()) :: Section.t()
+  defp recent_section(
+         %Launchpad{recents: recents, recent_visits: visits, overrides: overrides} = home,
+         facts
+       ) do
     file_meta = Map.get(overrides, :file_meta, %{})
+    pinned_paths = Map.get(facts, :pinned_paths, MapSet.new())
+    edited_paths = Map.get(facts, :edited_paths, MapSet.new())
+    recent_locations = Map.get(facts, :recent_locations, %{})
+    file_errors = Map.get(facts, :file_errors, %{})
 
     items =
       recents
+      |> Enum.take(EmptyState.max_primary_rows())
       |> Enum.with_index(1)
       |> Enum.map(fn {path, i} ->
         {icon, color} = Devicon.icon_and_color(Filetype.detect(path))
-        dir = directory(path)
-        name = Path.basename(path)
+        dir = truncate_utf8(directory(path), @max_detail_bytes)
+        name = truncate_utf8(Path.basename(path), @max_label_bytes)
         age = visit_age(Map.get(visits, path))
         extra = Map.get(file_meta, path, %{})
+        candidates = Launchpad.recent_candidate_paths(home, path)
+        live_git_status = first_match(candidates, home.git_statuses, "")
+        live_line_hint = format_line_hint(first_match(candidates, recent_locations, nil))
+        live_pinned? = Enum.any?(candidates, &MapSet.member?(pinned_paths, &1))
+        live_minga_edit? = Enum.any?(candidates, &MapSet.member?(edited_paths, &1))
+        live_error_count = first_match(candidates, file_errors, 0)
 
         %Item{
           id: Launchpad.recent_id(i),
           kind: :recent_file,
           label: name,
           detail: dir,
-          meta: age,
+          meta: truncate_utf8(age, @max_meta_bytes),
           jump_key: Integer.to_string(i),
-          icon: icon,
+          icon: truncate_utf8(icon, 16),
           icon_color: color,
           icon_kind: :file,
           dir_path: dir,
           filename: name,
-          recency_label: Map.get(extra, :recency_label, age),
-          git_status: Map.get(extra, :git_status, ""),
-          line_hint: Map.get(extra, :line_hint, ""),
-          pinned?: Map.get(extra, :pinned?, false),
-          minga_edit?: Map.get(extra, :minga_edit?, false),
-          error_count: Map.get(extra, :error_count, 0)
+          recency_label: truncate_utf8(Map.get(extra, :recency_label, age), 32),
+          git_status: truncate_utf8(Map.get(extra, :git_status, live_git_status), 16),
+          line_hint: truncate_utf8(Map.get(extra, :line_hint, live_line_hint), 32),
+          pinned?: Map.get(extra, :pinned?, live_pinned?),
+          minga_edit?: Map.get(extra, :minga_edit?, live_minga_edit?),
+          error_count: clamp_u16(Map.get(extra, :error_count, live_error_count))
         }
       end)
 
     %Section{id: :recent, title: "Recent files", empty: "Nothing opened here yet.", items: items}
   end
 
-  @spec project_section(Launchpad.t(), [Launchpad.task()]) :: Section.t()
+  @spec project_section(Launchpad.t(), [Launchpad.task()], FrameIntent.home_facts()) ::
+          Section.t()
   defp project_section(
          %Launchpad{projects: projects, project_visits: visits, overrides: overrides} = home,
-         tasks
+         tasks,
+         facts
        ) do
     project_meta = Map.get(overrides, :project_meta, %{})
+    open_files = Map.get(facts, :open_files, %{})
 
     task_counts =
       Enum.reduce(tasks, %{}, fn {_id, entry, root}, acc ->
@@ -336,35 +452,43 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
 
     items =
       projects
+      |> Enum.take(EmptyState.max_primary_rows())
       |> Enum.with_index(1)
       |> Enum.map(fn {root, i} ->
-        canonical = Map.fetch!(home.canonical_projects, root)
+        canonical = Map.get(home.canonical_projects, root, root)
         {needs_you, working} = Map.get(task_counts, canonical, {0, 0})
         age = project_age(Map.get(visits, root))
         unsaved? = Launchpad.waiting?(home, root)
         extra = Map.get(project_meta, root, %{})
+        git = Map.get(home.project_git, root)
+        live_branch = if git, do: git.branch, else: ""
+        live_changed = if git, do: Map.get(git, :changed) || 0, else: 0
+        live_open_files = Map.get(open_files, root, 0)
 
         %Item{
           id: Launchpad.project_id(i),
           kind: :project,
-          label: Path.basename(root),
-          detail: display_path(root),
+          label: truncate_utf8(Path.basename(root), @max_label_bytes),
+          detail: truncate_utf8(display_path(root), @max_detail_bytes),
           meta:
-            join_meta([
-              age,
-              needs_you_meta(needs_you),
-              working_meta(working),
-              if(unsaved?, do: "unsaved text to recover", else: "")
-            ]),
+            truncate_utf8(
+              join_meta([
+                age,
+                needs_you_meta(needs_you),
+                working_meta(working),
+                if(unsaved?, do: "unsaved text to recover", else: "")
+              ]),
+              @max_meta_bytes
+            ),
           jump_key: Integer.to_string(i),
           icon_kind: :project,
           unsaved_recovery?: unsaved?,
-          needs_you_count: Map.get(extra, :needs_you_count, needs_you),
-          working_count: Map.get(extra, :working_count, working),
-          branch: Map.get(extra, :branch, ""),
-          changed_count: Map.get(extra, :changed_count, 0),
-          open_files_count: Map.get(extra, :open_files_count, 0),
-          recency_label: Map.get(extra, :recency_label, age)
+          needs_you_count: clamp_u16(Map.get(extra, :needs_you_count, needs_you)),
+          working_count: clamp_u16(Map.get(extra, :working_count, working)),
+          branch: truncate_utf8(Map.get(extra, :branch, live_branch), 64),
+          changed_count: clamp_u32(Map.get(extra, :changed_count, live_changed)),
+          open_files_count: clamp_u16(Map.get(extra, :open_files_count, live_open_files)),
+          recency_label: truncate_utf8(Map.get(extra, :recency_label, age), 32)
         }
       end)
 
@@ -376,46 +500,94 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     }
   end
 
+  @spec first_match([String.t()], map(), term()) :: term()
+  defp first_match(candidates, map, default) when map_size(map) > 0 do
+    Enum.find_value(candidates, default, &Map.get(map, &1))
+  end
+
+  defp first_match(_candidates, _map, default), do: default
+
+  @spec format_line_hint(non_neg_integer() | nil) :: String.t()
+  defp format_line_hint(line) when is_integer(line) and line >= 0, do: "Ln #{line + 1}"
+  defp format_line_hint(_line), do: ""
+
+  @spec all_sessions_item(
+          Bindings.node_t() | nil,
+          ShortcutDisplay.editing_model(),
+          ShortcutDisplay.platform()
+        ) :: Item.t()
+  defp all_sessions_item(trie, editing_model, platform) do
+    %Item{
+      id: Launchpad.action_id(:agent_session_history),
+      kind: :action,
+      label: "All sessions",
+      chord: format_shortcut(trie, :agent_session_history, editing_model, platform),
+      icon_kind: :sessions
+    }
+  end
+
+  @spec empty_chats_section(Launchpad.t(), Item.t()) :: Section.t()
+  defp empty_chats_section(home, all_sessions) do
+    %Section{
+      id: :recent_chats,
+      title: "Recent chats",
+      empty: chats_empty_copy(home.place),
+      active_count: 0,
+      items: [all_sessions]
+    }
+  end
+
   @spec recent_chats_section(
           Launchpad.t(),
           [Launchpad.task()],
           pos_integer(),
-          Bindings.node_t() | nil,
-          ShortcutDisplay.editing_model(),
-          ShortcutDisplay.platform()
+          Item.t(),
+          non_neg_integer()
         ) :: Section.t()
-  defp recent_chats_section(home, tasks, next_jump, trie, editing_model, platform) do
-    empty_copy =
-      case home.place do
-        :outside -> "No conversations yet. Type a prompt to start in Scratch."
-        _project_or_folder -> "No conversations in this folder yet."
-      end
-
+  defp recent_chats_section(home, tasks, next_jump, all_sessions, chat_budget) do
     ordered_chats =
       home
       |> Launchpad.order_chats(tasks)
       |> Enum.with_index(next_jump)
       |> Enum.map(&build_ordered_chat_item/1)
+      |> Enum.filter(&(byte_size(&1.id) <= @max_string8_bytes))
+      |> take_chats_within_budget(chat_budget)
 
     active_count = Enum.count(ordered_chats, &(&1.group == :active))
-
-    all_sessions = %Item{
-      id: Launchpad.action_id(:agent_session_history),
-      kind: :action,
-      label: "All sessions",
-      chord: ShortcutDisplay.format(trie, :agent_session_history, editing_model, platform),
-      icon_kind: :sessions
-    }
-
     items = Enum.reverse([all_sessions | Enum.reverse(ordered_chats)])
 
     %Section{
       id: :recent_chats,
       title: "Recent chats",
-      empty: empty_copy,
-      active_count: active_count,
+      empty: chats_empty_copy(home.place),
+      active_count: clamp_u16(active_count),
       items: items
     }
+  end
+
+  @spec chats_empty_copy(Launchpad.place()) :: String.t()
+  defp chats_empty_copy(:outside),
+    do: "No conversations yet. Type a prompt to start in Scratch."
+
+  defp chats_empty_copy(_project_or_folder),
+    do: "No conversations in this folder yet."
+
+  @spec take_chats_within_budget([Item.t()], non_neg_integer()) :: [Item.t()]
+  defp take_chats_within_budget(items, budget) do
+    max_chats = min(EmptyState.max_recent_chats(), EmptyState.max_section_items() - 1)
+
+    {kept, _used, _count} =
+      Enum.reduce_while(items, {[], 0, 0}, fn item, {acc, used, count} ->
+        item_bytes = EmptyStateEncoder.item_wire_bytes(item)
+
+        if count < max_chats and used + item_bytes <= budget do
+          {:cont, {[item | acc], used + item_bytes, count + 1}}
+        else
+          {:halt, {acc, used, count}}
+        end
+      end)
+
+    Enum.reverse(kept)
   end
 
   @spec count_project_task(map(), String.t() | nil, atom() | nil) :: map()
@@ -436,16 +608,16 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     %Item{
       id: Launchpad.task_id(chat.id),
       kind: :recent_chat,
-      label: chat.label,
+      label: truncate_utf8(chat.label, @max_label_bytes),
       jump_key: jump_key,
       icon_kind: :chat,
       state: token_state(live_state),
       live_state: live_state,
       group: group,
       is_scratch?: Map.get(chat, :is_scratch?, false),
-      target_label: Map.get(chat, :target_label, ""),
-      recency_label: Map.get(chat, :recency_label, ""),
-      snippet: Map.get(chat, :snippet, "")
+      target_label: truncate_utf8(Map.get(chat, :target_label, ""), @max_meta_bytes),
+      recency_label: truncate_utf8(Map.get(chat, :recency_label, ""), 32),
+      snippet: truncate_utf8(Map.get(chat, :snippet, ""), @max_snippet_bytes)
     }
   end
 
@@ -463,18 +635,18 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     %Item{
       id: Launchpad.task_id(id),
       kind: :recent_chat,
-      label: Entry.title(entry),
-      detail: words,
-      meta: recency,
+      label: truncate_utf8(Entry.title(entry), @max_label_bytes),
+      detail: truncate_utf8(words, @max_snippet_bytes),
+      meta: truncate_utf8(recency, @max_meta_bytes),
       jump_key: jump_key,
       icon_kind: :chat,
       state: token_st,
       live_state: live_state,
       group: group,
       is_scratch?: is_scratch?,
-      target_label: target_label,
-      recency_label: recency,
-      snippet: words
+      target_label: truncate_utf8(target_label, @max_meta_bytes),
+      recency_label: truncate_utf8(recency, 32),
+      snippet: truncate_utf8(words, @max_snippet_bytes)
     }
   end
 
@@ -491,7 +663,7 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
           id: Launchpad.action_id(command),
           kind: :action,
           label: label,
-          chord: ShortcutDisplay.format(trie, command, editing_model, platform),
+          chord: format_shortcut(trie, command, editing_model, platform),
           icon_kind: action_icon_kind(command)
         }
       end)
@@ -616,5 +788,61 @@ defmodule MingaEditor.RenderModel.UI.EmptyStateBuilder do
     Active.leader_trie(keymap)
   catch
     :exit, _ -> nil
+  end
+
+  @spec format_shortcut(
+          Bindings.node_t() | nil,
+          atom(),
+          ShortcutDisplay.editing_model(),
+          ShortcutDisplay.platform()
+        ) :: String.t()
+  defp format_shortcut(trie, command, editing_model, platform) do
+    trie
+    |> ShortcutDisplay.format(command, editing_model, platform)
+    |> truncate_utf8(@max_meta_bytes)
+  end
+
+  @spec bounded_id(String.t() | nil) :: String.t() | nil
+  defp bounded_id(nil), do: nil
+  defp bounded_id(id) when is_binary(id) and byte_size(id) <= @max_string8_bytes, do: id
+  defp bounded_id(_id), do: nil
+
+  @spec clamp_u16(term()) :: non_neg_integer()
+  defp clamp_u16(n) when is_integer(n), do: n |> max(0) |> min(@max_u16)
+  defp clamp_u16(_other), do: 0
+
+  @spec clamp_u32(term()) :: non_neg_integer()
+  defp clamp_u32(n) when is_integer(n), do: n |> max(0) |> min(@max_u32)
+  defp clamp_u32(_other), do: 0
+
+  @spec truncate_utf8(String.t(), pos_integer()) :: String.t()
+  defp truncate_utf8(text, max_bytes) when is_binary(text) and byte_size(text) <= max_bytes,
+    do: text
+
+  defp truncate_utf8(text, max_bytes) when is_binary(text) and max_bytes > 3 do
+    clamp_utf8(text, max_bytes - byte_size("…")) <> "…"
+  end
+
+  defp truncate_utf8(text, max_bytes) when is_binary(text), do: clamp_utf8(text, max_bytes)
+
+  @spec clamp_utf8(String.t(), non_neg_integer()) :: String.t()
+  defp clamp_utf8(text, max_bytes) when is_binary(text) and byte_size(text) <= max_bytes,
+    do: text
+
+  defp clamp_utf8(text, max_bytes) when is_binary(text) do
+    text
+    |> binary_part(0, max_bytes)
+    |> trim_invalid_utf8_suffix()
+  end
+
+  @spec trim_invalid_utf8_suffix(binary()) :: String.t()
+  defp trim_invalid_utf8_suffix(<<>>), do: ""
+
+  defp trim_invalid_utf8_suffix(prefix) do
+    if String.valid?(prefix) do
+      prefix
+    else
+      prefix |> binary_part(0, byte_size(prefix) - 1) |> trim_invalid_utf8_suffix()
+    end
   end
 end

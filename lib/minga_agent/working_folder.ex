@@ -482,6 +482,23 @@ defmodule MingaAgent.WorkingFolder do
   def available?({kind, _root}) when kind in [:project, :folder, :scratch], do: true
   def available?({:unavailable, _reason}), do: false
 
+  @doc "Tells whether two available folders have the same kind and canonical directory."
+  @spec same_place?(t() | nil, t() | nil) :: boolean()
+  def same_place?({kind, root_a}, {kind, root_b})
+      when kind in [:project, :folder, :scratch] do
+    canonical_place(root_a) == canonical_place(root_b)
+  end
+
+  def same_place?(_a, _b), do: false
+
+  @spec canonical_place(String.t()) :: String.t()
+  defp canonical_place(root) do
+    case canonical_directory(root) do
+      {:ok, canonical} -> canonical
+      :error -> Path.expand(root)
+    end
+  end
+
   @doc "Captures the physical directory selected for a pending launch."
   @spec pin_launch(t()) :: launch_selection()
   def pin_launch({:unavailable, _reason} = unavailable), do: {unavailable, nil}
@@ -528,8 +545,9 @@ defmodule MingaAgent.WorkingFolder do
 
   def launch_directory?(_selection, _root), do: false
 
+  @doc "Resolves a directory path's canonical path and physical `{device, inode}` identity."
   @spec directory_identity(String.t()) :: {:ok, String.t(), FileIdentity.t()} | :error
-  defp directory_identity(root) do
+  def directory_identity(root) when is_binary(root) do
     with {:ok, path} <- Root.canonical_path(root),
          {:ok, %File.Stat{type: :directory} = stat} <- File.stat(path) do
       {:ok, path, FileIdentity.from_stat(stat)}

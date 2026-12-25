@@ -88,6 +88,9 @@ defmodule MingaEditor.Agent.SlashCommandTest do
     def handle_call(request, _from, state)
         when request in [:continue, {:compact, nil, :start}],
         do: {:reply, {:error, {:conversation_read_only, @line}}, state}
+
+    @impl GenServer
+    def handle_cast({:compact, _focus, _reply_to}, state), do: {:noreply, state}
   end
 
   defp start_session(dir, opts \\ []) do
@@ -980,6 +983,83 @@ defmodule MingaEditor.Agent.SlashCommandTest do
                SlashCommand.execute(mock_state(session: session), "/trust revoke 5")
     end
 
+    test "/trust list ignores project-local rules in a scratch workspace", %{tmp_dir: dir} do
+      scratch_dir = Path.join(dir, "scratch")
+      File.mkdir_p!(scratch_dir)
+      File.chmod!(scratch_dir, 0o700)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["echo"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      rules_path = MingaAgent.ProjectRules.path(scratch_dir)
+      File.mkdir_p!(Path.dirname(rules_path))
+      File.chmod!(Path.dirname(rules_path), 0o700)
+      File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
+      File.chmod!(rules_path, 0o600)
+      assert {:ok, [^rule]} = MingaAgent.ProjectRules.load(scratch_dir)
+
+      scratch_session =
+        start_session(dir,
+          provider: Minga.Test.ScriptedProvider,
+          provider_opts: [owner: self(), working_folder: {:scratch, scratch_dir}]
+        )
+
+      assert Session.working_folder(scratch_session) == {:scratch, scratch_dir}
+      assert Session.source_project_root(scratch_session) == scratch_dir
+      :ok = Session.set_tool_trust(scratch_session, "write_file", :turn)
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: scratch_session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(scratch_session),
+                 do: text
+               )
+
+      assert listing =~ "1. write_file (turn)"
+      refute listing =~ "always, this project"
+      refute listing =~ "echo"
+    end
+
+    test "/trust list includes project-local rules in a project workspace", %{tmp_dir: dir} do
+      project_dir = Path.join(dir, "project")
+      File.mkdir_p!(project_dir)
+      File.chmod!(project_dir, 0o700)
+
+      rule =
+        MingaAgent.ShellRules.Rule.new(
+          ["echo"],
+          %MingaAgent.Tools.SandboxPolicy.Access{network: true}
+        )
+
+      rules_path = MingaAgent.ProjectRules.path(project_dir)
+      File.mkdir_p!(Path.dirname(rules_path))
+      File.chmod!(Path.dirname(rules_path), 0o700)
+      File.write!(rules_path, MingaAgent.ProjectRules.encode([rule]))
+      File.chmod!(rules_path, 0o600)
+
+      project_session =
+        start_session(dir,
+          provider: Minga.Test.ScriptedProvider,
+          provider_opts: [owner: self(), working_folder: {:project, project_dir}]
+        )
+
+      assert Session.working_folder(project_session) == {:project, project_dir}
+
+      {:ok, _state} = SlashCommand.execute(mock_state(session: project_session), "/trust list")
+
+      assert [listing] =
+               for(
+                 {:system, "Trusted:" <> _ = text, :info} <- Session.messages(project_session),
+                 do: text
+               )
+
+      assert listing =~ "1. `echo` with network (always, this project)"
+    end
+
     test "/trust revoke removes one trusted tool", %{tmp_dir: dir} do
       session = start_session(dir)
       :ok = Session.set_tool_trust(session, "shell", :session)
@@ -1143,6 +1223,138 @@ defmodule MingaEditor.Agent.SlashCommandTest do
 
       assert {:ok, ^state} = SlashCommand.execute(state, "/compact")
       assert {:ok, ^state} = SlashCommand.execute(state, "/continue")
+    end
+  end
+
+  describe "non-blocking /context, /compact, and in-flight move guards" do
+    test "/context and /compact cast without blocking and apply their async events through Events.dispatch",
+         %{tmp_dir: dir} do
+      session = start_session(dir)
+      state = mock_state(session: session, id: "async-slash")
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/context")
+      assert_receive {:agent_event, ^session, {:context_usage_report, usage} = context_event}
+      updated_context = MingaEditor.Agent.Events.dispatch(state, session, context_event)
+      assert updated_context.shell_runtime.state.notice.message =~ "Context:"
+
+      assert Enum.any?(Session.messages(session), fn
+               {:system, text, :info} -> String.contains?(text, "Context: #{usage.tokens}")
+               _other -> false
+             end)
+
+      assert {:ok, ^state} = SlashCommand.execute(state, "/compact")
+      assert_receive {:agent_event, ^session, {:compact_error, reason} = compact_event}
+      updated_compact = MingaEditor.Agent.Events.dispatch(state, session, compact_event)
+      assert updated_compact.shell_runtime.state.notice.message == reason
+    end
+
+    test "routed /context, /compact, and /thinking results go to a backgrounded local conversation without polluting the newly active chat",
+         %{tmp_dir: dir} do
+      session_a = start_session(dir)
+      session_b = start_session(dir)
+      id_a = "bg-slash-a-#{System.unique_integer([:positive])}"
+      id_b = "fg-slash-b-#{System.unique_integer([:positive])}"
+
+      state_a = mock_state(session: session_a, id: id_a)
+
+      assert {:ok, ^state_a} = SlashCommand.execute(state_a, "/context")
+      assert_receive {:agent_event, ^session_a, {:context_usage_report, usage} = context_payload}
+
+      assert {:ok, ^state_a} = SlashCommand.execute(state_a, "/compact")
+
+      assert_receive {:agent_event, ^session_a,
+                      {:compact_error, compact_reason} = compact_payload}
+
+      entry_b =
+        MingaEditor.State.Conversation.new(id_b, state_a.workspace.agent_ui)
+        |> MingaEditor.State.Conversation.attach(session_b)
+
+      switched_state =
+        state_a
+        |> MingaEditor.State.Conversations.open(entry_b)
+        |> MingaEditor.State.Conversations.open_in_split(id_b)
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Active in Chat B")
+
+      initial_messages_b = Session.messages(session_b)
+
+      {:noreply, after_context} =
+        MingaEditor.handle_info({:agent_event, session_a, context_payload}, switched_state)
+
+      {:noreply, after_compact} =
+        MingaEditor.handle_info({:agent_event, session_a, compact_payload}, after_context)
+
+      {:noreply, after_thinking_err} =
+        MingaEditor.handle_info(
+          {:agent_event, session_a,
+           {:thinking_level_result, {:set, "high", {:error, :unsupported}}}},
+          after_compact
+        )
+
+      # Active Chat B notice and transcript remain untouched by Chat A's background results.
+      assert after_thinking_err.shell_runtime.state.notice.message == "Active in Chat B"
+      assert Session.messages(session_b) == initial_messages_b
+
+      # Chat A's originating session transcript receives all three results.
+      messages_a = Session.messages(session_a)
+
+      assert Enum.any?(messages_a, fn
+               {:system, text, :info} -> String.contains?(text, "Context: #{usage.tokens}")
+               _other -> false
+             end)
+
+      assert Enum.any?(messages_a, &(&1 == {:system, compact_reason, :error}))
+      assert Enum.any?(messages_a, &(&1 == {:system, "Error: :unsupported", :error}))
+    end
+
+    test "synchronous Session-backed slash commands and /model completions refuse without calling Session during an active move" do
+      test_pid = self()
+
+      session =
+        spawn_link(fn ->
+          receive do
+            other -> send(test_pid, {:unexpected_session_message, other})
+          end
+        end)
+
+      state = mock_state(session: session, id: "moving-session")
+
+      workspace =
+        MingaEditor.Session.State.put_feature_state(
+          state.workspace,
+          :builtin,
+          :project_move_active_attempt,
+          %{{"moving-session", session} => MapSet.new([make_ref()])}
+        )
+
+      moving_state = %{state | workspace: workspace}
+
+      for cmd <- [
+            "/continue",
+            "/export",
+            "/export html",
+            "/skill:plan-check",
+            "/skill:off:plan-check",
+            "/trust list",
+            "/trust revoke 1",
+            "/trust clear",
+            "/budget",
+            "/budget 5.00",
+            "/branches",
+            "/branch 1",
+            "/switch 1"
+          ] do
+        assert {:error, "Wait for the project move to finish before running this command."} =
+                 SlashCommand.execute(moving_state, cmd)
+      end
+
+      assert {:ok, _mcp_state} = SlashCommand.execute(moving_state, "/mcp")
+
+      assert_receive {:unexpected_session_message,
+                      {:"$gen_cast", {:add_system_message, _, :info}}}
+
+      assert [] = SlashCommand.completion_candidates(moving_state, "model claude")
+      refute_receive {:unexpected_session_message, {:"$gen_call", _, _}}, 50
+      refute_receive {:unexpected_session_message, _}, 50
     end
   end
 

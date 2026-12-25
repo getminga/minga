@@ -476,3 +476,108 @@ public enum HomeMetrics {
     public static let dialogFooterDividerOpacity: Double = 0.25
     public static let primaryDisabledTextOpacity: Double = 0.78
 }
+
+/// `Servus.` onboarding wizard metrics (docs/design/anatomy.md, "Onboarding (Servus.)").
+/// All fills and borders reference shipping theme roles (`surface`, `surface_bar`, `border`, `focus`, `minga`, `done`, `failure`, `group`, `text`, `text_muted`).
+public enum OnboardingMetrics {
+    /// 1080pt: max content width centered inside the onboarding pane.
+    public static let maxWidth: CGFloat = 1080
+    /// 7:5 leading-to-trailing column ratio in two-column desktop layout.
+    public static let columnLeadingRatio: CGFloat = 7
+    public static let columnTrailingRatio: CGFloat = 5
+    /// 20pt: gap between the two columns (`xxl`).
+    public static let columnGap: CGFloat = Spacing.xxl
+    /// 840pt: pane width at or above which the 7:5 grid holds; below it stacks vertically and hides the subtitle.
+    public static let collapseWidth: CGFloat = 840
+    /// 12pt: card corner radius (`Radius.xl`), plain `surface` body with `border` hairline.
+    public static let cardRadius: CGFloat = Radius.xl
+    /// 36pt: tonal card header and code block header height.
+    public static let headerHeight: CGFloat = 36
+    /// 36pt: footer bar height anchor.
+    public static let footerHeight: CGFloat = 36
+    /// 28pt standard / 24pt compact flush segmented control heights.
+    public static let segmentedHeight: CGFloat = 28
+    public static let segmentedCompactHeight: CGFloat = 24
+    /// Action button heights: 32pt primary, 28pt secondary, 24pt compact toggle.
+    public static let buttonHeight: CGFloat = 32
+    public static let secondaryButtonHeight: CGFloat = 28
+    public static let compactButtonHeight: CGFloat = 24
+    /// 2pt: gap between stacked macOS CUA modifier glyphs (`⇧ ⌘ P`).
+    public static let modifierGap: CGFloat = Spacing.hairline
+    /// Step card opacity ladder: 100% current, 76% completed, 36% future.
+    public static let stepOpacityCurrent: Double = 1.0
+    public static let stepOpacityCompleted: Double = 0.76
+    public static let stepOpacityFuture: Double = 0.36
+    /// Choice card opacities: 72% unselected resting (100% hover), 68% selected focus border.
+    public static let choiceOpacityUnselected: Double = 0.72
+    public static let choiceSelectedBorderOpacity: Double = 0.68
+    /// Theme card resting opacity when unselected.
+    public static let themeOpacityUnselected: Double = 0.76
+    /// Outer shell and inner layout insets matched to `Chrome_Onboarding_Core.dc.html`.
+    public static let shellPaddingH: CGFloat = Spacing.xxl
+    public static let headerPaddingTop: CGFloat = Spacing.xl
+    public static let headerPaddingBottom: CGFloat = Spacing.lg
+    public static let bodyPaddingTop: CGFloat = Spacing.xs
+    public static let bodyPaddingBottom: CGFloat = Spacing.xxl
+    public static let footerPaddingV: CGFloat = Spacing.lg
+    public static let cardPadding: CGFloat = Spacing.lg + Spacing.hairline
+    public static let previewBodyPadding: CGFloat = Spacing.lg + Spacing.hairline
+    public static let previewHeaderPaddingH: CGFloat = Spacing.xl
+    public static let previewRowPaddingH: CGFloat = Spacing.lg
+    public static let previewRowPaddingV: CGFloat = Spacing.md
+    public static let stepPaddingH: CGFloat = Spacing.lg
+    public static let stepPaddingV: CGFloat = Spacing.md
+    public static let themeCardPaddingH: CGFloat = Spacing.lg + Spacing.hairline
+    public static let themeCardPaddingV: CGFloat = Spacing.md + Spacing.hairline
+    public static let paletteGridGap: CGFloat = Spacing.sm
+    public static let paletteItemPaddingH: CGFloat = Spacing.md + Spacing.hairline
+    public static let paletteItemPaddingV: CGFloat = Spacing.sm
+    public static let buttonPaddingH: CGFloat = Spacing.lg + Spacing.hairline
+    public static let secondaryButtonPaddingH: CGFloat = Spacing.md + Spacing.hairline
+    public static let badgeHeight: CGFloat = 20
+    public static let badgePaddingH: CGFloat = Spacing.md
+    public static let tagPaddingH: CGFloat = Spacing.sm
+    public static let tagPaddingV: CGFloat = Spacing.hairline
+    public static let stepCircleSize: CGFloat = 20
+    public static let radioSize: CGFloat = 16
+    public static let radioDotSize: CGFloat = 8
+    public static let checkboxSize: CGFloat = 16
+    public static let swatchSize: CGFloat = 14
+    public static let stepperButtonWidth: CGFloat = 28
+    public static let stepperFieldWidth: CGFloat = 54
+    public static let stepperValueWidth: CGFloat = 22
+    public static let codeLineHeight: CGFloat = 22
+    /// 11pt: working StateMark orbit inside the Appearance preview badge.
+    public static let workingMarkSize: CGFloat = 11
+    /// 220pt: bounded height for the scrollable code sample once font size exceeds 16pt.
+    public static let codeSampleMaxHeight: CGFloat = 220
+    /// 2pt: keyboard focus ring stroke width on onboarding controls.
+    public static let focusRingWidth: CGFloat = 2
+    public static let codeGutterLineNumberWidth: CGFloat = 18
+    public static let twistGutterWidth: CGFloat = 10
+    public static let wordmarkSize: CGFloat = 40
+    public static let greetingSize: CGFloat = Typography.Step.action.rawValue
+    public static let sectionGap: CGFloat = Spacing.lg + Spacing.hairline
+    public static let optionListGap: CGFloat = Spacing.md + Spacing.hairline
+    public static let hintGroupGap: CGFloat = Spacing.lg + Spacing.hairline
+    public static let wordmarkGap: CGFloat = Spacing.lg + Spacing.hairline
+    public static let previewRowGap: CGFloat = Spacing.md
+    /// Hairline, tint, and shadow opacities derived from shipping theme roles.
+    public static let cardBorderOpacity: Double = 0.42
+    public static let subtleBorderOpacity: Double = 0.28
+    public static let rowBorderOpacity: Double = 0.25
+    public static let unselectedBorderOpacity: Double = 0.36
+    public static let futureBorderOpacity: Double = 0.30
+    public static let selectedBorderOpacity: Double = 0.78
+    public static let selectedFillOpacity: Double = 0.11
+    public static let badgeFillOpacity: Double = 0.16
+    public static let tagFillOpacity: Double = 0.06
+    public static let errorFillOpacity: Double = 0.12
+    public static let errorBorderOpacity: Double = 0.40
+    public static let swatchBorderOpacity: Double = 0.40
+    public static let activeLineFillOpacity: Double = 0.08
+    public static let primaryShortcutOpacity: Double = 0.78
+    public static let shadowRadius: CGFloat = Radius.md
+    public static let shadowYOffset: CGFloat = Spacing.hairline
+    public static let shadowOpacity: Double = 0.14
+}

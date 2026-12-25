@@ -2,7 +2,12 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   @moduledoc "Explicit allowlisted top-level Editor-to-Renderer frame boundary."
 
   alias Minga.Config.Options
+  alias Minga.Diagnostics
+  alias Minga.Keymap.ShortcutDisplay
+  alias Minga.LSP.SyncServer
+  alias Minga.RenderModel.UI.EmptyState
   alias Minga.RenderModel.UI.OutputDrawer
+  alias Minga.Session.ReviewIndex
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
@@ -12,6 +17,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.Shell.Traditional.ActMenu
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.BufferLifecycle.FileIdentities
+  alias MingaEditor.State.Conversation
+  alias MingaEditor.State.Launchpad
+  alias MingaEditor.State.Pins
+  alias MingaEditor.State.TabBar
   alias MingaEditor.StatusBar.Data, as: StatusBarData
   alias MingaEditor.UI.Highlight.SemanticLayer
 
@@ -58,6 +68,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     home_model_label: "",
     home_thinking_label: "",
     home_review_count: 0,
+    home_pinned_paths: MapSet.new(),
+    home_edited_paths: MapSet.new(),
+    home_recent_locations: %{},
+    home_file_errors: %{},
+    home_open_files: %{},
     conversation_title: nil,
     minga_tasks: %{},
     task_titles: %{},
@@ -125,6 +140,11 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           home_model_label: String.t(),
           home_thinking_label: String.t(),
           home_review_count: non_neg_integer(),
+          home_pinned_paths: MapSet.t(String.t()),
+          home_edited_paths: MapSet.t(String.t()),
+          home_recent_locations: %{String.t() => non_neg_integer()},
+          home_file_errors: %{String.t() => non_neg_integer()},
+          home_open_files: %{String.t() => non_neg_integer()},
           chat_enter_sends: boolean(),
           agent_stop_key_hint: String.t() | nil,
           ctrl_enter: boolean(),
@@ -138,6 +158,62 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           output_drawer: OutputDrawer.t() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
         }
+
+  @type home_facts :: %{
+          editing_model: ShortcutDisplay.editing_model(),
+          platform: ShortcutDisplay.platform(),
+          keymap_server: Minga.Keymap.server(),
+          tasks: [MingaEditor.State.Launchpad.task()],
+          installing_count: non_neg_integer(),
+          provider_status: :none | :connected | :installing,
+          model_label: String.t(),
+          thinking_label: String.t(),
+          review_count: non_neg_integer(),
+          pinned_paths: MapSet.t(String.t()),
+          edited_paths: MapSet.t(String.t()),
+          recent_locations: %{String.t() => non_neg_integer()},
+          file_errors: %{String.t() => non_neg_integer()},
+          open_files: %{String.t() => non_neg_integer()}
+        }
+
+  @doc "Derives the project home's frame facts from editor state."
+  @spec home_facts(EditorState.t()) :: home_facts()
+  def home_facts(%EditorState{} = state) do
+    editing_model = if state.interaction.editing_model == :cua, do: :cua, else: :vim
+
+    platform =
+      case state.frontend.capabilities do
+        %{platform: plat} when plat in [:macos, :gtk4, :tui, :web, :headless] -> plat
+        _other -> :macos
+      end
+
+    installing_count = home_installing_count(state)
+    {provider_status, model_label, thinking_label} = home_summary(state)
+    showing? = showing_home?(state)
+
+    %{
+      editing_model: editing_model,
+      platform: platform,
+      keymap_server: state.interaction.keymap_server,
+      tasks: home_tasks(state),
+      installing_count: installing_count,
+      provider_status: provider_status || :none,
+      model_label: model_label,
+      thinking_label: thinking_label,
+      review_count: home_review_count(state),
+      pinned_paths: if(showing?, do: home_pinned_paths(state), else: MapSet.new()),
+      edited_paths: if(showing?, do: home_edited_paths(state), else: MapSet.new()),
+      recent_locations: if(showing?, do: home_recent_locations(state), else: %{}),
+      file_errors: if(showing?, do: home_file_errors(state), else: %{}),
+      open_files: if(showing?, do: home_open_files(state), else: %{})
+    }
+  end
+
+  @spec showing_home?(EditorState.t()) :: boolean()
+  defp showing_home?(%EditorState{workspace: %{launchpad: %Launchpad{}}} = state),
+    do: MingaEditor.Input.EmptyState.showing_home?(state)
+
+  defp showing_home?(%EditorState{}), do: false
 
   @doc "Compares render inputs exactly, ignoring input echo, base selection and token refresh bookkeeping."
   @spec same_material?(t(), t()) :: boolean()
@@ -164,6 +240,10 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   def from_editor_state(%EditorState{} = state, file_identities \\ nil) do
     focus_owner = MingaEditor.FocusOwner.derive(state)
     tasks_drawer = tasks_drawer(state, focus_owner.surface == :tasks)
+    home = home_facts(state)
+
+    home_provider_status =
+      if state.workspace.launchpad, do: home.provider_status, else: nil
 
     %__MODULE__{
       port_manager: state.frontend.port_manager,
@@ -200,12 +280,17 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
       cursor_animate: Options.get(state.interaction.options_server, :cursor_animate),
       gui_config_state: state.appearance.gui_config_state,
       presentation_target: MingaEditor.PresentationTarget.from_editor_state(state),
-      home_tasks: home_tasks(state),
-      home_installing_count: home_installing_count(state),
-      home_provider_status: home_provider_status(state),
-      home_model_label: home_model_label(state),
-      home_thinking_label: home_thinking_label(state),
-      home_review_count: home_review_count(state),
+      home_tasks: home.tasks,
+      home_installing_count: home.installing_count,
+      home_provider_status: home_provider_status,
+      home_model_label: home.model_label,
+      home_thinking_label: home.thinking_label,
+      home_review_count: home.review_count,
+      home_pinned_paths: home.pinned_paths,
+      home_edited_paths: home.edited_paths,
+      home_recent_locations: home.recent_locations,
+      home_file_errors: home.file_errors,
+      home_open_files: home.open_files,
       conversation_title: conversation_title(state),
       minga_tasks: minga_tasks(state),
       task_titles: task_titles(state),
@@ -291,59 +376,265 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     feedback |> MingaEditor.State.Feedback.installing_extensions() |> length()
   end
 
-  @spec home_provider_status(EditorState.t()) :: :none | :connected | :installing
-  defp home_provider_status(%EditorState{} = state) do
-    MingaEditor.State.Launchpad.provider_status(
-      home_installing_count(state),
-      state.agent_connection.agent_provider_module,
-      map_size(state.conversations)
-    )
-  end
+  @spec home_summary(EditorState.t()) ::
+          {:none | :connected | :installing | nil, String.t(), String.t()}
+  defp home_summary(%EditorState{workspace: %{launchpad: nil}}), do: {nil, "", ""}
 
-  @spec home_model_label(EditorState.t()) :: String.t()
-  defp home_model_label(%EditorState{} = state) do
-    case active_model_panel(state) do
-      %{model_name: name} when is_binary(name) and name != "" ->
-        MingaEditor.Agent.ModelChoices.short_name(name)
-
-      _other ->
-        ""
-    end
-  end
-
-  @spec home_thinking_label(EditorState.t()) :: String.t()
-  defp home_thinking_label(%EditorState{} = state) do
-    case active_model_panel(state) do
-      %{thinking_level: level} when is_binary(level) and level != "" ->
-        MingaEditor.Agent.ModelChoices.level_label(level)
-
-      _other ->
-        ""
-    end
-  end
-
-  @spec active_model_ui(EditorState.t()) :: MingaEditor.Agent.UIState.t() | nil
-  defp active_model_ui(%EditorState{last_conversation: id, conversations: convs})
-       when is_binary(id) do
-    case Map.get(convs, id) do
-      %{ui: ui} -> ui
-      _other -> nil
-    end
-  end
-
-  defp active_model_ui(%EditorState{}), do: nil
-
-  @spec active_model_panel(EditorState.t()) :: MingaEditor.Agent.UIState.Panel.t() | nil
-  defp active_model_panel(%EditorState{} = state) do
-    case active_model_ui(state) do
-      %{panel: panel} -> panel
-      _other -> nil
-    end
+  defp home_summary(
+         %EditorState{workspace: %{launchpad: %MingaEditor.State.Launchpad{} = home}} = state
+       ) do
+    MingaEditor.State.Launchpad.home_summary(state, home)
   end
 
   @spec home_review_count(EditorState.t()) :: non_neg_integer()
   defp home_review_count(%EditorState{workspace: workspace}),
     do: MingaEditor.Shell.Traditional.TaskReviewWorkflow.pending_file_count(workspace)
+
+  @spec home_pinned_paths(EditorState.t()) :: MapSet.t(String.t())
+  defp home_pinned_paths(
+         %EditorState{workspace: %{launchpad: %Launchpad{place: place, root: root} = home}} =
+           state
+       )
+       when place != :outside do
+    project_root = MingaEditor.Session.State.project_root(state.workspace) || root
+
+    pins =
+      case state.pins do
+        %Pins{root: ^project_root} = p -> p
+        %Pins{root: c_root} = p when is_binary(c_root) and c_root == home.canonical_root -> p
+        _other -> EditorState.pins(state)
+      end
+
+    pins
+    |> Pins.paths()
+    |> Enum.flat_map(&[&1, Path.expand(&1)])
+    |> MapSet.new()
+  end
+
+  defp home_pinned_paths(%EditorState{}), do: MapSet.new()
+
+  @spec home_edited_paths(EditorState.t()) :: MapSet.t(String.t())
+  defp home_edited_paths(
+         %EditorState{workspace: %{launchpad: %Launchpad{place: place, root: root} = home}} =
+           state
+       )
+       when place != :outside and is_binary(root) do
+    roots =
+      [root, home.canonical_root]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    if Enum.any?(roots, &ReviewIndex.running?/1) do
+      roots
+      |> Enum.flat_map(&ReviewIndex.files/1)
+      |> MapSet.new()
+    else
+      timeline_edited_paths(state, roots)
+    end
+  end
+
+  defp home_edited_paths(%EditorState{}), do: MapSet.new()
+
+  @spec timeline_edited_paths(EditorState.t(), [String.t()]) :: MapSet.t(String.t())
+  defp timeline_edited_paths(state, roots) do
+    active_timelines = active_timeline_entries(state, roots)
+
+    conversation_timelines =
+      for {_id, %Conversation{remote_session: nil, session: session} = conv} <-
+            state.conversations,
+          not is_pid(session) or node(session) == node() do
+        timeline_roots = conversation_timeline_roots(conv, roots)
+        {conv.ui.edit_timeline, timeline_roots}
+      end
+
+    for {timeline, timeline_roots} <- active_timelines ++ conversation_timelines,
+        path <- Map.keys(timeline.entries) ++ Map.keys(timeline.recovered_files),
+        expanded <- expand_under_roots(path, timeline_roots),
+        into: MapSet.new(),
+        do: expanded
+  end
+
+  @spec active_timeline_entries(EditorState.t(), [String.t()]) ::
+          [{MingaEditor.Agent.EditTimeline.t(), [String.t()]}]
+  defp active_timeline_entries(%EditorState{last_conversation: id} = state, roots)
+       when is_binary(id) do
+    case Map.fetch(state.conversations, id) do
+      {:ok, %Conversation{} = conv} ->
+        if local_conversation?(conv),
+          do: [{state.workspace.agent_ui.edit_timeline, conversation_timeline_roots(conv, roots)}],
+          else: []
+
+      :error ->
+        [{state.workspace.agent_ui.edit_timeline, roots}]
+    end
+  end
+
+  defp active_timeline_entries(%EditorState{} = state, roots) do
+    case MingaEditor.State.Conversations.session(state) do
+      pid when is_pid(pid) and node(pid) != node() -> []
+      _local_or_none -> [{state.workspace.agent_ui.edit_timeline, roots}]
+    end
+  end
+
+  @spec local_conversation?(Conversation.t()) :: boolean()
+  defp local_conversation?(%Conversation{remote_session: nil, session: session}) do
+    not is_pid(session) or node(session) == node()
+  end
+
+  defp local_conversation?(%Conversation{}), do: false
+
+  @spec conversation_timeline_roots(Conversation.t(), [String.t()]) :: [String.t()]
+  defp conversation_timeline_roots(%Conversation{project_root: root}, _fallback)
+       when is_binary(root),
+       do: [root]
+
+  defp conversation_timeline_roots(%Conversation{}, fallback), do: fallback
+
+  @spec expand_under_roots(String.t(), [String.t()]) :: [String.t()]
+  defp expand_under_roots(path, [root, canonical_root | _]) do
+    path
+    |> Launchpad.expanded_candidate_paths(root, canonical_root)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
+  end
+
+  defp expand_under_roots(path, [root]) do
+    path
+    |> Launchpad.expanded_candidate_paths(root, nil)
+    |> Enum.filter(&(Path.type(&1) == :absolute))
+  end
+
+  defp expand_under_roots(path, []), do: [Path.expand(path)]
+
+  @spec home_recent_locations(EditorState.t()) :: %{String.t() => non_neg_integer()}
+  defp home_recent_locations(
+         %EditorState{workspace: %{launchpad: %Launchpad{place: place}}} = state
+       )
+       when place != :outside do
+    identities = state.buffer_lifecycle.file_identities
+
+    tab_cursors =
+      case Runtime.state(state.shell_runtime) do
+        %ShellState{tab_bar: %TabBar{tabs: tabs}} ->
+          for %{context: %{windows: %{map: map}}} when is_map(map) <- tabs,
+              {_id, %{content: {:buffer, pid}, cursor: {line, _col}}} <- map,
+              path <- FileIdentities.local_paths(identities, pid),
+              into: %{},
+              do: {Path.expand(path), line}
+
+        _other ->
+          %{}
+      end
+
+    Map.merge(tab_cursors, state.buffer_lifecycle.recent_cursors)
+  end
+
+  defp home_recent_locations(%EditorState{}), do: %{}
+
+  @spec home_file_errors(EditorState.t()) :: %{String.t() => non_neg_integer()}
+  defp home_file_errors(%EditorState{
+         workspace: %{
+           launchpad: %Launchpad{place: place, recents: recents} = home
+         },
+         buffer_lifecycle: %{file_identities: identities}
+       })
+       when place != :outside and recents != [] do
+    if is_pid(Process.whereis(Diagnostics)) do
+      collect_recent_errors(home, FileIdentities.alias_map(identities))
+    else
+      %{}
+    end
+  end
+
+  defp home_file_errors(%EditorState{}), do: %{}
+
+  @spec collect_recent_errors(
+          Launchpad.t(),
+          %{optional(String.t()) => [String.t()]}
+        ) :: %{String.t() => non_neg_integer()}
+  defp collect_recent_errors(%Launchpad{recents: recents} = home, aliases) do
+    for path <- Enum.take(recents, EmptyState.max_primary_rows()),
+        abs_path <- Launchpad.recent_candidate_paths(home, path),
+        Path.type(abs_path) == :absolute,
+        errors = diagnostic_error_count_with_aliases(abs_path, aliases),
+        errors > 0,
+        into: %{} do
+      {abs_path, errors}
+    end
+  end
+
+  @spec diagnostic_error_count_with_aliases(
+          String.t(),
+          %{optional(String.t()) => [String.t()]}
+        ) :: non_neg_integer()
+  defp diagnostic_error_count_with_aliases(abs_path, aliases) do
+    [abs_path | Map.get(aliases, abs_path, [])]
+    |> Enum.reduce(0, fn path, acc -> max(acc, safe_diagnostic_error_count(path)) end)
+  end
+
+  @spec safe_diagnostic_error_count(String.t()) :: non_neg_integer()
+  defp safe_diagnostic_error_count(abs_path) do
+    case Diagnostics.count_tuple(SyncServer.path_to_uri(abs_path)) do
+      {errors, _w, _i, _h} when is_integer(errors) and errors > 0 -> errors
+      _other -> 0
+    end
+  rescue
+    ArgumentError -> 0
+  catch
+    :exit, _ -> 0
+  end
+
+  @spec home_open_files(EditorState.t()) :: %{String.t() => non_neg_integer()}
+  defp home_open_files(
+         %EditorState{
+           workspace: %{launchpad: %Launchpad{place: :outside, projects: [_ | _] = projects}}
+         } = state
+       ) do
+    home = state.workspace.launchpad
+    open_paths = open_file_paths(state.buffer_lifecycle.file_identities)
+
+    if open_paths == [] do
+      %{}
+    else
+      projects
+      |> Enum.take(EmptyState.max_primary_rows())
+      |> Map.new(&{&1, count_open_files_for_project(&1, home.canonical_projects, open_paths)})
+    end
+  end
+
+  defp home_open_files(%EditorState{}), do: %{}
+
+  @spec count_open_files_for_project(
+          String.t(),
+          %{String.t() => String.t()},
+          [{String.t(), String.t()}]
+        ) :: non_neg_integer()
+  defp count_open_files_for_project(proj_root, canonical_projects, open_paths) do
+    canonical_root = Map.get(canonical_projects, proj_root)
+
+    Enum.count(open_paths, fn {path, key} ->
+      under_root?(path, proj_root) or
+        (is_binary(canonical_root) and under_root?(key, canonical_root))
+    end)
+  end
+
+  @spec open_file_paths(FileIdentities.t()) :: [{String.t(), String.t()}]
+  defp open_file_paths(%FileIdentities{by_pid: by_pid}) when map_size(by_pid) == 0, do: []
+
+  defp open_file_paths(%FileIdentities{by_pid: by_pid}) do
+    by_pid
+    |> Enum.flat_map(fn
+      {_pid, {:local, %{path: path, key: key}}} -> [{Path.expand(path), Path.expand(key)}]
+      _other -> []
+    end)
+    |> Enum.uniq()
+  end
+
+  @spec under_root?(String.t(), String.t()) :: boolean()
+  defp under_root?(path, root) do
+    expanded_root = Path.expand(root)
+    prefix = if expanded_root == "/", do: "/", else: expanded_root <> "/"
+    path == expanded_root or String.starts_with?(path, prefix)
+  end
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
   defp tasks_drawer(state, focused?),

@@ -353,11 +353,45 @@ defmodule Minga.Session.Swap.Recovery do
   @doc """
   The files whose latest review record says Minga's changes in them are unreviewed, sorted.
 
-  This is what a project's index of unreviewed files is rebuilt from (`Minga.Session.ReviewIndex`). A record counts when this run wrote it or its run has ended, and the latest such record for a file decides, as it does when the file is opened (`clean_for/3`). `:scope` limits the files, as in `scan/1`. Records moved aside because they could not be read do not count.
+  This is what a project's index of unreviewed files is rebuilt from (`Minga.Session.ReviewIndex`). A record counts when this run wrote it or its run has ended, and the latest such record for a file decides, as it does when the file is opened (`clean_for/3`). `:scope` limits the files, as in `scan/1`. Unreadable records are skipped so intact pending files stay visible.
   """
   @spec unreviewed_files([option()]) :: [String.t()]
   def unreviewed_files(opts \\ []) do
-    dir = Swap.swap_dir(opts)
+    case resolve_swap_dir(opts) do
+      nil ->
+        []
+
+      dir ->
+        case scan_unreviewed_files(dir, opts, :skip) do
+          {:ok, files} -> files
+          {:error, _reason} -> []
+        end
+    end
+  end
+
+  @doc """
+  Like `unreviewed_files/1`, but returns `{:error, reason}` when the swap directory cannot be listed (except `:enoent`) or when a `.swap` record cannot be read.
+  """
+  @spec unreviewed_files_result([option()]) :: {:ok, [String.t()]} | {:error, term()}
+  def unreviewed_files_result(opts \\ []) do
+    case resolve_swap_dir(opts) do
+      nil -> {:ok, []}
+      dir -> scan_unreviewed_files(dir, opts, :halt)
+    end
+  end
+
+  @spec resolve_swap_dir([option()]) :: String.t() | nil
+  defp resolve_swap_dir(opts) do
+    case Keyword.fetch(opts, :swap_dir) do
+      {:ok, nil} -> nil
+      {:ok, dir} when is_binary(dir) -> dir
+      :error -> Swap.swap_dir(opts)
+    end
+  end
+
+  @spec scan_unreviewed_files(String.t(), [option()], :skip | :halt) ::
+          {:ok, [String.t()]} | {:error, term()}
+  defp scan_unreviewed_files(dir, opts, on_unreadable) do
     own_pid = Swap.os_pid()
     owner_alive? = owner_check(opts)
     scope = Keyword.get(opts, :scope, :all)
@@ -366,17 +400,46 @@ defmodule Minga.Session.Swap.Recovery do
       {:ok, names} ->
         names
         |> Enum.filter(&String.ends_with?(&1, ".swap"))
-        |> Enum.reduce(
-          %{},
-          &latest_in_scope(Path.join(dir, &1), &2, own_pid, owner_alive?, scope)
-        )
-        |> Enum.flat_map(&unreviewed_path/1)
-        |> Enum.sort()
+        |> Enum.reduce_while({:ok, %{}}, fn name, {:ok, acc} ->
+          collect_in_scope(
+            Path.join(dir, name),
+            acc,
+            own_pid,
+            owner_alive?,
+            scope,
+            on_unreadable
+          )
+        end)
+        |> format_unreviewed_result(on_unreadable)
 
-      {:error, _reason} ->
-        []
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  @spec format_unreviewed_result({:ok, map()} | {:error, term()}, :skip | :halt) ::
+          {:ok, [String.t()]} | {:error, term()}
+  defp format_unreviewed_result({:ok, latest}, :halt) do
+    if Enum.any?(latest, fn {_path, {meta, _no_text}} -> meta[:review] == :invalid end) do
+      {:error, :invalid_review}
+    else
+      format_unreviewed_result({:ok, latest}, :skip)
+    end
+  end
+
+  defp format_unreviewed_result({:ok, latest}, :skip) do
+    files =
+      latest
+      |> Enum.flat_map(&unreviewed_path/1)
+      |> Enum.sort()
+
+    {:ok, files}
+  end
+
+  defp format_unreviewed_result({:error, _reason} = error, _on_unreadable), do: error
 
   @doc "Whether `path` is inside the project at `root`, both resolved through symlinks, as a `{:project, root}` scope decides."
   @spec in_project?(String.t(), String.t()) :: boolean()
@@ -403,18 +466,73 @@ defmodule Minga.Session.Swap.Recovery do
   end
 
   # Keeps only the metadata: a scan of every record must not hold every file's text at once.
-  @spec latest_in_scope(String.t(), map(), integer(), owner_check(), scope()) :: map()
-  defp latest_in_scope(swap_path, latest, own_pid, owner_alive?, scope) do
+  @spec collect_in_scope(String.t(), map(), integer(), owner_check(), scope(), :skip | :halt) ::
+          {:cont, {:ok, map()}} | {:halt, {:error, term()}}
+  defp collect_in_scope(swap_path, latest, own_pid, owner_alive?, scope, on_unreadable) do
     case Swap.read(swap_path) do
       {:ok, %{path: path} = meta, content} ->
-        if in_scope?(path, scope),
-          do: keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?),
-          else: latest
+        collect_scoped_record(
+          meta,
+          path,
+          content,
+          latest,
+          own_pid,
+          owner_alive?,
+          scope,
+          on_unreadable
+        )
 
-      _unreadable ->
-        latest
+      {:error, :enoent} ->
+        {:cont, {:ok, latest}}
+
+      {:error, _reason} when on_unreadable == :skip ->
+        {:cont, {:ok, latest}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
     end
   end
+
+  @spec collect_scoped_record(
+          Swap.metadata(),
+          String.t(),
+          binary(),
+          map(),
+          integer(),
+          owner_check(),
+          scope(),
+          :skip | :halt
+        ) :: {:cont, {:ok, map()}} | {:halt, {:error, term()}}
+  defp collect_scoped_record(
+         meta,
+         path,
+         content,
+         latest,
+         own_pid,
+         owner_alive?,
+         scope,
+         on_unreadable
+       ) do
+    if in_scope?(path, scope) do
+      if on_unreadable == :halt and invalid_eligible_revision?(meta, own_pid, owner_alive?) do
+        {:halt, {:error, :invalid_review}}
+      else
+        {:cont, {:ok, keep_newer(latest, path, {:ok, meta, content}, own_pid, owner_alive?)}}
+      end
+    else
+      {:cont, {:ok, latest}}
+    end
+  end
+
+  @spec invalid_eligible_revision?(Swap.metadata(), integer(), owner_check()) :: boolean()
+  defp invalid_eligible_revision?(
+         %{revision: {:invalid, _}, os_pid: pid} = meta,
+         own_pid,
+         owner_alive?
+       ),
+       do: pid == own_pid or not owner_alive?.(meta)
+
+  defp invalid_eligible_revision?(_meta, _own_pid, _owner_alive?), do: false
 
   @spec keep_newer(map(), String.t(), {:ok, Swap.metadata(), binary()}, integer(), owner_check()) ::
           map()

@@ -34,7 +34,7 @@ defmodule MingaEditor.Commands.Project do
   @spec execute(state(), Mode.command()) :: state()
 
   def execute(state, :project_find_file) do
-    case focused_conversation_context(state) do
+    case MingaEditor.State.Conversations.focused_id(state) do
       nil ->
         if active_project?(state.interaction.project_server) do
           PickerUI.open(state, FileSource, nil)
@@ -42,8 +42,11 @@ defmodule MingaEditor.Commands.Project do
           FindFileWorkflow.open(state)
         end
 
-      context ->
-        PickerUI.open(state, FileSource, context)
+      origin when is_binary(origin) ->
+        case FileSource.conversation_context(state, origin) do
+          :no_workspace -> FindFileWorkflow.open_filesystem(state, origin)
+          context -> PickerUI.open(state, FileSource, context)
+        end
     end
   end
 
@@ -76,19 +79,11 @@ defmodule MingaEditor.Commands.Project do
   end
 
   def execute(state, :project_new) do
-    ModalWorkflow.transition(state, {:new_project, NewProjectPayload.new()})
+    ModalWorkflow.open(state, {:new_project, NewProjectPayload.new()})
   end
 
   def execute(state, :project_remove) do
     PickerUI.open(state, MingaEditor.UI.Picker.ProjectRemoveSource)
-  end
-
-  @spec focused_conversation_context(state()) :: map() | nil
-  defp focused_conversation_context(state) do
-    case MingaEditor.State.Conversations.focused_id(state) do
-      id when is_binary(id) -> FileSource.conversation_context(state, id)
-      nil -> nil
-    end
   end
 
   @spec active_project?(GenServer.server()) :: boolean()

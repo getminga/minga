@@ -1163,7 +1163,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       )
       |> Conversations.open_in_split(record)
 
-    opened = ProjectMove.open(editor_state)
+    opened =
+      editor_state
+      |> ProjectMove.open()
+      |> then(fn state ->
+        assert_receive {:project_move_event, open_event}
+        ProjectMove.receive_event(state, open_event)
+      end)
 
     assert {:prompt, %{prompt_ui: %{handler: MovePrompt}}} = opened.shell_runtime.state.modal
 
@@ -1407,6 +1413,62 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert req2_system =~ "- Project root: #{canon_dest}"
   end
 
+  test "a failed prefix refresh persistence after scratch AGENTS.md moves rolls back the unpersisted prefix transition",
+       context do
+    alias MingaEditor.Agent.ProjectMove
+
+    dest = Path.join(context.dir, "dest-refresh-rollback")
+    File.mkdir_p!(dest)
+    {_, 0} = System.cmd("git", ["init"], cd: dest)
+    {:ok, canon_dest} = Minga.Project.Root.canonical_path(dest)
+
+    session_id = "refresh-rollback-#{context.suffix}"
+    {:scratch, scratch_dir} = scratch = MingaAgent.WorkingFolder.scratch(session_id)
+    on_exit(fn -> File.rm_rf!(scratch_dir) end)
+    File.write!(Path.join(scratch_dir, "AGENTS.md"), "Late scratch instructions.\n")
+
+    saves = :atomics.new(1, [])
+    armed = :atomics.new(1, [])
+
+    injector = fn
+      :before_session_snapshot_rename ->
+        # After arming: save 1 = change_working_folder, save 2 = refresh_working_folder_prefix.
+        if :atomics.get(armed, 1) == 1 and :atomics.add_get(saves, 1, 1) == 2,
+          do: {:error, :refresh_write_failed},
+          else: :ok
+
+      _point ->
+        :ok
+    end
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [session_id: session_id, session_store_fault_injector: injector],
+        provider_opts: [working_folder: scratch, project_root: scratch_dir]
+      )
+
+    assert :ok = Session.send_prompt(session, "draft in scratch")
+    assert_receive {:transport_request, 1, _messages, _options}
+    await_idle(session)
+
+    :atomics.put(armed, 1, 1)
+
+    assert {:error, :refresh_write_failed} =
+             ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
+
+    assert Session.working_folder(session) == {:project, canon_dest}
+    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
+
+    assert {:ok, saved} =
+             SessionStore.load(session_id, context.store_dir, artifact_runtime: context.runtime)
+
+    assert saved.stored_working_folder == MingaAgent.WorkingFolder.stored({:project, canon_dest})
+
+    assert Call.state(session).continuation.prefixes.selected ==
+             saved.continuation.prefixes.selected
+  end
+
   test "moving an Apple Intelligence chat waits for a destination prefix count longer than the 3s prompt wait",
        context do
     dest = Path.join(context.dir, "apple-dest")
@@ -1478,7 +1540,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     File.write!(Path.join(scratch_dir, "AGENTS.md"), "Slow Apple instructions.\n")
 
     counter = fn texts, candidates, _tools, _reserve ->
-      if Enum.any?(texts, &(&1 =~ "Slow Apple instructions.")) do
+      if Enum.any?(texts, &(&1 =~ canon_dest)) do
         receive do
         after
           150 -> :ok
@@ -1513,22 +1575,27 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     invalid_timeout = Keyword.fetch!([timeout: :infinity], :timeout)
 
-    assert_raise FunctionClauseError, fn ->
-      Session.change_working_folder(session, {:project, canon_dest}, invalid_timeout)
+    assert_raise ArgumentError, fn ->
+      Session.change_working_folder(session, {:project, canon_dest}, nil,
+        timeout: invalid_timeout
+      )
     end
 
     assert :ok = Session.send_prompt(session, "first on apple")
     assert_receive {:transport_request, 1, _messages, _options}
     await_idle(session)
 
-    assert {:error, {:uncertain_move, ^canon_dest, {:timeout, _}}} =
+    assert {:ok, ^canon_dest, false, true} =
              ProjectMove.execute_move_io(
                session,
                scratch,
                {:existing, canon_dest},
                true,
-               call_timeout: 30,
-               working_folder_query_timeout: 5_000
+               session_call_opts: [
+                 timeout: 30,
+                 deadline_ms: System.monotonic_time(:millisecond) + 5_000,
+                 probe_timeout: 5_000
+               ]
              )
 
     # Session finished committing; moved files stayed in canon_dest and follow-up works.
@@ -1657,7 +1724,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     :atomics.put(source_snapshot, 1, 1)
     :atomics.put(armed, 1, 1)
 
-    assert {:error, :post_rename_sync_failed} =
+    assert {:error, {:snapshot_commit_reverted, :post_rename_sync_failed}} =
              ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
 
     assert Session.working_folder(session) == scratch
@@ -1725,11 +1792,13 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
 
     :atomics.put(armed, 1, 1)
 
-    assert {:error, {:uncertain_move, ^canon_dest, :post_rename_sync_failed}} =
+    assert {:error, {:snapshot_commit_uncertain, :post_rename_sync_failed}} =
              ProjectMove.execute_move_io(session, scratch, {:existing, canon_dest}, true)
 
-    assert File.exists?(Path.join(canon_dest, "AGENTS.md"))
-    refute File.exists?(scratch_dir)
+    assert File.read!(Path.join(scratch_dir, "AGENTS.md")) ==
+             "Unreadable uncertain instructions.\n"
+
+    refute File.exists?(Path.join(canon_dest, "AGENTS.md"))
   end
 
   defp replace_advice_result do

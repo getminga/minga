@@ -183,6 +183,39 @@ fn find_entry_by_class(root: &gtk::Widget, class: &str) -> gtk::Entry {
         .unwrap_or_else(|| panic!("missing entry with class `{class}`"))
 }
 
+fn find_dropdown(root: &gtk::Widget) -> gtk::DropDown {
+    all_widgets(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::DropDown>().ok())
+        .next()
+        .expect("missing font DropDown")
+}
+
+fn dropdown_labels(dropdown: &gtk::DropDown) -> Vec<String> {
+    let list = dropdown
+        .model()
+        .expect("dropdown has model")
+        .downcast::<gtk::StringList>()
+        .expect("dropdown model is StringList");
+    let mut labels = Vec::new();
+    let mut idx = 0u32;
+    while let Some(item) = list.string(idx) {
+        labels.push(item.to_string());
+        idx += 1;
+    }
+    labels
+}
+
+fn selected_dropdown_label(dropdown: &gtk::DropDown) -> String {
+    dropdown
+        .selected_item()
+        .expect("dropdown has selected item")
+        .downcast::<gtk::StringObject>()
+        .expect("selected item is StringObject")
+        .string()
+        .to_string()
+}
+
 fn base_steps(keys_completed: u8) -> Vec<OnboardingStep> {
     vec![
         OnboardingStep {
@@ -310,59 +343,61 @@ fn sample_appearance(
     }
 }
 
+// Assign fields onto `Default::default()` so additive `GuiOnboarding` schema PRs compile without updating this fixture.
+#[allow(clippy::field_reassign_with_default)]
 fn build_payload(
     step_index: u8,
     save_error: &[u8],
     appearance: OnboardingAppearanceSection,
 ) -> GuiOnboarding {
-    GuiOnboarding {
-        visible: 1,
-        step_index,
-        steps: base_steps(if step_index > 0 { 1 } else { 0 }),
-        header: OnboardingHeader {
-            header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
-            config_path_display: b"~/.config/minga/config.exs".to_vec(),
-            save_error: save_error.to_vec(),
-            status_label: if step_index == 0 {
-                b"1 of 2".to_vec()
-            } else {
-                b"2 of 2".to_vec()
-            },
+    let mut payload = GuiOnboarding::default();
+    payload.visible = 1;
+    payload.step_index = step_index;
+    payload.steps = base_steps(if step_index > 0 { 1 } else { 0 });
+    payload.header = OnboardingHeader {
+        header_subtitle: b"Set up once, edit anytime in ~/.config/minga/config.exs.".to_vec(),
+        config_path_display: b"~/.config/minga/config.exs".to_vec(),
+        save_error: save_error.to_vec(),
+        status_label: if step_index == 0 {
+            b"1 of 2".to_vec()
+        } else {
+            b"2 of 2".to_vec()
         },
-        keys: sample_cua_keys(),
-        appearance,
-        config_preview_lines: vec![OnboardingConfigPreviewLine {
-            line_number: 1,
-            is_active_step: 1,
-            twist_kind: OnboardingTwistKind::None,
-            tokens: vec![OnboardingToken {
-                text: b"use Minga.Config".to_vec(),
-                tone: OnboardingTone::SyntaxKeyword,
-            }],
+    };
+    payload.keys = sample_cua_keys();
+    payload.appearance = appearance;
+    payload.config_preview_lines = vec![OnboardingConfigPreviewLine {
+        line_number: 1,
+        is_active_step: 1,
+        twist_kind: OnboardingTwistKind::None,
+        tokens: vec![OnboardingToken {
+            text: b"use Minga.Config".to_vec(),
+            tone: OnboardingTone::SyntaxKeyword,
         }],
-        nav: OnboardingNav {
-            can_back: if step_index > 0 { 1 } else { 0 },
-            can_next: 1,
-            next_label: if step_index == 0 {
-                b"Next: Appearance".to_vec()
-            } else {
-                b"Finish".to_vec()
-            },
-            next_key: "\u{21a9}".as_bytes().to_vec(),
-            back_label: b"Back".to_vec(),
-            back_key: "\u{232b}".as_bytes().to_vec(),
-            skip_label: b"Skip with defaults".to_vec(),
-            skip_key: b"esc".to_vec(),
-            footer_move_key: b"\xe2\x86\x91\xe2\x86\x93".to_vec(),
-            footer_move_label: b"move".to_vec(),
-            footer_next_key: "\u{21a9}".as_bytes().to_vec(),
-            footer_next_label: if step_index == 0 {
-                b"next".to_vec()
-            } else {
-                b"finish".to_vec()
-            },
+    }];
+    payload.nav = OnboardingNav {
+        can_back: if step_index > 0 { 1 } else { 0 },
+        can_next: 1,
+        next_label: if step_index == 0 {
+            b"Next: Appearance".to_vec()
+        } else {
+            b"Finish".to_vec()
         },
-    }
+        next_key: "\u{21a9}".as_bytes().to_vec(),
+        back_label: b"Back".to_vec(),
+        back_key: "\u{232b}".as_bytes().to_vec(),
+        skip_label: b"Skip with defaults".to_vec(),
+        skip_key: b"esc".to_vec(),
+        footer_move_key: b"\xe2\x86\x91\xe2\x86\x93".to_vec(),
+        footer_move_label: b"move".to_vec(),
+        footer_next_key: "\u{21a9}".as_bytes().to_vec(),
+        footer_next_label: if step_index == 0 {
+            b"next".to_vec()
+        } else {
+            b"finish".to_vec()
+        },
+    };
+    payload
 }
 
 fn child() {
@@ -582,11 +617,218 @@ fn child() {
         "header subtitle must show again at >= 840 px"
     );
 
-    // Verify dropdown exists.
+    // Verify dropdown exists and validate font selection reconciliation scenarios (#6138).
+    let dropdown = find_dropdown(&root);
+
+    // 5. Snapshot whose installed fonts do not include the configured default ("Menlo") must not silently select index 0.
+    let mut missing_default =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    missing_default.font_family = b"Menlo".to_vec();
+    missing_default.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        5,
+        &frappe.roles,
+        build_payload(1, b"", missing_default),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(
+        dropdown.selected(),
+        2,
+        "missing configured default must select Custom font… instead of index 0"
+    );
+    assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
+    assert!(WidgetExt::is_visible(&custom_entry));
+
+    // Selecting the first real font from Custom font… must emit OnboardingSetFontFamily.
+    sent_actions.borrow_mut().clear();
+    dropdown.set_selected(0);
+    flush_events();
     assert!(
-        all_widgets(&root)
-            .into_iter()
-            .any(|w| w.is::<gtk::DropDown>()),
-        "font dropdown must be rendered on Step 2"
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingSetFontFamily {
+                font_family: b"DejaVu Sans Mono".to_vec()
+            }),
+        "selecting first available font must emit OnboardingSetFontFamily"
+    );
+
+    // 6. Reconciled first-run Linux snapshot selects the available font and marks no unbundled font as Bundled.
+    let mut reconciled_first_run =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    reconciled_first_run.font_family = b"DejaVu Sans Mono".to_vec();
+    reconciled_first_run.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"JetBrains Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        6,
+        &frappe.roles,
+        build_payload(1, b"", reconciled_first_run),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "DejaVu Sans Mono");
+    let labels = dropdown_labels(&dropdown);
+    assert_eq!(
+        labels,
+        vec!["DejaVu Sans Mono", "JetBrains Mono", "Custom font…"]
+    );
+    assert!(
+        labels.iter().all(|l| !l.contains("(Bundled)")),
+        "non-bundled fonts must never carry (Bundled)"
+    );
+    assert!(!WidgetExt::is_visible(&custom_entry));
+
+    // 7. Reopened custom unavailable font shows Custom font…, the typed name, and the fallback status.
+    let mut reopened_custom = sample_appearance(
+        13,
+        1,
+        1,
+        b"My Missing Mono",
+        OnboardingCustomFontStatus::NotFound,
+        not_found_msg,
+    );
+    reopened_custom.font_family = b"My Missing Mono".to_vec();
+    reopened_custom.font_options = vec![
+        OnboardingFontOption {
+            name: b"DejaVu Sans Mono".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        7,
+        &frappe.roles,
+        build_payload(1, b"", reopened_custom),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 2);
+    assert_eq!(selected_dropdown_label(&dropdown), "Custom font…");
+    assert!(WidgetExt::is_visible(&custom_entry));
+    assert_eq!(custom_entry.text().as_str(), "My Missing Mono");
+    assert!(
+        visible_labels(&root).iter().any(|l| l
+            .label()
+            .as_str()
+            .contains("Font not found on this machine")),
+        "reopened custom unavailable font must display fallback status"
+    );
+
+    // 8. Zero-font reconciled payload shows "monospace" selected at index 0 while "Custom font…" stays selectable at index 1.
+    let mut zero_font_fallback =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    zero_font_fallback.font_family = b"monospace".to_vec();
+    zero_font_fallback.font_options = vec![OnboardingFontOption {
+        name: b"monospace".to_vec(),
+        bundled: 0,
+        installed: 0,
+        selected: 1,
+    }];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        8,
+        &frappe.roles,
+        build_payload(1, b"", zero_font_fallback),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "monospace");
+    assert_eq!(
+        dropdown_labels(&dropdown),
+        vec!["monospace", "Custom font…"]
+    );
+    assert!(!WidgetExt::is_visible(&custom_entry));
+
+    sent_actions.borrow_mut().clear();
+    dropdown.set_selected(1);
+    flush_events();
+    assert!(
+        sent_actions
+            .borrow()
+            .contains(&GuiAction::OnboardingSetFontFamily {
+                font_family: Vec::new()
+            }),
+        "Custom font… at index 1 must remain selectable from zero-font fallback"
+    );
+
+    // 9. Reopened setup with non-ASCII Unicode casing keeps the BEAM-selected canonical option in both dropdown and preview.
+    let mut non_ascii_reopen =
+        sample_appearance(13, 1, 0, b"", OnboardingCustomFontStatus::Empty, b"");
+    non_ascii_reopen.font_family = "büro mono".as_bytes().to_vec();
+    non_ascii_reopen.font_options = vec![
+        OnboardingFontOption {
+            name: "Büro Mono".as_bytes().to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 1,
+        },
+        OnboardingFontOption {
+            name: b"Fira Code".to_vec(),
+            bundled: 0,
+            installed: 1,
+            selected: 0,
+        },
+    ];
+    let chrome = stage_chrome(
+        &mut model,
+        &chrome,
+        9,
+        &frappe.roles,
+        build_payload(1, b"", non_ascii_reopen.clone()),
+    );
+    surface.present(&chrome);
+    flush_events();
+
+    assert_eq!(dropdown.selected(), 0);
+    assert_eq!(selected_dropdown_label(&dropdown), "Büro Mono");
+    assert!(!WidgetExt::is_visible(&custom_entry));
+    assert_eq!(
+        minga_gtk::surface::onboarding::effective_preview_font_family(&non_ascii_reopen),
+        "Büro Mono"
     );
 }

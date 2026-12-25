@@ -122,8 +122,8 @@ defmodule MingaEditor.State.ModalOverlay do
 
   def open(:none, {:new_project, %NewProjectPayload{}} = next), do: next
 
-  def open({:new_project, %NewProjectPayload{}}, {:new_project, %NewProjectPayload{}} = next),
-    do: next
+  def open({:new_project, %NewProjectPayload{}} = modal, {:new_project, %NewProjectPayload{}}),
+    do: modal
 
   def open(modal, {:new_project, %NewProjectPayload{}}), do: modal
 

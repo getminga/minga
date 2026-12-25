@@ -29,6 +29,24 @@ pub const ALL_SESSIONS_ITEM_ID: &str = "action-agent_session_history";
 pub const NEW_PROJECT_ITEM_ID: &str = "action-project_new";
 /// The action item id for `Add as project`.
 pub const ADD_PROJECT_ITEM_ID: &str = "action-project_add";
+/// Maximum UTF-8 byte length accepted by the BEAM for the Home prompt composer draft (#6126).
+pub const MAX_COMPOSER_BYTES: usize = 32_768;
+
+/// Clamps outbound `empty_state_composer_change` text to `u16::MAX` at a UTF-8 boundary when oversized so the BEAM always receives a valid wire string and can preserve the draft with a visible notice.
+pub fn outbound_composer_change_bytes(text: &str) -> (Vec<u8>, bool) {
+    if text.len() <= MAX_COMPOSER_BYTES {
+        return (text.as_bytes().to_vec(), false);
+    }
+    let max_wire = u16::MAX as usize;
+    if text.len() <= max_wire {
+        return (text.as_bytes().to_vec(), true);
+    }
+    let mut end = max_wire;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text.as_bytes()[..end].to_vec(), true)
+}
 
 /// Flag bits on `EmptyStateItem::flags` (`EmptyStateEncoder.item_flags/1`).
 pub const FLAG_UNSAVED_RECOVERY: u8 = 0x01;
@@ -197,7 +215,7 @@ pub enum ProviderDisplay {
     ConnectProvider(String),
     /// `provider_status == 1`: clickable `"● Model · Thinking ▾"` emitting `EmptyStatePickModel`.
     Connected(String),
-    /// `provider_status == 2`: background extension install status with orbit ring.
+    /// `provider_status == 2`: clickable loading or extension install status with orbit ring emitting `EmptyStatePickModel`.
     Installing(String),
 }
 
@@ -320,6 +338,37 @@ pub fn is_primary_action(home: &EmptyStateHome, item: &EmptyStateItem) -> bool {
         || (home.place == PLACE_FOLDER && id == ADD_PROJECT_ITEM_ID.as_bytes())
 }
 
+/// Computes the next vertical scroll adjustment value to keep `[target_top, target_bottom]` inside the visible viewport `[current, current + page]`.
+pub fn next_scroll_offset(
+    current: f64,
+    page: f64,
+    upper: f64,
+    target_top: f64,
+    target_bottom: f64,
+) -> Option<f64> {
+    if page <= 0.0 || target_bottom > upper + 0.5 {
+        return None;
+    }
+    if upper <= page {
+        return None;
+    }
+    if target_top < current {
+        Some(target_top.max(0.0))
+    } else if target_bottom > current + page {
+        let max_scroll = (upper - page).max(0.0);
+        Some((target_bottom - page).clamp(0.0, max_scroll))
+    } else {
+        None
+    }
+}
+
+/// Returns whether the pinned `All sessions` footer action owns list focus.
+pub fn is_footer_focused(home: &EmptyStateHome, footer_id: &[u8]) -> bool {
+    home.composer_focused == 0
+        && !home.focused_id.is_empty()
+        && home.focused_id.as_slice() == footer_id
+}
+
 /// Returns the outbound `GuiAction` for activating an item row or button.
 pub fn activate_action(item_id: impl Into<Vec<u8>>) -> GuiAction {
     GuiAction::EmptyStateActivate {
@@ -335,6 +384,45 @@ pub fn pick_model_action() -> GuiAction {
 /// Returns the outbound `GuiAction` for clicking `Review N files`.
 pub fn review_action() -> GuiAction {
     GuiAction::EmptyStateReview
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollReveal {
+    Pending,
+    Done { moved: bool },
+}
+
+fn scroll_widget_into_view(scroller: &gtk::ScrolledWindow, target: &gtk::Widget) -> ScrollReveal {
+    let Some(viewport) = scroller.child() else {
+        return ScrollReveal::Pending;
+    };
+    let adj = scroller.vadjustment();
+    let page = adj.page_size();
+    let upper = adj.upper();
+    if page <= 0.0 || target.height() <= 0 {
+        return ScrollReveal::Pending;
+    }
+    let Some(bounds) = target.compute_bounds(&viewport) else {
+        return ScrollReveal::Pending;
+    };
+    if bounds.height() <= 0.0 {
+        return ScrollReveal::Pending;
+    }
+    let current = adj.value();
+    let top = current + f64::from(bounds.y());
+    let bottom = top + f64::from(bounds.height());
+    if bottom > upper + 0.5 {
+        return ScrollReveal::Pending;
+    }
+    if let Some(next) = next_scroll_offset(current, page, upper, top, bottom) {
+        let moved = (next - current).abs() > 0.5;
+        if moved {
+            adj.set_value(next);
+        }
+        ScrollReveal::Done { moved }
+    } else {
+        ScrollReveal::Done { moved: false }
+    }
 }
 
 fn decode_utf8(bytes: &[u8]) -> String {
@@ -361,6 +449,7 @@ pub struct HomeSurface {
 struct HomeInner {
     sink: IntentSink,
     root: gtk::Overlay,
+    scroller: gtk::ScrolledWindow,
     content_box: gtk::Box,
     header_box: gtk::Box,
     two_col_grid: gtk::Grid,
@@ -380,13 +469,23 @@ struct HomeInner {
     primary_body: gtk::Box,
     chats_card: gtk::Box,
     chats_header: gtk::Box,
+    chats_scroll: gtk::ScrolledWindow,
     chats_body: gtk::Box,
     chats_footer: gtk::Box,
     pane_width: Cell<i32>,
     layout_mode: Cell<HomeLayoutMode>,
     composer_focused: Cell<bool>,
+    composer_over_limit: Cell<bool>,
+    user_action_depth: Cell<u32>,
+    pending_user_action_change: Cell<bool>,
     applying_text: Cell<bool>,
     applying_focus: Cell<bool>,
+    pending_outer_scroll: Cell<bool>,
+    pending_chat_scroll: Cell<bool>,
+    reveal_tick_active: Cell<bool>,
+    last_focus_key: RefCell<Option<(u8, Vec<u8>)>>,
+    focused_outer_target: RefCell<Option<gtk::Widget>>,
+    focused_chat_target: RefCell<Option<gtk::Widget>>,
     last_home: RefCell<Option<EmptyStateHome>>,
 }
 
@@ -643,6 +742,7 @@ impl HomeSurface {
         let inner = Rc::new(HomeInner {
             sink,
             root,
+            scroller,
             content_box,
             header_box,
             two_col_grid,
@@ -662,13 +762,23 @@ impl HomeSurface {
             primary_body,
             chats_card,
             chats_header,
+            chats_scroll,
             chats_body,
             chats_footer,
             pane_width: Cell::new(0),
             layout_mode: Cell::new(HomeLayoutMode::TwoColumn),
             composer_focused: Cell::new(false),
+            composer_over_limit: Cell::new(false),
+            user_action_depth: Cell::new(0),
+            pending_user_action_change: Cell::new(false),
             applying_text: Cell::new(false),
             applying_focus: Cell::new(false),
+            pending_outer_scroll: Cell::new(false),
+            pending_chat_scroll: Cell::new(false),
+            reveal_tick_active: Cell::new(false),
+            last_focus_key: RefCell::new(None),
+            focused_outer_target: RefCell::new(None),
+            focused_chat_target: RefCell::new(None),
             last_home: RefCell::new(None),
         });
 
@@ -698,8 +808,54 @@ impl HomeInner {
             }
         });
 
-        // Composer text changes -> EmptyStateComposerChange
+        for prop in ["upper", "page-size"] {
+            let weak = Rc::downgrade(self);
+            self.chats_scroll
+                .vadjustment()
+                .connect_notify_local(Some(prop), move |_, _| {
+                    if let Some(inner) = weak.upgrade()
+                        && inner.root.is_visible()
+                        && !inner.composer_focused.get()
+                        && inner.focused_chat_target.borrow().is_some()
+                    {
+                        inner.pending_chat_scroll.set(true);
+                        if inner.focused_outer_target.borrow().is_some() {
+                            inner.pending_outer_scroll.set(true);
+                        }
+                        inner.ensure_reveal_scheduled();
+                    }
+                });
+        }
+
+        for prop in ["upper", "page-size"] {
+            let weak = Rc::downgrade(self);
+            self.scroller
+                .vadjustment()
+                .connect_notify_local(Some(prop), move |_, _| {
+                    if let Some(inner) = weak.upgrade()
+                        && inner.root.is_visible()
+                        && !inner.composer_focused.get()
+                        && inner.focused_outer_target.borrow().is_some()
+                    {
+                        inner.pending_outer_scroll.set(true);
+                        inner.ensure_reveal_scheduled();
+                    }
+                });
+        }
+
+        // Composer text changes -> EmptyStateComposerChange (coalesced per GTK user action so a replacement paste does not emit its intermediate deletion before the oversized insert)
         let buf = self.composer_view.buffer();
+        let weak = Rc::downgrade(self);
+        buf.connect_begin_user_action(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.applying_text.get()
+            {
+                inner
+                    .user_action_depth
+                    .set(inner.user_action_depth.get().saturating_add(1));
+            }
+        });
+
         let weak = Rc::downgrade(self);
         buf.connect_changed(move |buffer| {
             let Some(inner) = weak.upgrade() else {
@@ -714,9 +870,33 @@ impl HomeInner {
                 .composer_scroll
                 .set_min_content_height(composer_height_for_lines(line_count));
             if !inner.applying_text.get() {
-                inner.sink.action(GuiAction::EmptyStateComposerChange {
-                    text: text.into_bytes(),
-                });
+                if inner.user_action_depth.get() > 0 {
+                    inner.pending_user_action_change.set(true);
+                } else {
+                    inner.publish_composer_change(&text);
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        buf.connect_end_user_action(move |buffer| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let depth = inner.user_action_depth.get();
+            if depth == 0 {
+                return;
+            }
+            let next_depth = depth - 1;
+            inner.user_action_depth.set(next_depth);
+            if next_depth == 0
+                && inner.pending_user_action_change.replace(false)
+                && !inner.applying_text.get()
+            {
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                inner.publish_composer_change(&text);
             }
         });
 
@@ -770,6 +950,13 @@ impl HomeInner {
         self.composer_view.add_controller(key_ctrl);
     }
 
+    fn publish_composer_change(&self, text: &str) {
+        let (payload, over_limit) = outbound_composer_change_bytes(text);
+        self.composer_over_limit.set(over_limit);
+        self.sink
+            .action(GuiAction::EmptyStateComposerChange { text: payload });
+    }
+
     fn apply_pane_width(&self, width: i32) {
         if width <= 0 || self.pane_width.get() == width {
             return;
@@ -810,6 +997,8 @@ impl HomeInner {
                 self.chats_card.remove_css_class("minga-home-chats-stacked");
                 self.chats_card
                     .set_height_request(metrics::home::CHATS_MIN_HEIGHT_PX as i32);
+                self.chats_scroll.set_propagate_natural_height(false);
+                self.chats_scroll.set_max_content_height(-1);
                 let half_gap_l = (metrics::home::COLUMN_GAP_PX / 2 + 2) as i32;
                 let half_gap_r = (metrics::home::COLUMN_GAP_PX as i32) - half_gap_l;
                 self.left_col.set_margin_end(half_gap_l);
@@ -829,6 +1018,12 @@ impl HomeInner {
             HomeLayoutMode::Stacked => {
                 self.chats_card.add_css_class("minga-home-chats-stacked");
                 self.chats_card.set_height_request(-1);
+                let max_stacked_scroll = (metrics::home::CHATS_MIN_HEIGHT_PX
+                    - metrics::home::CARD_HEADER_HEIGHT_PX
+                    - metrics::home::CARD_FOOTER_HEIGHT_PX)
+                    as i32;
+                self.chats_scroll.set_propagate_natural_height(true);
+                self.chats_scroll.set_max_content_height(max_stacked_scroll);
                 self.left_col.set_margin_end(0);
                 self.right_col.set_margin_start(0);
                 self.stacked_box.append(&self.left_col);
@@ -840,11 +1035,85 @@ impl HomeInner {
     }
 
     fn render_home(self: &Rc<Self>, home: &EmptyStateHome) {
+        let next_focus_key = (home.composer_focused, home.focused_id.clone());
+        let focus_changed = self.last_focus_key.borrow().as_ref() != Some(&next_focus_key);
+        *self.last_focus_key.borrow_mut() = Some(next_focus_key);
+        *self.focused_outer_target.borrow_mut() = None;
+        *self.focused_chat_target.borrow_mut() = None;
+
         self.render_header(home);
         self.render_composer(home);
         self.render_actions(home);
         self.render_primary_card(home);
         self.render_chats_card(home);
+
+        if home.composer_focused != 0 {
+            *self.focused_outer_target.borrow_mut() = Some(self.composer_card.clone().upcast());
+        }
+
+        if focus_changed {
+            self.pending_outer_scroll
+                .set(self.focused_outer_target.borrow().is_some());
+            self.pending_chat_scroll
+                .set(self.focused_chat_target.borrow().is_some());
+            self.ensure_reveal_scheduled();
+        }
+    }
+
+    fn ensure_reveal_scheduled(self: &Rc<Self>) {
+        if !self.pending_outer_scroll.get() && !self.pending_chat_scroll.get() {
+            return;
+        }
+        if self.reveal_tick_active.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        self.root.add_tick_callback(move |_, _| {
+            let Some(inner) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            inner.try_reveal_focused();
+            if inner.pending_outer_scroll.get() || inner.pending_chat_scroll.get() {
+                glib::ControlFlow::Continue
+            } else {
+                inner.reveal_tick_active.set(false);
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    fn try_reveal_focused(&self) {
+        if self.pending_chat_scroll.get() {
+            let target = self.focused_chat_target.borrow().clone();
+            match target {
+                Some(target) => match scroll_widget_into_view(&self.chats_scroll, &target) {
+                    ScrollReveal::Done { moved } => {
+                        self.pending_chat_scroll.set(false);
+                        if moved {
+                            // Wait one frame tick so GtkViewport allocates chats_body at its new
+                            // scroll offset before measuring target inside the outer viewport.
+                            return;
+                        }
+                    }
+                    ScrollReveal::Pending => return,
+                },
+                None => self.pending_chat_scroll.set(false),
+            }
+        }
+        if self.pending_outer_scroll.get() {
+            let target = self.focused_outer_target.borrow().clone();
+            match target {
+                Some(target) => {
+                    if matches!(
+                        scroll_widget_into_view(&self.scroller, &target),
+                        ScrollReveal::Done { .. }
+                    ) {
+                        self.pending_outer_scroll.set(false);
+                    }
+                }
+                None => self.pending_outer_scroll.set(false),
+            }
+        }
     }
 
     fn render_header(&self, home: &EmptyStateHome) {
@@ -995,6 +1264,18 @@ impl HomeInner {
                     meta_row.append(&age_lbl);
                 }
                 info.append(&meta_row);
+            } else {
+                let status = decode_utf8(&home.status);
+                if !status.is_empty() {
+                    let status_lbl = gtk::Label::builder()
+                        .label(&status)
+                        .xalign(0.0)
+                        .ellipsize(pango::EllipsizeMode::End)
+                        .single_line_mode(true)
+                        .css_classes(["minga-home-header-meta"])
+                        .build();
+                    info.append(&status_lbl);
+                }
             }
         }
         self.header_box.append(&info);
@@ -1066,7 +1347,9 @@ impl HomeInner {
         let current = buf.text(&buf.start_iter(), &buf.end_iter(), false);
         if current.as_str() != text {
             self.applying_text.set(true);
+            self.pending_user_action_change.set(false);
             buf.set_text(&text);
+            self.pending_user_action_change.set(false);
             self.applying_text.set(false);
         }
         let line_count = buf.line_count().max(1) as usize;
@@ -1179,23 +1462,30 @@ impl HomeInner {
                 self.composer_controls_box.append(&btn);
             }
             ProviderDisplay::Installing(label) => {
-                let row = gtk::Box::builder()
+                let btn = gtk::Button::builder()
+                    .css_classes(["minga-home-provider-btn", "minga-home-installing"])
+                    .build();
+                let content = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(metrics::spacing::SM as i32)
                     .valign(gtk::Align::Center)
-                    .css_classes(["minga-home-installing"])
                     .build();
-                row.append(&build_orbit_mark(
+                content.append(&build_orbit_mark(
                     metrics::home::SMALL_ICON_SIZE_PX as i32,
                     "minga-role-minga",
                 ));
-                row.append(
+                content.append(
                     &gtk::Label::builder()
                         .label(&label)
                         .single_line_mode(true)
                         .build(),
                 );
-                self.composer_controls_box.append(&row);
+                btn.set_child(Some(&content));
+                let sink = self.sink.clone();
+                btn.connect_clicked(move |_| {
+                    sink.action(pick_model_action());
+                });
+                self.composer_controls_box.append(&btn);
             }
         }
 
@@ -1263,6 +1553,12 @@ impl HomeInner {
             btn.connect_clicked(move |_| {
                 sink.action(activate_action(id.clone()));
             });
+            if home.composer_focused == 0
+                && !home.focused_id.is_empty()
+                && item.id == home.focused_id
+            {
+                *self.focused_outer_target.borrow_mut() = Some(btn.clone().upcast());
+            }
             self.actions_flow.insert(&btn, -1);
         }
     }
@@ -1315,6 +1611,9 @@ impl HomeInner {
             } else {
                 self.build_file_row(item, focused)
             };
+            if focused {
+                *self.focused_outer_target.borrow_mut() = Some(row.clone().upcast());
+            }
             self.primary_body.append(&row);
         }
     }
@@ -1671,7 +1970,13 @@ impl HomeInner {
                         let focused = home.composer_focused == 0
                             && !home.focused_id.is_empty()
                             && item.id == home.focused_id;
-                        self.chats_body.append(&self.build_chat_row(item, focused));
+                        let row = self.build_chat_row(item, focused);
+                        if focused {
+                            let widget: gtk::Widget = row.clone().upcast();
+                            *self.focused_chat_target.borrow_mut() = Some(widget.clone());
+                            *self.focused_outer_target.borrow_mut() = Some(widget);
+                        }
+                        self.chats_body.append(&row);
                     }
                 }
                 if !split.earlier.is_empty() {
@@ -1684,7 +1989,13 @@ impl HomeInner {
                         let focused = home.composer_focused == 0
                             && !home.focused_id.is_empty()
                             && item.id == home.focused_id;
-                        self.chats_body.append(&self.build_chat_row(item, focused));
+                        let row = self.build_chat_row(item, focused);
+                        if focused {
+                            let widget: gtk::Widget = row.clone().upcast();
+                            *self.focused_chat_target.borrow_mut() = Some(widget.clone());
+                            *self.focused_outer_target.borrow_mut() = Some(widget);
+                        }
+                        self.chats_body.append(&row);
                     }
                 }
             }
@@ -1710,10 +2021,16 @@ impl HomeInner {
         };
 
         // Pinned 36 px footer kept visible at all widths.
+        let footer_focused = is_footer_focused(home, &footer_id);
         let footer_btn = gtk::Button::builder()
             .hexpand(true)
-            .css_classes(["minga-home-footer-btn"])
+            .css_classes(if footer_focused {
+                vec!["minga-home-footer-btn", "minga-home-footer-btn-focused"]
+            } else {
+                vec!["minga-home-footer-btn"]
+            })
             .build();
+        footer_btn.update_state(&[gtk::accessible::State::Selected(Some(footer_focused))]);
         let footer_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::MD as i32)
@@ -1736,6 +2053,9 @@ impl HomeInner {
         footer_btn.connect_clicked(move |_| {
             sink.action(activate_action(footer_id.clone()));
         });
+        if footer_focused {
+            *self.focused_outer_target.borrow_mut() = Some(footer_btn.clone().upcast());
+        }
         self.chats_footer.append(&footer_btn);
     }
 
@@ -1883,6 +2203,11 @@ impl Surface for HomeSurface {
                 self.inner.root.set_visible(false);
             }
             self.inner.composer_focused.set(false);
+            self.inner.pending_outer_scroll.set(false);
+            self.inner.pending_chat_scroll.set(false);
+            self.inner.focused_outer_target.borrow_mut().take();
+            self.inner.focused_chat_target.borrow_mut().take();
+            self.inner.last_focus_key.borrow_mut().take();
             self.inner.last_home.borrow_mut().take();
             return;
         };
@@ -1891,6 +2216,11 @@ impl Surface for HomeSurface {
                 self.inner.root.set_visible(false);
             }
             self.inner.composer_focused.set(false);
+            self.inner.pending_outer_scroll.set(false);
+            self.inner.pending_chat_scroll.set(false);
+            self.inner.focused_outer_target.borrow_mut().take();
+            self.inner.focused_chat_target.borrow_mut().take();
+            self.inner.last_focus_key.borrow_mut().take();
             return;
         }
         if !self.inner.root.is_visible() {
@@ -1898,8 +2228,11 @@ impl Surface for HomeSurface {
         }
         let changed = self.inner.last_home.borrow().as_ref() != Some(home);
         if changed {
+            self.inner.composer_over_limit.set(false);
             self.inner.render_home(home);
             *self.inner.last_home.borrow_mut() = Some(home.clone());
+        } else if self.inner.composer_over_limit.replace(false) {
+            self.inner.render_composer(home);
         }
     }
 }
@@ -2524,6 +2857,44 @@ mod tests {
     }
 
     #[test]
+    fn next_scroll_offset_reveals_below_and_above_viewport() {
+        // Below the current viewport -> scroll down so bottom aligns with page bottom.
+        assert_eq!(
+            next_scroll_offset(0.0, 440.0, 900.0, 720.0, 756.0),
+            Some(316.0)
+        );
+        // Already visible -> no change.
+        assert_eq!(next_scroll_offset(316.0, 440.0, 900.0, 720.0, 756.0), None);
+        // Above the current viewport -> scroll up so top aligns with page top.
+        assert_eq!(
+            next_scroll_offset(316.0, 440.0, 900.0, 100.0, 136.0),
+            Some(100.0)
+        );
+        // Stale upper before GTK allocation catches up -> wait before scrolling.
+        assert_eq!(next_scroll_offset(0.0, 440.0, 440.0, 720.0, 756.0), None);
+    }
+
+    #[test]
+    fn footer_focus_requires_list_focus_matching_footer_id() {
+        let mut home = EmptyStateHome {
+            composer_focused: 0,
+            focused_id: ALL_SESSIONS_ITEM_ID.as_bytes().to_vec(),
+            ..EmptyStateHome::default()
+        };
+        assert!(is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.composer_focused = 1;
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.composer_focused = 0;
+        home.focused_id = b"recent-1".to_vec();
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+
+        home.focused_id.clear();
+        assert!(!is_footer_focused(&home, ALL_SESSIONS_ITEM_ID.as_bytes()));
+    }
+
+    #[test]
     fn outbound_action_builders_match_wire_variants() {
         assert_eq!(
             activate_action(ALL_SESSIONS_ITEM_ID.as_bytes()),
@@ -2533,5 +2904,21 @@ mod tests {
         );
         assert_eq!(review_action(), GuiAction::EmptyStateReview);
         assert_eq!(pick_model_action(), GuiAction::EmptyStatePickModel);
+    }
+
+    #[test]
+    fn outbound_composer_change_keeps_supported_drafts_and_flags_oversized_input() {
+        let ok_draft = "a".repeat(MAX_COMPOSER_BYTES);
+        assert_eq!(
+            outbound_composer_change_bytes(&ok_draft),
+            (ok_draft.as_bytes().to_vec(), false)
+        );
+
+        let over_limit = "λ".repeat(40_000);
+        let (wire_bytes, over) = outbound_composer_change_bytes(&over_limit);
+        assert!(over);
+        assert!(wire_bytes.len() > MAX_COMPOSER_BYTES);
+        assert!(wire_bytes.len() <= u16::MAX as usize);
+        assert!(std::str::from_utf8(&wire_bytes).is_ok());
     }
 }

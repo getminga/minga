@@ -108,7 +108,9 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
         footer_move_label: "",
         footer_next_key: "",
         footer_next_label: ""
-      }
+      },
+      ai: inactive_ai(),
+      finish: inactive_finish()
     }
   end
 
@@ -121,7 +123,9 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       keys: encode_keys(model.keys),
       appearance: encode_appearance(model.appearance),
       config_preview_lines: Enum.map(model.config_preview_lines, &encode_preview_line/1),
-      nav: encode_nav(model.nav)
+      nav: encode_nav(model.nav),
+      ai: inactive_ai(),
+      finish: inactive_finish()
     }
   end
 
@@ -256,6 +260,61 @@ defmodule Minga.Frontend.Adapter.GUI.OnboardingEncoder do
       footer_move_label: nav.footer_move_label,
       footer_next_key: nav.footer_next_key,
       footer_next_label: nav.footer_next_label
+    }
+  end
+
+  @spec inactive_ai() :: map()
+  defp inactive_ai do
+    %{
+      plugins: [],
+      apple_intelligence: %{
+        visible: 0,
+        status: :checking,
+        reason: "",
+        selected: 0,
+        can_toggle: 0,
+        source_label: "",
+        label: ""
+      },
+      oauth: %{
+        status: :idle,
+        error: "",
+        status_label: "",
+        action_label: ""
+      },
+      api_key_providers: [],
+      saved_api_keys: [],
+      gateway: %{
+        expanded: 0,
+        has_existing: 0,
+        existing_guidance: "",
+        name: "",
+        base_url: "",
+        has_token: 0,
+        verify_status: :idle,
+        verify_error: "",
+        validation_error: "",
+        discovered_models: [],
+        manual_models: [],
+        can_verify: 0,
+        has_draft: 0
+      },
+      credentials_note: "",
+      config_preview_footnote: ""
+    }
+  end
+
+  @spec inactive_finish() :: map()
+  defp inactive_finish do
+    %{
+      phase: :idle,
+      apply_outcome: :pending,
+      status_text: "",
+      recovery_text: "",
+      restart_summary: "",
+      can_retry: 0,
+      can_open_home: 0,
+      can_continue_to_home: 0
     }
   end
 
